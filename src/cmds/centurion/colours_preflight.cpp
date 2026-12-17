@@ -34,9 +34,9 @@ auto read_submission(std::filesystem::path const& path) -> std::expected<std::st
     return std::unexpected("could not open the submission file");
   }
   struct file_guard {
-    int descriptor;
+    int descriptor_;
     ~file_guard() {
-      ::close(descriptor);
+      ::close(descriptor_);
     }
   };
   auto const  release = file_guard{fd};
@@ -67,10 +67,10 @@ auto field(json::value object, std::string_view key) -> std::string_view {
 }
 
 struct submitted_case {
-  host::session_run::submission candidate;
-  std::string                   worker;
-  colours::scenario             variant;
-  std::string                   reviewed_bytes{};
+  host::session_run::submission candidate_;
+  std::string                   worker_;
+  colours::scenario             variant_;
+  std::string                   reviewed_bytes_{};
 };
 
 auto parse(std::string_view source) -> std::expected<submitted_case, std::string> {
@@ -88,13 +88,13 @@ auto parse(std::string_view source) -> std::expected<submitted_case, std::string
       (scenario != "ordered" && scenario != "parallel") || worker.empty()) {
     return std::unexpected("expected a Colours scenario, root, worker, bundles, spec and acceptance");
   }
-  auto result = submitted_case{.candidate = {.root_name_    = std::string{field(data, "root")},
-                                             .root_version_ = *version,
-                                             .bundles_      = {},
-                                             .spec_         = std::string{field(data, "spec")},
-                                             .acceptance_   = std::string{field(data, "acceptance")}},
-                               .worker    = std::string{worker},
-                               .variant   = scenario == "ordered" ? colours::scenario::ordered : colours::scenario::parallel};
+  auto result = submitted_case{.candidate_ = {.root_name_    = std::string{field(data, "root")},
+                                              .root_version_ = *version,
+                                              .bundles_      = {},
+                                              .spec_         = std::string{field(data, "spec")},
+                                              .acceptance_   = std::string{field(data, "acceptance")}},
+                               .worker_    = std::string{worker},
+                               .variant_   = scenario == "ordered" ? colours::scenario::ordered : colours::scenario::parallel};
   for (auto const& entry : *bundles) {
     auto pair     = entry.get_object();
     auto manifest = field(entry, "manifest");
@@ -102,7 +102,7 @@ auto parse(std::string_view source) -> std::expected<submitted_case, std::string
     if (!pair || pair->size() != 2 || manifest.empty() || lua.empty()) {
       return std::unexpected("each bundle must provide manifest and lua text");
     }
-    result.candidate.bundles_.push_back({.manifest_ = std::string{manifest}, .entry_ = std::string{lua}});
+    result.candidate_.bundles_.push_back({.manifest_ = std::string{manifest}, .entry_ = std::string{lua}});
   }
   return result;
 }
@@ -121,7 +121,7 @@ auto read_approved(std::optional<std::string_view> approval, std::string_view fi
   }
   auto parsed = parse(*submission);
   if (parsed) {
-    parsed->reviewed_bytes = std::move(*submission);
+    parsed->reviewed_bytes_ = std::move(*submission);
   }
   return parsed;
 }
@@ -155,7 +155,7 @@ auto colours_preflight(engine::commands::context& io, colours_preflight_argument
     return exit_code::usage;
   }
   auto approval = *args.sha256_;
-  auto result   = colours::preflight(args.evidence_, std::move(parsed->candidate), parsed->worker, parsed->variant, *profile);
+  auto result   = colours::preflight(args.evidence_, std::move(parsed->candidate_), parsed->worker_, parsed->variant_, *profile);
   if (!result) {
     io.err_ << result.error() << '\n';
     return exit_code::failure;
@@ -205,7 +205,7 @@ auto colours_run_reviewed(engine::commands::context& io, colours_run_reviewed_ar
   }
   using client        = host::colours_live::client;
   auto const selected = *profile == colours::profile::codex_exec ? client::codex_exec : client::codex_interactive;
-  auto const parallel = parsed->variant == colours::scenario::parallel;
+  auto const parallel = parsed->variant_ == colours::scenario::parallel;
   auto       count    = args.count_guest_;
   auto       green    = args.green_guest_;
   if (count.has_value() != parallel || green.has_value() != parallel) {
@@ -234,11 +234,11 @@ auto colours_run_reviewed(engine::commands::context& io, colours_run_reviewed_ar
                                                   .terminals_       = std::move(terminals),
                                                   .client_          = selected,
                                                   .parallel_guests_ = std::move(guest_ids)},
-                                                 {.candidate_            = std::move(parsed->candidate),
-                                                  .worker_               = std::move(parsed->worker),
-                                                  .variant_              = parsed->variant,
+                                                 {.candidate_            = std::move(parsed->candidate_),
+                                                  .worker_               = std::move(parsed->worker_),
+                                                  .variant_              = parsed->variant_,
                                                   .submission_sha256_    = std::string{*args.sha256_},
-                                                  .submission_json_      = std::move(parsed->reviewed_bytes),
+                                                  .submission_json_      = std::move(parsed->reviewed_bytes_),
                                                   .estimated_cost_cents_ = *estimate,
                                                   .approved_cost_cents_  = *ceiling});
   if (!result) {

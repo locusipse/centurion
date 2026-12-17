@@ -24,7 +24,7 @@ namespace json = engine::json;
 constexpr int deadline_ms = 60'000;
 
 struct profile_identity {
-  std::string_view vendor, mode, name;
+  std::string_view vendor_, mode_, name_;
 };
 
 constexpr auto profiles = std::array{
@@ -131,15 +131,15 @@ auto task_input(profile selected, std::string_view item,
       .key("fixture")
       .value(session_profile::fixture_id(revision))
       .key("mode")
-      .value(identity.mode)
+      .value(identity.mode_)
       .key("profile")
-      .value(identity.name)
+      .value(identity.name_)
       .key("task")
       .value(item)
       .key("task_sha256")
       .value(engine::crypto::sha256_hex(session_profile::approved_task(item, revision).value()))
       .key("vendor")
-      .value(identity.vendor)
+      .value(identity.vendor_)
       .end_object()
       .finish()
       .value();
@@ -155,19 +155,19 @@ auto limits_for(profile selected, session_profile::fixture_revision revision = s
       .key("fixture")
       .value(session_profile::fixture_id(revision))
       .key("mode")
-      .value(identity.mode)
+      .value(identity.mode_)
       .key("profile")
-      .value(identity.name)
+      .value(identity.name_)
       .key("vendor")
-      .value(identity.vendor)
+      .value(identity.vendor_)
       .end_object()
       .finish()
       .value();
 }
 
 struct task_case {
-  std::string_view label;
-  std::string_view task;
+  std::string_view label_;
+  std::string_view task_;
 };
 constexpr auto ordered_tasks  = std::array{task_case{"red", "T-001"}, task_case{"blue", "T-002"}};
 constexpr auto parallel_tasks = std::array{task_case{"red", "T-001"}, task_case{"count", "T-003"}, task_case{"green", "T-004"}};
@@ -204,7 +204,7 @@ auto grade_replay(std::filesystem::path const& database, engine::store::workflow
       }
       auto task     = string_field(receipt->root(), "task");
       auto expected = task == failed_task ? "failed" : "completed";
-      if (!std::ranges::contains(expected_tasks, task, &task_case::task) ||
+      if (!std::ranges::contains(expected_tasks, task, &task_case::task_) ||
           string_field(receipt->root(), "outcome") != expected || !receipts.emplace(std::string{task}, std::move(call)).second) {
         return std::unexpected("replay returned a duplicate or unexpected session receipt");
       }
@@ -230,7 +230,7 @@ auto grade_replay(std::filesystem::path const& database, engine::store::workflow
       return group && *group && (**group).concurrency_ == expected_tasks.size() && items &&
              items->size() == expected_tasks.size() && std::ranges::all_of(expected_tasks, [&](task_case const& task) {
                return std::ranges::any_of(*items, [&](st::child_item const& item) {
-                 return item.item_key_ == task.label && item.child_run_id_ == receipts.find(task.task)->second.run_id_;
+                 return item.item_key_ == task.label_ && item.child_run_id_ == receipts.find(task.task_)->second.run_id_;
                });
              });
     });
@@ -250,7 +250,7 @@ auto grade_replay(std::filesystem::path const& database, engine::store::workflow
   }
   auto object = result->root().get_object();
   if (!object || object->size() != expected_tasks.size() || std::ranges::any_of(expected_tasks, [&](task_case const& task) {
-        return string_field(result->root(), task.label) != task.task;
+        return string_field(result->root(), task.label_) != task.task_;
       })) {
     return std::unexpected("the positive workflow returned unexpected task results");
   }
@@ -310,8 +310,8 @@ auto run(std::filesystem::path const& directory, profile selected, std::shared_p
 
 namespace {
 struct qualified_replay {
-  preflight_report               report;
-  session_run::preflight_request config;
+  preflight_report               report_;
+  session_run::preflight_request config_;
 };
 
 auto qualify(std::filesystem::path const& directory, session_run::submission& candidate, std::string_view worker_name,
@@ -339,19 +339,19 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
   config.limits_json_ = limits_for(selected, revision);
   config.concurrency_ = ordered ? 1U : 3U;
   for (auto const& task : selected_tasks) {
-    auto request = task_input(selected, task.task, revision);
+    auto request = task_input(selected, task.task_, revision);
     auto digest  = session_replay::input_digest(request);
     auto object  = json::document::parse(request);
     if (!digest || !object) {
       return std::unexpected("could not encode an approved Colours task");
     }
-    input.key(task.task).value(object->root());
+    input.key(task.task_).value(object->root());
     config.slots_.push_back({.source_sha256_ = *source, .input_sha256_ = *digest});
     config.records_.push_back(
         {.input_sha256_ = *digest,
-         .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task, revision).value()),
+         .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task_, revision).value()),
          .fixture_      = std::string{session_profile::fixture_id(revision)},
-         .profile_      = std::string{profiles.at(static_cast<std::size_t>(selected)).name}});
+         .profile_      = std::string{profiles.at(static_cast<std::size_t>(selected)).name_}});
   }
   auto root_input = input.end_object().finish();
   if (!root_input) {
@@ -384,12 +384,12 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
     return std::unexpected("positive preflight: " + positive.error());
   }
   config.records_[1].result_ = session_replay::outcome::failed;
-  auto negative              = run_case(directory / "negative.db", selected_tasks[1].task);
+  auto negative              = run_case(directory / "negative.db", selected_tasks[1].task_);
   if (!negative) {
     return std::unexpected("negative preflight: " + negative.error());
   }
-  return qualified_replay{.report = {std::move(*approved), std::move(*positive), std::move(*negative)},
-                          .config = std::move(config)};
+  return qualified_replay{.report_ = {std::move(*approved), std::move(*positive), std::move(*negative)},
+                          .config_ = std::move(config)};
 }
 
 } // namespace
@@ -400,7 +400,7 @@ auto preflight(std::filesystem::path const& directory, session_run::submission c
     return std::unexpected("authored Colours requires a reviewed Codex profile");
   }
   return qualify(directory, candidate, worker_name, variant, selected, session_profile::fixture_revision::workbench)
-      .transform([](qualified_replay&& result) { return std::move(result.report); });
+      .transform([](qualified_replay&& result) { return std::move(result.report_); });
 }
 
 auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
@@ -424,7 +424,7 @@ auto run_after_preflight(std::filesystem::path const& directory, session_run::su
                                 .key("negative_run_id")
                                 .value(checked.negative_run_id_)
                                 .key("profile")
-                                .value(profiles.at(static_cast<std::size_t>(selected)).name)
+                                .value(profiles.at(static_cast<std::size_t>(selected)).name_)
                                 .key("max_tasks")
                                 .value(config.slots_.size())
                                 .key("concurrency")

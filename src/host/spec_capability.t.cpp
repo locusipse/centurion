@@ -71,27 +71,27 @@ class bench {
   fs::path _root;
 
 public:
-  fs::path                   repository;
-  fs::path                   worktree;
-  fs::path                   store_file;
-  host::agent_run::options   settings;
-  std::shared_ptr<sc::probe> probe = std::make_shared<sc::probe>();
+  fs::path                   repository_;
+  fs::path                   worktree_;
+  fs::path                   store_file_;
+  host::agent_run::options   settings_;
+  std::shared_ptr<sc::probe> probe_ = std::make_shared<sc::probe>();
 
   bench() {
     auto pattern = (fs::temp_directory_path() / "centurion-spec-capability-XXXXXX").string();
     REQUIRE(::mkdtemp(pattern.data()) != nullptr);
-    _root      = fs::canonical(pattern);
-    repository = _root / "repo";
-    write(repository / "docs" / "spec.md", spec_v1);
-    REQUIRE(shell("git init -q -b main '" + repository.string() + "' && git -C '" + repository.string() + "' add -A && git -C '" +
-                  repository.string() +
+    _root       = fs::canonical(pattern);
+    repository_ = _root / "repo";
+    write(repository_ / "docs" / "spec.md", spec_v1);
+    REQUIRE(shell("git init -q -b main '" + repository_.string() + "' && git -C '" + repository_.string() +
+                  "' add -A && git -C '" + repository_.string() +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings.worktrees_root_ = _root / "worktrees";
-    settings.evidence_root_  = _root / "evidence";
-    worktree                 = settings.worktrees_root_ / root_id;
-    fs::create_directories(worktree.parent_path());
-    REQUIRE(shell("git -C '" + repository.string() + "' worktree add -q --detach '" + worktree.string() + "' HEAD") == 0);
-    store_file = _root / "centurion-store.db";
+    settings_.worktrees_root_ = _root / "worktrees";
+    settings_.evidence_root_  = _root / "evidence";
+    worktree_                 = settings_.worktrees_root_ / root_id;
+    fs::create_directories(worktree_.parent_path());
+    REQUIRE(shell("git -C '" + repository_.string() + "' worktree add -q --detach '" + worktree_.string() + "' HEAD") == 0);
+    store_file_ = _root / "centurion-store.db";
   }
   ~bench() {
     auto error = std::error_code{};
@@ -113,15 +113,15 @@ public:
   [[nodiscard]] auto make(std::optional<fs::path> file = std::nullopt, bool disabled = false) const
       -> std::shared_ptr<cap::capability> {
     auto options =
-        sc::options{.file_ = file ? file : std::optional<fs::path>{store_file}, .identity_ = identity(), .probe_ = probe};
+        sc::options{.file_ = file ? file : std::optional<fs::path>{store_file_}, .identity_ = identity(), .probe_ = probe_};
     if (disabled) {
       options.file_ = std::nullopt;
     }
-    return host::spec_capability::make(settings, std::move(options));
+    return host::spec_capability::make(settings_, std::move(options));
   }
 
   [[nodiscard]] auto grant() const -> std::string {
-    return R"({"repository":")" + repository.string() + R"("})";
+    return R"({"repository":")" + repository_.string() + R"("})";
   }
 
   /// The blob id git gives the bytes of the spec in the worktree.
@@ -129,7 +129,7 @@ public:
     auto const file = _root / "blob-input";
     write(file, bytes);
     auto const out = _root / "blob-out";
-    REQUIRE(shell("git -C '" + repository.string() + "' hash-object -- '" + file.string() + "' >'" + out.string() + "'") == 0);
+    REQUIRE(shell("git -C '" + repository_.string() + "' hash-object -- '" + file.string() + "' >'" + out.string() + "'") == 0);
     auto in   = std::ifstream{out};
     auto text = std::string{};
     std::getline(in, text);
@@ -170,7 +170,7 @@ public:
   /// Stores @p value as a batch of the conductor that opened its gate, under the root run, as `centurion annotate send` does:
   /// the gate's row is in the store first, as `wf.gate` records it before it asks.
   void put(store::spec_batch const& value, std::string_view root_run = root_id) const {
-    auto writer = store::open_writer(store_file, identity());
+    auto writer = store::open_writer(store_file_, identity());
     REQUIRE(writer.has_value());
     REQUIRE(
         store::put_gate(*writer, root_run, value.gate_run_id_, value.gate_key_,
@@ -181,7 +181,7 @@ public:
 
   /// Everything the store holds for the root run.
   [[nodiscard]] auto history() const -> store::spec_record {
-    auto reader = store::open_reader(store_file, identity());
+    auto reader = store::open_reader(store_file_, identity());
     REQUIRE(reader.has_value());
     if (!*reader) {
       return {};
@@ -281,7 +281,7 @@ TEST_CASE("the same version again is a no-op, and one that changed under the sam
   CHECK(tree.history().conductors_.front().versions_.size() == 1);
 
   // The spec changes between a committed write and its retry: the revision holds other content, which is never replaced.
-  write(tree.worktree / "docs" / "spec.md", spec_v2);
+  write(tree.worktree_ / "docs" / "spec.md", spec_v2);
   auto const conflict = result_of(invoke(*spec, version_input(), tree.grant()));
   CHECK(text_at(conflict, "/error") == "record_conflict");
   auto const record = tree.history();
@@ -296,9 +296,9 @@ TEST_CASE("the same version again is a no-op, and one that changed under the sam
 
 TEST_CASE("a write that fails after it committed is retried, and the retry finds the version and changes nothing",
           "[host][spec][store]") {
-  auto const tree                = bench{};
-  auto const spec                = tree.make();
-  tree.probe->fail_after_commit_ = 1;
+  auto const tree                 = bench{};
+  auto const spec                 = tree.make();
+  tree.probe_->fail_after_commit_ = 1;
 
   auto const first = invoke(*spec, version_input(), tree.grant());
   REQUIRE_FALSE(first.has_value());
@@ -309,7 +309,7 @@ TEST_CASE("a write that fails after it committed is retried, and the retry finds
 
   auto const retried = result_of(invoke(*spec, version_input(), tree.grant()));
   CHECK_FALSE(flag_at(retried, "/created"));
-  CHECK(tree.probe->puts_.load() == 2);
+  CHECK(tree.probe_->puts_.load() == 2);
   CHECK(tree.history().conductors_.front().versions_.size() == 1);
 }
 
@@ -320,7 +320,7 @@ TEST_CASE("a version that answers a batch is written with its answers in one tra
   REQUIRE(flag_at(result_of(invoke(*spec, version_input(), tree.grant())), "/created"));
   tree.put(batch);
 
-  write(tree.worktree / "docs" / "spec.md", spec_v2);
+  write(tree.worktree_ / "docs" / "spec.md", spec_v2);
   auto const done = result_of(invoke(*spec, version_input(2, answered_input(batch.batch_id_, {"c1", "c2"})), tree.grant()));
   CHECK(flag_at(done, "/created"));
   // The answers are the store's; the result does not echo them.
@@ -345,7 +345,7 @@ TEST_CASE("answers to a batch that is not stored, is another conductor's, or is 
   auto const spec  = tree.make();
   auto const batch = tree.batch(1);
   REQUIRE(flag_at(result_of(invoke(*spec, version_input(), tree.grant())), "/created"));
-  write(tree.worktree / "docs" / "spec.md", spec_v2);
+  write(tree.worktree_ / "docs" / "spec.md", spec_v2);
 
   SECTION("no such batch") {
     auto const refused = invoke(*spec, version_input(2, answered_input(batch.batch_id_, {"c1", "c2"})), tree.grant());
@@ -415,7 +415,7 @@ TEST_CASE("without a store file a batch is missing, and a store that cannot be r
   SECTION("no file yet: nothing was recorded, and reading creates none") {
     auto const spec = tree.make();
     CHECK(text_at(result_of(invoke(*spec, batch_input(std::string(64, 'a')), tree.grant())), "/error") == "batch_missing");
-    CHECK_FALSE(fs::exists(tree.store_file));
+    CHECK_FALSE(fs::exists(tree.store_file_));
   }
   SECTION("a store that cannot be opened") {
     auto const spec = tree.make(tree.root() / "no-such-directory" / "store.db");
@@ -457,17 +457,17 @@ TEST_CASE("a file that cannot be read, or a worktree that is missing, is an erro
   CHECK(text_at(result_of(invoke(*spec, gone, tree.grant())), "/error") == "spec_unreadable");
   CHECK(text_at(result_of(invoke(*spec, version_input(), tree.grant(), conductor_id, "01a2595a-7588-7988-8083-c03b5c56b70d")),
                 "/error") == "no_worktree");
-  CHECK_FALSE(fs::exists(tree.store_file));
+  CHECK_FALSE(fs::exists(tree.store_file_));
 }
 
 TEST_CASE("a file whose result would be too large to return is not recorded", "[host][spec][store]") {
   auto const tree = bench{};
   auto const spec = tree.make();
   // 40,000 quotation marks are under 64 KiB raw and over it once escaped.
-  write(tree.worktree / "docs" / "quotes.md", std::string(40'000, '"'));
+  write(tree.worktree_ / "docs" / "quotes.md", std::string(40'000, '"'));
   auto const input = std::string{R"({"op":"version","path":"docs/quotes.md","revision":1})"};
   CHECK(text_at(result_of(invoke(*spec, input, tree.grant())), "/error") == "spec_too_large");
-  CHECK_FALSE(fs::exists(tree.store_file));
+  CHECK_FALSE(fs::exists(tree.store_file_));
   // Revision 1 is still free for the spec.
   CHECK(flag_at(result_of(invoke(*spec, version_input(), tree.grant())), "/created"));
 }
@@ -485,7 +485,7 @@ TEST_CASE("a call is refused for its origin, its grant and its input", "[host][s
   CHECK(code(invoke(*spec, R"({"op":"digest","text":"abc"})", tree.grant())) == "spec_input_refused");
   CHECK(code(invoke(*spec, R"({"op":"version","path":"../x.md","revision":1})", tree.grant())) == "spec_input_refused");
   CHECK(code(invoke(*spec, R"({"op":"batch","batch_id":"short"})", tree.grant())) == "spec_input_refused");
-  CHECK_FALSE(fs::exists(tree.store_file));
+  CHECK_FALSE(fs::exists(tree.store_file_));
 }
 
 TEST_CASE("the conductor's versions and the answers they give name the conductor's workflow actor", "[host][spec][store]") {
@@ -496,7 +496,7 @@ TEST_CASE("the conductor's versions and the answers they give name the conductor
                                                  engine::store::workflow_origin::file, conductor_bundle));
   CHECK(flag_at(first, "/created"));
 
-  auto opened = store::open_writer(tree.store_file, tree.identity());
+  auto opened = store::open_writer(tree.store_file_, tree.identity());
   REQUIRE(opened.has_value());
   auto const record = store::get_action_record(*opened, root_id, "spec_version", store::spec_version_record_key(conductor_id, 1));
   REQUIRE(record.has_value());

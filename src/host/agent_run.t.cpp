@@ -72,28 +72,28 @@ class fixture {
   std::filesystem::path _root;
 
 public:
-  std::filesystem::path repository;
-  std::filesystem::path worktrees;
-  std::filesystem::path evidence;
-  std::filesystem::path log;
-  std::filesystem::path marker;
-  runner::options       settings;
+  std::filesystem::path repository_;
+  std::filesystem::path worktrees_;
+  std::filesystem::path evidence_;
+  std::filesystem::path log_;
+  std::filesystem::path marker_;
+  runner::options       settings_;
 
   fixture() {
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-agent-run-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directory(_root));
-    repository = _root / "repo";
-    worktrees  = _root / "state" / "worktrees";
-    evidence   = _root / "state" / "evidence";
-    log        = _root / "fake.log";
-    marker     = _root / "hook-ran";
-    make_repository(repository, "NOTES.md");
-    settings.claude_         = CENTURION_FAKE_CLAUDE;
-    settings.worktrees_root_ = worktrees;
-    settings.evidence_root_  = evidence;
-    settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}};
+    repository_ = _root / "repo";
+    worktrees_  = _root / "state" / "worktrees";
+    evidence_   = _root / "state" / "evidence";
+    log_        = _root / "fake.log";
+    marker_     = _root / "hook-ran";
+    make_repository(repository_, "NOTES.md");
+    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.worktrees_root_ = worktrees_;
+    settings_.evidence_root_  = evidence_;
+    settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
   }
   ~fixture() {
     auto error = std::error_code{};
@@ -119,7 +119,7 @@ public:
     auto const hook = where / ".git" / "hooks" / "post-checkout";
     {
       auto out = std::ofstream(hook);
-      out << "#!/bin/sh\necho ran > '" << marker.string() << "'\n";
+      out << "#!/bin/sh\necho ran > '" << marker_.string() << "'\n";
     }
     std::filesystem::permissions(hook, std::filesystem::perms::owner_all);
     REQUIRE(shell("git -C '" + dir + "' add -A && git -C '" + dir +
@@ -136,7 +136,7 @@ public:
     return *checked;
   }
   auto limits() const -> contract::limits {
-    return limits_for(repository);
+    return limits_for(repository_);
   }
 
   static auto call(std::string const& prompt, bool schema = false, std::uint64_t deadline_ms = 600'000) -> contract::input {
@@ -162,7 +162,7 @@ public:
   /// The calls the fake logged: each is its lines after `call`.
   auto calls() const -> std::vector<std::vector<std::string>> {
     auto out  = std::vector<std::vector<std::string>>{};
-    auto file = std::ifstream(log);
+    auto file = std::ifstream(log_);
     auto line = std::string{};
     while (std::getline(file, line)) {
       if (line == "call") {
@@ -201,7 +201,7 @@ auto head(std::filesystem::path const& repo) -> std::string {
 }
 
 auto run_ok(fixture const& f, runner::scope const& where, contract::input const& call) -> contract::result {
-  auto const result = runner::run(where, call, f.limits(), f.settings);
+  auto const result = runner::run(where, call, f.limits(), f.settings_);
   REQUIRE(result.has_value());
   return *result;
 }
@@ -226,13 +226,13 @@ TEST_CASE("only an installed bundle is admitted", "[host][agent]") {
   auto const f = fixture{};
   for (auto const* origin : {"generated", "", "File", "inline"}) {
     CAPTURE(origin);
-    auto const result = runner::run(fixture::scope(uuid(), origin), fixture::call("ok-text"), f.limits(), f.settings);
+    auto const result = runner::run(fixture::scope(uuid(), origin), fixture::call("ok-text"), f.limits(), f.settings_);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().code_ == "agent_admission_refused");
   }
-  CHECK_FALSE(std::filesystem::exists(f.log));
-  CHECK_FALSE(std::filesystem::exists(f.worktrees));
-  CHECK_FALSE(std::filesystem::exists(f.evidence));
+  CHECK_FALSE(std::filesystem::exists(f.log_));
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_));
+  CHECK_FALSE(std::filesystem::exists(f.evidence_));
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -245,10 +245,10 @@ TEST_CASE("a call creates its worktree and runs claude there with the exact argv
   auto const input  = fixture::call("ok-text what colour");
 
   // Control: an unprotected `git worktree add` would run the repository's hook.
-  REQUIRE(shell("git -C '" + f.repository.string() + "' -c core.hooksPath='" + (f.repository / ".git/hooks").string() +
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' -c core.hooksPath='" + (f.repository_ / ".git/hooks").string() +
                 "' worktree add -q --detach '" + (f.root() / "control").string() + "' HEAD") == 0);
-  REQUIRE(std::filesystem::exists(f.marker));
-  std::filesystem::remove(f.marker);
+  REQUIRE(std::filesystem::exists(f.marker_));
+  std::filesystem::remove(f.marker_);
 
   auto const result = run_ok(f, where, input);
   REQUIRE(result.outcome_ == outcome::completed);
@@ -256,19 +256,19 @@ TEST_CASE("a call creates its worktree and runs claude there with the exact argv
   CHECK(result.exit_code_ == 0);
   CHECK(result.model_ == "claude-haiku-5-5");
   REQUIRE(result.workspace_);
-  CHECK(result.workspace_->path_ == (f.worktrees / root).string());
-  CHECK(result.workspace_->base_commit_ == head(f.repository));
-  CHECK(std::filesystem::is_directory(f.worktrees / root));
+  CHECK(result.workspace_->path_ == (f.worktrees_ / root).string());
+  CHECK(result.workspace_->base_commit_ == head(f.repository_));
+  CHECK(std::filesystem::is_directory(f.worktrees_ / root));
 
   // No repository hook ran on the host, and the tracked symlink is a symlink, which plain git sees as unchanged.
-  CHECK_FALSE(std::filesystem::exists(f.marker));
-  auto const link = std::filesystem::symlink_status(f.worktrees / root / "link");
+  CHECK_FALSE(std::filesystem::exists(f.marker_));
+  auto const link = std::filesystem::symlink_status(f.worktrees_ / root / "link");
   CHECK(std::filesystem::is_symlink(link));
-  CHECK(shell("test -z \"$(git -C '" + (f.worktrees / root).string() + "' status --porcelain)\"") == 0);
-  CHECK(std::filesystem::exists(f.worktrees / root / "NOTES.md"));
+  CHECK(shell("test -z \"$(git -C '" + (f.worktrees_ / root).string() + "' status --porcelain)\"") == 0);
+  CHECK(std::filesystem::exists(f.worktrees_ / root / "NOTES.md"));
 
   // The cast is where the contract puts it, and its digest is the file's.
-  auto const cast = f.evidence / where.run_id_ / (where.activity_id_ + ".cast");
+  auto const cast = f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast");
   REQUIRE(result.recording_);
   CHECK(result.recording_->path_ == cast.string());
   REQUIRE(std::filesystem::exists(cast));
@@ -278,7 +278,7 @@ TEST_CASE("a call creates its worktree and runs claude there with the exact argv
   auto const calls = f.calls();
   REQUIRE(calls.size() == 1);
   auto const& lines = calls.front();
-  CHECK(lines.at(0) == "cwd=" + (f.worktrees / root).string());
+  CHECK(lines.at(0) == "cwd=" + (f.worktrees_ / root).string());
   CHECK(lines.at(2) == "path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
   CHECK(lines.at(3) == "secret=unset");
   auto expected = contract::argv(CENTURION_FAKE_CLAUDE, input);
@@ -310,9 +310,9 @@ TEST_CASE("a structured answer is returned bounded, without the result text or t
 
 TEST_CASE("each end of a call maps to its outcome", "[host][agent]") {
   struct row {
-    std::string_view   prompt;
-    outcome            expected;
-    std::optional<int> exit_code;
+    std::string_view   prompt_;
+    outcome            expected_;
+    std::optional<int> exit_code_;
   };
   auto const rows = std::vector<row>{
       {"ok-text", outcome::completed, 0}, {"error", outcome::vendor_failed, 1},       {"budget", outcome::vendor_failed, 1},
@@ -320,20 +320,20 @@ TEST_CASE("each end of a call maps to its outcome", "[host][agent]") {
       {"huge", outcome::output_limit, 0}, {"answer-limit", outcome::answer_limit, 0},
   };
   for (auto const& entry : rows) {
-    CAPTURE(entry.prompt);
+    CAPTURE(entry.prompt_);
     auto const f      = fixture{};
-    auto const result = run_ok(f, fixture::scope(uuid()), fixture::call(std::string{entry.prompt}));
-    CHECK(result.outcome_ == entry.expected);
-    if (entry.expected != outcome::output_limit) {
-      CHECK(result.exit_code_ == entry.exit_code);
+    auto const result = run_ok(f, fixture::scope(uuid()), fixture::call(std::string{entry.prompt_}));
+    CHECK(result.outcome_ == entry.expected_);
+    if (entry.expected_ != outcome::output_limit) {
+      CHECK(result.exit_code_ == entry.exit_code_);
     }
     CHECK(result.workspace_);
     CHECK(result.recording_);
     CHECK_FALSE(result.reason_);
-    if (entry.prompt == "denial") {
+    if (entry.prompt_ == "denial") {
       CHECK(denied_tools(result.permission_denials_) == std::vector<std::string>{"Bash"});
     }
-    if (entry.expected == outcome::answer_limit) {
+    if (entry.expected_ == outcome::answer_limit) {
       CHECK_FALSE(result.answer_);
     }
   }
@@ -366,7 +366,7 @@ TEST_CASE("cancellation stops the call", "[host][agent]") {
   where.stop_       = source.get_token();
   auto       result = std::optional<contract::result>{};
   auto       worker = std::jthread([&] {
-    auto const done = runner::run(where, fixture::call("sleep"), f.limits(), f.settings);
+    auto const done = runner::run(where, fixture::call("sleep"), f.limits(), f.settings_);
     if (done) {
       result = *done;
     }
@@ -388,7 +388,7 @@ TEST_CASE("cancellation stops the call", "[host][agent]") {
   early.stop_       = done.get_token();
   auto const second = run_ok(f, early, fixture::call("ok-text"));
   CHECK(second.outcome_ == outcome::cancelled);
-  CHECK_FALSE(std::filesystem::exists(f.worktrees / early.root_run_id_));
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / early.root_run_id_));
 }
 
 TEST_CASE("calls of one root run share a worktree and concurrent first calls create one", "[host][agent]") {
@@ -399,7 +399,7 @@ TEST_CASE("calls of one root run share a worktree and concurrent first calls cre
     auto workers = std::vector<std::jthread>{};
     for (auto index = std::size_t{}; index < outs.size(); ++index) {
       workers.emplace_back([&, index] {
-        auto const done = runner::run(fixture::scope(root), fixture::call("ok-text"), f.limits(), f.settings);
+        auto const done = runner::run(fixture::scope(root), fixture::call("ok-text"), f.limits(), f.settings_);
         if (done) {
           outs[index] = *done;
         }
@@ -410,10 +410,10 @@ TEST_CASE("calls of one root run share a worktree and concurrent first calls cre
     REQUIRE(out);
     CHECK(out->outcome_ == outcome::completed);
     REQUIRE(out->workspace_);
-    CHECK(out->workspace_->path_ == (f.worktrees / root).string());
-    CHECK(out->workspace_->base_commit_ == head(f.repository));
+    CHECK(out->workspace_->path_ == (f.worktrees_ / root).string());
+    CHECK(out->workspace_->base_commit_ == head(f.repository_));
   }
-  auto const listing = output("git -C '" + f.repository.string() + "' worktree list --porcelain | grep -c '^worktree '");
+  auto const listing = output("git -C '" + f.repository_.string() + "' worktree list --porcelain | grep -c '^worktree '");
   CHECK(listing == "2");
   CHECK(f.calls().size() == 4);
 }
@@ -424,21 +424,21 @@ TEST_CASE("a later call reuses the worktree and keeps its base commit", "[host][
   auto const first = run_ok(f, fixture::scope(root), fixture::call("ok-text"));
   REQUIRE(first.outcome_ == outcome::completed);
   {
-    auto out = std::ofstream(f.worktrees / root / "edited.txt");
+    auto out = std::ofstream(f.worktrees_ / root / "edited.txt");
     out << "an agent's edit\n";
   }
   {
-    auto out = std::ofstream(f.repository / "later.txt");
+    auto out = std::ofstream(f.repository_ / "later.txt");
     out << "later\n";
   }
-  REQUIRE(shell("git -C '" + f.repository.string() + "' add -A && git -C '" + f.repository.string() +
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' add -A && git -C '" + f.repository_.string() +
                 "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m later") == 0);
   auto const second = run_ok(f, fixture::scope(root), fixture::call("ok-text"));
   REQUIRE(second.outcome_ == outcome::completed);
   CHECK(second.workspace_->base_commit_ == first.workspace_->base_commit_);
-  CHECK(second.workspace_->base_commit_ != head(f.repository));
-  CHECK(std::filesystem::exists(f.worktrees / root / "edited.txt"));
-  CHECK_FALSE(std::filesystem::exists(f.worktrees / root / "later.txt"));
+  CHECK(second.workspace_->base_commit_ != head(f.repository_));
+  CHECK(std::filesystem::exists(f.worktrees_ / root / "edited.txt"));
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "later.txt"));
   CHECK(f.calls().size() == 2);
 }
 
@@ -449,7 +449,7 @@ TEST_CASE("a worktree of another repository, or no worktree at all, is not reuse
   f.make_repository(other, "OTHER.md");
   REQUIRE(run_ok(f, fixture::scope(root), fixture::call("ok-text")).outcome_ == outcome::completed);
 
-  auto const mismatch = runner::run(fixture::scope(root), fixture::call("ok-text"), f.limits_for(other), f.settings);
+  auto const mismatch = runner::run(fixture::scope(root), fixture::call("ok-text"), f.limits_for(other), f.settings_);
   REQUIRE(mismatch.has_value());
   CHECK(mismatch->outcome_ == outcome::launch_failure);
   CHECK(mismatch->reason_ == contract::launch_reason::worktree_mismatch);
@@ -457,7 +457,7 @@ TEST_CASE("a worktree of another repository, or no worktree at all, is not reuse
   CHECK(f.calls().size() == 1);
 
   auto const leftover = uuid();
-  std::filesystem::create_directories(f.worktrees / leftover);
+  std::filesystem::create_directories(f.worktrees_ / leftover);
   auto const plain = run_ok(f, fixture::scope(leftover), fixture::call("ok-text"));
   CHECK(plain.outcome_ == outcome::launch_failure);
   CHECK(plain.reason_ == contract::launch_reason::worktree_failed);
@@ -473,19 +473,19 @@ TEST_CASE("claude is resolved from the option, then the environment, then PATH",
   auto const direct = [&](std::string const& root) { return run_ok(f, fixture::scope(root), fixture::call("ok-text")); };
 
   SECTION("a missing option is not replaced by the environment") {
-    auto const named   = env_guard{"CENTURION_CLAUDE", fake.string()};
-    f.settings.claude_ = f.root() / "absent";
-    auto const result  = direct(uuid());
+    auto const named    = env_guard{"CENTURION_CLAUDE", fake.string()};
+    f.settings_.claude_ = f.root() / "absent";
+    auto const result   = direct(uuid());
     CHECK(result.outcome_ == outcome::launch_failure);
     CHECK(result.reason_ == contract::launch_reason::claude_not_found);
     CHECK_FALSE(result.workspace_);
   }
   SECTION("a relative option is not found") {
-    f.settings.claude_ = "fake-claude";
+    f.settings_.claude_ = "fake-claude";
     CHECK(direct(uuid()).reason_ == contract::launch_reason::claude_not_found);
   }
   SECTION("CENTURION_CLAUDE") {
-    f.settings.claude_.clear();
+    f.settings_.claude_.clear();
     {
       auto const named = env_guard{"CENTURION_CLAUDE", fake.string()};
       CHECK(direct(uuid()).outcome_ == outcome::completed);
@@ -496,7 +496,7 @@ TEST_CASE("claude is resolved from the option, then the environment, then PATH",
     }
   }
   SECTION("PATH, made absolute") {
-    f.settings.claude_.clear();
+    f.settings_.claude_.clear();
     auto const unset = env_guard{"CENTURION_CLAUDE", std::nullopt};
     auto const bin   = f.root() / "bin";
     std::filesystem::create_directories(bin);
@@ -518,16 +518,16 @@ TEST_CASE("claude is resolved from the option, then the environment, then PATH",
 TEST_CASE("a claude older than the minimum is refused before any launch", "[host][agent]") {
   auto f = fixture{};
   SECTION("too old") {
-    f.settings.environment_.emplace_back("FAKE_CLAUDE_VERSION", "2.1.336");
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_VERSION", "2.1.336");
   }
   SECTION("not a version") {
-    f.settings.environment_.emplace_back("FAKE_CLAUDE_VERSION", "banana");
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_VERSION", "banana");
   }
   auto const result = run_ok(f, fixture::scope(uuid()), fixture::call("ok-text"));
   CHECK(result.outcome_ == outcome::launch_failure);
   CHECK(result.reason_ == contract::launch_reason::claude_version);
   CHECK(f.calls().empty());
-  CHECK_FALSE(std::filesystem::exists(f.worktrees));
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_));
 }
 
 TEST_CASE("an unsafe evidence id is refused before launch", "[host][agent]") {

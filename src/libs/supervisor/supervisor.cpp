@@ -137,14 +137,14 @@ public:
 
 /// Everything the child needs, built before the fork so the child allocates nothing.
 struct child_plan {
-  const char*  executable;
-  char* const* argv;
-  char* const* envp;
-  int          stdin_fd;
-  int          stdout_fd;
-  int          stderr_fd;
-  int          cwd_fd;
-  int          status_fd;
+  const char*  executable_;
+  char* const* argv_;
+  char* const* envp_;
+  int          stdin_fd_;
+  int          stdout_fd_;
+  int          stderr_fd_;
+  int          cwd_fd_;
+  int          status_fd_;
 };
 
 auto write_errno(int fd, int value) noexcept -> void {
@@ -197,18 +197,18 @@ auto close_inherited(int keep) noexcept -> void {
   sigemptyset(&none);
   ::pthread_sigmask(SIG_SETMASK, &none, nullptr);
 
-  if (::dup2(plan.stdin_fd, STDIN_FILENO) < 0 || ::dup2(plan.stdout_fd, STDOUT_FILENO) < 0 ||
-      ::dup2(plan.stderr_fd, STDERR_FILENO) < 0 || ::fchdir(plan.cwd_fd) != 0) {
-    write_errno(plan.status_fd, errno);
+  if (::dup2(plan.stdin_fd_, STDIN_FILENO) < 0 || ::dup2(plan.stdout_fd_, STDOUT_FILENO) < 0 ||
+      ::dup2(plan.stderr_fd_, STDERR_FILENO) < 0 || ::fchdir(plan.cwd_fd_) != 0) {
+    write_errno(plan.status_fd_, errno);
     ::_exit(127);
   }
-  close_inherited(plan.status_fd);
+  close_inherited(plan.status_fd_);
 
   // Resource ceilings would be applied here, after the descriptor sweep and before `execve`: lowering
   // RLIMIT_NOFILE earlier would shrink the range the sweep walks. Nothing is applied by this library.
 
-  ::execve(plan.executable, plan.argv, plan.envp);
-  write_errno(plan.status_fd, errno);
+  ::execve(plan.executable_, plan.argv_, plan.envp_);
+  write_errno(plan.status_fd_, errno);
   ::_exit(127);
 }
 
@@ -344,14 +344,14 @@ auto run(const request& call) -> std::expected<outcome, error> {
     if (!out_pipe || !err_pipe || !status_pipe || (call.stdin_ ? !in_pipe : !null_in.open())) {
       return failure(error_code::supervisor_failed, "cannot create the child's pipes: " + describe(errno));
     }
-    const auto plan = child_plan{.executable = executable.c_str(),
-                                 .argv       = argv.data(),
-                                 .envp       = envp.data(),
-                                 .stdin_fd   = call.stdin_ ? in_pipe->read_.get() : null_in.get(),
-                                 .stdout_fd  = out_pipe->write_.get(),
-                                 .stderr_fd  = err_pipe->write_.get(),
-                                 .cwd_fd     = call.cwd_,
-                                 .status_fd  = status_pipe->write_.get()};
+    const auto plan = child_plan{.executable_ = executable.c_str(),
+                                 .argv_       = argv.data(),
+                                 .envp_       = envp.data(),
+                                 .stdin_fd_   = call.stdin_ ? in_pipe->read_.get() : null_in.get(),
+                                 .stdout_fd_  = out_pipe->write_.get(),
+                                 .stderr_fd_  = err_pipe->write_.get(),
+                                 .cwd_fd_     = call.cwd_,
+                                 .status_fd_  = status_pipe->write_.get()};
     child           = ::fork();
     if (child == 0) {
       run_child(plan);

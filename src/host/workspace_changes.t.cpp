@@ -68,23 +68,23 @@ class bench {
   std::filesystem::path _root;
 
 public:
-  std::filesystem::path repository;
-  std::filesystem::path worktree;
+  std::filesystem::path repository_;
+  std::filesystem::path worktree_;
 
   bench() {
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-workspace-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directory(_root));
-    repository = _root / "repo";
-    worktree   = _root / "worktrees" / "tree";
-    write(repository / "NOTES.md", "The colour of the sky is teal.\n");
-    write(repository / "src" / "a.txt", "one\ntwo\nthree\n");
-    write(repository / ".gitignore", "*.log\n");
-    REQUIRE(shell("git init -q -b main '" + repository.string() + "' && git -C '" + repository.string() + "' add -A && " +
-                  commit(repository, "init")) == 0);
-    std::filesystem::create_directories(worktree.parent_path());
-    REQUIRE(shell("git -C '" + repository.string() + "' worktree add -q --detach '" + worktree.string() + "' HEAD") == 0);
+    repository_ = _root / "repo";
+    worktree_   = _root / "worktrees" / "tree";
+    write(repository_ / "NOTES.md", "The colour of the sky is teal.\n");
+    write(repository_ / "src" / "a.txt", "one\ntwo\nthree\n");
+    write(repository_ / ".gitignore", "*.log\n");
+    REQUIRE(shell("git init -q -b main '" + repository_.string() + "' && git -C '" + repository_.string() + "' add -A && " +
+                  commit(repository_, "init")) == 0);
+    std::filesystem::create_directories(worktree_.parent_path());
+    REQUIRE(shell("git -C '" + repository_.string() + "' worktree add -q --detach '" + worktree_.string() + "' HEAD") == 0);
   }
   ~bench() {
     auto error = std::error_code{};
@@ -103,7 +103,7 @@ public:
   }
 
   auto request() const -> snap::request {
-    return snap::request{.worktree_ = worktree, .repository_ = repository};
+    return snap::request{.worktree_ = worktree_, .repository_ = repository_};
   }
 
   auto take() const -> json::document {
@@ -113,7 +113,7 @@ public:
   // The file the worktree's own index lives in.
   auto index() const -> std::filesystem::path {
     auto const out = _root / "index-path";
-    REQUIRE(shell("git -C '" + worktree.string() + "' rev-parse --path-format=absolute --git-path index >'" + out.string() +
+    REQUIRE(shell("git -C '" + worktree_.string() + "' rev-parse --path-format=absolute --git-path index >'" + out.string() +
                   "'") == 0);
     auto text = read(out);
     while (!text.empty() && text.back() == '\n') {
@@ -125,7 +125,7 @@ public:
   // The number of files in the repository's shared object directory.
   auto objects() const -> std::size_t {
     auto count = std::size_t{};
-    for (auto const& entry : std::filesystem::recursive_directory_iterator{repository / ".git" / "objects"}) {
+    for (auto const& entry : std::filesystem::recursive_directory_iterator{repository_ / ".git" / "objects"}) {
       count += entry.is_regular_file() ? 1U : 0U;
     }
     return count;
@@ -172,11 +172,11 @@ TEST_CASE("the snapshot of an unchanged tree has no files and an empty diff", "[
 
 TEST_CASE("a tracked change, a deleted file and a new file appear in the files and the diff", "[host][workspace]") {
   auto const tree = bench{};
-  write(tree.worktree / "NOTES.md", "The colour of the sky is teal.\nAnd the grass is green.\n");
-  write(tree.worktree / "src" / "new file.txt", "fresh\nlines\n");
-  std::filesystem::remove(tree.worktree / "src" / "a.txt");
-  write(tree.worktree / "build.log", "ignored output\n");
-  write(tree.worktree / "src" / "debug.log", "ignored output too\n");
+  write(tree.worktree_ / "NOTES.md", "The colour of the sky is teal.\nAnd the grass is green.\n");
+  write(tree.worktree_ / "src" / "new file.txt", "fresh\nlines\n");
+  std::filesystem::remove(tree.worktree_ / "src" / "a.txt");
+  write(tree.worktree_ / "build.log", "ignored output\n");
+  write(tree.worktree_ / "src" / "debug.log", "ignored output too\n");
 
   auto const text = snap::snapshot(tree.request());
   INFO(text);
@@ -205,9 +205,9 @@ TEST_CASE("a tracked change, a deleted file and a new file appear in the files a
 
 TEST_CASE("a file the agent staged is added, not untracked, and a binary file lists with zero counts", "[host][workspace]") {
   auto const tree = bench{};
-  write(tree.worktree / "staged.txt", "staged\n");
-  REQUIRE(shell("git -C '" + tree.worktree.string() + "' add staged.txt") == 0);
-  write(tree.worktree / "image.bin", std::string("\x00\x01\x02\xFF", 4));
+  write(tree.worktree_ / "staged.txt", "staged\n");
+  REQUIRE(shell("git -C '" + tree.worktree_.string() + "' add staged.txt") == 0);
+  write(tree.worktree_ / "image.bin", std::string("\x00\x01\x02\xFF", 4));
   auto const doc   = tree.take();
   auto const files = listed(doc);
   CHECK(has(files, "A staged.txt"));
@@ -218,9 +218,9 @@ TEST_CASE("a file the agent staged is added, not untracked, and a binary file li
 TEST_CASE("the base is where the worktree began, so a commit in it does not hide the change", "[host][workspace]") {
   auto const tree = bench{};
   auto const base = field(tree.take(), "base_commit");
-  write(tree.worktree / "NOTES.md", "committed in the worktree\n");
-  REQUIRE(shell("git -C '" + tree.worktree.string() + "' add -A && " + bench::commit(tree.worktree, "work")) == 0);
-  write(tree.worktree / "later.txt", "after the commit\n");
+  write(tree.worktree_ / "NOTES.md", "committed in the worktree\n");
+  REQUIRE(shell("git -C '" + tree.worktree_.string() + "' add -A && " + bench::commit(tree.worktree_, "work")) == 0);
+  write(tree.worktree_ / "later.txt", "after the commit\n");
   auto const doc = tree.take();
   CHECK(field(doc, "base_commit") == base);
   CHECK(field(doc, "head") != base);
@@ -231,8 +231,8 @@ TEST_CASE("the base is where the worktree began, so a commit in it does not hide
 
 TEST_CASE("reading a snapshot leaves the worktree index, its mtime and the repository objects alone", "[host][workspace]") {
   auto const tree = bench{};
-  write(tree.worktree / "NOTES.md", "changed content that git would store as a new object\n");
-  write(tree.worktree / "fresh.txt", "an untracked file git would store as another\n");
+  write(tree.worktree_ / "NOTES.md", "changed content that git would store as a new object\n");
+  write(tree.worktree_ / "fresh.txt", "an untracked file git would store as another\n");
   auto const index  = tree.index();
   auto const before = read(index);
   auto const mtime  = std::filesystem::last_write_time(index);
@@ -255,13 +255,13 @@ TEST_CASE("a filter named in .gitattributes or in the user's attributes does not
   write(home / ".gitconfig", "[filter \"probe\"]\n\tclean = touch '" + marker.string() +
                                  "'; cat\n[filter \"probe2\"]\n\tclean = touch '" + other.string() + "'; cat\n");
   write(home / ".config" / "git" / "attributes", "*.dat filter=probe2\n");
-  write(tree.worktree / ".gitattributes", "*.txt filter=probe\n");
-  write(tree.worktree / "attacker.txt", "text\n");
-  write(tree.worktree / "attacker.dat", "data\n");
+  write(tree.worktree_ / ".gitattributes", "*.txt filter=probe\n");
+  write(tree.worktree_ / "attacker.txt", "text\n");
+  write(tree.worktree_ / "attacker.dat", "data\n");
 
   // Control: with the user's configuration, git runs both filters, so this test can fail.
   auto const probe = tree.root() / "probe-index";
-  REQUIRE(shell("HOME='" + home.string() + "' GIT_INDEX_FILE='" + probe.string() + "' git -C '" + tree.worktree.string() +
+  REQUIRE(shell("HOME='" + home.string() + "' GIT_INDEX_FILE='" + probe.string() + "' git -C '" + tree.worktree_.string() +
                 "' add -A >/dev/null 2>&1") == 0);
   REQUIRE(std::filesystem::exists(marker));
   REQUIRE(std::filesystem::exists(other));
@@ -281,12 +281,12 @@ TEST_CASE("a filter named in .gitattributes or in the user's attributes does not
 TEST_CASE("a hook in the repository is not run and a symlink in the worktree is not followed", "[host][workspace]") {
   auto const tree   = bench{};
   auto const marker = tree.root() / "hook-ran";
-  auto const hook   = tree.repository / ".git" / "hooks" / "post-index-change";
+  auto const hook   = tree.repository_ / ".git" / "hooks" / "post-index-change";
   write(hook, "#!/bin/sh\ntouch '" + marker.string() + "'\n");
   std::filesystem::permissions(hook, std::filesystem::perms::owner_all);
   write(tree.root() / "outside.txt", "SECRET OUTSIDE THE TREE\n");
-  std::filesystem::create_symlink(tree.root() / "outside.txt", tree.worktree / "pointer");
-  write(tree.worktree / "NOTES.md", "changed\n");
+  std::filesystem::create_symlink(tree.root() / "outside.txt", tree.worktree_ / "pointer");
+  write(tree.worktree_ / "NOTES.md", "changed\n");
   auto const doc = tree.take();
   CHECK_FALSE(std::filesystem::exists(marker));
   CHECK_FALSE(field(doc, "diff").contains("SECRET"));
@@ -328,7 +328,7 @@ TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign 
   }
   SECTION("a symlink to the worktree") {
     auto const link = tree.root() / "link";
-    std::filesystem::create_directory_symlink(tree.worktree, link);
+    std::filesystem::create_directory_symlink(tree.worktree_, link);
     auto request      = tree.request();
     request.worktree_ = link;
     CHECK(snap::snapshot(request) == R"({"error":"git_failed"})");
@@ -351,9 +351,9 @@ TEST_CASE("a large change is capped: files, paths, diff and the whole result", "
   auto const tree = bench{};
   // 300 new files with long names, and one that is large and full of characters JSON must escape.
   for (auto index = 0; index < 300; ++index) {
-    write(tree.worktree / "many" / (std::string(180, 'n') + std::to_string(1000 + index) + ".txt"), "x\n");
+    write(tree.worktree_ / "many" / (std::string(180, 'n') + std::to_string(1000 + index) + ".txt"), "x\n");
   }
-  write(tree.worktree / "big.txt", std::string(200'000, '\t') + "\n");
+  write(tree.worktree_ / "big.txt", std::string(200'000, '\t') + "\n");
   auto const text = snap::snapshot(tree.request());
   auto const doc  = parse(text);
   CHECK(text.size() <= snap::max_result_bytes);
@@ -369,7 +369,7 @@ TEST_CASE("the diff is cut at 32 KiB without splitting a character", "[host][wor
   while (body.size() < 100'000) {
     body += "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80\n";
   }
-  write(tree.worktree / "unicode.txt", body);
+  write(tree.worktree_ / "unicode.txt", body);
   auto const doc  = tree.take();
   auto const diff = field(doc, "diff");
   CHECK(diff.size() <= snap::max_diff_bytes);
@@ -380,7 +380,7 @@ TEST_CASE("the diff is cut at 32 KiB without splitting a character", "[host][wor
 
 TEST_CASE("bytes that are not UTF-8 become U+FFFD", "[host][workspace]") {
   auto const tree = bench{};
-  write(tree.worktree / "latin1.txt", "caf\xE9\n");
+  write(tree.worktree_ / "latin1.txt", "caf\xE9\n");
   auto const doc = tree.take();
   CHECK(field(doc, "diff").contains("caf\xEF\xBF\xBD"));
 }
@@ -514,7 +514,7 @@ TEST_CASE("the call input may carry a plain branch name to probe instead of a ke
 
 TEST_CASE("branch_exists answers from the repository's refs, with no worktree", "[host][workspace][branch]") {
   auto const tree = bench{};
-  REQUIRE(shell("git -C '" + tree.repository.string() + "' branch feat/chain") == 0);
+  REQUIRE(shell("git -C '" + tree.repository_.string() + "' branch feat/chain") == 0);
   auto request = tree.request();
   // The worktree is not read: a path that does not exist, or none, changes nothing.
   request.worktree_ = tree.root() / "worktrees" / "absent";
@@ -522,7 +522,7 @@ TEST_CASE("branch_exists answers from the repository's refs, with no worktree", 
   CHECK(snap::branch_exists(request, "main") == R"({"branch_exists":true})");
   CHECK(snap::branch_exists(request, "feat/other") == R"({"branch_exists":false})");
   // Only a local branch counts: the name of a tag, a prefix of a branch and a remote-style name do not.
-  REQUIRE(shell("git -C '" + tree.repository.string() + "' tag v1") == 0);
+  REQUIRE(shell("git -C '" + tree.repository_.string() + "' tag v1") == 0);
   CHECK(snap::branch_exists(request, "v1") == R"({"branch_exists":false})");
   CHECK(snap::branch_exists(request, "feat") == R"({"branch_exists":false})");
   CHECK(snap::branch_exists(request, "feat/chai") == R"({"branch_exists":false})");
@@ -570,8 +570,8 @@ TEST_CASE("branch_exists reads nothing it should not: a failing git, a foreign d
   }
   SECTION("a hook in the repository is not run") {
     auto const marker = tree.root() / "hook-ran";
-    write(tree.repository / ".git" / "hooks" / "reference-transaction", "#!/bin/sh\ntouch '" + marker.string() + "'\n");
-    REQUIRE(shell("chmod +x '" + (tree.repository / ".git" / "hooks" / "reference-transaction").string() + "'") == 0);
+    write(tree.repository_ / ".git" / "hooks" / "reference-transaction", "#!/bin/sh\ntouch '" + marker.string() + "'\n");
+    REQUIRE(shell("chmod +x '" + (tree.repository_ / ".git" / "hooks" / "reference-transaction").string() + "'") == 0);
     CHECK(snap::branch_exists(tree.request(), "main") == R"({"branch_exists":true})");
     CHECK_FALSE(std::filesystem::exists(marker));
   }

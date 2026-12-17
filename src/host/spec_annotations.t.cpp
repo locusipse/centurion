@@ -73,21 +73,21 @@ class bench {
   std::filesystem::path _root;
 
 public:
-  std::filesystem::path repository;
-  std::filesystem::path worktree;
+  std::filesystem::path repository_;
+  std::filesystem::path worktree_;
 
   explicit bench(std::string_view format = "") {
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-spec-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directory(_root));
-    repository = _root / "repo";
-    worktree   = _root / "worktrees" / "tree";
-    write(repository / "docs" / "spec.md", "# Spec\n\nThe colour of the sky is teal.\nSecond line.\n");
-    REQUIRE(shell("git init -q -b main " + std::string{format} + " '" + repository.string() + "'") == 0);
-    REQUIRE(shell("git -C '" + repository.string() + "' add -A && " + commit("init")) == 0);
-    std::filesystem::create_directories(worktree.parent_path());
-    REQUIRE(shell("git -C '" + repository.string() + "' worktree add -q --detach '" + worktree.string() + "' HEAD") == 0);
+    repository_ = _root / "repo";
+    worktree_   = _root / "worktrees" / "tree";
+    write(repository_ / "docs" / "spec.md", "# Spec\n\nThe colour of the sky is teal.\nSecond line.\n");
+    REQUIRE(shell("git init -q -b main " + std::string{format} + " '" + repository_.string() + "'") == 0);
+    REQUIRE(shell("git -C '" + repository_.string() + "' add -A && " + commit("init")) == 0);
+    std::filesystem::create_directories(worktree_.parent_path());
+    REQUIRE(shell("git -C '" + repository_.string() + "' worktree add -q --detach '" + worktree_.string() + "' HEAD") == 0);
   }
   ~bench() {
     auto error = std::error_code{};
@@ -101,12 +101,12 @@ public:
   }
 
   auto commit(std::string const& message) const -> std::string {
-    return "git -C '" + repository.string() +
+    return "git -C '" + repository_.string() +
            "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m " + message;
   }
 
   auto request() const -> snap::request {
-    return snap::request{.worktree_ = worktree, .repository_ = repository};
+    return snap::request{.worktree_ = worktree_, .repository_ = repository_};
   }
 
   auto read_version(std::string_view path, std::string_view extra = "") const -> std::string {
@@ -116,7 +116,7 @@ public:
   // `git hash-object` of a file in the worktree, as git itself prints it.
   auto git_blob(std::string_view path) const -> std::string {
     auto const out = _root / "blob-out";
-    REQUIRE(shell("git -C '" + worktree.string() + "' hash-object -- '" + std::string{path} + "' >'" + out.string() + "'") == 0);
+    REQUIRE(shell("git -C '" + worktree_.string() + "' hash-object -- '" + std::string{path} + "' >'" + out.string() + "'") == 0);
     auto text = read(out);
     while (!text.empty() && text.back() == '\n') {
       text.pop_back();
@@ -139,11 +139,11 @@ TEST_CASE("a version is the file, its line count and the blob id git gives its b
   CHECK(field(result, "blob") == tree.git_blob("docs/spec.md"));
 
   // An edit gives a new version, and reading changes nothing in the repository or the worktree.
-  write(tree.worktree / "docs" / "spec.md", "# Spec\n\nThe colour of the sky is blue.\nSecond line.\n");
+  write(tree.worktree_ / "docs" / "spec.md", "# Spec\n\nThe colour of the sky is blue.\nSecond line.\n");
   auto const edited = parse(tree.read_version("docs/spec.md"));
   CHECK(field(edited, "blob") != field(result, "blob"));
   CHECK(field(edited, "blob") == tree.git_blob("docs/spec.md"));
-  CHECK(shell("test -z \"$(git -C '" + tree.repository.string() + "' status --porcelain)\"") == 0);
+  CHECK(shell("test -z \"$(git -C '" + tree.repository_.string() + "' status --porcelain)\"") == 0);
 }
 
 TEST_CASE("the blob id follows the repository's object format and ignores filters and end-of-line settings", "[host][spec]") {
@@ -161,14 +161,14 @@ TEST_CASE("the blob id follows the repository's object format and ignores filter
   }
   SECTION("a filter and autocrlf do not change the id") {
     auto const tree = bench{};
-    write(tree.repository / ".git" / "info" / "attributes", "*.md filter=upper\n");
-    REQUIRE(shell("git -C '" + tree.repository.string() + "' config filter.upper.clean 'tr a-z A-Z' && git -C '" +
-                  tree.repository.string() + "' config core.autocrlf true") == 0);
-    write(tree.worktree / "docs" / "crlf.md", "one\r\ntwo\r\n");
+    write(tree.repository_ / ".git" / "info" / "attributes", "*.md filter=upper\n");
+    REQUIRE(shell("git -C '" + tree.repository_.string() + "' config filter.upper.clean 'tr a-z A-Z' && git -C '" +
+                  tree.repository_.string() + "' config core.autocrlf true") == 0);
+    write(tree.worktree_ / "docs" / "crlf.md", "one\r\ntwo\r\n");
     auto const result = parse(tree.read_version("docs/crlf.md"));
     // The id of the bytes as they are, which is what `git hash-object --no-filters` prints.
     auto const out = tree.root() / "raw";
-    REQUIRE(shell("git -C '" + tree.worktree.string() + "' hash-object --no-filters -- docs/crlf.md >'" + out.string() + "'") ==
+    REQUIRE(shell("git -C '" + tree.worktree_.string() + "' hash-object --no-filters -- docs/crlf.md >'" + out.string() + "'") ==
             0);
     auto expected = read(out);
     while (!expected.empty() && expected.back() == '\n') {
@@ -198,10 +198,10 @@ TEST_CASE("the result names the root run and whether the version was new, and do
 TEST_CASE("a link, a missing path, a directory and a path outside the tree are not read", "[host][spec]") {
   auto const tree = bench{};
   write(tree.root() / "outside.md", "secret\n");
-  std::filesystem::create_symlink(tree.root() / "outside.md", tree.worktree / "link.md");
-  std::filesystem::create_directory_symlink(tree.root(), tree.worktree / "linkdir");
-  std::filesystem::create_directories(tree.worktree / "docs" / "sub");
-  std::filesystem::create_symlink("spec.md", tree.worktree / "docs" / "alias.md");
+  std::filesystem::create_symlink(tree.root() / "outside.md", tree.worktree_ / "link.md");
+  std::filesystem::create_directory_symlink(tree.root(), tree.worktree_ / "linkdir");
+  std::filesystem::create_directories(tree.worktree_ / "docs" / "sub");
+  std::filesystem::create_symlink("spec.md", tree.worktree_ / "docs" / "alias.md");
   auto const unreadable = std::string{R"({"error":"spec_unreadable"})"};
   CHECK(tree.read_version("link.md") == unreadable);
   CHECK(tree.read_version("linkdir/outside.md") == unreadable);
@@ -209,7 +209,7 @@ TEST_CASE("a link, a missing path, a directory and a path outside the tree are n
   CHECK(tree.read_version("missing.md") == unreadable);
   CHECK(tree.read_version("docs") == unreadable);
   CHECK(tree.read_version("docs/spec.md/x") == unreadable);
-  auto fifo = tree.worktree / "docs" / "fifo";
+  auto fifo = tree.worktree_ / "docs" / "fifo";
   REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
   CHECK(tree.read_version("docs/fifo") == unreadable);
 }
@@ -228,44 +228,44 @@ TEST_CASE("a path with a parent segment, an absolute path or a .git segment is r
 TEST_CASE("a file over 64 KiB, raw or once escaped, is spec_too_large", "[host][spec]") {
   auto const tree = bench{};
   SECTION("raw") {
-    write(tree.worktree / "big.md", std::string(65'537, 'a'));
+    write(tree.worktree_ / "big.md", std::string(65'537, 'a'));
     CHECK(tree.read_version("big.md") == R"({"error":"spec_too_large"})");
   }
   SECTION("the largest raw file whose result still fits") {
-    write(tree.worktree / "fits.md", std::string(60'000, 'a'));
+    write(tree.worktree_ / "fits.md", std::string(60'000, 'a'));
     auto const result = parse(tree.read_version("fits.md"));
     CHECK(number(result, "bytes") == 60'000);
     CHECK(tree.read_version("fits.md").size() <= spec::max_result_bytes);
   }
   SECTION("under the limit raw, over it escaped") {
     // 40,000 quotation marks are 80,000 bytes once escaped.
-    write(tree.worktree / "quotes.md", std::string(40'000, '"'));
+    write(tree.worktree_ / "quotes.md", std::string(40'000, '"'));
     CHECK(tree.read_version("quotes.md") == R"({"error":"spec_too_large"})");
     // Control characters grow six times: 11,000 of them pass the bound.
-    write(tree.worktree / "controls.md", std::string(11'000, '\x01'));
+    write(tree.worktree_ / "controls.md", std::string(11'000, '\x01'));
     CHECK(tree.read_version("controls.md") == R"({"error":"spec_too_large"})");
   }
 }
 
 TEST_CASE("a spec that is not UTF-8 text is spec_unreadable", "[host][spec]") {
   auto const tree = bench{};
-  write(tree.worktree / "latin1.md", "caf\xE9\n");
-  write(tree.worktree / "overlong.md", "\xC0\xAF\n");
-  write(tree.worktree / "surrogate.md", "\xED\xA0\x80\n");
-  write(tree.worktree / "nul.md", std::string{"one\0two\n", 8});
+  write(tree.worktree_ / "latin1.md", "caf\xE9\n");
+  write(tree.worktree_ / "overlong.md", "\xC0\xAF\n");
+  write(tree.worktree_ / "surrogate.md", "\xED\xA0\x80\n");
+  write(tree.worktree_ / "nul.md", std::string{"one\0two\n", 8});
   for (auto const* path : {"latin1.md", "overlong.md", "surrogate.md", "nul.md"}) {
     CAPTURE(path);
     CHECK(tree.read_version(path) == R"({"error":"spec_unreadable"})");
   }
-  write(tree.worktree / "unicode.md", "caf\xC3\xA9 \xF0\x9F\x99\x82\n");
+  write(tree.worktree_ / "unicode.md", "caf\xC3\xA9 \xF0\x9F\x99\x82\n");
   CHECK(field(parse(tree.read_version("unicode.md")), "text") == "caf\xC3\xA9 \xF0\x9F\x99\x82\n");
 }
 
 TEST_CASE("an empty file is zero lines and a file without a final line feed counts its last line", "[host][spec]") {
   auto const tree = bench{};
-  write(tree.worktree / "empty.md", "");
-  write(tree.worktree / "bare.md", "one\ntwo");
-  write(tree.worktree / "blank.md", "\n\n");
+  write(tree.worktree_ / "empty.md", "");
+  write(tree.worktree_ / "bare.md", "one\ntwo");
+  write(tree.worktree_ / "blank.md", "\n\n");
   CHECK(number(parse(tree.read_version("empty.md")), "lines") == 0);
   CHECK(number(parse(tree.read_version("bare.md")), "lines") == 2);
   CHECK(number(parse(tree.read_version("blank.md")), "lines") == 2);
@@ -302,7 +302,7 @@ TEST_CASE("a missing worktree is no_worktree, and a foreign worktree, a failing 
   }
   SECTION("a symlink to the worktree") {
     auto const link = tree.root() / "link";
-    std::filesystem::create_directory_symlink(tree.worktree, link);
+    std::filesystem::create_directory_symlink(tree.worktree_, link);
     auto request      = tree.request();
     request.worktree_ = link;
     CHECK(version_of(request, call_of("docs/spec.md")) == R"({"error":"git_failed"})");
@@ -408,10 +408,11 @@ TEST_CASE("blob_id names bytes in the repository's format and refuses a foreign 
   REQUIRE(id.has_value());
   // `printf 'hello\n' | git hash-object --stdin`
   CHECK(*id == "ce013625030ba8dba906f756967f9e9ca394464a");
-  CHECK_FALSE(snap::blob_id(snap::request{.worktree_ = tree.root() / "nowhere", .repository_ = tree.repository}, "x"));
+  CHECK_FALSE(snap::blob_id(snap::request{.worktree_ = tree.root() / "nowhere", .repository_ = tree.repository_}, "x"));
   auto other        = tree.request();
   other.repository_ = tree.root();
   CHECK_FALSE(snap::blob_id(other, "x"));
   // Hashing wrote no object.
-  CHECK(shell("git -C '" + tree.repository.string() + "' cat-file -e ce013625030ba8dba906f756967f9e9ca394464a 2>/dev/null") != 0);
+  CHECK(shell("git -C '" + tree.repository_.string() + "' cat-file -e ce013625030ba8dba906f756967f9e9ca394464a 2>/dev/null") !=
+        0);
 }
