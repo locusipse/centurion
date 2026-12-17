@@ -8,14 +8,26 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `e86c4bc` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `6174fe3`, the head of
+[centurion-engine#142](https://github.com/locusipse/centurion-engine/pull/142)
+for now; the pin moves to that pull request's merge commit before this change
+merges. What the recent pins brought, newest first:
 
+- `6174fe3`: the engine's command line on
+  [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.2.0, which bounds
+  names (commands, options, positionals, aliases, value names, environment
+  variables, defaults, completion candidates, constraint members and the
+  replacement a deprecation names) by `max_name_`, apart from help text, which
+  `max_text_` bounds alone; a name over `max_name_` fails `etcli::valid`. The
+  engine's own profiles set `max_name_` to 32, and a consumer's profile sets
+  its own. On top of the previous pin (`e86c4bc`), it takes the engine's `main` up to
+  `e5f8a1d`, where a run's admission also returns the request key its start
+  carried.
 - `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
   `--wait` that follows a run in five-second slices no longer runs out of the
   connection's 64 open requests after about five minutes
   ([docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/e86c4bc326f88de81b1c36bf27f1d8a516023960/docs/protocol.md)).
-
 - `5f87a06`: the engine's own docs, code comments and formatter settings,
   which change no behaviour; the engine's command line on
   [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.1.0, so its command
