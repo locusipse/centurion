@@ -4,9 +4,9 @@ Centurion runs on [centurion-engine](https://github.com/locusipse/centurion-engi
 The engine is a **git submodule** at `extern/centurion-engine`, pinned to an
 engine commit and built from source as a CMake subproject, as
 [impulsor](https://github.com/locusipse/impulsor/blob/main/docs/engine.md)
-does. That is a recorded exception to the dependency convention, for the
-first-party engine only: the engine has no releases, and features Centurion
-needs land there first.
+does. The dependency convention otherwise takes third-party packages as
+pinned release archives; the engine is the exception because it is
+first-party, has no releases, and features Centurion needs land there first.
 
 **Pinned:** `5f87a06` (the engine's `main` after
 [centurion-engine#135](https://github.com/locusipse/centurion-engine/pull/135)
@@ -96,6 +96,17 @@ libghostty-vt. Catch2, which the engine adds only as a top-level
 project, is declared here with the engine's exact arguments so it resolves to
 the engine's tree; keep the two declarations equal. A package the engine
 doesn't have gets this repository's own `vendor/`, under the engine's rules.
+
+**Licence notices.** The programs link the engine and its packages, so
+`cmake --install` installs their notices as the `third-party-licenses`
+component, under `share/centurion/licenses/<package>/`: Centurion's and the
+engine's `LICENSE`, and those of abseil, Botan, etcli-cpp, Glaze, Quill, RE2
+and uuidv7-h, read from the engine's trees at the pinned commit. Lua and
+SQLite carry their notice in a header, so
+[cmake/licenses.cmake](../cmake/licenses.cmake) writes it to a `NOTICE` file.
+Configure fails when an expected notice is missing, so a pin bump that moves
+one is caught before a release. Catch2 is linked only by the tests. Impulsor's
+notices are installed separately ([Impulsor](impulsor.md)).
 
 Targets link the engine through its aliases, such as
 `centurion_engine::runtime`. The architecture check treats them as third
