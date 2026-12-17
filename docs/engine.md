@@ -20,9 +20,10 @@ merges. What the recent pins brought, newest first:
   replacement a deprecation names) by `max_name_`, apart from help text, which
   `max_text_` bounds alone; a name over `max_name_` fails `etcli::valid`. The
   engine's own profiles set `max_name_` to 32, and a consumer's profile sets
-  its own. On top of the previous pin (`e86c4bc`), it takes the engine's `main` up to
-  `e5f8a1d`, where a run's admission also returns the request key its start
-  carried.
+  its own: Centurion's tree uses 22 and `centuriond`'s 18, so the binaries no
+  longer store every name at the length of their longest help text. On top of
+  the previous pin (`e86c4bc`), it takes the engine's `main` up to `e5f8a1d`,
+  where a run's admission also returns the request key its start carried.
 - `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
   `--wait` that follows a run in five-second slices no longer runs out of the
