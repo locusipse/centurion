@@ -8,10 +8,23 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `5f87a06` (the engine's `main` after
-[centurion-engine#135](https://github.com/locusipse/centurion-engine/pull/135)
-merged). What the recent pins brought, newest first:
+**Pinned:** `4c1b807`, the head of
+[centurion-engine#142](https://github.com/locusipse/centurion-engine/pull/142)
+for now; the pin moves to that pull request's merge commit before this change
+merges. What the recent pins brought, newest first:
 
+- `4c1b807`: the engine's command line on
+  [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.2.0, which bounds
+  names (commands, options, positionals, aliases, value names, environment
+  variables, defaults, completion candidates, constraint members and the
+  replacement a deprecation names) by `max_name_`, apart from help text, which
+  `max_text_` bounds alone; a name over `max_name_` fails `etcli::valid`. The
+  engine's own profiles set `max_name_` to 32, and a consumer's profile sets
+  its own: Centurion's tree uses 22 and `centuriond`'s 18, so the binaries no
+  longer store every name at the length of their longest help text. On top of
+  the previous pin (`5f87a06`), it takes the engine's `main` up to `cfcb4d1`,
+  which changed its documents, code comments, lint and internal data members
+  and the licence notices it ships, and nothing a consumer calls.
 - `5f87a06`: the engine's own docs, code comments and formatter settings,
   which change no behaviour; the engine's command line on
   [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.1.0, so its command
