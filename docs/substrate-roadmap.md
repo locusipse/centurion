@@ -7,19 +7,19 @@ product's roadmap, [roadmap.md](legacy/roadmap.md), is superseded.
 
 ## Steps
 
-| # | What it builds | Depends on |
-|---|---|---|
-| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5): retire the old product, then rebuild on the engine. | — |
-| 2 | Model calls as Lua activities over the process-execution capability, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below, and Centurion's decisions on the content-block format and the process-execution capability |
-| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the bounded session contract |
-| 3 | A tool-call activity, starting from the existing `workspace.read_file.v1` definition. | The tool-call activity's interface, still to design; the file-read capability |
-| 4 | One short Lua loop that uses both. | Steps 2 and 3. A loop without tools needs only step 2 (piece l below). |
-| 4b | `centuriond` on the engine: `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. Built. | The engine's socket transport and on-demand lifecycle, which land in the engine first |
-| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream. | Pushed activity progress from the engine ([Notes](#notes)) |
-| 6 | The Anthropic API adapter, so the loop can run in CI: a Lua activity over an HTTP capability. | The HTTP capability, which this step adds |
-| 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step. | |
-| 8 | A web run page that the pull-request comment links to. | |
-| 9 | Loop authoring skills and agent: author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. | What the bundle must carry |
+| # | What it builds | Depends on | Status |
+|---|---|---|---|
+| 1 | Centurion consumes centurion-engine (engine [extraction plan](https://github.com/locusipse/centurion-engine/blob/main/docs/extraction-plan.md) phase P5): retire the old product, then rebuild on the engine. | — | Built: the old product is at the tag `legacy/daemon-final`, and the engine is a pinned submodule ([engine.md](engine.md)) |
+| 2 | Model calls as activities, with replay from recorded calls. The pieces are in [Agent calls, metrics and evals](#agent-calls-metrics-and-evals). | The engine pieces a and b below, and Centurion's decisions on the content-block format and the process-execution capability | Built, as the host-owned activity `centurion.turn@1` over the `turn.call` capability (Claude Code and Codex) rather than as Lua over `process.exec`; replay from recordings, `centurion recording export` and `centurion run metrics` |
+| 2b | Centurion's Impulsor-backed session capability and four-mode [Colours acceptance](#colours-session-acceptance). | Impulsor's library-only consumer entry and the bounded session contract | Partly: the capability is tested offline and the authenticated Codex exec and interactive Codex runs passed; the four-profile acceptance is open |
+| 3 | A tool-call activity. | The file-read capability | Built for reading: `centurion.read_file@1` over the `workspace.read` capability. Write and exec tools in a sandbox are not built |
+| 4 | One short Lua loop that uses both. | Steps 2 and 3. A loop without tools needs only step 2 (piece l below). | Built: `wf.tool_loop` in the workflow library and the [read-and-answer example](../plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua); the loop without tools is piece l |
+| 4b | `centuriond` on the engine: `centuriond` composes the engine's socket transport and on-demand lifecycle with Centurion's activities. The CLI runs a loop in-process, in an on-demand daemon with an idle cooldown, or in a long-running one. | The engine's socket transport and on-demand lifecycle, which land in the engine first | Built |
+| 5 | A live TUI that watches that run, as a client of `centuriond`'s run-event stream. | Pushed activity progress from the engine ([Notes](#notes)) | Partly: `centurion run watch` reads the run's history through `centuriond` every half second, and `centurion turn progress` lists the running model turns' progress rows; activity progress is not pushed |
+| 6 | The Anthropic API adapter, so a loop can run in CI without a vendor CLI. | An HTTP client | Built, as the vendor `anthropic` of `turn.call`: the Messages API, streamed over the system's libcurl ([engine.md](engine.md#the-systems-libcurl)), with the key from `ANTHROPIC_API_KEY` |
+| 7 | The PR triage loop in shadow mode on centurion-engine's own pull requests, as one CI step. | | Not built |
+| 8 | A web run page that the pull-request comment links to. | | Partly: the [`explorer-link` action](guides/explorer-link.md) links a check to a run in a Centurion Explorer deployment; Explorer is a separate viewer that is not yet public |
+| 9 | Loop authoring skills and agent: author a loop from a spec bundle and submit the loop and the bundle together, starting with a loop of step 4's kind. | What the bundle must carry | Built: the [author-workflow skill](../plugins/centurion/skills/author-workflow/SKILL.md) and the [workflow-author agent](../plugins/centurion/agents/workflow-author.md) ([guide](guides/author-a-workflow.md)) |
 
 Step 2 uses version 2 of the content-block format, which is decided.
 
@@ -34,10 +34,10 @@ and Centurion builds on them after its pin moves.
 | # | Piece | Where | Status |
 |---|---|---|---|
 | a | Accept the engine decisions: Lua modules, capabilities and grants on the run, Lua activities and the retry rule, the effect log. | centurion-engine | Done |
-| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names, on `lua-5.5-v11`. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | Built |
+| b | Build them in the engine, with an example consumer that has toy capabilities (the [lua-activity example](https://github.com/locusipse/centurion-engine/blob/main/src/examples/lua-activity/README.md)). A child run keeps only the grants its parent names. The one authorization rule changes behaviour for existing runs, so impulsor requests its grants and bumps its pin in step, or its runs stop | centurion-engine, impulsor | Built |
 | c | Accept Centurion's decisions: the content-block format, the `process.exec` and `clock` capabilities, and evals in Lua (a first eval design was withdrawn and replaced by the one piece i builds) | here | Partly: the model call and its content-block format are accepted |
 | d | Move Centurion's engine pin to the release with b | [docs/engine.md](engine.md) | Done |
-| e | The `process.exec` capability, the supervisor from pull request #21 re-landed: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` and `agent.run` | `src/` | Built |
+| e | The `process.exec` capability over the process supervisor: commands in the run's worktree, with its grant limits. Claude and Codex calls do not use it; they run through `session.run` and `agent.run` | `src/` | Built |
 | f | The `clock` capability | `src/` | Built |
 | g | `claude_call.lua`: arguments, parsing, content blocks | the Lua library folder | Not built: the model call is the host-owned activity `centurion.turn@1`, and the `model_calls` metrics are piece k |
 | h | Replay and recordings: a substitute `turn.call` labelled `replay`, the recordings file and `centurion recording export` | `src/host/`, `src/cmds/centurion/` | Built |
@@ -68,16 +68,19 @@ It also checks that the revision happened exactly when Codex listed a miss.
 
 ## Colours session acceptance
 
-Centurion's step 2b acceptance runs Colours as a Centurion workflow through
-its Impulsor-backed session capability. The fixture comes from Impulsor's
-earlier herdr-backed Colours scenario and Planar's Colours test. Each case
+Colours is a small acceptance fixture: a scratch repository and a fixed
+three-task workflow in which an agent writes colour names to `NOTES.md` and a
+count to `COLOURS.md`, so the result can be checked exactly. Centurion's step
+2b acceptance runs it as a Centurion workflow through the Impulsor-backed
+session capability. The fixture comes from Impulsor's earlier Colours
+scenarios and Planar's Colours test. Each case
 gets its own temporary copy. The workflow's three tasks are named in the
 fixture ([colours bundle](../src/host/testdata/bundles/colours/worker/main.lua)):
 it starts T-001 (red) and T-003 (count) independently and starts T-002 (blue)
 after T-001 succeeds. The fixture must end with `red`
 and `blue` in `NOTES.md` and exactly `2` in `COLOURS.md`.
-[Impulsor's Colours scenario on Codex](https://github.com/locusipse/impulsor/tree/main/scenarios/t071) ·
-[on Claude Code](https://github.com/locusipse/impulsor/tree/main/scenarios/t071-claude)
+[Impulsor's Colours scenario on Codex](https://github.com/locusipse/impulsor/tree/2e579cc68ebf4f9de824fb539bf2297a9adc3331/scenarios/t071) ·
+[on Claude Code](https://github.com/locusipse/impulsor/tree/2e579cc68ebf4f9de824fb539bf2297a9adc3331/scenarios/t071-claude)
 
 | Case | How Centurion invokes the agent |
 |---|---|
@@ -94,7 +97,7 @@ sending interactive input. The refusal of an unsupported surface remains a separ
 case: an unsupported execution surface refuses before dispatch and leaves
 the fixture untouched.
 
-The deterministic baseline writes scratch files. The frozen Colours session
+The deterministic baseline writes scratch files. The fixed Colours session
 workflow uses the native session activity with approved response fixtures
 for all four profile identities. Those tests check the workflow, grant,
 and durable receipts without launching vendor clients. Synthetic processes
@@ -103,18 +106,18 @@ The file oracle checks the exact notes and count checkpoints, rejects
 unexpected fixture entries, and requires regular files. Live acceptance
 requires the four vendor profiles and the file oracle together.
 
-The Herdr campaigns bootstrapped trust for the exact disposable fixture
+Impulsor's Colours scenarios set up trust for the exact disposable fixture
 before launch and restored the previous setting at teardown. Apply that
 pattern in isolated vendor profiles for the live Colours cases. A trust or
 permission prompt during a run stops the activity. Before enabling any
 profile, verify its filesystem and tool scope and where the client writes
 transcripts. For interactive clients, verify the readiness and turn
 observer against the pinned client before forwarding a task.
-[Codex campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071/setup.lua) ·
-[Claude Code campaign setup](https://github.com/locusipse/impulsor/blob/main/scenarios/t071-claude/setup.lua)
+[Codex scenario setup](https://github.com/locusipse/impulsor/blob/2e579cc68ebf4f9de824fb539bf2297a9adc3331/scenarios/t071/setup.lua) ·
+[Claude Code scenario setup](https://github.com/locusipse/impulsor/blob/2e579cc68ebf4f9de824fb539bf2297a9adc3331/scenarios/t071-claude/setup.lua)
 
 The experimental `centurion colours claude-print SOCKET GUEST_ID
-EVIDENCE_DIR` command on arm64 macOS runs the frozen workflow in a prepared
+EVIDENCE_DIR` command on arm64 macOS runs the fixed workflow in a prepared
 Claude Code guest. The host checks the guest's full ID and isolated
 configuration, reserves the guest once, and checks exact fixture changes
 after each task. Use a fresh guest and an absolute path for a new host
@@ -123,7 +126,7 @@ The command records the database and sanitized casts in the evidence
 directory. Authenticated completion has yet to be verified.
 
 The [Codex exec qualification](guides/codex-exec.md)
-completed the frozen three-task workflow through Impulsor in an authenticated
+completed the fixed three-task workflow through Impulsor in an authenticated
 guest. The fixture held the exact red and blue notes and the count of two.
 Each task retained a digest-bound metadata recording. The TUI and Explorer
 observed the same three live attempt identifiers, and Explorer cleared
@@ -152,5 +155,5 @@ rejects that image until its identity has been reviewed and pinned.
 ## Notes
 
 - **Fan-out maps to engine child runs.**
-- **Step 5 needs an engine piece.** Activity progress is recorded but not
-  pushed; see [engine.md](engine.md).
+- **Step 5 needs an engine piece.** The engine records activity progress
+  but does not push it to clients yet.

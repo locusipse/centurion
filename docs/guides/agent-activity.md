@@ -16,7 +16,9 @@ only when the Impulsor session library is (`CENTURION_IMPULSOR_SESSION`, the
 default arm64 macOS build); otherwise a call returns a `launch_failure` with
 reason `profile_unavailable`. Claude Code 2.1.337 or later must be signed in
 for the same user and on `PATH` as an absolute executable, or named by
-`CENTURION_CLAUDE` (an absolute path).
+`CENTURION_CLAUDE` (an absolute path). 2.1.337 is the lowest version whose flags the
+activity uses. `make live-check-claude` last passed on 2.1.341; a test warns
+when the installed version differs from that one.
 
 **Grant.** Copy the
 [agent-answer example](../../plugins/centurion/skills/author-workflow/examples/agent-answer/bundle.json)
@@ -112,7 +114,10 @@ says.
 **Install Codex.** Codex CLI 0.175.0 or later, signed in for the same user,
 on `PATH` as an absolute executable or named by `CENTURION_CODEX` (an
 absolute path). Below that version a call is `launch_failure` with reason
-`codex_version`; with no `codex`, `codex_not_found`. Each call runs
+`codex_version`; with no `codex`, `codex_not_found`. The Colours guest image pins
+Codex 0.174.0 for the session capability's acceptance runs, which check that
+exact version; that path is separate from this activity, which runs the
+host's `codex`. Each call runs
 `codex exec --json` with your configuration ignored, the features listed in
 `codex_disabled_features` (`src/host/agent_contract.cppm`) turned off by name, web search disabled, project instruction
 files not loaded, the skill catalog off, and `--ephemeral`, in Codex's
@@ -185,8 +190,8 @@ rm -r "$(dirname "$root")/evidence/RUN_ID"
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points
-the fake `claude` cannot: the flags and exit codes of Claude Code 2.1.339 and
-the login under the explicit environment. Run it once against a scratch
+the fake `claude` cannot: the flags and exit codes of the installed Claude
+Code and the login under the explicit environment. Run it once against a scratch
 repository and record the output in the pull request:
 
 ```sh

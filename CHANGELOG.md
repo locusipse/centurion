@@ -4,6 +4,15 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `cmake --install` installs the licence notices of the code the programs
+  link, as the `third-party-licenses` component under
+  `share/centurion/licenses/<package>/`: Centurion, the engine, abseil, Botan,
+  etcli-cpp, Glaze, Lua, Quill, RE2, SQLite and uuidv7-h, read from the
+  engine's trees at the pinned commit. Configure fails when one is missing
+  ([docs/engine.md](docs/engine.md)).
+- The construction plan gives each step's status, the guides that need
+  something not published say so at the top, and the pull-request template
+  asks only for what an outside contributor has.
 - `centurion` and `centuriond` parse their command lines with
   [etcli-cpp](https://github.com/locusipse/etcli-cpp). Each binary declares
   one compile-time command tree

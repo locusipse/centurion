@@ -33,8 +33,9 @@ plugin's `share/centurion/`.
 
 `session_process::request` has an opt-in `stdout_sink_` for a caller that
 classifies its own stdout, which the agent runner uses: it receives the
-complete captured bytes once and `run` reports only the lifecycle. The Colours
-path leaves it empty, so its receipts still carry no output.
+complete captured bytes once and `run` reports only the lifecycle. The path of
+Colours, the three-task acceptance fixture of the session capability, leaves
+it empty, so its receipts still carry no output.
 
 The host tests use synthetic processes to exercise the PTY, private
 headless stdout, and guarded terminal recording. A separate test drives

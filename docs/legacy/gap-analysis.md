@@ -1,5 +1,7 @@
 # Centurion Design Gap Analysis
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 ## Status
 
 **Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**

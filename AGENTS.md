@@ -314,7 +314,8 @@ design documents are answered in the issue.
   template in `lua/*.lua`) or a key or child group name in the delivery bundles
   (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
   words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
-  bundle names, one signal name, `spec.ready`, and one capability name, `spec.review`, are accepted by name until the maintainers decide on them. It runs
+  bundle names, one signal name, `spec.ready`, and one capability name, `spec.review`, contain one of those
+  words; the check accepts exactly these names as listed exceptions. It runs
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
   violation. A rejected gate's reason is the person's text and stays in the
   store: `wf.fail` and `wf.log` never copy it into the engine's run record.
@@ -323,8 +324,9 @@ design documents are answered in the issue.
   metric or a log record; `src/daemon/telemetry.t.cpp` plants one and
   searches the export. Diagnostics go through the engine's log module with a
   `centurion.<area>` component; messages for the user stay on the command's
-  output. A change that adds something worth watching adds a dashboard
-  panel for it, kept by the maintainers beside the other operating dashboards.
+  output. A change that adds something worth watching says so in its pull
+  request, so the maintainers can add it to their dashboards, which are not
+  public.
 - **ADR first** for anything that changes Centurion's own contracts: activity
   contracts (model call, tools, sandbox), capabilities and their grants, the
   content-block message format and provider adapters, the run-event stream,
@@ -382,17 +384,6 @@ design documents are answered in the issue.
 - **The legacy tag is reference only.** Bring code back from
   `legacy/daemon-final` only when a construction step needs it, rewritten
   onto the engine's libraries.
-
-For a live Codex session in the running Colours Docker guest, use
-`make codex-login`. For a separate prepared guest, pass its full ID as
-`make codex-login CODEX_GUEST="$guest"`. The helper prepares the guest's CA
-bundle and checks the login.
-When the guest is signed out, the target tries the local file-backed
-Codex login. It copies only the auth cache into the guest. If there is
-no usable cache, approve the device code in your browser while the
-command runs. The guest's in-memory home loses its login on stop.
-
-For the separate authenticated Codex exec qualification, use the [Codex exec guest procedure](docs/guides/codex-exec.md).
 
 ## Build and verify
 

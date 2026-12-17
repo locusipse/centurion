@@ -78,6 +78,10 @@ install(DIRECTORY plugins/centurion/
 install(FILES .claude-plugin/marketplace.json
         DESTINATION share/centurion/.claude-plugin)
 
+# The programs carry the licence notices of the code they link: the engine's packages (cmake/licenses.cmake), and
+# Impulsor's below.
+include(cmake/licenses.cmake)
+
 # A binary linked with the local session library carries Impulsor's licence notices (docs/impulsor.md). Impulsor is
 # added EXCLUDE_FROM_ALL, so CMake skips its install rules when installing this project. Run its install script for
 # the terminal-licenses component into share/impulsor, a directory of its own beside the plugin's share/centurion;

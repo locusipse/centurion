@@ -7,22 +7,25 @@ targets, inputs and output are in the effect log and the evidence files.
 
 ## Before the run
 
-Start a local OpenTelemetry collector and Grafana, and export to them. A
-verification run that calls a model always runs this way.
+Start a local OpenTelemetry collector and Grafana, and export to them. Run
+this way when you want to diagnose a model call.
 
 ```sh
 # any stack that takes OTLP over HTTP on port 4318 and serves Grafana on port 3000
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
-Set the endpoint for `centuriond`, for `centurion` and for Explorer. Also set
+Set the endpoint for `centuriond` and `centurion`. If you have Centurion
+Explorer, a separate run viewer that is not yet public, set it for Explorer
+too, and also set
 `EXPLORER_TRACE_URL` to Grafana's trace view, such as
 `http://127.0.0.1:3000/explore?...{trace_id}...`, so each step on the run
 page links to its span.
 
 ## 1. The run page
 
-Explorer's run page gives each step a line. An agent call's line names its
+This step needs Explorer; without it, start at step 2. Explorer's run page
+gives each step a line. An agent call's line names its
 outcome, and for a `blocked` call each refused tool and its target, such as
 `blocked (denied: Write /tmp/x.txt)`. The **trace ↗** link opens the
 call's span.
