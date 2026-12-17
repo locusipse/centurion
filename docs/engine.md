@@ -20,7 +20,9 @@ merges. What the recent pins brought, newest first:
   replacement a deprecation names) by `max_name_`, apart from help text, which
   `max_text_` bounds alone; a name over `max_name_` fails `etcli::valid`. The
   engine's own profiles set `max_name_` to 32, and a consumer's profile sets
-  its own. On top of the previous pin (`5f87a06`), it takes the engine's `main` up to `cfcb4d1`,
+  its own: Centurion's tree uses 22 and `centuriond`'s 18, so the binaries no
+  longer store every name at the length of their longest help text. On top of
+  the previous pin (`5f87a06`), it takes the engine's `main` up to `cfcb4d1`,
   which changed its documents, code comments, lint and internal data members
   and the licence notices it ships, and nothing a consumer calls.
 - `5f87a06`: the engine's own docs, code comments and formatter settings,
