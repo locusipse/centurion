@@ -7,7 +7,8 @@ What changed in each tagged release of this repository, newest first.
 - The command trees of `centurion` and `centuriond` store each name and value
   at its own bound, `max_name_` (22 and 18 characters), and keep `max_text_`
   for help text, so names no longer take the length of the longest help text.
-  The release `centurion` is smaller: 12,959,360 bytes stripped, from
+  The release `centurion` (`release` preset, macOS arm64, Homebrew LLVM) is
+  smaller: 12,959,360 bytes stripped, from
   18,441,504 (about 30 per cent), with its `__DATA_CONST` segment at 2.3 MB
   instead of 7.8 MB; `centuriond` goes from 9,521,248 to 9,438,880 bytes
   stripped. The engine pin moves to `4c1b807` ([docs/engine.md](docs/engine.md)).
