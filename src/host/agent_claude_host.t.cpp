@@ -114,6 +114,6 @@ TEST_CASE("the installed claude has the flags the runner passes", "[host][agent]
   auto const version = output(quoted + " --version 2>/dev/null");
   if (!contract::claude_version_live_checked(version)) {
     WARN("Claude Code " << version << " has not passed the live check (last checked: " << contract::claude_live_checked_version
-                        << "). Run `make live-check-claude OUT=<dir>` on the owner's go-ahead.");
+                        << "). Run `make live-check-claude OUT=<dir>` when you mean to: it calls the model and costs money.");
   }
 }

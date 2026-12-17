@@ -179,7 +179,7 @@ consteval auto colours_run(std::string_view name, std::string_view summary, Opti
 consteval auto colours() -> subtree {
   return declare::cmd(
       {.name_        = "colours",
-       .summary_     = "grade, serve and run Colours (the reviewed Colours acceptance)",
+       .summary_     = "grade, serve and run Colours, the three-task acceptance fixture of agent sessions",
        .subcommands_ = declare::subcommands(
            one("inspect", "serve retained Colours history without executing workflows",
                place("evidence", "absolute path of the private Colours evidence directory")),

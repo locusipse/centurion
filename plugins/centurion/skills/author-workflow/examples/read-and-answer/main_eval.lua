@@ -11,9 +11,9 @@
 --
 -- RECORDINGS FROM THE FAKES. testdata/main_eval/recordings.jsonl was made with `centurion eval --live --update` against the
 -- repository's fake `claude` (src/host/testdata/fake-claude), never against a model: the fake asks for the file a question
--- names and answers from the wording of the question, as a model would. The real recordings come from an observed live run on
--- the owner's go-ahead (`centurion eval --live --update --max-usd N`), which rewrites the
--- file from the model's own turns.
+-- names and answers from the wording of the question, as a model would. The real recordings come from an observed live run
+-- (`centurion eval --live --update --max-usd N`), which rewrites the file from the model's own turns. It calls the
+-- model and costs money; run it deliberately.
 --
 -- LIVE RESULT, 2026-12-15: both cases failed on Claude Code (claude-sonnet-5-5). The model tried to call `read_file` as a
 -- tool of its own instead of returning it in the reply's `tool_calls`, read nothing and said it could not answer. The

@@ -34,8 +34,8 @@ what each document is *for*:
 | **Directory README** | Orientation map | the directory's contract/layout changes | Descriptive — where things are |
 | **Code + tests** | — | every commit | Ground truth of as-built |
 
-"Is it built yet?" is answered by the README's status section, the construction
-plan, and each spec's status matrix — never re-litigated in a spec's prose.
+"Is it built yet?" is answered by the README's status section and the
+construction plan, never re-litigated in a spec's prose.
 
 ## Which document do I write?
 
@@ -84,7 +84,8 @@ worker returns the recorded result or schedules the command.
 
 A spec follows this shape (the retired product's
 [workflow-engine.md](legacy/workflow-engine.md) and
-[transport.md](legacy/transport.md) are examples):
+[transport.md](legacy/transport.md) follow it; they are historical and
+describe code that no longer exists, so copy their shape, not their content):
 
 1. **Status and scope** — what this doc owns, and what it defers to siblings
    (with links). Be explicit about the boundary.

@@ -1,5 +1,7 @@
 # Centurion Workflow Engine Specification
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 ## Status and scope
 
 **Moved to centurion-engine.** See its [documentation](https://github.com/locusipse/centurion-engine/tree/main/docs); this copy is historical and not authoritative.

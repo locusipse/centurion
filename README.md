@@ -36,8 +36,9 @@ Status (2026-12-16):
   on Claude Code and Codex; two example evals failed live on open findings.
 - Partial: the session capability over the Impulsor library is exercised
   offline, and one authenticated Codex exec qualification has passed; the
-  full four-profile Colours acceptance is open. `run watch` and Explorer read
-  run history; general pushed activity progress is planned.
+  full four-profile acceptance on Colours, a three-task test fixture, is
+  open. `run watch` and Centurion Explorer, a separate viewer that is not yet
+  public, read run history; general pushed activity progress is planned.
 - Not built: write and exec tools in a sandbox, the Lua loop framework, and the
   PR triage and build loops.
 
@@ -63,6 +64,10 @@ build/debug/bin/centurion --help
 make test-all
 ```
 
+`make test-all` also needs Python 3, Doxygen and SQLFluff, and the system's
+libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
+[prerequisites](CONTRIBUTING.md#prerequisites).
+
 ## Documentation
 
 | Document | What it covers |
@@ -77,9 +82,9 @@ make test-all
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
 | [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, scorers, recordings, replayed and live runs |
-| [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications |
+| [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications (a maintainers' record: it needs an unpublished guest image) |
 | [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
-| [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action |
+| [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action (a maintainers' record: it needs a hosted Explorer deployment) |
 | [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
 | [Legacy](docs/legacy/README.md) | The retired product's docs (history) |
 | [Changelog](CHANGELOG.md) | What changed in each release |

@@ -1,5 +1,7 @@
 # Centurion Technical Specification
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 ## Status and scope
 
 **Superseded 2026-12-05; see the [legacy README](README.md). Historical; not authoritative.**

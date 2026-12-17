@@ -39,9 +39,7 @@ engine's question. A rerun of `send` decides what became of an earlier send from
 record of the gate's outcome and asks the engine only whether its question still waits: when the
 question is answered and the run has not recorded the outcome yet, the gate is `unsettled`, and
 `send` sends nothing, keeps the drafts and exits 0 (run it again once the run has continued, with
-`centurion serve` or `--local`). No command needs a particular effect capture. A store written
-before this change (a development store with batches that name the engine's question) must be
-deleted: the spec migration changed in place and no store was released. The delivery conductor answers each batch
+`centurion serve` or `--local`). No command needs a particular effect capture. The delivery conductor answers each batch
 with the `centurion-delivery-revise@1` stage, records the new spec version with the
 answers and asks the gate again, up to `max_revisions` times (default 3, input of
 `centurion delivery start`); approving commits the last version

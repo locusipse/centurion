@@ -1,5 +1,7 @@
 # Centurion Data Model
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 ## Status
 
 **Engine tables move out (2026-12-05).** The tables created or altered by

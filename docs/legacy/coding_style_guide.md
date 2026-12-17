@@ -1,5 +1,7 @@
 # C++ Style Guide
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 The conventions for all C++ in this repository. `.clang-format` owns mechanical
 layout, and `.clang-tidy` enforces identifier naming. Language use, source
 ownership, module boundaries, declaration ordering, and API documentation are

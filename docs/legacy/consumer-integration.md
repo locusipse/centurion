@@ -1,5 +1,7 @@
 # Integrating Centurion as a library
 
+> Archived: this document describes the retired product (tag `legacy/daemon-final`); it is kept for history and is not current. See [the legacy README](README.md).
+
 How an external application builds Centurion into its own process, implements an
 activity contract, installs a workflow it can start, and survives an upgrade or a
 crash. This is the **procedure**; the boundaries, invariants, and delivery status

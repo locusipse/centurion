@@ -19,7 +19,7 @@ help:
 	  '  doc-lint   Doxygen documentation lint (gate)' \
 	  '  sql-lint   SQLFluff (sqlite dialect) over migrations/ (gate)' \
 	  '  codex-login  Sign in to Codex in the running Colours guest' \
-	  '  live-check-claude OUT=<dir>  After a Claude Code upgrade: calls the model, owner go-ahead only' \
+	  '  live-check-claude OUT=<dir>  After a Claude Code upgrade: calls the model and costs money; run deliberately' \
 	  '  clean      Remove the preset build directory'
 
 $(BUILD_DIR)/build.ninja:
@@ -61,7 +61,7 @@ doc-lint:
 
 SQLFLUFF ?= sqlfluff
 
-# Calls the model: only on the owner's go-ahead, after a Claude Code upgrade. OUT is outside the checkout.
+# After a Claude Code upgrade. Calls the model and costs money; run deliberately. OUT is outside the checkout.
 live-check-claude: build
 	@test -n "$(OUT)" || { echo "usage: make live-check-claude OUT=<dir outside the checkout>"; exit 2; }
 	scripts/live-check-claude/run.sh "$(OUT)"
