@@ -7,8 +7,10 @@
     js2lua.py --catalogue DIR [--default-model MODEL] [--default-effort EFFORT] [--repository PATH] [--json] ...
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
-`agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
-main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. The
+`agent()`, `parallel()`, `pipeline()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json
+and main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. A `parallel` over
+a top-level helper and a `pipeline` run one child run per item, of child bundles written beside the bundle, in
+`<out>.children/`. The
 grant is `agent.run`'s version 2 limits, keyed by vendor: a call runs on Claude Code unless its
 literal `vendor` option, a Centurion extension, or `--default-vendor` names Codex. `--command-prefix` turns a call's
 `Bash` tool into commands under the grant. `--catalogue DIR` translates every `.js` script under a directory into a
@@ -1231,8 +1233,81 @@ end"""),
                                 "    results[i] = library[i]\n"
                                 "    if posts[i] then results[i] = posts[i](library[i]) end\n  end\n"
                                 "  return js_sized(results, library.n)\nend"),
+    "js_throw": ([], """local function js_throw(code, message)
+  error({ js_throw = true, code = code, message = message }, 0)
+end"""),
+    "js_fanout": (["js_sized"], """local js_fanouts = { fanout = 0, pipeline = 0 }
+local function js_fanout(kind, items, opts, input_args)
+  js_fanouts[kind] = js_fanouts[kind] + 1
+  local group = kind .. "-" .. js_fanouts[kind]
+  local n = #items
+  if n == 0 then return js_sized({}, 0) end
+  local concurrency = 4
+  if opts ~= nil and opts.concurrency ~= nil then concurrency = opts.concurrency end
+  if math.type(concurrency) ~= "integer" or concurrency < 1 or concurrency > 256 then
+    wf.fail("invalid_options", "parallel concurrency must be an integer from 1 to 256")
+  end
+  local spec = {}
+  for i = 1, n do
+    local input = { args = input_args, params = items[i].params, item = items[i].item, index = items[i].index }
+    spec[i] = { key = "item-" .. i, workflow = items[i].workflow, input = json.encode(input) }
+  end
+  workflow.children(group, { workflow = items[1].workflow, items = spec, concurrency = concurrency,
+    on_failure = "collect_all", grants = { "agent.run" } })
+  local results = {}
+  for i = 1, n do
+    local status, body = workflow.child_result(group, "item-" .. i)
+    local ok, reply = pcall(json.decode, body)
+    if not ok or type(reply) ~= "table" then reply = {} end
+    local label = group .. ".item-" .. i
+    if status ~= "completed" then
+      wf.fail("parallel_child_failed", label .. " ended as " .. tostring(status) .. ": " .. tostring(reply.code)
+        .. ": " .. tostring(reply.message))
+    end
+    if type(reply.logs) == "table" then
+      for j = 1, #reply.logs do wf.log(label .. ": " .. tostring(reply.logs[j])) end
+    end
+    if reply.threw then
+      wf.log(label .. ": threw " .. tostring(reply.code) .. ": " .. tostring(reply.message))
+    else
+      results[i] = reply.result
+    end
+  end
+  return js_sized(results, n)
+end"""),
+    "js_pipeline": (["js_len", "js_fanout"], """local function js_pipeline(list, workflow_ref, input_args)
+  local items = {}
+  for i = 1, js_len(list) do
+    items[i] = { workflow = workflow_ref, item = list[i], index = i - 1 }
+  end
+  return js_fanout("pipeline", items, nil, input_args)
+end"""),
+    "js_child_finish": (["js_str"], """local function js_child_finish(ok, value)
+  local out = { logs = wf.logs() }
+  if ok then
+    out.result = value
+  else
+    out.threw = true
+    if type(value) == "table" and value.js_throw then
+      out.code = value.code
+      out.message = js_str(value.message)
+    else
+      out.code = "stage_threw"
+      out.message = js_str(value)
+    end
+  end
+  return workflow.complete(json.encode(out))
+end"""),
 }
 HELPER_ORDER = list(HELPERS)
+# The prelude helpers whose `wf.fail` stands for a JavaScript TypeError: in a child run they throw instead, so the item
+# is null as a thrown item is in Claude Code.
+SCRIPT_CHECK_HELPERS = ("js_spread", "js_flatMap", "js_set_new", "js_set_add", "js_sort", "js_keys")
+# The calls whose side effects a child run must not repeat, and the calls that fan out.
+EFFECT_CALLS = ("agent", "parallel", "pipeline", "phase", "log")
+FAN_OUT_CALLS = ("parallel", "pipeline")
+# The bundle a library `parallel` runs each item through: a child bundle may not take its name.
+AGENT_CALL_BUNDLE = "centurion-agent-call"
 
 JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some": "js_some", "every": "js_every",
               "forEach": "js_forEach", "flatMap": "js_flatMap"}
@@ -1244,8 +1319,18 @@ NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 class Translator:
     def __init__(self, problems, repository=None, default_model=None, default_effort=None, default_vendor=None,
-                 command_prefixes=None):
+                 command_prefixes=None, name=None, version=1, child=False):
         self.problems = problems
+        self.name = name  # --name, or None for meta.name
+        self.version = version
+        self.child = child  # translating the body of a child run: a fan-out item or a pipeline item
+        self.bundle_name = name or "bundle"
+        self.top_decls = {}  # top-level name to (kind, node, statement)
+        self.top_stmts = []
+        self.mutated = set()  # top-level names a statement assigns or changes in place
+        self.child_specs = {}  # child bundle name to what it runs
+        self.child_files = {}  # child bundle name to its files, name to text
+        self.children = []  # the child bundle names, in the order they were made
         self.repository = repository
         self.default_model = default_model
         self.default_effort = default_effort
@@ -1311,11 +1396,231 @@ class Translator:
         for st in top:
             names.extend(declared_names(st))
         names = list(dict.fromkeys(names))
+        self.bundle_name = self.name or (self.meta or {}).get("name") or "bundle"
+        self.record_top(top)
         self.scopes.append(set(names))
         self.top_names = [lua_name(n) for n in names]
         self.pretaint(stmts)
         self.run([s for s in top if s["k"] == "fundecl"] + [s for s in top if s["k"] != "fundecl"], top=True)
         self.emit("return wf.finish(nil)")
+        self.scopes.pop()
+        return self.lines
+
+    # child runs: helper fan-out and pipeline items run in child bundles that the translator writes
+    def record_top(self, top):
+        """Records the top-level declarations and the names the script changes after their declaration, which a child
+        run cannot share."""
+        self.top_stmts = top
+        for st in top:
+            if st["k"] == "fundecl":
+                self.top_decls[st["name"]] = ("function", st, st)
+            elif st["k"] == "var":
+                for pattern, init in st["decls"]:
+                    for name in pattern_names(pattern):
+                        kind = st["kind"] if pattern[0] == "id" else "destructured"
+                        self.top_decls[name] = (kind, init, st)
+        self.mutated = mutated_names(top)
+
+    def resolves_to_top(self, name):
+        """Whether `name` here means the top-level declaration of that name, not a local that shadows it."""
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope is self.scopes[0]
+        return False
+
+    def is_top_function(self, name):
+        if name not in self.top_decls or not self.resolves_to_top(name):
+            return False
+        kind, node, _ = self.top_decls[name]
+        return kind == "function" or (kind == "const" and node is not None and node["k"] in ("arrow", "fnexpr")
+                                      and name not in self.mutated)
+
+    def shareable(self, name):
+        """Whether a child run can declare `name` itself and get the same value: a function, or a `const` that nothing
+        changes and whose value has no side effect to repeat (no agent, parallel, pipeline, phase or log)."""
+        kind, node, _ = self.top_decls[name]
+        if kind == "function":
+            return True
+        if kind != "const" or node is None or name in self.mutated:
+            return False
+        if node["k"] in ("arrow", "fnexpr"):
+            return True
+        return not contains_call_of(node, EFFECT_CALLS)
+
+    def child_closure(self, roots, construct, line):
+        """The top-level names a child run needs, in source order, starting from the free names in `roots`. A name the
+        child cannot share is reported as `<construct>:<name>`; the result is None then."""
+        needed = set()
+        bad = []
+        stack = list(roots)
+        while stack:
+            name = stack.pop()
+            if name in needed or name in bad or name not in self.top_decls:
+                continue  # a global, `args` or an unknown name: the child's own translation judges it
+            if not self.shareable(name):
+                bad.append(name)
+                continue
+            needed.add(name)
+            kind, node, st = self.top_decls[name]
+            stack.extend(free_names(st if kind == "function" else node))
+        for name in sorted(bad):
+            self.problem(f"{construct}:{name}", line)
+        if bad:
+            return None
+        return self.declarations_of(needed)
+
+    def declarations_of(self, names):
+        """The top-level statements that declare `names`, in source order, each `const` with only the needed names."""
+        out = []
+        for st in self.top_stmts:
+            if st["k"] == "fundecl" and st["name"] in names:
+                out.append(st)
+            elif st["k"] == "var":
+                decls = [(pattern, init) for pattern, init in st["decls"]
+                         if pattern[0] == "id" and pattern[1] in names]
+                if decls:
+                    out.append(dict(st, decls=decls))
+        return out
+
+    def child_name(self, suffix, line):
+        """A child bundle's name, `<bundle>-<suffix>`, checked against the bundle-name rule and for collisions."""
+        name = f"{self.bundle_name}-{suffix}"
+        if not BUNDLE_NAME_RE.match(name):
+            self.problem("invalid_child_name", line)
+        elif name == AGENT_CALL_BUNDLE:
+            self.problem("child_name_collision", line)
+        return name
+
+    def child_ref(self, name):
+        return f"{name}@{self.version}"
+
+    def fan_out_check(self, nodes, line):
+        """A fan-out inside a child run would need a grandchild run, which step one does not write."""
+        if contains_call_of(nodes, FAN_OUT_CALLS):
+            self.problem("nested_fan_out_in_stage", line)
+            return False
+        return True
+
+    def helper_child(self, helper, arity, line):
+        """The child bundle that runs top-level `helper` for one fan-out item, made once per helper."""
+        name = self.child_name("fn-" + kebab(helper), line)
+        spec = self.child_specs.get(name)
+        if spec is not None and spec.get("helper") != helper:
+            self.problem("child_name_collision", line)  # two helpers whose names differ only in case or `_`
+            return name
+        if spec is None:
+            kind, node, st = self.top_decls[helper]
+            body = st if kind == "function" else node
+            ok = self.fan_out_check(body, line)
+            decls = self.child_closure([helper], "parallel_helper_free_variable", line)
+            spec = {"kind": "helper", "helper": helper, "arity": 0, "decls": decls, "ok": ok and decls is not None,
+                    "line": line}
+            self.child_specs[name] = spec
+            self.children.append(name)
+        spec["arity"] = max(spec["arity"], arity)
+        return name
+
+    def pipeline_call(self, args, line):
+        """`pipeline(items, ...stages)`: one child run per item, which runs every stage on it in order."""
+        if len(args) < 2:
+            self.problem("pipeline_arity", line)
+            self.drain(args)
+            return "nil"
+        stages = args[1:]
+        if stages[-1]["k"] == "object":
+            self.problem("pipeline_option", line)
+            return "nil"
+        roots = []
+        good = True
+        for stage in stages:
+            if stage["k"] in ("arrow", "fnexpr"):
+                roots.extend(free_names(stage))
+            elif stage["k"] == "id" and self.is_top_function(stage["name"]):
+                roots.append(stage["name"])
+            else:
+                self.problem("pipeline_stage", stage["line"])
+                good = False
+        self.parallel_calls += 1
+        items = self.expr(args[0])
+        name = self.child_name(f"pipe-{len([c for c in self.child_specs.values() if c['kind'] == 'pipeline']) + 1}",
+                               line)
+        if good:
+            for stage in stages:
+                if stage["k"] in ("arrow", "fnexpr"):
+                    good = self.fan_out_check(stage, line) and good
+                else:
+                    kind, node, st = self.top_decls[stage["name"]]
+                    good = self.fan_out_check(st if kind == "function" else node, line) and good
+        decls = self.child_closure(roots, "pipeline_stage_free_variable", line) if good else None
+        self.child_specs[name] = {"kind": "pipeline", "stages": stages, "decls": decls,
+                                  "ok": good and decls is not None, "line": line}
+        self.children.append(name)
+        return f"{self.use('js_pipeline')}({items}, {lua_quote(self.child_ref(name))}, args)"
+
+    def finalize_children(self):
+        """Translates each child bundle's body with a translator of its own and adds its files. The child holds the
+        parent's grant, so its calls add to the parent's grant limits."""
+        for name in self.children:
+            spec = self.child_specs[name]
+            if not spec["ok"]:
+                continue
+            child = Translator(self.problems, self.repository, self.default_model, self.default_effort,
+                               self.default_vendor, self.command_prefixes, name=name, version=self.version, child=True)
+            child.tainted = set(self.tainted)
+            child.literals = dict(self.literals)
+            child.parallel_depth = 1  # every child of a fan-out shares the root run's worktree
+            body = child.child_program(spec)
+            self.absorb(child)
+            what = "one pipeline item" if spec["kind"] == "pipeline" else "one fan-out item of " + spec["helper"]
+            main = assemble_main(child, child_header(self.bundle_name, what, child.meaning), body, child=True)
+            self.child_files[name] = {"bundle.json": manifest_text(name, self.version, None), "main.lua": main}
+
+    def absorb(self, child):
+        """Adds a child's calls to this bundle's grant and its meaning changes to this report."""
+        self.meaning.extend(child.meaning)
+        self.agent_calls += child.agent_calls
+        self.vendors |= child.vendors
+        for vendor, models in child.models.items():
+            self.models.setdefault(vendor, set()).update(models)
+        for vendor, efforts in child.efforts.items():
+            self.efforts.setdefault(vendor, set()).update(efforts)
+        self.tools |= child.tools
+        self.budgets.extend(child.budgets)
+        self.deadlines.extend(child.deadlines)
+        self.commands |= child.commands
+
+    def child_program(self, spec):
+        """The body of a child bundle: the top-level declarations it needs, then the call of the helper or the stages
+        on its input, under `pcall`, so a throw makes the item null and nothing else does."""
+        decls = spec["decls"]
+        names = list(dict.fromkeys(declared_names_list(decls)))
+        self.record_top(decls)
+        self.scopes.append(set(names))
+        self.top_names = [lua_name(n) for n in names]
+        self.pretaint(decls)
+        self.run([s for s in decls if s["k"] == "fundecl"] + [s for s in decls if s["k"] != "fundecl"], top=True)
+        if spec["kind"] == "helper":
+            params = ", ".join(f"js_input.params.a{i + 1}" for i in range(spec["arity"]))
+            self.emit("local js_ok, js_value = pcall(function()")
+            self.emit(f"  return {lua_name(spec['helper'])}({params})")
+            self.emit("end)")
+        else:
+            stages = []
+            for index, stage in enumerate(spec["stages"]):
+                if stage["k"] == "id":
+                    stages.append(lua_name(stage["name"]))
+                else:
+                    stage_name = f"js_stage_{index + 1}"
+                    self.emit(f"local {stage_name} = {self.expr(stage)}")
+                    stages.append(stage_name)
+            self.emit("local js_ok, js_value = pcall(function()")
+            self.emit("  local js_item = js_input.item")
+            self.emit("  local js_prev = js_item")
+            for stage in stages:
+                self.emit(f"  js_prev = {stage}(js_prev, js_item, js_input.index)")
+            self.emit("  return js_prev")
+            self.emit("end)")
+        self.emit(f"return {self.use('js_child_finish')}(js_ok, js_value)")
         self.scopes.pop()
         return self.lines
 
@@ -1408,7 +1713,10 @@ class Translator:
                 self.emit(f"goto {self.loops[-1]['label']}")
         elif k == "throw":
             self.use("js_error")
-            self.emit(f"wf.fail(\"script_error\", {self.throw_message(st['expr'])})")
+            if self.child:
+                self.emit(f"{self.use('js_throw')}(\"stage_threw\", {self.throw_message(st['expr'])})")
+            else:
+                self.emit(f"wf.fail(\"script_error\", {self.throw_message(st['expr'])})")
         elif k == "try":
             self.try_stmt(st)
         else:
@@ -1650,7 +1958,8 @@ class Translator:
 
     def emit_nil_check(self, value, reply, line):
         self.emit(f"if {value} == nil then")
-        self.emit(f"  wf.fail(\"agent_failed\", {self.failure_message(reply, line)})")
+        fail = self.use("js_throw") if self.child else "wf.fail"
+        self.emit(f"  {fail}(\"agent_failed\", {self.failure_message(reply, line)})")
         self.emit("end")
 
     def agent_assign(self, js_name, node, declare):
@@ -1765,6 +2074,11 @@ class Translator:
                     for param, arg in zip(params, args):
                         self.taint(pattern_names(param), arg)
             elif callee["k"] == "id" and callee["name"] == "pipeline":
+                # Items that hold another agent's output reach every stage.
+                if args and self.refs_taint(args[0]):
+                    for stage in args[1:]:
+                        if stage["k"] in ("arrow", "fnexpr"):
+                            self.tainted.update(pattern_names_list(stage["params"]))
                 # Every stage after the first reads the one before it.
                 for stage in args[2:]:
                     if stage["k"] in ("arrow", "fnexpr") and stage["params"]:
@@ -2137,10 +2451,18 @@ class Translator:
                 return f"{lua_name(name)}({', '.join(self.expr(a) for a in args)})"
             if name == "agent":
                 return self.agent_call(args, line, node)
+            if name in FAN_OUT_CALLS and self.child:
+                self.problem("nested_fan_out_in_stage", line)
+                self.drain(args)
+                return "nil"
             if name == "parallel":
                 return self.parallel_call(args, line)
+            if name == "pipeline":
+                return self.pipeline_call(args, line)
             if name in ("phase", "log") and len(args) == 1:
                 if name == "phase":
+                    if self.child:
+                        self.meaning_change("helper_phase_in_child", line)
                     return f"wf.phase({self.expr(args[0])})"
                 return f"wf.log({self.use('js_str')}({self.expr(args[0])}))"
             if name in ("phase", "log"):
@@ -2150,9 +2472,7 @@ class Translator:
                 return f"{self.use('js_str')}({self.expr(args[0])})"
             if name == "Boolean" and len(args) == 1:
                 return f"{self.use('js_truthy')}({self.expr(args[0])})"
-            if name == "pipeline":
-                self.problem("pipeline", line)
-            elif name in KNOWN_GLOBALS:
+            if name in KNOWN_GLOBALS:
                 self.problem("global_call:" + name, line)
             else:
                 self.problem("unknown_function:" + name, line)
@@ -2437,12 +2757,60 @@ class Translator:
                 opts = self.expr(option)
             else:
                 self.problem("parallel_option", line)
+        kinds = self.item_kinds(args[0])
+        if "helper" in kinds and kinds != {"helper"}:
+            self.problem("parallel_mixed_items", line)
+            return "nil"
         self.parallel_depth += 1
         try:
+            if kinds == {"helper"}:
+                return f"{self.use('js_fanout')}(\"fanout\", {self.fan_out_list(args[0], line)}, {opts}, args)"
             thunks = self.thunk_list(args[0], line)
         finally:
             self.parallel_depth -= 1
         return f"{self.use('js_parallel')}({thunks}, {opts})"
+
+    def item_kinds(self, node):
+        """What the items of a `parallel` are: `helper` for a thunk that calls a top-level helper, `agent` otherwise."""
+        if node["k"] == "array":
+            items = [item for item in node["items"] if item["k"] != "spread"]
+        elif node["k"] == "call" and node["callee"]["k"] == "member" and node["callee"]["name"] == "map" \
+                and len(node["args"]) == 1 and node["args"][0]["k"] == "arrow" and node["args"][0]["kind"] == "expr":
+            items = [node["args"][0]["body"]]
+        else:
+            return {"agent"}
+        return {"helper" if self.helper_thunk(item) else "agent" for item in items} or {"agent"}
+
+    def helper_thunk(self, node):
+        """The call in `() => helper(...)`, when `helper` is a top-level function, or None."""
+        if node["k"] != "arrow" or node["kind"] != "expr" or node["params"]:
+            return None
+        body = unwrap_await(node["body"])
+        if body["k"] == "call" and body["callee"]["k"] == "id" and body["callee"]["name"] not in EFFECT_CALLS \
+                and self.is_top_function(body["callee"]["name"]):
+            return body
+        return None
+
+    def fan_out_item(self, node, line):
+        """One fan-out item: `{workflow = "<child>@N", params = {a1 = ..., ...}}`; its arguments are data."""
+        call = self.helper_thunk(node)
+        helper = call["callee"]["name"]
+        for arg in call["args"]:
+            if arg["k"] in ("arrow", "fnexpr"):
+                self.problem("fan_out_function_argument", arg["line"])
+        name = self.helper_child(helper, len(call["args"]), line)
+        params = ", ".join(f"a{i + 1} = {self.expr(arg)}" for i, arg in enumerate(call["args"]))
+        return f"{{workflow = {lua_quote(self.child_ref(name))}, params = {{{params}}}}}"
+
+    def fan_out_list(self, node, line):
+        if node["k"] == "array":
+            return "{" + ", ".join(self.fan_out_item(item, line) for item in node["items"]) + "}"
+        arrow = node["args"][0]
+        if self.refs_taint(node["callee"]["obj"]):
+            self.tainted.update(pattern_names_list(arrow["params"]))
+        callback = self.function_text(arrow["params"],
+                                      lambda: self.emit(f"return {self.fan_out_item(arrow['body'], line)}"))
+        return f"{self.use('js_map')}({self.expr(node['callee']['obj'])}, {callback})"
 
     def thunk_list(self, node, line):
         if node["k"] == "array":
@@ -2575,6 +2943,70 @@ def contains_call_of(node, names):
     return False
 
 
+def free_names(node):
+    """The names a function or expression reads and does not declare itself. Declarations anywhere inside count for
+    the whole tree, which can only miss a name; the child's own translation reports a name it then lacks."""
+    refs = []
+    bound = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            k = n.get("k")
+            if k == "id":
+                refs.append(n["name"])
+            elif k in ("arrow", "fnexpr", "fundecl"):
+                bound.update(pattern_names_list(n["params"]))
+                if k == "fundecl":
+                    bound.add(n["name"])
+            elif k == "var":
+                for pattern, _ in n["decls"]:
+                    bound.update(pattern_names(pattern))
+            elif k == "forof":
+                bound.update(pattern_names(n["pattern"]))
+            elif k == "try" and n["param"] is not None:
+                bound.update(pattern_names(n["param"]))
+            for value in n.values():
+                walk(value)
+        elif isinstance(n, (list, tuple)):
+            for value in n:
+                walk(value)
+
+    walk(node)
+    return list(dict.fromkeys(name for name in refs if name not in bound))
+
+
+def mutated_names(tree):
+    """The names that an assignment, an update or an in-place method (`push`, `sort`, a Set's `add`) changes."""
+    found = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            k = n.get("k")
+            if k in ("assign", "update"):
+                root = path_root(n["target"]) if n["target"]["k"] in ("id", "member", "index") else None
+                if root:
+                    found.add(root)
+            elif k == "call" and n["callee"]["k"] == "member" and n["callee"]["name"] in ("push", "sort", "add"):
+                root = path_root(n["callee"]["obj"]) if n["callee"]["obj"]["k"] in ("id", "member", "index") else None
+                if root:
+                    found.add(root)
+            for value in n.values():
+                walk(value)
+        elif isinstance(n, (list, tuple)):
+            for value in n:
+                walk(value)
+
+    walk(tree)
+    return found
+
+
+def kebab(name):
+    """`reviewFile` and `review_file` as `review-file`: a child bundle's name part."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name.replace("$", ""))
+    text = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return text or "helper"
+
+
 def declared_names(st):
     if st["k"] == "var":
         names = []
@@ -2655,19 +3087,92 @@ def header_lines(meta, meaning):
         "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py from a Claude Code",
         f"-- workflow script{': ' + description if description else ''}.",
         "-- Do not edit by hand: change the script and translate it again.",
-        "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel.",
+        "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel, and the",
+        "-- child bundles the translator wrote beside it when it fans out to a helper or runs a pipeline.",
     ]
     names = list(dict.fromkeys(name for name, _ in meaning))
     if names:
         lines.append("-- Meaning changes from the script (read before install), names only:")
-        row = "--"
-        for name in names:
-            if len(row) + len(name) + 2 > 118 and row != "--":
-                lines.append(row)
-                row = "--"
-            row += (" " if row == "--" else ", ") + name
-        lines.append(row)
+        lines.extend(wrap_names(names))
     return lines
+
+
+def child_header(parent, what, meaning):
+    """The header of a child bundle's main.lua: the parent's name passed the bundle-name rule, and the rest is fixed
+    text and meaning-change names."""
+    lines = [
+        "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py: a child run of",
+        f"-- {parent}, {header_text(what)}. Do not edit by hand: change the script and translate it again.",
+        "-- Its input is {args, params} for a fan-out item and {args, item, index} for a pipeline item.",
+    ]
+    names = list(dict.fromkeys(name for name, _ in meaning))
+    if names:
+        lines.append("-- Meaning changes from the script (read before install), names only:")
+        lines.extend(wrap_names(names))
+    return lines
+
+
+def wrap_names(names):
+    rows = []
+    row = "--"
+    for name in names:
+        if len(row) + len(name) + 2 > 118 and row != "--":
+            rows.append(row)
+            row = "--"
+        row += (" " if row == "--" else ", ") + name
+    rows.append(row)
+    return rows
+
+
+def prelude_of(translator, child):
+    """The prelude helpers the translation used, with the ones they call, in a fixed order. In a child run a script-level
+    check throws, so the item is null, where the parent's run ends."""
+    needed = set()
+    pending = list(translator.helpers)
+    if child:
+        pending.append("js_throw")
+    while pending:
+        helper = pending.pop()
+        if helper in needed:
+            continue
+        needed.add(helper)
+        pending.extend(HELPERS[helper][0])
+    out = []
+    for helper in HELPER_ORDER:
+        if helper in needed:
+            text = HELPERS[helper][1]
+            if child and helper in SCRIPT_CHECK_HELPERS:
+                text = text.replace("wf.fail(", "js_throw(")
+            out.append(text)
+    return out
+
+
+def assemble_main(translator, header, body, child=False):
+    main = header + ["local wf = require(\"centurion.workflow\")"] + prelude_of(translator, child)
+    if child:
+        main += ["local js_input = json.decode(workflow.input())", "local args = js_input.args"]
+    else:
+        main += ["local args = json.decode(workflow.input())"]
+    if translator.top_names:
+        main.append("local " + ", ".join(translator.top_names))
+    main.extend(body)
+    return "\n".join(main) + "\n"
+
+
+def manifest_text(name, version, grants):
+    manifest = {
+        "schema_version": 1,
+        "name": name,
+        "version": version,
+        "entry": "main.lua",
+        "lua_version": "5.5",
+        "engine_version": "lua-5.5-v11",
+        "input_contract": {"schema_version": 1, "additional_properties": True, "required": {}},
+        "authorized_principals": ["local"],
+    }
+    if grants is not None:
+        manifest["grants"] = grants
+    return json.dumps(manifest, indent=2) + "\n"
 
 
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
@@ -2686,9 +3191,11 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     except (ValueError, IndexError, RecursionError) as error:
         return {"ok": False, "error": f"cannot read the script: {type(error).__name__}", "problems": named(problems),
                 "meaning_changes": []}
-    translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes)
+    translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes,
+                            name=name, version=version)
     body = translator.program(program)
     translator.report_unreached_tries(program)
+    translator.finalize_children()
     meta = translator.meta or {}
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
@@ -2704,35 +3211,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         return {"ok": False, "error": None, "problems": [], "meaning_changes": meaning, "blocked_by_strict": True,
                 "agent_calls": translator.agent_calls, "parallel_calls": translator.parallel_calls}
 
-    header = header_lines(meta, meaning) + ["local wf = require(\"centurion.workflow\")"]
-    prelude = []
-    needed = set()
-    pending = list(translator.helpers)
-    while pending:
-        helper = pending.pop()
-        if helper in needed:
-            continue
-        needed.add(helper)
-        pending.extend(HELPERS[helper][0])
-    for helper in HELPER_ORDER:
-        if helper in needed:
-            prelude.append(HELPERS[helper][1])
-    main = header + prelude + ["local args = json.decode(workflow.input())"]
-    if translator.top_names:
-        main.append("local " + ", ".join(translator.top_names))
-    main.extend(body)
-    main_text = "\n".join(main) + "\n"
-
-    manifest = {
-        "schema_version": 1,
-        "name": bundle_name,
-        "version": version,
-        "entry": "main.lua",
-        "lua_version": "5.5",
-        "engine_version": "lua-5.5-v11",
-        "input_contract": {"schema_version": 1, "additional_properties": True, "required": {}},
-        "authorized_principals": ["local"],
-    }
+    main_text = assemble_main(translator, header_lines(meta, meaning), body)
+    grants = None
     calls = translator.agent_calls + translator.parallel_calls
     if calls:
         if repository is None:
@@ -2758,13 +3238,16 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
             commands["codex"] = {"any_in_sandbox": True}
         if commands:
             limits["commands"] = commands
-        manifest["grants"] = [{"capability": "agent.run", "limits": limits}]
+        grants = [{"capability": "agent.run", "limits": limits}]
+    files = {"bundle.json": manifest_text(bundle_name, version, grants), "main.lua": main_text}
     return {
         "ok": True,
         "name": bundle_name,
+        "children": {name: translator.child_files[name] for name in translator.children
+                     if name in translator.child_files},
         "problems": [],
         "meaning_changes": meaning,
-        "files": {"bundle.json": json.dumps(manifest, indent=2) + "\n", "main.lua": main_text},
+        "files": files,
         "agent_calls": translator.agent_calls,
         "parallel_calls": translator.parallel_calls,
     }
@@ -2889,14 +3372,26 @@ def print_catalogue(report):
         print(f"meaning change {item['name']}: {item['entries']} entries in {item['files']} files")
 
 
+def children_dir(out: Path) -> Path:
+    """Where the child bundles of the bundle in `out` go: beside it, never inside it, since every `.lua` file inside a
+    bundle's folder is one of its modules."""
+    return out.parent / (out.name + ".children")
+
+
 def write_bundle(result, out: Path):
-    """Writes a translation's files under `out`: `bundle.json` and `main.lua`, and each child bundle in its own folder
-    under `children/`."""
+    """Writes a translation's files: `bundle.json` and `main.lua` in `out`, and each child bundle in its own folder of
+    `<out>.children/`. Returns the child bundle folders, in the order they were made."""
     out.mkdir(parents=True, exist_ok=True)
     for filename, text in result["files"].items():
-        target = out / filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        (out / filename).write_text(text, encoding="utf-8")
+    folders = []
+    for name, files in result.get("children", {}).items():
+        folder = children_dir(out) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, text in files.items():
+            (folder / filename).write_text(text, encoding="utf-8")
+        folders.append(folder)
+    return folders
 
 
 def main(argv=None):
@@ -2942,8 +3437,9 @@ def main(argv=None):
     report = {"script": str(args.script), "ok": result["ok"], "error": result.get("error"),
               "unsupported": problems, "meaning_changes": meaning, "blocked_by_strict": blocked, "bundle": None,
               "agent_calls": result.get("agent_calls", 0), "parallel_calls": result.get("parallel_calls", 0)}
+    report["children"] = []
     if result["ok"] and args.out is not None:
-        write_bundle(result, args.out)
+        report["children"] = [str(folder) for folder in write_bundle(result, args.out)]
         report["bundle"] = str(args.out)
     if args.json:
         print(json.dumps(report, indent=2))
@@ -2958,6 +3454,9 @@ def main(argv=None):
         if result["ok"]:
             print(f"translated {args.script.name} as {result['name']}" +
                   (f" into {report['bundle']}" if report["bundle"] else ""))
+            for name in result.get("children", {}):
+                folder = children_dir(args.out) / name if args.out is not None else None
+                print(f"child bundle {name}" + (f" in {folder}" if folder else ""))
     if result.get("error") and not problems:
         return 1
     if problems or blocked:

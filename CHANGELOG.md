@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The translator runs Claude Code's fan-out shapes as child runs: a
+  `parallel` whose items call a top-level helper, and
+  `pipeline(items, ...stages)`, which runs every stage on each item in order
+  with no barrier between items. Each gets a child bundle, written beside the
+  bundle in `<out>.children/`; a throw in an item makes it `null`, and an
+  activity failure, a library refusal or an engine limit in a child still ends
+  the run. The children's logs reach the parent's
+  ([helper fan-out and pipeline](plugins/centurion/skills/author-workflow/references/translation.md#helper-fan-out-and-pipeline)).
 - A translated call that names no tools gets `Read`, `Grep`, `Glob`, `Edit`
   and `Write`, written into the call and the grant, and commands under the
   prefixes of `--command-prefix`; a Codex call gets `commands.codex`. A call

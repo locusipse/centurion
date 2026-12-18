@@ -62,10 +62,12 @@ files, most files first. A second run over the same directory prints the same te
 for one script; without `--repository` the grant names a placeholder path. It exits 0 when it ran, whatever the
 scripts hold, and 1 when `DIR` is not a directory or a script, `--out` or `--name` is given with it.
 
-Install the child bundle first, because `parallel` runs its items through it:
+Install the child bundle first, because `parallel` runs its items through it, and the child bundles the translator
+wrote for a [helper fan-out or a pipeline](#helper-fan-out-and-pipeline), which are in `DIR.children/`, beside `DIR`:
 
 ```sh
 centurion --database DB bundle install "$SKILL/library/agent-call"
+for child in DIR.children/*; do centurion --database DB bundle install "$child"; done
 centurion --database DB bundle install DIR
 centurion --database DB run start NAME@1 --input '{"repos":["a"]}' --wait --local
 ```
@@ -84,6 +86,8 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | `args.x` | the input's field `x` (`args` is the decoded input) |
 | `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `vendor` (a Centurion extension, see [Vendor](#vendor)), `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
 | `parallel(xs.map(x => () => agent(...)))`, `parallel([() => agent(...), ...])` | `js_parallel` over `wf.parallel`; each item returns its prompt and options |
+| `parallel(xs.map(x => () => helper(x)))`, `parallel([() => helper(a), ...])` with a top-level helper | one child run per item of the helper's child bundle (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
+| `pipeline(items, stage, ...)` | one child run per item of the pipeline's child bundle, which runs every stage in order |
 | `agent(...).then(r => expr)` as a parallel item | the item's post-processing; it runs on every slot, nil included, as `.then` runs on a null result |
 | `phase(title)`, `log(msg)` | `wf.phase`, `wf.log` |
 | `return value` at top level | `wf.finish(value)` |
@@ -121,6 +125,49 @@ needs it (see [Commands](#commands)):
   "commands": { "claude": { "prefixes": [["make", "test"]] } }
 }
 ```
+
+### Helper fan-out and pipeline
+
+A closure cannot cross into a child run; only data can. So when a `parallel` item calls a top-level helper, or a
+script calls `pipeline`, the translator writes a **child bundle** and the parent starts one child run of it per item,
+four at a time (or the `parallel`'s `concurrency`), with the parent's `agent.run` grant narrowed to that grant, and
+waits for all of them.
+
+- **Helper fan-out.** `parallel(xs.map(x => () => review(x, 1)))`, where `review` is a function declaration or a
+  `const` arrow at the top of the script, runs `review` once per item in the child bundle `NAME-fn-review` (the helper's
+  name in kebab case; `reviewFile` is `fn-review-file`). The arguments are evaluated in the parent and passed as data,
+  so a function is not an argument (`fan_out_function_argument`). One child bundle serves every fan-out of the same
+  helper. The group key of the `N`th fan-out is `fanout-N`.
+- **`pipeline(items, ...stages)`** runs one child run per item of the child bundle `NAME-pipe-N` (the `N`th
+  `pipeline` of the script), which runs every stage on that item in order: a stage gets `(prev, item, index)`, where
+  `prev` is the previous stage's value and, for the first stage, the item. Items do not wait for each other: an item
+  can be in its second stage while another is still in its first, as in Claude Code. A stage is an arrow, a function
+  expression or the name of a top-level function. The result is the last stage's values, in item order. The group key
+  is `pipeline-N`.
+- **A throw is a null.** A `throw`, a failed agent call whose result the stage or helper reads without a check
+  (`agent_failed`), a script-level check of the prelude (a spread over a non-array, say) and a Lua error in the item
+  make that item `null`, as a thrown item is in Claude Code; the parent's log gets `<group>.item-K: threw CODE:
+  MESSAGE` and the other items go on. An activity failure, a library refusal or an engine limit in a child (the
+  attempt ceiling, the run deadline) still ends the parent with `parallel_child_failed`, naming the group, the item,
+  its status and the error.
+- **The child's logs reach the parent**, each line prefixed `<group>.item-K: `, in item order. A `phase()` inside a
+  helper or a stage is local to the child run and is the meaning change `helper_phase_in_child`.
+- **What a child may read.** Its parameters, `args` (the parent's input, passed to every child), and top-level
+  functions and `const` values whose value has no side effect: no `agent`, `parallel`, `pipeline`, `phase` or `log`
+  in it, and nothing assigns to it or changes it in place (`push`, `sort`). The translator declares those again in the
+  child. Any other top-level name is reported, `parallel_helper_free_variable:NAME` for a helper and
+  `pipeline_stage_free_variable:NAME` for a stage. A `parallel` or `pipeline` inside a helper or a stage would need a
+  grandchild run, and is reported (`nested_fan_out_in_stage`).
+- **Untrusted text.** A stage's `prev` holds an agent's answer, and so does an item of a list another agent wrote, so
+  a call that carries them and names no tools keeps the read-only set (see [Tools](#tools)). Every writing call in a
+  child is `parallel_write`: all children share the root run's worktree.
+- **Where the files go.** A bundle's folder holds only its own modules (every `.lua` file in it is one), so the child
+  bundles are written beside the bundle, in `DIR.children/NAME-fn-HELPER/` and `DIR.children/NAME-pipe-N/`. A child
+  bundle has no grant of its own; it holds its parent's. Its calls' models, efforts, tools and budgets are in the
+  parent's grant.
+
+A `parallel` that mixes helper items with `() => agent(...)` items is `parallel_mixed_items`. More than 64 items in
+one fan-out or `pipeline` pass the engine's bound on a run's children and end the run.
 
 ### JSON text, sets and sorting
 
@@ -272,6 +319,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
+| `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
 
 The two prompt heuristics and the untrusted-input check read literal text and syntactic flow only. They have false
 positives and false negatives: a clean list does not prove the same behaviour. **Never give `Edit` or `Write` to a
@@ -285,9 +333,11 @@ to write the same thing:
 | Construct | Why it is reported | Write instead |
 |---|---|---|
 | `try_catch` | A failed call ends the run; it does not throw into the script, so only the [try fallback](#the-try-fallback) translates | check the value: `agent` returns `nil` when the outcome is not `completed` |
-| `pipeline` | No counterpart yet | chain `parallel` calls |
+| `pipeline_arity`, `pipeline_option`, `pipeline_stage` | A `pipeline` needs items and at least one stage, takes no options, and a stage is an arrow, a function expression or a top-level function's name | write the stages inline |
+| `parallel_helper_free_variable:NAME`, `pipeline_stage_free_variable:NAME` | A child run cannot share a value that changes, or one whose value calls an agent (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) | pass it as an argument, or through `args` |
+| `nested_fan_out_in_stage`, `parallel_mixed_items`, `fan_out_function_argument`, `child_name_collision`, `invalid_child_name` | A fan-out inside a child run, helper and agent items in one `parallel`, a function passed to a helper, two helpers whose names differ only in case or `_`, a child name past 64 characters | move the fan-out to the top level, split the `parallel`, rename |
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
-| `parallel_item_not_thunk`, `parallel_item_not_agent_call` | A thunk must return its call, and a user function that calls `agent()` cannot run inside one | write the call inline in the arrow |
+| `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be `() => agent(...)` or `() => helper(...)` with a top-level helper; a block-bodied or `async` thunk is neither | write the call inline in the arrow, or move the body into a top-level helper |
 | `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
@@ -311,8 +361,8 @@ A script with any of these produces no bundle. Fix the script (or port the const
 
 - The engine's bounds are tree-wide (16 calls, 4 live, 30 minutes): count the calls the translator reports
   (`agent_calls`, `parallel_calls` in the JSON report) against them.
-- `parallel` items share the root run's worktree, so a translated `parallel` must use read-only tools and no
-  commands (`parallel_write` says when it does not).
+- `parallel` items, fan-out items and pipeline items share the root run's worktree, so writing calls in them can
+  collide (`parallel_write` says when they can write).
 - A bundle with Codex calls: whether to add `max_run_tokens` (`{"codex": N}`) to the grant by hand, since the
   translator writes none.
 - A `js_map`, `filter`, or other helper over a `null` element follows the library's nil slots: check each one.
