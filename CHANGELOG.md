@@ -4,6 +4,33 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion.agent@3`: version 2 plus `isolation = "worktree"`, which runs a
+  call in a worktree of its own, cut from a commit of the root worktree's
+  current state. An unchanged worktree is removed after the call; a changed
+  one is kept, its state committed and
+  `refs/centurion/calls/<root run id>/<activity id>` pointed at the commit,
+  and the result's `workspace` says which. The grant's `isolated_worktrees`
+  (0 to 64) bounds how many one root run makes. The workflow library sends
+  the option, `wf.parallel` runs `centurion-agent-call@3`
+  (`library/agent-call-v3`) for an isolated item and returns each item's
+  `workspace`, and the translator maps `isolation: 'worktree'`
+  (`--isolated-worktrees`, default 16). Versions 1 and 2 are unchanged
+  ([agent activity guide](docs/guides/agent-activity.md)).
+- The translator translates `try { ... } catch (e) { ... }`: a `throw`, the
+  translator's own checks and Lua errors inside the `try` are caught, and an
+  activity failure, a library refusal and an engine limit still end the run
+  (the meaning change `catch_narrower`). `finally` is not translated
+  ([try and catch](plugins/centurion/skills/author-workflow/references/translation.md#try-and-catch)).
+- A `parallel` item with a body of its own (`() => { ...; return agent(...) }`,
+  `async () => ...`) runs as a child run, one per item, under the helper
+  fan-out's rule for the names it reads
+  ([helper fan-out and pipeline](plugins/centurion/skills/author-workflow/references/translation.md#helper-fan-out-and-pipeline)).
+- The run cost ceiling of a translated bundle is shared among a fan-out's
+  children: each gets an equal share of what is left and returns what it
+  spent, so the tree stays within the ceiling plus the calls live when a
+  share was reached
+  ([the run cost ceiling](plugins/centurion/skills/author-workflow/references/translation.md#the-run-cost-ceiling)).
+
 - The translator's live comparison check, `compare.py`: a fixture
   repository, three scripts (a fan-out of a helper then a verify call, a
   pipeline, a plan, build and fix loop), and a verdict per pair, `match`,
