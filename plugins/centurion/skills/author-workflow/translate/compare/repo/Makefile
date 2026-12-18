@@ -1,4 +1,4 @@
-# Builds with cc and C11 only: no dependency, no network. Every target compiles and links every file again (FORCE), so a
+# Builds with cc and the 2011 C standard only: no dependency, no network. Every target compiles and links every file again (FORCE), so a
 # source changed in the same second as the last build is never missed.
 CC = cc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -O1 -Iinclude

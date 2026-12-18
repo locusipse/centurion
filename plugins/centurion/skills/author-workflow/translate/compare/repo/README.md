@@ -6,7 +6,7 @@ specification.
 
 ## Build and test
 
-C11 and `cc`, with no dependency and no network:
+`cc` and the 2011 C standard (`-std=c11`), with no dependency and no network:
 
 ```sh
 make test   # builds build/test_ttt and runs it; exits 0 when every check passes

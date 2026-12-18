@@ -99,7 +99,7 @@ calls is bounded by their deadlines and the grant's `max_run_tokens`, never by t
 of its translation. Its fixture repository (`translate/compare/repo/`) is tic-tac-toe for the terminal in C: a
 README that specifies the game and its functions, `include/ttt.h`, stubbed functions in `src/board.c`, `src/rules.c`,
 `src/render.c` and `src/computer.c`, a game loop in `src/main.c`, and `tests/test_ttt.c`, which `make test` builds
-with `cc` (C11, `-Wall -Wextra -Werror -pedantic`, no dependency, no network) and runs; it fails until the functions
+with `cc` (`-std=c11 -Wall -Wextra -Werror -pedantic`, no dependency, no network) and runs; it fails until the functions
 are written. Its three scripts (`translate/compare/scripts/`) are the three shapes a translation must keep: a fan-out
 that studies each source file, then a build and a verify call; a `pipeline` that implements, then reviews, each file;
 and a sequential plan, build, verify and fix loop. The calls that build or check run commands under three prefixes,
