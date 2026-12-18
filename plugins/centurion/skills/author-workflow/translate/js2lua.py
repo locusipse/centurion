@@ -4,13 +4,16 @@
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
                 [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
                 [--command-prefix "make test" ...] [--strict]
+    js2lua.py --catalogue DIR [--default-model MODEL] [--default-effort EFFORT] [--repository PATH] [--json] ...
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
 `agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
 main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. The
 grant is `agent.run`'s version 2 limits, keyed by vendor: a call runs on Claude Code unless its
 literal `vendor` option, a Centurion extension, or `--default-vendor` names Codex. `--command-prefix` turns a call's
-`Bash` tool into commands under the grant.
+`Bash` tool into commands under the grant. `--catalogue DIR` translates every `.js` script under a directory into a
+temporary directory and prints, per script, `translated` or its unsupported constructs, and the totals per construct and
+meaning change; it installs and runs nothing.
 
 Nothing is dropped silently. Every construct the translator does not handle is recorded with its line, and when there
 is any, no bundle is written: the exit status is 2 and the report names each construct. A file that is not readable
@@ -31,6 +34,7 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 # --- Errors -------------------------------------------------------------------------------------------------------------
@@ -2693,9 +2697,109 @@ def command_prefixes(values):
     return prefixes
 
 
+# The repository a catalogue run names when the operator gives none: the bundles go to a temporary directory and are
+# never installed, so the path only has to pass the translator's own checks.
+CATALOGUE_REPOSITORY = "/catalogue/repository"
+
+
+def catalogue_scripts(directory: Path):
+    """The `.js` files under `directory`, at any depth, sorted by their path relative to it, so a second run lists them
+    in the same order."""
+    found = [path for path in directory.rglob("*.js") if path.is_file()]
+    return sorted(found, key=lambda path: path.relative_to(directory).as_posix())
+
+
+def catalogue(directory: Path, options: dict, out_root: Path):
+    """Translates every script under `directory` into its own folder of `out_root`, and returns the report: one entry per
+    script (`translated`, `unsupported` or `error`, with its construct and meaning-change names) and the totals per
+    construct and per meaning change, each as entries and files. Nothing is installed or run."""
+    files = []
+    constructs: dict = {}
+    meanings: dict = {}
+
+    def count(table, names):
+        for name in names:
+            entry = table.setdefault(name, {"entries": 0, "files": 0})
+            entry["entries"] += 1
+        for name in dict.fromkeys(names):
+            table[name]["files"] += 1
+
+    for index, path in enumerate(catalogue_scripts(directory)):
+        relative = path.relative_to(directory).as_posix()
+        try:
+            src = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            files.append({"script": relative, "status": "error", "error": "cannot read the file: " + type(error).__name__,
+                          "unsupported": [], "meaning_changes": []})
+            continue
+        result = translate(src, options.get("name"), 1, options["repository"], options.get("default_model"),
+                           options.get("default_effort"), False, options.get("default_vendor"),
+                           options.get("command_prefixes"))
+        problems = [name for name, _ in result.get("problems", [])]
+        meaning = [name for name, _ in result.get("meaning_changes", [])]
+        if result["ok"]:
+            status = "translated"
+            write_bundle(result, out_root / f"{index:03d}")
+        elif problems:
+            status = "unsupported"
+        else:
+            status = "error"
+        count(constructs, problems)
+        count(meanings, meaning)
+        entry = {"script": relative, "status": status, "unsupported": sorted(dict.fromkeys(problems)),
+                 "meaning_changes": sorted(dict.fromkeys(meaning))}
+        if status == "error":
+            entry["error"] = header_text(result.get("error") or "")
+        files.append(entry)
+
+    def ordered(table):
+        return [{"name": name, **table[name]}
+                for name in sorted(table, key=lambda name: (-table[name]["files"], -table[name]["entries"], name))]
+
+    statuses = [entry["status"] for entry in files]
+    return {
+        "directory": str(directory),
+        "files": files,
+        "totals": {"files": len(files), "translated": statuses.count("translated"),
+                   "unsupported": statuses.count("unsupported"), "error": statuses.count("error")},
+        "constructs": ordered(constructs),
+        "meaning_changes": ordered(meanings),
+    }
+
+
+def print_catalogue(report):
+    for entry in report["files"]:
+        if entry["status"] == "translated":
+            print(f"{entry['script']}: translated")
+        elif entry["status"] == "unsupported":
+            print(f"{entry['script']}: unsupported: {', '.join(entry['unsupported'])}")
+        else:
+            print(f"{entry['script']}: error: {entry['error']}")
+    totals = report["totals"]
+    print(f"total: {totals['files']} files, {totals['translated']} translated, {totals['unsupported']} unsupported, "
+          f"{totals['error']} with an error")
+    for item in report["constructs"]:
+        print(f"construct {item['name']}: {item['entries']} entries in {item['files']} files")
+    for item in report["meaning_changes"]:
+        print(f"meaning change {item['name']}: {item['entries']} entries in {item['files']} files")
+
+
+def write_bundle(result, out: Path):
+    """Writes a translation's files under `out`: `bundle.json` and `main.lua`, and each child bundle in its own folder
+    under `children/`."""
+    out.mkdir(parents=True, exist_ok=True)
+    for filename, text in result["files"].items():
+        target = out / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Translate a Claude Code workflow script into a Centurion bundle.")
-    parser.add_argument("script", type=Path)
+    parser.add_argument("script", type=Path, nargs="?")
+    parser.add_argument("--catalogue", type=Path, metavar="DIR",
+                        help="translate every .js script under DIR into a temporary directory and print, per script, "
+                             "translated or its unsupported constructs, and the totals per construct; installs nothing")
     parser.add_argument("--out", type=Path, help="bundle directory to write (only when nothing is unsupported)")
     parser.add_argument("--name", help="bundle name (default: meta.name)")
     parser.add_argument("--version", type=int, default=1)
@@ -2715,6 +2819,11 @@ def main(argv=None):
     if message is not None:
         print(f"error: {message}")
         return 1
+    if args.catalogue is not None:
+        return main_catalogue(args)
+    if args.script is None:
+        print("error: name a script, or a directory with --catalogue")
+        return 1
     try:
         src = args.script.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
@@ -2729,9 +2838,7 @@ def main(argv=None):
               "unsupported": problems, "meaning_changes": meaning, "blocked_by_strict": blocked, "bundle": None,
               "agent_calls": result.get("agent_calls", 0), "parallel_calls": result.get("parallel_calls", 0)}
     if result["ok"] and args.out is not None:
-        args.out.mkdir(parents=True, exist_ok=True)
-        for filename, text in result["files"].items():
-            (args.out / filename).write_text(text, encoding="utf-8")
+        write_bundle(result, args.out)
         report["bundle"] = str(args.out)
     if args.json:
         print(json.dumps(report, indent=2))
@@ -2750,6 +2857,27 @@ def main(argv=None):
         return 1
     if problems or blocked:
         return 2
+    return 0
+
+
+def main_catalogue(args):
+    """`--catalogue DIR`: exit 0 when every script was read and translated or listed, 1 when DIR is not a directory or
+    a script was named too."""
+    if args.script is not None or args.out is not None or args.name is not None:
+        print("error: --catalogue takes no script, --out or --name")
+        return 1
+    if not args.catalogue.is_dir():
+        print(f"error: {args.catalogue} is not a directory")
+        return 1
+    options = {"repository": args.repository or CATALOGUE_REPOSITORY, "default_model": args.default_model,
+               "default_effort": args.default_effort, "default_vendor": args.default_vendor,
+               "command_prefixes": command_prefixes(args.command_prefix)}
+    with tempfile.TemporaryDirectory(prefix="js2lua-catalogue-") as out_root:
+        report = catalogue(args.catalogue, options, Path(out_root))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_catalogue(report)
     return 0
 
 

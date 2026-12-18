@@ -4,6 +4,12 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The workflow translator's catalogue mode: `js2lua.py --catalogue DIR`
+  translates every `.js` script under a directory into a temporary directory,
+  installs nothing, and prints per script `translated`, its unsupported
+  constructs or an error, then the totals per construct and per meaning
+  change, the same on every run
+  ([translation reference](plugins/centurion/skills/author-workflow/references/translation.md#translate-a-catalogue)).
 - `cmake --install` installs the licence notices of the code the programs
   link, as the `third-party-licenses` component under
   `share/centurion/licenses/<package>/`: Centurion, the engine, abseil, Botan,

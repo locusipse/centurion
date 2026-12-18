@@ -46,6 +46,22 @@ Text from the script never becomes code in the bundle. A construct name in the r
 description as one line of printable ASCII and the meaning-change names; a string literal escapes every byte
 outside printable ASCII; and no path appears in `main.lua` (the grant's `repository` is in `bundle.json`).
 
+### Translate a catalogue
+
+```sh
+python3 "$SKILL/translate/js2lua.py" --catalogue DIR \
+  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
+  [--command-prefix "make test" ...] [--repository /abs/path] [--json]
+```
+
+`--catalogue DIR` translates every `.js` file under `DIR`, at any depth, into a temporary directory that is removed
+afterwards, and installs and runs nothing. It prints one line per script, in the order of its path relative to `DIR`:
+`translated`, `unsupported:` with the names of its unsupported constructs, or `error:` when the file is not readable
+JavaScript. Then it prints the totals, and for each construct and each meaning change the number of entries and of
+files, most files first. A second run over the same directory prints the same text. The options mean what they mean
+for one script; without `--repository` the grant names a placeholder path. It exits 0 when it ran, whatever the
+scripts hold, and 1 when `DIR` is not a directory or a script, `--out` or `--name` is given with it.
+
 Install the child bundle first, because `parallel` runs its items through it:
 
 ```sh
