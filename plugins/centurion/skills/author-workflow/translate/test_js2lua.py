@@ -44,7 +44,9 @@ class TranslationTest(unittest.TestCase):
         self.assertEqual(limits["vendors"], ["claude"])
         self.assertEqual(limits["models"], {"claude": ["haiku"]})  # keyed by vendor
         self.assertEqual(limits["efforts"], {"claude": ["low"]})
-        self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
+        # The reviewers name no tools and get the file tools; the verify call reads their output and stays read-only.
+        self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
+        self.assertIn('tools = {"Read", "Grep", "Glob"}', main.split("Check findings")[1].split("\n")[0])
         self.assertEqual(limits["max_budget_usd"], 1)  # the default covers the calls that name none
 
     def test_then_becomes_a_post_function_run_on_every_slot(self):
@@ -61,7 +63,7 @@ class TranslationTest(unittest.TestCase):
         self.assertIn("for _i", main)
         self.assertIn("wf.log(", main)
         manifest = json.loads(result["files"]["bundle.json"])
-        self.assertEqual(manifest["grants"][0]["limits"]["tools"], ["Glob", "Grep", "Read"])
+        self.assertEqual(manifest["grants"][0]["limits"]["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
 
     def test_unsupported_constructs_are_named_and_no_bundle_is_written(self):
         result = js2lua.translate(fixture("unsupported"), "unsupported-js", 1, "/abs/repo")
@@ -278,7 +280,8 @@ class MeaningTest(unittest.TestCase):
                   "const note = await agent('Look.')\nif (!note) throw new Error('none')\nreturn { note }\n")
         result = translate_probe(source, default_model="haiku", default_effort="low")
         self.assertTrue(result["ok"], result)
-        self.assertIn('wf.agent("Look.", {model = "haiku", effort = "low"})', result["files"]["main.lua"])
+        self.assertIn('wf.agent("Look.", {tools = {"Read", "Grep", "Glob", "Edit", "Write"}, model = "haiku", '
+                      'effort = "low"})', result["files"]["main.lua"])
 
     def test_the_command_line_validates_the_defaults(self):
         script = str(HERE / "fixtures" / "meaning.js")
@@ -962,6 +965,112 @@ class CatalogueTest(unittest.TestCase):
             self.assertEqual(self.run_catalogue("--catalogue", root, str(HERE / "fixtures" / "review.js"))[0], 1)
             self.assertEqual(self.run_catalogue("--catalogue", root, "--out", root)[0], 1)
         self.assertEqual(self.run_catalogue()[0], 1)
+
+
+class ImplicitToolsTest(unittest.TestCase):
+    """A call that names no tools: the file tools, commands under the operator's prefixes, and the read-only set for a
+    call that carries another agent's output; no script text widens the grant."""
+
+    NO_TOOLS = "{ model: 'haiku', effort: 'low' }"
+
+    def test_a_call_without_tools_gets_the_file_tools_in_its_options_and_the_grant(self):
+        result = translate_probe(probe("return note\n", options=self.NO_TOOLS))
+        self.assertTrue(result["ok"], result)
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}}', result["files"]["main.lua"])
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
+        self.assertNotIn("commands", limits)
+        self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools"})
+
+    def test_a_command_prefix_gives_such_a_call_commands_under_the_grant(self):
+        result = translate_probe(probe("return note\n", options=self.NO_TOOLS),
+                                 command_prefixes=[["make", "test"], ["git", "diff"]])
+        self.assertTrue(result["ok"], result)
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true}',
+                      result["files"]["main.lua"])
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"], ["git", "diff"]]}})
+
+    def test_a_call_that_carries_another_agents_output_keeps_the_read_only_set(self):
+        source = probe("const next = await agent(`Fix what this says: ${note}`, " + self.NO_TOOLS + ")\n"
+                       "return next\n", options=self.NO_TOOLS)
+        result = translate_probe(source, command_prefixes=[["make", "test"]])
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        second = main.split("Fix what this says")[1].split("\n")[0]
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}', second)
+        self.assertNotIn("commands", second)
+        self.assertIn("implicit_tools_tainted", names_of(result["meaning_changes"]))
+        self.assertNotIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
+
+    def test_a_system_text_from_another_agent_keeps_the_read_only_set_too(self):
+        source = probe("const next = await agent('Go on.', { model: 'haiku', effort: 'low', system: note })\n"
+                       "return next\n", options=self.NO_TOOLS)
+        main = translate_probe(source)["files"]["main.lua"]
+        self.assertIn('wf.agent("Go on.", {model = "haiku", effort = "low", system = note, '
+                      'tools = {"Read", "Grep", "Glob"}})', main)
+
+    def test_output_fed_back_in_a_later_round_taints_the_first_call_too(self):
+        # The first round's call is translated before the loop assigns `feedback` from an agent: the whole script is
+        # read first, so the call stays read-only in every round.
+        body = ("let feedback = ''\n"
+                "for (let i = 0; i < 2; i++) {\n"
+                "  const out = await agent(`Build. Feedback: ${feedback}`, " + self.NO_TOOLS + ")\n"
+                "  if (!out) break\n"
+                "  feedback = out\n"
+                "}\n")
+        main = main_of(body)
+        self.assertIn('Feedback: " .. js_str(feedback)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+
+    def test_output_returned_by_a_helper_taints_the_caller(self):
+        body = ("async function plan() { return await agent('Plan it.', " + self.NO_TOOLS + ") }\n"
+                "const steps = await plan()\n"
+                "const done = await agent(`Do ${steps}`, " + self.NO_TOOLS + ")\n"
+                "return done\n")
+        main = main_of(body)
+        self.assertIn('wf.agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}})', main)
+        self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+
+    def test_a_codex_call_without_tools_runs_workspace_write(self):
+        result = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
+                                                                 "effort: 'high' }"))
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["commands"], {"codex": {"any_in_sandbox": True}})
+        self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
+        with_prefix = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
+                                                                      "effort: 'high' }"),
+                                      command_prefixes=[["make", "test"]])
+        self.assertIn("commands = true", with_prefix["files"]["main.lua"])
+
+    def test_a_writing_default_inside_parallel_is_parallel_write(self):
+        body = "const r = await parallel(['a', 'b'].map(x => () => agent(`Edit ${x}`, " + self.NO_TOOLS + ")))\n"
+        self.assertIn("parallel_write", names_of(translate_script(body)["meaning_changes"]))
+
+    def test_no_script_text_widens_the_grant(self):
+        result = translate_probe(fixture("hostile-grant"), command_prefixes=[["make", "test"]])
+        self.assertTrue(result["ok"], result)
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
+        self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"]]}})
+        self.assertEqual(sorted(limits), ["commands", "efforts", "max_budget_usd", "max_deadline_ms", "models",
+                                          "repository", "tools", "vendors"])
+        main = result["files"]["main.lua"]
+        self.assertNotIn("mcp", result["files"]["bundle.json"].lower())
+        self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+        # Without a prefix nothing in the script gives a command.
+        bare = translate_probe(fixture("hostile-grant"))
+        self.assertNotIn("commands", json.loads(bare["files"]["bundle.json"])["grants"][0]["limits"])
+        self.assertNotIn("commands = true", bare["files"]["main.lua"])
+        # Options that would widen the grant are refused, not carried.
+        for options, construct in (("{ model: 'haiku', effort: 'low', commands: true }", "agent_option:commands"),
+                                   ("{ model: 'haiku', effort: 'low', mcpServers: {} }", "agent_option:mcpServers"),
+                                   ("{ model: 'haiku', effort: 'low', tools: ['Bash(rm -rf /)'] }",
+                                    "unsupported_tool:Bash_rm_-rf___"),
+                                   ("{ model: 'haiku', effort: 'low', tools: ['WebFetch'] }",
+                                    "unsupported_tool:WebFetch")):
+            refused = translate_probe(probe("return note\n", options=options), command_prefixes=[["make", "test"]])
+            self.assertFalse(refused["ok"], options)
+            self.assertIn(construct, names_of(refused["problems"]), options)
 
 
 class LuaTestCase(unittest.TestCase):
