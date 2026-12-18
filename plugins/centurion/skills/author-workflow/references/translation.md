@@ -105,8 +105,8 @@ Literal options set the grant, which is `agent.run`'s version 2 limits:
 `vendors` lists each vendor the calls use; `models` and `efforts` are keyed by vendor and hold each call's
 `model` and `effort` under its vendor; `max_budget_usd` is the largest budget of a Claude call (the library
 default for one that names none) and is left out when no call runs on Claude; `max_deadline_ms` is the largest
-`deadline_ms`, with the library default for a call that omits it. The grant always lists `tools`, for both vendors;
-a call that names none gets the read-only set `Read`, `Grep`, `Glob`. `commands` is written only when a call
+`deadline_ms`, with the library default for a call that omits it. The grant always lists `tools`, for both vendors,
+with the tools of a call that names none (see [Tools](#tools)). `commands` is written only when a call
 needs it (see [Commands](#commands)):
 
 ```json
@@ -205,7 +205,26 @@ A Codex call that can `Edit` or `Write` runs in Codex's `workspace-write` sandbo
 
 A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` under `--command-prefix`. Any
 other, and `Bash` without `--command-prefix`, is the unsupported construct `unsupported_tool:NAME`: the host would
-refuse the grant. A call with no `tools` gets the read-only set and is the meaning change `implicit_tools`.
+refuse the grant.
+
+Claude Code gives a call that names no `tools` every tool of the session. The translator gives it as much as the
+host can grant, written into the call and into the grant, and no more:
+
+- `Read`, `Grep`, `Glob`, `Edit` and `Write`, so the agent can change files in the run's worktree, and, when the
+  operator passes `--command-prefix`, `commands = true` with the grant's `commands.claude.prefixes`. Such a call is
+  the meaning change `implicit_tools`: it runs no command outside the prefixes (a denied command is recorded and does
+  not end the call) and reaches no MCP server, since every call runs with an empty MCP configuration.
+- A call whose prompt or `system` carries another agent's output keeps the read-only set `Read`, `Grep`, `Glob`,
+  with no commands even under `--command-prefix`, and is the meaning change `implicit_tools_tainted`: that output is
+  untrusted text, and a call that reads it is never given a write. The check reads the whole script before it
+  translates a call, so an answer fed back into the prompt of a later round, or returned by a helper, makes the call
+  read-only in every round.
+- A Codex call that names no tools can `Edit` and `Write`, so it runs in Codex's `workspace-write` sandbox and the
+  grant gets `commands.codex` (`{"any_in_sandbox": true}`); with `--command-prefix` it also gets `commands = true`.
+
+No text of the script widens the grant: a tool name, a `commands` or an MCP option in a call is reported
+(`unsupported_tool:NAME`, `agent_option:commands`, `agent_option:mcpServers`), and the command prefixes come only from
+`--command-prefix`. Read the grant in `bundle.json` before install.
 
 ### Commands
 
@@ -239,7 +258,8 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 
 | Name | The difference |
 |---|---|
-| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob`. For a Codex call that still means a shell, in the read-only sandbox |
+| `implicit_tools` | The call names no tools: Claude Code gives its agent every tool, the bundle `Read`, `Grep`, `Glob`, `Edit`, `Write` and only the commands under `--command-prefix`, and no MCP server (see [Tools](#tools)) |
+| `implicit_tools_tainted` | The call names no tools and its prompt or `system` carries another agent's output: it keeps `Read`, `Grep`, `Glob`, with no commands |
 | `vendor:codex` | The call runs on Codex, through its literal `vendor` option or `--default-vendor`; the script would have run it on Claude Code (see [Vendor](#vendor)) |
 | `commands_prefixes` | `Bash` became commands under `--command-prefix`: a Claude call runs only the granted prefixes and the read-only commands Claude Code allows by itself, a Codex call any command its sandbox allows, and neither reaches the network (see [Commands](#commands)) |
 | `default_model:M`, `default_effort:E` | `--default-model` or `--default-effort` stood in for a value the script left to the session |

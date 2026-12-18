@@ -68,7 +68,10 @@ DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
 DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
+# The read-only set: the tools of a call that names none and whose prompt carries another agent's output.
 DEFAULT_TOOLS = ("Read", "Grep", "Glob")
+# The tools of any other call that names none: the file tools the host may grant, edits in the worktree included.
+IMPLICIT_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The tools the host may grant, and the two that change files.
 ALLOWED_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
@@ -1270,7 +1273,6 @@ class Translator:
         self.models = {}  # vendor to its models
         self.efforts = {}
         self.tools = set()
-        self.tools_omitted = False
         self.budgets = []  # Claude's calls only: Codex has no budget
         self.commands = set()  # the vendors whose calls need the grant's `commands` entry
         self.deadlines = []
@@ -1311,6 +1313,7 @@ class Translator:
         names = list(dict.fromkeys(names))
         self.scopes.append(set(names))
         self.top_names = [lua_name(n) for n in names]
+        self.pretaint(stmts)
         self.run([s for s in top if s["k"] == "fundecl"] + [s for s in top if s["k"] != "fundecl"], top=True)
         self.emit("return wf.finish(nil)")
         self.scopes.pop()
@@ -1691,12 +1694,92 @@ class Translator:
         if isinstance(node, dict):
             if node.get("k") == "id" and node["name"] in self.tainted:
                 return True
-            if node.get("k") == "call" and node["callee"]["k"] == "id" and node["callee"]["name"] in ("agent", "parallel"):
+            if node.get("k") == "call" and node["callee"]["k"] == "id" and \
+                    node["callee"]["name"] in ("agent", "parallel", "pipeline"):
                 return True
             return any(self.refs_taint(v) for v in node.values())
         if isinstance(node, (list, tuple)):
             return any(self.refs_taint(v) for v in node)
         return False
+
+    def pretaint(self, program):
+        """Marks, before anything is translated, every name that may hold another agent's output anywhere in the script,
+        by name and regardless of scope or order, until nothing changes. A loop that feeds one round's answer into the
+        next round's prompt is then tainted at its first call too. Marking too much only keeps a call read-only."""
+        functions = {}  # name to its parameter lists, for a call that passes a tainted argument
+
+        def collect(node):
+            if isinstance(node, dict):
+                if node.get("k") == "fundecl":
+                    functions.setdefault(node["name"], []).append(node["params"])
+                if node.get("k") == "var":
+                    for pattern, init in node["decls"]:
+                        if pattern[0] == "id" and init is not None and init["k"] in ("arrow", "fnexpr"):
+                            functions.setdefault(pattern[1], []).append(init["params"])
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, (list, tuple)):
+                for value in node:
+                    collect(value)
+
+        collect(program)
+        while True:
+            before = len(self.tainted)
+            self.pretaint_walk(program, functions)
+            if len(self.tainted) == before:
+                return
+
+    def pretaint_walk(self, node, functions):
+        if isinstance(node, (list, tuple)):
+            for value in node:
+                self.pretaint_walk(value, functions)
+            return
+        if not isinstance(node, dict):
+            return
+        k = node.get("k")
+        if k == "var":
+            for pattern, init in node["decls"]:
+                self.taint(pattern_names(pattern), init)
+        elif k == "assign":
+            self.taint([path_root(node["target"])], node["value"])
+        elif k == "forof":
+            self.taint(pattern_names(node["pattern"]), node["iter"])
+        elif k in ("fundecl", "arrow", "fnexpr"):
+            # A function whose body holds another agent's output gives it to its caller.
+            body = node["body"]
+            if self.refs_taint(body) and k == "fundecl":
+                self.tainted.add(node["name"])
+        elif k == "call":
+            callee, args = node["callee"], node["args"]
+            if callee["k"] == "member":
+                receiver = callee["obj"]
+                if callee["name"] == "push":
+                    for arg in args:
+                        self.taint([path_root(receiver)], arg)
+                if callee["name"] == "then" or self.refs_taint(receiver):
+                    for arg in args:
+                        if arg["k"] in ("arrow", "fnexpr"):
+                            self.tainted.update(pattern_names_list(arg["params"]))
+            elif callee["k"] == "id" and callee["name"] in functions:
+                for params in functions[callee["name"]]:
+                    for param, arg in zip(params, args):
+                        self.taint(pattern_names(param), arg)
+            elif callee["k"] == "id" and callee["name"] == "pipeline":
+                # Every stage after the first reads the one before it.
+                for stage in args[2:]:
+                    if stage["k"] in ("arrow", "fnexpr") and stage["params"]:
+                        self.tainted.update(pattern_names(stage["params"][0]))
+                    elif stage["k"] == "id" and stage["name"] in functions:
+                        for params in functions[stage["name"]]:
+                            if params:
+                                self.tainted.update(pattern_names(params[0]))
+        if k == "var":
+            for pattern, init in node["decls"]:
+                if pattern[0] == "id" and init is not None and init["k"] in ("arrow", "fnexpr") and \
+                        self.refs_taint(init["body"]):
+                    self.tainted.add(pattern[1])
+        for value in node.values():
+            self.pretaint_walk(value, functions)
 
     def taint(self, names, source):
         if source is not None and self.refs_taint(source):
@@ -2174,7 +2257,7 @@ class Translator:
         if id(node) not in self.claimed:
             self.meaning_change("unchecked_agent_result", line)
         prompt = self.expr(args[0])
-        options, info = self.options(args[1] if len(args) > 1 else None, line)
+        options, info = self.options(args[1] if len(args) > 1 else None, line, args[0])
         self.check_call(args[0], info, line)
         self.agent_calls += 1
         return f"wf.agent({prompt}, {options})"
@@ -2185,15 +2268,17 @@ class Translator:
             self.problem("agent_arity", call["line"])
             return "nil", "nil"
         prompt = self.expr(args[0])
-        options, info = self.options(args[1] if len(args) > 1 else None, call["line"])
+        options, info = self.options(args[1] if len(args) > 1 else None, call["line"], args[0])
         self.check_call(args[0], info, call["line"])
         self.agent_calls += 1
         return prompt, options
 
-    def options(self, node, line):
-        """The call's options as a table, the limits they need from the grant, and what the checks read of them."""
+    def options(self, node, line, prompt=None):
+        """The call's options as a table, the limits they need from the grant, and what the checks read of them.
+        `prompt` is the call's prompt expression: a call that names no tools and carries another agent's output in its
+        prompt or `system` keeps the read-only set."""
         values = {}
-        info = {"tools": None, "system": None, "commands": False}
+        info = {"tools": None, "system": None, "commands": False, "implicit": False}
         if node is not None:
             if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
                 self.problem("dynamic_options", line)
@@ -2205,10 +2290,17 @@ class Translator:
                 elif key not in AGENT_OPTION_KEYS:
                     self.problem("agent_option:" + key, prop[3])
                 values[key] = prop[2]
-        info["tools"], info["commands"] = self.record_grant(values, line)
+        tainted = self.refs_taint(prompt) or self.refs_taint(values.get("system"))
+        info["tools"], info["commands"], info["implicit"] = self.record_grant(values, line, tainted)
         info["system"] = values.get("system")
         props = list(node["props"]) if node is not None else []
-        if info["commands"]:
+        if info["implicit"]:
+            # The default is written into the call, so the library's own default never stands in for it.
+            items = [{"k": "str", "value": tool, "line": line} for tool in info["tools"]]
+            props.append(("prop", "tools", {"k": "array", "items": items, "line": line}, line))
+            if info["commands"]:
+                props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
+        elif info["commands"]:
             # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead.
             props = [prop for prop in props if prop[1] != "tools"]
             kept = [tool for tool in info["tools"] if tool != "Bash"]
@@ -2246,9 +2338,10 @@ class Translator:
             self.meaning_change("vendor:codex", line)
         return vendor
 
-    def record_grant(self, values, line):
+    def record_grant(self, values, line, tainted=False):
         """Adds the call's literal options to the grant and records what they leave to the session. Returns the call's
-        literal tools, or None, and whether the call runs commands."""
+        tools (its literal list, or the default of a call that names none, or None), whether the call runs commands,
+        and whether its tools are the default."""
         vendor = self.record_vendor(values, line) or "claude"
         self.record_choice(values, "model", self.default_model, self.models.setdefault(vendor, set()),
                            lambda v: MODEL_RE.match(v), line)
@@ -2257,9 +2350,24 @@ class Translator:
         tools = values.get("tools")
         listed = None
         commands = False
-        if tools is None:
-            self.tools_omitted = True
+        implicit = tools is None
+        if implicit and tainted:
+            # Another agent's output is untrusted text: a call that reads it gets no write and no command.
+            listed = list(DEFAULT_TOOLS)
+            self.tools.update(listed)
+            self.meaning_change("implicit_tools_tainted", line)
+        elif implicit:
+            # Claude Code gives such an agent every tool; the host's grant goes as far as edits in the worktree and the
+            # operator's command prefixes, and never to an MCP server.
+            listed = list(IMPLICIT_TOOLS)
+            self.tools.update(listed)
             self.meaning_change("implicit_tools", line)
+            if self.command_prefixes:
+                commands = True
+                self.commands.add(vendor)
+            if vendor == "codex":
+                # A Codex call that can Edit or Write runs workspace-write, which needs `commands.codex`.
+                self.commands.add("codex")
         elif tools["k"] == "array" and all(item["k"] == "str" for item in tools["items"]):
             listed = [item["value"] for item in tools["items"]]
             for tool in listed:
@@ -2287,7 +2395,7 @@ class Translator:
         else:
             self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
         self.record_number(values, "deadline_ms", DEFAULT_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
-        return listed, commands
+        return listed, commands, implicit
 
     def record_choice(self, values, key, default, grant, valid, line):
         node = values.get(key)
@@ -2642,9 +2750,6 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if "claude" in translator.vendors:
             limits["max_budget_usd"] = max(translator.budgets)
         limits["max_deadline_ms"] = max(translator.deadlines)
-        # A call that names no tools uses the read-only set, so the grant holds it as well.
-        if translator.tools_omitted:
-            translator.tools.update(DEFAULT_TOOLS)
         limits["tools"] = sorted(translator.tools)
         commands = {}
         if "claude" in translator.commands:

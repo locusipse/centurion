@@ -4,6 +4,13 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A translated call that names no tools gets `Read`, `Grep`, `Glob`, `Edit`
+  and `Write`, written into the call and the grant, and commands under the
+  prefixes of `--command-prefix`; a Codex call gets `commands.codex`. A call
+  whose prompt or `system` carries another agent's output keeps the read-only
+  set (the meaning change `implicit_tools_tainted`); the translator reads the
+  whole script for that before it translates a call. No translated call gets
+  an MCP server ([tools](plugins/centurion/skills/author-workflow/references/translation.md#tools)).
 - The workflow translator's catalogue mode: `js2lua.py --catalogue DIR`
   translates every `.js` script under a directory into a temporary directory,
   installs nothing, and prints per script `translated`, its unsupported
