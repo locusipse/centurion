@@ -196,9 +196,9 @@ outcome, the runner checks the worktree with `git status --porcelain
 --untracked-files=all`: unchanged, it is removed; changed, it is kept, its
 state is committed the same way and
 `refs/centurion/calls/<root run id>/<activity id>` points at the commit. The
-result's `workspace` adds `isolated` (true), `kept` and, when kept,
-`head_commit` and `ref`; `path` is the call's worktree and `base_commit` the
-commit it was cut from. Merging a kept commit into the root's worktree is the
+result's workspace object adds `workspace.isolated` (true), `workspace.kept`
+and, when kept, `workspace.head_commit` and `workspace.ref`; `workspace.path`
+is the call's worktree and `workspace.base_commit` the commit it was cut from. Merging a kept commit into the root's worktree is the
 workflow's: the commit is in the repository's object store, so a later call
 with `git merge` or `git cherry-pick` under its command prefixes can take it.
 Replay reads the recorded result and never makes, checks or removes a

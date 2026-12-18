@@ -355,7 +355,7 @@ removed. Merging is the workflow's: a later call in the root's worktree with
 `git merge` or `git cherry-pick` under its command prefixes. A `wf.parallel`
 with an isolated item runs every item through `centurion-agent-call@3`
 (`library/agent-call-v3`, installed beside `library/agent-call`), and its
-fourth return value, `workspaces`, holds each isolated item's `workspace`. The
+fourth return value, `workspaces`, holds each isolated item's `reply.workspace`. The
 grant needs `isolated_worktrees`, the most worktrees one root run may make
 ([validation reference](validation.md#grant-two-vendors-and-commands)); past
 it the call ends the run `agent_input_refused`. The bundle needs

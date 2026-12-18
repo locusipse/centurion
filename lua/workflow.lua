@@ -903,7 +903,7 @@ end
 -- only when it completed. It fails only when the activity failed, with that failure's code. The bundle named by
 -- wf.CHILD_BUNDLE calls this from its main.lua with version 2, `centurion.agent@2`; without a version it calls
 -- `centurion.agent@1`, as `centurion-agent-call@1` always has. wf.CHILD_BUNDLE_V3 calls it with version 3,
--- `centurion.agent@3`, and its completion adds the call's `workspace`.
+-- `centurion.agent@3`, and its completion adds the call's workspace object (`reply.workspace`).
 -- @param version Optional: 2 for `centurion.agent@2`, 3 for `centurion.agent@3`; nil for `centurion.agent@1`.
 function wf.run_child(version)
   if version ~= nil and version ~= 2 and version ~= 3 then
@@ -961,7 +961,7 @@ end
 -- Returns `results, failures, costs, workspaces`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
 -- `completed`, so read it with `for i = 1, results.n`. `failures` lists {index, outcome, reason} for those calls. `costs`
 -- holds the recorded `cost_usd` of each call (0 when the call recorded none), `costs.n` and their sum `costs.total`, for
--- every outcome: a call that did not complete still cost. `workspaces[i]` is the `workspace` of an item with
+-- every outcome: a call that did not complete still cost. `workspaces[i]` is the `reply.workspace` of an item with
 -- `isolation = "worktree"` (its path, and whether it was kept with its commit and ref), nil for any other. A child
 -- that did not complete (failed, refused, cancelled, nondeterministic) is an infrastructure failure: the run ends with
 -- parallel_child_failed, naming the item, its status and its error.

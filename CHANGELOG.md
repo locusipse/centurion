@@ -9,11 +9,11 @@ What changed in each tagged release of this repository, newest first.
   current state. An unchanged worktree is removed after the call; a changed
   one is kept, its state committed and
   `refs/centurion/calls/<root run id>/<activity id>` pointed at the commit,
-  and the result's `workspace` says which. The grant's `isolated_worktrees`
+  and the result's `workspace.kept` says which. The grant's `isolated_worktrees`
   (0 to 64) bounds how many one root run makes. The workflow library sends
   the option, `wf.parallel` runs `centurion-agent-call@3`
   (`library/agent-call-v3`) for an isolated item and returns each item's
-  `workspace`, and the translator maps `isolation: 'worktree'`
+  `reply.workspace`, and the translator maps `isolation: 'worktree'`
   (`--isolated-worktrees`, default 16). Versions 1 and 2 are unchanged
   ([agent activity guide](docs/guides/agent-activity.md)).
 - The translator translates `try { ... } catch (e) { ... }`: a `throw`, the
