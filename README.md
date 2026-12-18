@@ -36,7 +36,8 @@ Status (2026-12-18):
   (`centurion eval`). Paste and run: the translator installs and runs a
   Claude Code workflow script (`js2lua.py --run`), with its fan-out of a
   helper, its `parallel` items with a body and its `pipeline` as child runs,
-  `try`/`catch` over script-level errors and `isolation: 'worktree'`, under a
+  `try`/`catch` over script-level errors, options built in a variable and
+  `isolation: 'worktree'`, under a
   run cost ceiling that a fan-out's children share; its live comparison with
   Claude Code has not been run. An observed live run on 2026-12-15 passed the turn eval
   on Claude Code and Codex; two example evals failed live on open findings.

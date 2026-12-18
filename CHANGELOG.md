@@ -25,6 +25,14 @@ What changed in each tagged release of this repository, newest first.
   `async () => ...`) runs as a child run, one per item, under the helper
   fan-out's rule for the names it reads
   ([helper fan-out and pipeline](plugins/centurion/skills/author-workflow/references/translation.md#helper-fan-out-and-pipeline)).
+- The translator resolves options built in a variable: a `const` object, a
+  spread of one, `Object.assign` onto a literal, and a helper's parameter
+  that every caller fills with literals. The keys that decide the grant or
+  the cost must resolve before the run, and the grant is the union of the
+  callers' sets; `label`, `phase` and `schema` may come from the run. The
+  rest is refused as `dynamic_options`, `dynamic_options_spread` or
+  `dynamic_option:KEY`
+  ([options built in a variable](plugins/centurion/skills/author-workflow/references/translation.md#options-built-in-a-variable)).
 - The run cost ceiling of a translated bundle is shared among a fan-out's
   children: each gets an equal share of what is left and returns what it
   spent, so the tree stays within the ceiling plus the calls live when a

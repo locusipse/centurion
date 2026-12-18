@@ -330,6 +330,29 @@ Every other `try` is translated as a general one, below.
 `catch` that destructures its error is `catch_binding_pattern`. A `try` inside code the translator does not emit is
 still `try_catch`.
 
+### Options built in a variable
+
+A call's options need not be written in the call. The translator resolves, before the run:
+
+- a `const` (or a `let` nothing reassigns) bound to an object literal: `agent(p, READER)`;
+- a spread of one, with keys of the call's own: `agent(p, { ...READER, label: 'x' })`;
+- `Object.assign` onto an object literal: `Object.assign({ tools: ['Read'] }, opts, { label })`;
+- a parameter of a named helper, when every use of the helper is a call and every call passes options it can resolve
+  this way, or none.
+
+The call then sees one or more option sets (one for each caller of a helper). `vendor`, `model`, `effort`, `tools`,
+`system`, `max_budget_usd`, `deadline_ms`, `isolation` and `agentType` decide the grant or the cost: they must be
+literals in every set. The grant is the union of the sets, `tools` must be the same in every set, and so must
+`isolation`. `--default-model`, `--default-effort` and `--default-vendor` fill a key only the sets that do not name
+it: the operator's value is written first in the call, so a caller that names one wins. `label`, `phase` and `schema`
+only shape the output or the display, so they may come from the run, including a later `opts.label = ...`. The
+bundle builds the object when the run reaches the call, as the script does.
+
+Anything else is refused by name: `dynamic_options_spread` for a spread of a value the translator cannot see (such as
+`...args.options`), `dynamic_option:KEY` for a key that decides the grant set from the run or set later on the
+object, and `dynamic_options` for the rest (options from `args` or another call, a conditional, a name declared more
+than once, a helper used other than by calling it).
+
 ### Model and effort
 
 A call that names no `model` is the unsupported construct `implicit_model`, and one that names no `effort` is
@@ -454,7 +477,8 @@ to write the same thing:
 | `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
-| `dynamic_option:model` (and `vendor`, `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
+| `dynamic_option:model` (and `vendor`, `effort`, `tools`, `system`, `max_budget_usd`, `deadline_ms`, `isolation`) | The grant must be closed and known at install (see [Options built in a variable](#options-built-in-a-variable)) | write the literal value, in the call or in a `const` object |
+| `dynamic_options`, `dynamic_options_spread` | Options the translator cannot resolve before the run | bind them to a `const` object literal, or pass literals to the helper |
 | `null_property:KEY` | A `null` in an object is dropped from a Lua table, and the JSON would lose it | leave the key out, or give it a string or number |
 | `json_replacer`, `global_call:JSON.stringify` (no argument, or more than three) | Only `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` translate | write the pieces out |
 | `new_expression` | Only `new Error(msg)` and `new Set(...)` are translated | build the value with the subset |

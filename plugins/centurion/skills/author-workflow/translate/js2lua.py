@@ -69,6 +69,11 @@ KNOWN_GLOBALS = {"JSON", "Promise", "Math", "Object", "Array", "String", "Number
                  "pipeline", "schema", "schemas", "process", "require"}
 AGENT_OPTION_KEYS = {"vendor", "model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label",
                      "phase", "isolation"}
+# The options that decide what a call may do or spend: when the options are built in a variable, each of these must
+# resolve to a literal at translate time. The others (`label`, `phase`, `schema`) only shape the output or the display
+# and may be computed when the script runs.
+STATIC_OPTION_KEYS = ("vendor", "model", "effort", "tools", "system", "max_budget_usd", "deadline_ms", "isolation",
+                      "agentType")
 # How many isolated worktrees one run may make, when the script asks for any: the grant's `isolated_worktrees`.
 DEFAULT_ISOLATED_WORKTREES = 16
 MAX_ISOLATED_WORKTREES = 64
@@ -1434,6 +1439,8 @@ class Translator:
         self.commands = set()  # the vendors whose calls need the grant's `commands` entry
         self.deadlines = []
         self.meta = None
+        self.script = None  # the whole parsed script, where options built in a variable are resolved
+        self.bindings = None  # name to the places that declare it in the whole script
 
     # bookkeeping
     def problem(self, construct, line):
@@ -1458,6 +1465,7 @@ class Translator:
 
     # program
     def program(self, stmts):
+        self.script = stmts
         top = []
         for st in stmts:
             if st["k"] == "var" and st.get("export") and any(p == ("id", "meta") for p, _ in st["decls"]):
@@ -1641,6 +1649,7 @@ class Translator:
                                self.default_vendor, self.command_prefixes, name=name, version=self.version, child=True,
                                max_run_usd=self.max_run_usd)
             child.tainted = set(self.tainted)
+            child.script = self.script
             child.literals = dict(self.literals)
             child.parallel_depth = 1  # every child of a fan-out shares the root run's worktree
             body = child.child_program(spec)
@@ -2807,32 +2816,64 @@ class Translator:
     def options(self, node, line, prompt=None):
         """The call's options as a table, the limits they need from the grant, and what the checks read of them.
         `prompt` is the call's prompt expression: a call that names no tools and carries another agent's output in its
-        prompt or `system` keeps the read-only set."""
-        values = {}
+        prompt or `system` keeps the read-only set.
+
+        Options built in a variable (a `const` object, a spread of one, `Object.assign` onto a literal, or a helper's
+        parameter whose every call passes one) are resolved here into the option sets the call can see. The keys that
+        decide the grant or the cost must resolve to literals in every set; the others are read when the run has them."""
         info = {"tools": None, "system": None, "commands": False, "implicit": False, "isolated": False}
-        if node is not None:
-            if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
-                self.problem("dynamic_options", line)
+        literal = node is None or (node["k"] == "object" and all(p[0] == "prop" for p in node["props"]))
+        if literal:
+            emit = node
+            variants = [{prop[1]: prop[2] for prop in node["props"]}] if node is not None else [{}]
+        else:
+            resolved = self.resolve_options(node, line)
+            if resolved is None:
                 return "nil", info
-            for prop in node["props"]:
-                key = prop[1]
+            emit, variants = resolved
+        problems_before, meaning_before = len(self.problems), len(self.meaning)
+        seen = set()
+        for values in variants:
+            for key, value in values.items():
+                if (key, id(value)) in seen:
+                    continue
+                seen.add((key, id(value)))
+                vline = value.get("line", line)
                 if key == "isolation":
-                    # A worktree of the call's own: agent.run version 3, under the grant's isolated_worktrees.
-                    if prop[2]["k"] == "str" and prop[2]["value"] == "worktree":
-                        info["isolated"] = True
-                        self.isolated_calls += 1
-                        self.meaning_change("isolated_worktree", prop[3])
-                    else:
-                        self.problem("unsupported_option:isolation", prop[3])
+                    if not (value["k"] == "str" and value["value"] == "worktree"):
+                        self.problem("unsupported_option:isolation", vline)
                 elif key == "agentType":
-                    self.problem("unsupported_option:" + key, prop[3])
+                    self.problem("unsupported_option:" + key, vline)
                 elif key not in AGENT_OPTION_KEYS:
-                    self.problem("agent_option:" + key, prop[3])
-                values[key] = prop[2]
-        tainted = self.refs_taint(prompt) or self.refs_taint(values.get("system"))
-        info["tools"], info["commands"], info["implicit"] = self.record_grant(values, line, tainted)
-        info["system"] = values.get("system")
-        props = list(node["props"]) if node is not None else []
+                    self.problem("agent_option:" + key, vline)
+        isolated = {"isolation" in values and values["isolation"]["k"] == "str"
+                    and values["isolation"]["value"] == "worktree" for values in variants}
+        if len(isolated) > 1:
+            self.problem("dynamic_option:isolation", line)
+        elif True in isolated:
+            # A worktree of the call's own: agent.run version 3, under the grant's isolated_worktrees.
+            info["isolated"] = True
+            self.isolated_calls += 1
+            self.meaning_change("isolated_worktree", variants[0]["isolation"].get("line", line))
+        tainted = self.refs_taint(prompt) or any(self.refs_taint(values.get("system")) for values in variants)
+        outcomes = []
+        for values in variants:
+            outcome = self.record_grant(values, line, tainted)
+            if outcome not in outcomes:
+                outcomes.append(outcome)
+        if len(outcomes) > 1:
+            self.problem("dynamic_option:tools", line)
+        info["tools"], info["commands"], info["implicit"] = outcomes[0]
+        info["system"] = next((values["system"] for values in variants if "system" in values), None)
+        # One call reports each problem and meaning change once, however many option sets it can see.
+        self.problems[problems_before:] = list(dict.fromkeys(self.problems[problems_before:]))
+        self.meaning[meaning_before:] = list(dict.fromkeys(self.meaning[meaning_before:]))
+        if emit is None:
+            props = []
+        elif emit["k"] == "object":
+            props = list(emit["props"])
+        else:
+            props = [("spread", emit)]
         if info["implicit"]:
             # The default is written into the call, so the library's own default never stands in for it.
             items = [{"k": "str", "value": tool, "line": line} for tool in info["tools"]]
@@ -2841,21 +2882,263 @@ class Translator:
                 props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
         elif info["commands"]:
             # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead.
-            props = [prop for prop in props if prop[1] != "tools"]
+            props = [prop for prop in props if prop[0] != "prop" or prop[1] != "tools"]
             kept = [tool for tool in info["tools"] if tool != "Bash"]
-            if kept:
-                items = [{"k": "str", "value": tool, "line": line} for tool in kept]
+            if kept or not literal:
+                # Options built elsewhere may still hold `Bash`: the list written last is the one the call gets.
+                items = [{"k": "str", "value": tool, "line": line} for tool in (kept or DEFAULT_TOOLS)]
                 props.append(("prop", "tools", {"k": "array", "items": items, "line": line}, line))
             props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
         # A call the script leaves to the session's model or effort gets the operator's choice, in the call itself, so
-        # the library's own default never stands in for it; so does the vendor, when the operator names one.
+        # the library's own default never stands in for it; so does the vendor, when the operator names one. When only
+        # some of the option sets name it, the choice goes first, so a set that names it wins.
         for key, value in (("vendor", self.default_vendor), ("model", self.default_model),
                            ("effort", self.default_effort)):
-            if key not in values and value is not None:
-                props.append(("prop", key, {"k": "str", "value": value, "line": line}, line))
+            named = [key in values for values in variants]
+            if value is None or all(named):
+                continue
+            prop = ("prop", key, {"k": "str", "value": value, "line": line}, line)
+            if any(named):
+                props.insert(0, prop)
+            else:
+                props.append(prop)
         if not props:
             return "nil", info
         return self.expr({"k": "object", "props": props, "line": line}), info
+
+    # options built in a variable
+    def resolve_options(self, node, line):
+        """`node` as (the expression to emit, the option sets it can hold), or None after naming the problem."""
+        if self.script is None:
+            self.problem("dynamic_options", line)
+            return None
+        failure = []
+        variants = self.option_variants(node, failure, set())
+        if variants is None:
+            for name in dict.fromkeys(failure or ["dynamic_options"]):
+                self.problem(name, line)
+            return None
+        return self.assign_as_object(node), variants
+
+    def assign_as_object(self, node):
+        """`Object.assign({...}, a, b)` as the object `{..., ...a, ...b}`: the same value, as the target is a literal."""
+        if self.is_object_assign(node):
+            first, rest = node["args"][0], node["args"][1:]
+            return {"k": "object", "props": list(first["props"]) + [("spread", arg) for arg in rest],
+                    "line": node["line"]}
+        return node
+
+    def is_object_assign(self, node):
+        callee = node.get("callee") if node["k"] == "call" else None
+        return (callee is not None and callee["k"] == "member" and callee["name"] == "assign"
+                and callee["obj"]["k"] == "id" and callee["obj"]["name"] == "Object"
+                and "Object" not in self.script_bindings() and node["args"] and node["args"][0]["k"] == "object"
+                and all(arg["k"] != "spread" for arg in node["args"]))
+
+    def option_variants(self, node, failure, active):
+        """The option sets `node` can hold when the run reaches it, each a key to the expression that gives its value,
+        or None (with the problem's name in `failure`) when one cannot be known before the run."""
+        k = node["k"]
+        if k == "null":
+            return [{}]
+        if k == "call" and self.is_object_assign(node):
+            node = self.assign_as_object(node)
+            k = "object"
+        if k == "object":
+            variants = [{}]
+            for prop in node["props"]:
+                if prop[0] == "prop":
+                    for values in variants:
+                        values[prop[1]] = prop[2]
+                elif prop[0] == "spread":
+                    inner = self.option_variants(prop[1], failure, active)
+                    if inner is None:
+                        if not failure:
+                            failure.append("dynamic_options_spread")
+                        return None
+                    variants = [{**values, **more} for values in variants for more in inner]
+                    if len(variants) > 64:
+                        failure.append("dynamic_options")
+                        return None
+                else:
+                    failure.append("dynamic_options")
+                    return None
+            return variants
+        if k == "id":
+            return self.name_variants(node["name"], failure, active)
+        return None
+
+    def script_bindings(self):
+        """Every name the whole script declares, to the places that declare it: ("var", kind, init), ("param",
+        function name or None, index) or ("other",)."""
+        if self.bindings is not None:
+            return self.bindings
+        found = {}
+
+        def add(name, place):
+            found.setdefault(name, []).append(place)
+
+        def walk(n, owner=None):
+            if isinstance(n, dict):
+                k = n.get("k")
+                if k == "fundecl":
+                    add(n["name"], ("other",))
+                    for index, pattern in enumerate(n["params"]):
+                        for name in pattern_names(pattern):
+                            add(name, ("param", n["name"] if pattern[0] == "id" else None, index))
+                    walk(n["body"])
+                    return
+                if k == "var":
+                    for pattern, init in n["decls"]:
+                        if pattern[0] == "id":
+                            add(pattern[1], ("var", n["kind"], init))
+                            if init is not None and init["k"] in ("arrow", "fnexpr"):
+                                walk_function(init, pattern[1] if n["kind"] == "const" else None)
+                            elif init is not None:
+                                walk(init)
+                        else:
+                            for name in pattern_names(pattern):
+                                add(name, ("other",))
+                            walk(init)
+                    return
+                if k in ("arrow", "fnexpr"):
+                    walk_function(n, None)
+                    return
+                if k == "forof":
+                    for name in pattern_names(n["pattern"]):
+                        add(name, ("other",))
+                elif k == "try" and n.get("param") is not None:
+                    for name in pattern_names(n["param"]):
+                        add(name, ("other",))
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        def walk_function(fn, name):
+            for index, pattern in enumerate(fn["params"]):
+                for param in pattern_names(pattern):
+                    add(param, ("param", name if pattern[0] == "id" else None, index))
+            walk(fn["body"])
+
+        walk(self.script)
+        self.bindings = found
+        return found
+
+    def name_variants(self, name, failure, active):
+        places = self.script_bindings().get(name, [])
+        if len(places) != 1 or name in active:
+            # Not declared, declared more than once (so which one a use means depends on scope), or a cycle.
+            failure.append("dynamic_options")
+            return None
+        place = places[0]
+        active = active | {name}
+        if place[0] == "var" and place[2] is not None:
+            if name in mutated_names(self.script) and not self.display_only_changes(name, failure):
+                return None
+            if place[1] != "const" and self.reassigned(name):
+                failure.append("dynamic_options")
+                return None
+            return self.option_variants(place[2], failure, active)
+        if place[0] == "param" and place[1] is not None:
+            if name in mutated_names(self.script):
+                failure.append("dynamic_options")
+                return None
+            return self.parameter_variants(place[1], place[2], failure, active)
+        failure.append("dynamic_options")
+        return None
+
+    def reassigned(self, name):
+        def walk(n):
+            if isinstance(n, dict):
+                if n.get("k") in ("assign", "update") and is_id(n["target"], name):
+                    return True
+                return any(walk(v) for v in n.values())
+            if isinstance(n, (list, tuple)):
+                return any(walk(v) for v in n)
+            return False
+        return walk(self.script)
+
+    def display_only_changes(self, name, failure):
+        """Whether every change the script makes to the options object `name` sets one key that only shapes the output
+        or the display (`name.label = ...`). A change to a key that decides the grant or the cost is named."""
+        ok = True
+
+        def walk(n):
+            nonlocal ok
+            if isinstance(n, dict):
+                k = n.get("k")
+                target = n.get("target") if k in ("assign", "update") else None
+                if target is not None and target["k"] in ("id", "member", "index") and path_root(target) == name:
+                    if k == "assign" and n["op"] == "=" and target["k"] == "member" and is_id(target["obj"], name):
+                        key = target["name"]
+                        if key == "agentType":
+                            failure.append("unsupported_option:agentType")
+                            ok = False
+                        elif key in STATIC_OPTION_KEYS:
+                            failure.append("dynamic_option:" + key)
+                            ok = False
+                        elif key not in AGENT_OPTION_KEYS:
+                            failure.append("agent_option:" + key)
+                            ok = False
+                    else:
+                        failure.append("dynamic_options")
+                        ok = False
+                elif k == "call" and n["callee"]["k"] == "member" and n["callee"]["name"] in ("push", "sort", "add") \
+                        and path_root(n["callee"]["obj"]) == name:
+                    failure.append("dynamic_options")
+                    ok = False
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        walk(self.script)
+        return ok
+
+    def parameter_variants(self, function, index, failure, active):
+        """The option sets a helper's parameter can hold: the union over every call of the helper, each of which must
+        pass options the translator can resolve. A helper used other than by calling it has calls the translator
+        cannot see."""
+        calls = []
+        uses = 0
+
+        def walk(n):
+            nonlocal uses
+            if isinstance(n, dict):
+                if n.get("k") == "id" and n["name"] == function:
+                    uses += 1
+                if n.get("k") == "call" and is_id(n["callee"], function):
+                    calls.append(n)
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        walk(self.script)
+        if not calls or uses != len(calls):
+            failure.append("dynamic_options")
+            return None
+        variants = []
+        for call in calls:
+            if any(arg["k"] == "spread" for arg in call["args"]):
+                failure.append("dynamic_options")
+                return None
+            if index >= len(call["args"]):
+                more = [{}]
+            else:
+                more = self.option_variants(call["args"][index], failure, active | {function})
+                if more is None:
+                    if not failure:
+                        failure.append("dynamic_options")
+                    return None
+            for values in more:
+                if values not in variants:
+                    variants.append(values)
+        return variants
 
     def record_vendor(self, values, line):
         """The call's vendor: its literal `vendor` option, else `--default-vendor`, else Claude.
