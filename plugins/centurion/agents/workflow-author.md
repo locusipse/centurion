@@ -55,8 +55,9 @@ never give `Edit`, `Write` or commands to a call that reads another agent's outp
 table and never call `wf.agent`. The options are `vendor`, `model`, `effort`,
 `tools`, `system`, `schema`, `max_budget_usd` (Claude only), `deadline_ms` and
 `commands`, which go to the call,
-and `label` and `phase`, which are only logged. `agentType` and `isolation`
-are refused with `unsupported_option`, and any other key with `invalid_options`.
+and `label` and `phase`, which are only logged. `isolation = "worktree"` runs the call in a worktree of its own
+through `centurion.agent@3` and needs the grant's `isolated_worktrees`; `agentType` is refused with
+`unsupported_option`, and any other key with `invalid_options`.
 Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@2`) in the
 trial database beside the workflow, and make the `agent.run` grant cover the
 library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.

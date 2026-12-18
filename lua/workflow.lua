@@ -46,6 +46,11 @@ local wf = {}
 wf.AGENT_ACTIVITY = "centurion.agent@2"
 wf.CHILD_BUNDLE = "centurion-agent-call@2"
 
+-- The activity and child bundle of a call with `isolation = "worktree"`: version 3, which runs the call in a worktree of
+-- its own (`plugins/centurion/skills/author-workflow/library/agent-call-v3`). A call without it stays on version 2.
+wf.AGENT_ACTIVITY_V3 = "centurion.agent@3"
+wf.CHILD_BUNDLE_V3 = "centurion-agent-call@3"
+
 -- The version 1 activity, which wf.run_child() without a version still calls: `centurion-agent-call@1`, installed before
 -- version 2, keeps its meaning (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
 wf.AGENT_ACTIVITY_V1 = "centurion.agent@1"
@@ -107,6 +112,7 @@ local VENDORS = { claude = true, codex = true }
 local AGENT_OPTIONS = {
   vendor = true,
   commands = true,
+  isolation = true,
   model = true,
   effort = true,
   tools = true,
@@ -122,10 +128,15 @@ local METADATA_OPTIONS = {
   phase = true,
 }
 
+-- Options the library reads itself and never sends: `on_refusal` is "fail" (the default) or "return".
+local LIBRARY_OPTIONS = {
+  on_refusal = true,
+}
+local ON_REFUSAL = { fail = true, ["return"] = true }
+
 -- Options of Claude Code scripts this library cannot honour.
 local UNSUPPORTED_OPTIONS = {
   agentType = true,
-  isolation = true,
 }
 
 -- The defaults wf.defaults may set, and the bundle's own, set before the first call.
@@ -138,6 +149,10 @@ local collecting = false
 local log_lines = {}
 local bundle_defaults = {}
 local called = false
+-- The tool uses a vendor refused in calls that returned their answer anyway (`on_refusal = "return"`), each
+-- {call, tool, target}, in the order the calls ended; wf.finish puts them in the run's result.
+local refusals = {}
+local MAX_REFUSALS = 256
 
 local function logs_copy()
   local copy = {}
@@ -173,9 +188,10 @@ local function check_options(opts)
     if UNSUPPORTED_OPTIONS[key] then
       refuse("unsupported_option", "agent option " .. tostring(key) .. " is not supported by the workflow library")
     end
-    if not AGENT_OPTIONS[key] and not METADATA_OPTIONS[key] then
+    if not AGENT_OPTIONS[key] and not METADATA_OPTIONS[key] and not LIBRARY_OPTIONS[key] then
       refuse("invalid_options", "agent option " .. tostring(key) ..
-        " is not one of vendor, model, effort, tools, system, schema, max_budget_usd, deadline_ms, commands, label, phase")
+        " is not one of vendor, model, effort, tools, system, schema, max_budget_usd, deadline_ms, commands, isolation, " ..
+        "label, phase, on_refusal")
     end
   end
   for key in pairs(METADATA_OPTIONS) do
@@ -188,6 +204,12 @@ local function check_options(opts)
   end
   if opts.commands ~= nil and type(opts.commands) ~= "boolean" then
     refuse("invalid_options", "agent option commands must be a boolean")
+  end
+  if opts.isolation ~= nil and opts.isolation ~= "worktree" then
+    refuse("invalid_options", "agent option isolation must be \"worktree\"")
+  end
+  if opts.on_refusal ~= nil and not ON_REFUSAL[opts.on_refusal] then
+    refuse("invalid_options", "agent option on_refusal must be \"fail\" or \"return\"")
   end
   return opts
 end
@@ -235,6 +257,7 @@ local function request_for(prompt, opts)
   if opts.commands then
     request.commands = true
   end
+  request.isolation = opts.isolation
   called = true
   return request, opts
 end
@@ -277,17 +300,54 @@ local function log_metadata(key, opts)
   end
 end
 
+-- True when @p reply is a call the vendor refused some tool uses in and that still ended in an answer: the host keeps
+-- the answer of a blocked call when the vendor gave one.
+local function returns_despite_refusal(reply, request)
+  if reply.outcome ~= "blocked" then
+    return false
+  end
+  if request.schema ~= nil then
+    return reply.structured ~= nil
+  end
+  return reply.answer ~= nil
+end
+
+-- The refusals of a blocked reply, each {tool, target}: the tool and what it was refused on, a path or a command.
+local function refusals_of(reply)
+  local list = {}
+  for _, denial in ipairs(reply.permission_denials or {}) do
+    list[#list + 1] = { tool = denial.tool_name, target = denial.target }
+  end
+  return list
+end
+
+-- Records @p list, the refusals a call or child under @p call met, for the run's result, and logs each one.
+local function note_refusals(call, list)
+  for _, entry in ipairs(list) do
+    if #refusals >= MAX_REFUSALS then
+      return
+    end
+    refusals[#refusals + 1] = { call = call, tool = entry.tool, target = entry.target }
+    wf.log("call " .. call .. " was refused " .. tostring(entry.tool) ..
+      (entry.target ~= nil and (" " .. tostring(entry.target)) or ""))
+  end
+end
+
 -- Makes one centurion.agent@2 call under @p key. It returns the answer (the structured object when the request had a
 -- schema, the text otherwise) and the reply when the outcome is `completed`, and nil and the reply for any other outcome. An activity
 -- that failed ends the run. The key must be unique in the run.
-local function call_agent(key, request)
-  local body, error_json = workflow.try_activity(key, wf.AGENT_ACTIVITY, json.encode(request), call_options(request))
+local function call_agent(key, request, on_refusal)
+  local activity = request.isolation and wf.AGENT_ACTIVITY_V3 or wf.AGENT_ACTIVITY
+  local body, error_json = workflow.try_activity(key, activity, json.encode(request), call_options(request))
   if body == nil then
     local cause = decode_cause(error_json)
     end_run(failure_code(cause), "agent call " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
   end
   local reply = json.decode(body)
-  if reply.outcome ~= "completed" then
+  if on_refusal == "return" and returns_despite_refusal(reply, request) then
+    reply.refusals = refusals_of(reply)
+    note_refusals(key, reply.refusals)
+  elseif reply.outcome ~= "completed" then
     return nil, reply
   end
   if request.schema ~= nil then
@@ -372,7 +432,7 @@ function wf.agent(prompt, opts)
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".agent-" .. sequence
   log_metadata(key, checked)
-  return call_agent(key, request)
+  return call_agent(key, request, checked.on_refusal)
 end
 
 -- True when @p name is 1 to 64 bytes of [a-z0-9._-]. The sandbox has no string patterns, so it reads the bytes.
@@ -891,15 +951,23 @@ end
 -- {outcome, value, cost_usd, reason}, and for version 2 the `vendor` too: any agent outcome is a value, and `value` is set
 -- only when it completed. It fails only when the activity failed, with that failure's code. The bundle named by
 -- wf.CHILD_BUNDLE calls this from its main.lua with version 2, `centurion.agent@2`; without a version it calls
--- `centurion.agent@1`, as `centurion-agent-call@1` always has.
--- @param version Optional: 2 for `centurion.agent@2`; nil for `centurion.agent@1`.
+-- `centurion.agent@1`, as `centurion-agent-call@1` always has. wf.CHILD_BUNDLE_V3 calls it with version 3,
+-- `centurion.agent@3`, and its completion adds the call's workspace object (`reply.workspace`).
+-- @param version Optional: 2 for `centurion.agent@2`, 3 for `centurion.agent@3`; nil for `centurion.agent@1`.
 function wf.run_child(version)
-  if version ~= nil and version ~= 2 then
-    return workflow.fail(json.encode({ code = "invalid_options", message = "run_child takes no version or 2",
+  if version ~= nil and version ~= 2 and version ~= 3 then
+    return workflow.fail(json.encode({ code = "invalid_options", message = "run_child takes no version, 2 or 3",
       retryable = false }))
   end
-  local activity = version == 2 and wf.AGENT_ACTIVITY or wf.AGENT_ACTIVITY_V1
+  local activity = wf.AGENT_ACTIVITY_V1
+  if version == 2 then
+    activity = wf.AGENT_ACTIVITY
+  elseif version == 3 then
+    activity = wf.AGENT_ACTIVITY_V3
+  end
   local request = json.decode(workflow.input())
+  local on_refusal = request.on_refusal
+  request.on_refusal = nil
   local body, error_json = workflow.try_activity("call", activity, json.encode(request), call_options(request))
   if body == nil then
     local cause = decode_cause(error_json)
@@ -912,15 +980,23 @@ function wf.run_child(version)
   end
   local reply = json.decode(body)
   local value = nil
-  if reply.outcome == "completed" then
+  local returned = nil
+  if on_refusal == "return" and returns_despite_refusal(reply, request) then
+    returned = refusals_of(reply)
+  end
+  if reply.outcome == "completed" or returned ~= nil then
     value = reply.answer
     if request.schema ~= nil then
       value = reply.structured
     end
   end
   local vendor = nil
-  if version == 2 then
+  if version ~= nil then
     vendor = reply.vendor
+  end
+  local workspace = nil
+  if version == 3 then
+    workspace = reply.workspace
   end
   return workflow.complete(json.encode({
     outcome = reply.outcome,
@@ -928,6 +1004,8 @@ function wf.run_child(version)
     cost_usd = reply.cost_usd,
     reason = reply.reason,
     vendor = vendor,
+    workspace = workspace,
+    refusals = returned,
   }))
 end
 
@@ -936,15 +1014,18 @@ end
 -- Each call is a child run of wf.CHILD_BUNDLE, with the grant narrowed to agent.run. The group
 -- waits for all of them (collect_all).
 --
--- Returns `results, failures, costs`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
+-- Returns `results, failures, costs, workspaces`. `results.n` is the number of thunks and a slot is nil when that call's outcome was not
 -- `completed`, so read it with `for i = 1, results.n`. `failures` lists {index, outcome, reason} for those calls. `costs`
 -- holds the recorded `cost_usd` of each call (0 when the call recorded none), `costs.n` and their sum `costs.total`, for
--- every outcome: a call that did not complete still cost. A child
+-- every outcome: a call that did not complete still cost. `workspaces[i]` is the `reply.workspace` of an item with
+-- `isolation = "worktree"` (its path, and whether it was kept with its commit and ref), nil for any other. A child
 -- that did not complete (failed, refused, cancelled, nondeterministic) is an infrastructure failure: the run ends with
 -- parallel_child_failed, naming the item, its status and its error.
 --
--- An item may name either vendor. Every child shares the root run's one worktree, so parallel calls
--- are for read-only tools or for writes to disjoint paths; an item with `commands`, or a Codex item with Edit or Write
+-- An item may name either vendor. Every child without `isolation` shares the root run's one worktree, so those calls
+-- are for read-only tools or for writes to disjoint paths, and an item with `isolation = "worktree"` writes in a worktree
+-- of its own (a group with one such item runs every item through wf.CHILD_BUNDLE_V3, which sends version 2's requests
+-- to version 3 unchanged); an item with `commands`, or a Codex item with Edit or Write
 -- (which runs in Codex's workspace-write sandbox), can write as well, and two builds in one tree collide. A Codex call
 -- reports no cost, so its slot in `costs` is 0. Each item is one attempt of the tree's 16, across both vendors.
 -- @param opts.concurrency Children running at once: 1 to 256, default 4.
@@ -964,6 +1045,7 @@ function wf.parallel(thunks, opts)
 
   local items = {}
   local checked = {}
+  local isolated = false
   collecting = true
   for index = 1, count do
     local thunk = thunks[index]
@@ -978,6 +1060,11 @@ function wf.parallel(thunks, opts)
       error(prompt, 0)
     end
     local request, options_checked = request_for(prompt, options)
+    isolated = isolated or request.isolation ~= nil
+    -- The child reads on_refusal from its input and takes it out before the call: the activity never sees it.
+    if options_checked.on_refusal == "return" then
+      request.on_refusal = "return"
+    end
     items[index] = { key = "item-" .. index, input = json.encode(request) }
     checked[index] = options_checked
   end
@@ -989,7 +1076,7 @@ function wf.parallel(thunks, opts)
     log_metadata(group .. ".item-" .. index, checked[index])
   end
   workflow.children(group, {
-    workflow = wf.CHILD_BUNDLE,
+    workflow = isolated and wf.CHILD_BUNDLE_V3 or wf.CHILD_BUNDLE,
     items = items,
     concurrency = concurrency,
     on_failure = "collect_all",
@@ -999,6 +1086,7 @@ function wf.parallel(thunks, opts)
   local results = { n = count }
   local failures = {}
   local costs = { n = count, total = 0 }
+  local workspaces = { n = count }
   for index = 1, count do
     local status, body = workflow.child_result(group, "item-" .. index)
     if status ~= "completed" then
@@ -1013,13 +1101,17 @@ function wf.parallel(thunks, opts)
     local reply = json.decode(body)
     costs[index] = type(reply.cost_usd) == "number" and reply.cost_usd or 0
     costs.total = costs.total + costs[index]
-    if reply.outcome == "completed" then
+    workspaces[index] = reply.workspace
+    if type(reply.refusals) == "table" then
+      note_refusals(group .. ".item-" .. index, reply.refusals)
+    end
+    if reply.outcome == "completed" or (reply.refusals ~= nil and reply.value ~= nil) then
       results[index] = reply.value
     else
       failures[#failures + 1] = { index = index, outcome = reply.outcome, reason = reply.reason }
     end
   end
-  return results, failures, costs
+  return results, failures, costs, workspaces
 end
 
 -- The values of a parallel's results that are not nil, in order.
@@ -1034,8 +1126,38 @@ function wf.compact(results)
 end
 
 -- The value a bundle completes with: the result and the log, so the record shows what the run decided and why.
+-- With any refusal a call returned its answer despite (`on_refusal = "return"`), the record lists them too, each
+-- {call, tool, target}.
 function wf.finish(value)
-  return workflow.complete(json.encode({ result = value, logs = wf.logs(), phase = phase_title }))
+  local record = { result = value, logs = wf.logs(), phase = phase_title }
+  if #refusals > 0 then
+    record.refusals = wf.refusals()
+  end
+  return workflow.complete(json.encode(record))
+end
+
+-- The refusals so far, each {call, tool, target}, oldest first: the tool uses a vendor refused in calls made with
+-- `on_refusal = "return"`, here and in the child runs that handed theirs over with wf.add_refusals.
+function wf.refusals()
+  local copy = {}
+  for index, entry in ipairs(refusals) do
+    copy[index] = { call = entry.call, tool = entry.tool, target = entry.target }
+  end
+  return copy
+end
+
+-- Adds the refusals a child run returned (wf.refusals() of the child) under @p prefix, the child's name in this run:
+-- each keeps its own call, after the prefix and a slash. Entries that are not {call, tool} tables are skipped.
+function wf.add_refusals(prefix, list)
+  if type(prefix) ~= "string" or type(list) ~= "table" then
+    return
+  end
+  for _, entry in ipairs(list) do
+    if type(entry) == "table" and type(entry.tool) == "string" then
+      local target = type(entry.target) == "string" and entry.target or nil
+      note_refusals(prefix .. "/" .. tostring(entry.call), { { tool = entry.tool, target = target } })
+    end
+  end
 end
 
 -- Model turns and Centurion's tools. A model turn is one call of

@@ -4,13 +4,18 @@
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
                 [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
                 [--command-prefix "make test" ...] [--strict]
+    js2lua.py --catalogue DIR [--default-model MODEL] [--default-effort EFFORT] [--repository PATH] [--json] ...
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
-`agent()`, `parallel()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json and
-main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. The
+`agent()`, `parallel()`, `pipeline()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json
+and main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. A `parallel` over
+a top-level helper and a `pipeline` run one child run per item, of child bundles written beside the bundle, in
+`<out>.children/`. The
 grant is `agent.run`'s version 2 limits, keyed by vendor: a call runs on Claude Code unless its
 literal `vendor` option, a Centurion extension, or `--default-vendor` names Codex. `--command-prefix` turns a call's
-`Bash` tool into commands under the grant.
+`Bash` tool into commands under the grant. `--catalogue DIR` translates every `.js` script under a directory into a
+temporary directory and prints, per script, `translated` or its unsupported constructs, and the totals per construct and
+meaning change; it installs and runs nothing.
 
 Nothing is dropped silently. Every construct the translator does not handle is recorded with its line, and when there
 is any, no bundle is written: the exit status is 2 and the report names each construct. A file that is not readable
@@ -29,8 +34,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import uuid
 from pathlib import Path
 
 # --- Errors -------------------------------------------------------------------------------------------------------------
@@ -58,13 +68,33 @@ PARALLEL_CALLS = {"agent", "parallel", "phase", "log"}
 KNOWN_GLOBALS = {"JSON", "Promise", "Math", "Object", "Array", "String", "Number", "Boolean", "Error", "console",
                  "pipeline", "schema", "schemas", "process", "require"}
 AGENT_OPTION_KEYS = {"vendor", "model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label",
-                     "phase"}
+                     "phase", "isolation"}
+# The options that decide what a call may do or spend: when the options are built in a variable, each of these must
+# resolve to a literal at translate time. The others (`label`, `phase`, `schema`) only shape the output or the display
+# and may be computed when the script runs.
+STATIC_OPTION_KEYS = ("vendor", "model", "effort", "tools", "system", "max_budget_usd", "deadline_ms", "isolation",
+                      "agentType")
+# How many isolated worktrees one run may make, when the script asks for any: the grant's `isolated_worktrees`.
+DEFAULT_ISOLATED_WORKTREES = 16
+MAX_ISOLATED_WORKTREES = 64
+# The most directories `--read-dir` may name: the grant's `read_dirs` bound.
+MAX_READ_DIRS = 8
 # The library's defaults: a call that names none of these uses them, so the grant must allow them.
 DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
 DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
+# A translated call that names no cap gets the run cost ceiling as its budget, at most the grant's greatest, and the
+# grant's greatest deadline, 25 minutes: Claude Code bounds a call by neither, so the run's own bounds stand in.
+MAX_CALL_BUDGET_USD = 20
+CALL_DEADLINE_MS = 1500000
+# The run cost ceiling a translated bundle enforces when the operator names none, in USD, and the largest one allowed.
+DEFAULT_MAX_RUN_USD = 5
+MAX_RUN_USD_LIMIT = 10000
+# The read-only set: the tools of a call that names none and whose prompt carries another agent's output.
 DEFAULT_TOOLS = ("Read", "Grep", "Glob")
+# The tools of any other call that names none: the file tools the host may grant, edits in the worktree included.
+IMPLICIT_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The tools the host may grant, and the two that change files.
 ALLOWED_TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
@@ -992,6 +1022,26 @@ end"""),
   end
   return tostring(v)
 end"""),
+    "js_try": (["js_str"], """local js_try_depth = 0
+local function js_raise(code, message)
+  if js_try_depth > 0 then
+    error({ js_throw = true, code = code, message = message }, 0)
+  end
+  return wf.fail(code, message)
+end
+local function js_raise_value(value, message)
+  if js_try_depth > 0 then
+    error({ js_throw = true, thrown = true, value = value, code = "script_error", message = message }, 0)
+  end
+  return wf.fail("script_error", message)
+end
+local function js_caught(err)
+  if type(err) == "table" and err.js_throw then
+    if err.thrown then return err.value end
+    return { name = "Error", message = js_str(err.message), code = err.code }
+  end
+  return { name = "TypeError", message = js_str(err) }
+end"""),
     "js_truthy": ([], "local function js_truthy(v)\n  return v ~= nil and v ~= false and v ~= 0 and v ~= \"\"\nend"),
     "js_add": (["js_str"], "local function js_add(a, b)\n  if type(a) == \"string\" or type(b) == \"string\" then\n"
                            "    return js_str(a) .. js_str(b)\n  end\n  return a + b\nend"),
@@ -1214,18 +1264,127 @@ end"""),
     "js_typeof": ([], "local function js_typeof(v)\n  if v == nil then return \"undefined\" end\n"
                       "  if type(v) == \"table\" then return \"object\" end\n  return type(v)\nend"),
     "js_error": (["js_str"], "local function js_error(message)\n  return js_str(message)\nend"),
-    "js_parallel": (["js_len", "js_sized"], "local function js_parallel(thunks, opts)\n  local posts = {}\n  local wrapped = {}\n"
+    "js_cost": ([], """local js_cost = { ceiling = 0, spent = 0 }
+local function js_cost_check()
+  if js_cost.spent >= js_cost.ceiling then
+    wf.fail("run_cost_ceiling", "the run's recorded cost reached its ceiling of " .. tostring(js_cost.ceiling)
+      .. " USD: no further agent call starts")
+  end
+end
+local function js_cost_add(usd)
+  if type(usd) == "number" then js_cost.spent = js_cost.spent + usd end
+end"""),
+    "js_agent": (["js_cost"], """local function js_agent(prompt, options)
+  js_cost_check()
+  local value, reply = wf.agent(prompt, options)
+  if reply ~= nil then js_cost_add(reply.cost_usd) end
+  return value, reply
+end"""),
+    "js_parallel": (["js_len", "js_sized", "js_cost"], "local function js_parallel(thunks, opts)\n  local posts = {}\n  local wrapped = {}\n"
                                 "  for i = 1, js_len(thunks) do\n    wrapped[i] = function()\n"
                                 "      local prompt, options, post = thunks[i]()\n"
                                 "      posts[i] = post or false\n      return prompt, options\n    end\n  end\n"
-                                "  local library = wf.parallel(wrapped, opts)\n"
+                                "  js_cost_check()\n"
+                                "  local library, _, costs = wf.parallel(wrapped, opts)\n"
+                                "  js_cost_add(costs.total)\n"
                                 "  local results = {}\n"
                                 "  for i = 1, library.n do\n"
                                 "    results[i] = library[i]\n"
                                 "    if posts[i] then results[i] = posts[i](library[i]) end\n  end\n"
                                 "  return js_sized(results, library.n)\nend"),
+    "js_throw": ([], """local function js_throw(code, message, value, thrown)
+  error({ js_throw = true, code = code, message = message, value = value, thrown = thrown }, 0)
+end
+local function js_caught(err)
+  if type(err) == "table" and err.js_throw then
+    if err.thrown then return err.value end
+    return { name = "Error", message = tostring(err.message), code = err.code }
+  end
+  return { name = "TypeError", message = tostring(err) }
+end"""),
+    "js_fanout": (["js_sized", "js_cost"], """local js_fanouts = { fanout = 0, pipeline = 0 }
+local function js_fanout(kind, items, opts, input_args)
+  js_fanouts[kind] = js_fanouts[kind] + 1
+  local group = kind .. "-" .. js_fanouts[kind]
+  local n = #items
+  if n == 0 then return js_sized({}, 0) end
+  local concurrency = 4
+  if opts ~= nil and opts.concurrency ~= nil then concurrency = opts.concurrency end
+  if math.type(concurrency) ~= "integer" or concurrency < 1 or concurrency > 256 then
+    wf.fail("invalid_options", "parallel concurrency must be an integer from 1 to 256")
+  end
+  js_cost_check()
+  -- Each child gets an equal share of what is left and returns what it spent, so the children together stay within
+  -- the ceiling, past it only by the calls live when a child reached its share.
+  local share = (js_cost.ceiling - js_cost.spent) / n
+  local spec = {}
+  for i = 1, n do
+    local input = { args = input_args, params = items[i].params, item = items[i].item, index = items[i].index,
+      cost_left = share }
+    spec[i] = { key = "item-" .. i, workflow = items[i].workflow, input = json.encode(input) }
+  end
+  workflow.children(group, { workflow = items[1].workflow, items = spec, concurrency = concurrency,
+    on_failure = "collect_all", grants = { "agent.run" } })
+  local results = {}
+  for i = 1, n do
+    local status, body = workflow.child_result(group, "item-" .. i)
+    local ok, reply = pcall(json.decode, body)
+    if not ok or type(reply) ~= "table" then reply = {} end
+    local label = group .. ".item-" .. i
+    if status ~= "completed" and reply.code == "run_cost_ceiling" then
+      wf.fail("run_cost_ceiling", label .. " reached its share, " .. tostring(share) .. " USD, of the run's cost ceiling of "
+        .. tostring(js_cost.ceiling) .. " USD")
+    end
+    if status ~= "completed" then
+      wf.fail("parallel_child_failed", label .. " ended as " .. tostring(status) .. ": " .. tostring(reply.code)
+        .. ": " .. tostring(reply.message))
+    end
+    js_cost_add(reply.cost_usd)
+    wf.add_refusals(label, reply.refusals)
+    if type(reply.logs) == "table" then
+      for j = 1, #reply.logs do wf.log(label .. ": " .. tostring(reply.logs[j])) end
+    end
+    if reply.threw then
+      wf.log(label .. ": threw " .. tostring(reply.code) .. ": " .. tostring(reply.message))
+    else
+      results[i] = reply.result
+    end
+  end
+  return js_sized(results, n)
+end"""),
+    "js_pipeline": (["js_len", "js_fanout"], """local function js_pipeline(list, workflow_ref, input_args)
+  local items = {}
+  for i = 1, js_len(list) do
+    items[i] = { workflow = workflow_ref, item = list[i], index = i - 1 }
+  end
+  return js_fanout("pipeline", items, nil, input_args)
+end"""),
+    "js_child_finish": (["js_str", "js_cost"], """local function js_child_finish(ok, value)
+  local out = { logs = wf.logs(), cost_usd = js_cost.spent, refusals = wf.refusals() }
+  if ok then
+    out.result = value
+  else
+    out.threw = true
+    if type(value) == "table" and value.js_throw then
+      out.code = value.code
+      out.message = js_str(value.message)
+    else
+      out.code = "stage_threw"
+      out.message = js_str(value)
+    end
+  end
+  return workflow.complete(json.encode(out))
+end"""),
 }
 HELPER_ORDER = list(HELPERS)
+# The prelude helpers whose `wf.fail` stands for a JavaScript TypeError: in a child run they throw instead, so the item
+# is null as a thrown item is in Claude Code.
+SCRIPT_CHECK_HELPERS = ("js_spread", "js_flatMap", "js_set_new", "js_set_add", "js_sort", "js_keys")
+# The calls whose side effects a child run must not repeat, and the calls that fan out.
+EFFECT_CALLS = ("agent", "parallel", "pipeline", "phase", "log")
+FAN_OUT_CALLS = ("parallel", "pipeline")
+# The bundle a library `parallel` runs each item through: a child bundle may not take its name.
+AGENT_CALL_BUNDLE = "centurion-agent-call"
 
 JS_METHODS = {"map": "js_map", "filter": "js_filter", "find": "js_find", "some": "js_some", "every": "js_every",
               "forEach": "js_forEach", "flatMap": "js_flatMap"}
@@ -1237,8 +1396,21 @@ NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 class Translator:
     def __init__(self, problems, repository=None, default_model=None, default_effort=None, default_vendor=None,
-                 command_prefixes=None):
+                 command_prefixes=None, name=None, version=1, child=False, max_run_usd=DEFAULT_MAX_RUN_USD):
         self.problems = problems
+        self.max_run_usd = max_run_usd
+        self.isolated_calls = 0  # agent calls with isolation: 'worktree'; any makes the grant version 3
+        self.name = name  # --name, or None for meta.name
+        self.version = version
+        self.child = child  # translating the body of a child run: a fan-out item or a pipeline item
+        self.bundle_name = name or "bundle"
+        self.top_decls = {}  # top-level name to (kind, node, statement)
+        self.top_stmts = []
+        self.mutated = set()  # top-level names a statement assigns or changes in place
+        self.child_specs = {}  # child bundle name to what it runs
+        self.inline_specs = {}  # a parallel item with a body of its own (its node's id) to its child's spec
+        self.child_files = {}  # child bundle name to its files, name to text
+        self.children = []  # the child bundle names, in the order they were made
         self.repository = repository
         self.default_model = default_model
         self.default_effort = default_effort
@@ -1257,6 +1429,10 @@ class Translator:
         self.indent = 0
         self.func_depth = 0
         self.loops = []
+        # The `try` bodies and handlers being translated in the current function, innermost last: each is a closure, so a
+        # `return`, `break` or `continue` in it leaves the closure as a tag the code after the `pcall` acts on.
+        self.try_frames = []
+        self.raising = False  # the script has a `try`: its checks raise a catchable error inside one
         self.counter = 0
         self.helpers = set()
         self.top_names = []
@@ -1266,11 +1442,12 @@ class Translator:
         self.models = {}  # vendor to its models
         self.efforts = {}
         self.tools = set()
-        self.tools_omitted = False
         self.budgets = []  # Claude's calls only: Codex has no budget
         self.commands = set()  # the vendors whose calls need the grant's `commands` entry
         self.deadlines = []
         self.meta = None
+        self.script = None  # the whole parsed script, where options built in a variable are resolved
+        self.bindings = None  # name to the places that declare it in the whole script
 
     # bookkeeping
     def problem(self, construct, line):
@@ -1278,6 +1455,10 @@ class Translator:
 
     def meaning_change(self, name, line):
         self.meaning.append((name, line))
+
+    def call_budget(self):
+        """The budget of a call that names none: the run cost ceiling, at most the grant's greatest."""
+        return min(self.max_run_usd, MAX_CALL_BUDGET_USD)
 
     def fresh(self, base):
         self.counter += 1
@@ -1295,6 +1476,7 @@ class Translator:
 
     # program
     def program(self, stmts):
+        self.script = stmts
         top = []
         for st in stmts:
             if st["k"] == "var" and st.get("export") and any(p == ("id", "meta") for p, _ in st["decls"]):
@@ -1305,10 +1487,244 @@ class Translator:
         for st in top:
             names.extend(declared_names(st))
         names = list(dict.fromkeys(names))
+        self.bundle_name = self.name or (self.meta or {}).get("name") or "bundle"
+        self.record_top(top)
+        self.raising = contains_kind(top, "try")
         self.scopes.append(set(names))
         self.top_names = [lua_name(n) for n in names]
+        self.pretaint(stmts)
         self.run([s for s in top if s["k"] == "fundecl"] + [s for s in top if s["k"] != "fundecl"], top=True)
         self.emit("return wf.finish(nil)")
+        self.scopes.pop()
+        return self.lines
+
+    # child runs: helper fan-out and pipeline items run in child bundles that the translator writes
+    def record_top(self, top):
+        """Records the top-level declarations and the names the script changes after their declaration, which a child
+        run cannot share."""
+        self.top_stmts = top
+        for st in top:
+            if st["k"] == "fundecl":
+                self.top_decls[st["name"]] = ("function", st, st)
+            elif st["k"] == "var":
+                for pattern, init in st["decls"]:
+                    for name in pattern_names(pattern):
+                        kind = st["kind"] if pattern[0] == "id" else "destructured"
+                        self.top_decls[name] = (kind, init, st)
+        self.mutated = mutated_names(top)
+
+    def resolves_to_top(self, name):
+        """Whether `name` here means the top-level declaration of that name, not a local that shadows it."""
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope is self.scopes[0]
+        return False
+
+    def is_top_function(self, name):
+        if name not in self.top_decls or not self.resolves_to_top(name):
+            return False
+        kind, node, _ = self.top_decls[name]
+        return kind == "function" or (kind == "const" and node is not None and node["k"] in ("arrow", "fnexpr")
+                                      and name not in self.mutated)
+
+    def shareable(self, name):
+        """Whether a child run can declare `name` itself and get the same value: a function, or a `const` that nothing
+        changes and whose value has no side effect to repeat (no agent, parallel, pipeline, phase or log)."""
+        kind, node, _ = self.top_decls[name]
+        if kind == "function":
+            return True
+        if kind != "const" or node is None or name in self.mutated:
+            return False
+        if node["k"] in ("arrow", "fnexpr"):
+            return True
+        return not contains_call_of(node, EFFECT_CALLS)
+
+    def child_closure(self, roots, construct, line):
+        """The top-level names a child run needs, in source order, starting from the free names in `roots`. A name the
+        child cannot share is reported as `<construct>:<name>`; the result is None then."""
+        needed = set()
+        bad = []
+        stack = list(roots)
+        while stack:
+            name = stack.pop()
+            if name in needed or name in bad or name not in self.top_decls:
+                continue  # a global, `args` or an unknown name: the child's own translation judges it
+            if not self.shareable(name):
+                bad.append(name)
+                continue
+            needed.add(name)
+            kind, node, st = self.top_decls[name]
+            stack.extend(free_names(st if kind == "function" else node))
+        for name in sorted(bad):
+            self.problem(f"{construct}:{name}", line)
+        if bad:
+            return None
+        return self.declarations_of(needed)
+
+    def declarations_of(self, names):
+        """The top-level statements that declare `names`, in source order, each `const` with only the needed names."""
+        out = []
+        for st in self.top_stmts:
+            if st["k"] == "fundecl" and st["name"] in names:
+                out.append(st)
+            elif st["k"] == "var":
+                decls = [(pattern, init) for pattern, init in st["decls"]
+                         if pattern[0] == "id" and pattern[1] in names]
+                if decls:
+                    out.append(dict(st, decls=decls))
+        return out
+
+    def child_name(self, suffix, line):
+        """A child bundle's name, `<bundle>-<suffix>`, checked against the bundle-name rule and for collisions."""
+        name = f"{self.bundle_name}-{suffix}"
+        if not BUNDLE_NAME_RE.match(name):
+            self.problem("invalid_child_name", line)
+        elif name == AGENT_CALL_BUNDLE:
+            self.problem("child_name_collision", line)
+        return name
+
+    def child_ref(self, name):
+        return f"{name}@{self.version}"
+
+    def fan_out_check(self, nodes, line):
+        """A fan-out inside a child run would need a grandchild run, which step one does not write."""
+        if contains_call_of(nodes, FAN_OUT_CALLS):
+            self.problem("nested_fan_out_in_stage", line)
+            return False
+        return True
+
+    def helper_child(self, helper, arity, line):
+        """The child bundle that runs top-level `helper` for one fan-out item, made once per helper."""
+        name = self.child_name("fn-" + kebab(helper), line)
+        spec = self.child_specs.get(name)
+        if spec is not None and spec.get("helper") != helper:
+            self.problem("child_name_collision", line)  # two helpers whose names differ only in case or `_`
+            return name
+        if spec is None:
+            kind, node, st = self.top_decls[helper]
+            body = st if kind == "function" else node
+            ok = self.fan_out_check(body, line)
+            decls = self.child_closure([helper], "parallel_helper_free_variable", line)
+            spec = {"kind": "helper", "helper": helper, "arity": 0, "decls": decls, "ok": ok and decls is not None,
+                    "line": line}
+            self.child_specs[name] = spec
+            self.children.append(name)
+        spec["arity"] = max(spec["arity"], arity)
+        return name
+
+    def pipeline_call(self, args, line):
+        """`pipeline(items, ...stages)`: one child run per item, which runs every stage on it in order."""
+        if len(args) < 2:
+            self.problem("pipeline_arity", line)
+            self.drain(args)
+            return "nil"
+        stages = args[1:]
+        if stages[-1]["k"] == "object":
+            self.problem("pipeline_option", line)
+            return "nil"
+        roots = []
+        good = True
+        for stage in stages:
+            if stage["k"] in ("arrow", "fnexpr"):
+                roots.extend(free_names(stage))
+            elif stage["k"] == "id" and self.is_top_function(stage["name"]):
+                roots.append(stage["name"])
+            else:
+                self.problem("pipeline_stage", stage["line"])
+                good = False
+        self.parallel_calls += 1
+        items = self.expr(args[0])
+        name = self.child_name(f"pipe-{len([c for c in self.child_specs.values() if c['kind'] == 'pipeline']) + 1}",
+                               line)
+        if good:
+            for stage in stages:
+                if stage["k"] in ("arrow", "fnexpr"):
+                    good = self.fan_out_check(stage, line) and good
+                else:
+                    kind, node, st = self.top_decls[stage["name"]]
+                    good = self.fan_out_check(st if kind == "function" else node, line) and good
+        decls = self.child_closure(roots, "pipeline_stage_free_variable", line) if good else None
+        self.child_specs[name] = {"kind": "pipeline", "stages": stages, "decls": decls,
+                                  "ok": good and decls is not None, "line": line}
+        self.children.append(name)
+        return f"{self.use('js_pipeline')}({items}, {lua_quote(self.child_ref(name))}, args)"
+
+    def finalize_children(self):
+        """Translates each child bundle's body with a translator of its own and adds its files. The child holds the
+        parent's grant, so its calls add to the parent's grant limits."""
+        for name in self.children:
+            spec = self.child_specs[name]
+            if not spec["ok"]:
+                continue
+            child = Translator(self.problems, self.repository, self.default_model, self.default_effort,
+                               self.default_vendor, self.command_prefixes, name=name, version=self.version, child=True,
+                               max_run_usd=self.max_run_usd)
+            child.tainted = set(self.tainted)
+            child.script = self.script
+            child.literals = dict(self.literals)
+            child.parallel_depth = 1  # every child of a fan-out shares the root run's worktree
+            body = child.child_program(spec)
+            self.absorb(child)
+            what = {"pipeline": "one pipeline item", "inline": "one parallel item with a body of its own"}.get(
+                spec["kind"]) or "one fan-out item of " + spec["helper"]
+            main = assemble_main(child, child_header(self.bundle_name, what, child.meaning), body, child=True)
+            self.child_files[name] = {"bundle.json": manifest_text(name, self.version, None), "main.lua": main}
+
+    def absorb(self, child):
+        """Adds a child's calls to this bundle's grant and its meaning changes to this report."""
+        self.meaning.extend(child.meaning)
+        self.tries_seen |= child.tries_seen  # a try in a child's body was translated there
+        self.agent_calls += child.agent_calls
+        self.isolated_calls += child.isolated_calls
+        self.vendors |= child.vendors
+        for vendor, models in child.models.items():
+            self.models.setdefault(vendor, set()).update(models)
+        for vendor, efforts in child.efforts.items():
+            self.efforts.setdefault(vendor, set()).update(efforts)
+        self.tools |= child.tools
+        self.budgets.extend(child.budgets)
+        self.deadlines.extend(child.deadlines)
+        self.commands |= child.commands
+
+    def child_program(self, spec):
+        """The body of a child bundle: the top-level declarations it needs, then the call of the helper or the stages
+        on its input, under `pcall`, so a throw makes the item null and nothing else does."""
+        decls = spec["decls"]
+        names = list(dict.fromkeys(declared_names_list(decls)))
+        self.record_top(decls)
+        self.scopes.append(set(names))
+        self.top_names = [lua_name(n) for n in names]
+        self.pretaint(decls)
+        self.run([s for s in decls if s["k"] == "fundecl"] + [s for s in decls if s["k"] != "fundecl"], top=True)
+        if spec["kind"] == "helper":
+            params = ", ".join(f"js_input.params.a{i + 1}" for i in range(spec["arity"]))
+            self.emit("local js_ok, js_value = pcall(function()")
+            self.emit(f"  return {lua_name(spec['helper'])}({params})")
+            self.emit("end)")
+        elif spec["kind"] == "inline":
+            self.scopes.append(set(spec["captures"]))
+            for name in spec["captures"]:
+                self.emit(f"local {lua_name(name)} = js_input.params[{lua_quote(name)}]")
+            text = self.function_text([], lambda: self.function_body(spec["body"]))
+            self.emit(f"local js_ok, js_value = pcall({text})")
+            self.scopes.pop()
+        else:
+            stages = []
+            for index, stage in enumerate(spec["stages"]):
+                if stage["k"] == "id":
+                    stages.append(lua_name(stage["name"]))
+                else:
+                    stage_name = f"js_stage_{index + 1}"
+                    self.emit(f"local {stage_name} = {self.expr(stage)}")
+                    stages.append(stage_name)
+            self.emit("local js_ok, js_value = pcall(function()")
+            self.emit("  local js_item = js_input.item")
+            self.emit("  local js_prev = js_item")
+            for stage in stages:
+                self.emit(f"  js_prev = {stage}(js_prev, js_item, js_input.index)")
+            self.emit("  return js_prev")
+            self.emit("end)")
+        self.emit(f"return {self.use('js_child_finish')}(js_ok, js_value)")
         self.scopes.pop()
         return self.lines
 
@@ -1366,7 +1782,10 @@ class Translator:
                 self.agent_value(st["expr"], st["line"], returning=True)
                 return
             value = self.expr(st["expr"]) if st["expr"] is not None else "nil"
-            if self.func_depth == 0:
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"do return {{k = \"return\", v = {value}}} end")
+            elif self.func_depth == 0:
                 self.emit(f"do return wf.finish({value}) end")
             else:
                 self.emit(f"do return {value} end")
@@ -1389,19 +1808,21 @@ class Translator:
             self.for_of(st)
         elif k == "for":
             self.for_classic(st)
-        elif k == "break":
-            if not self.loops:
-                self.problem("break_outside_loop", st["line"])
-            self.emit("break")
-        elif k == "continue":
-            if not self.loops:
-                self.problem("continue_outside_loop", st["line"])
+        elif k in ("break", "continue"):
+            if self.loops:
+                if k == "break":
+                    self.emit("break")
+                else:
+                    self.loops[-1]["continue"] = True
+                    self.emit(f"goto {self.loops[-1]['label']}")
+            elif self.try_frames and self.try_frames[-1]["loop_outside"]:
+                # The loop is outside the try's closure: the tag leaves the closure, and the code after the pcall acts.
+                self.try_frames[-1]["tags"].add(k)
+                self.emit(f"do return {{k = \"{k}\"}} end")
             else:
-                self.loops[-1]["continue"] = True
-                self.emit(f"goto {self.loops[-1]['label']}")
+                self.problem(f"{k}_outside_loop", st["line"])
         elif k == "throw":
-            self.use("js_error")
-            self.emit(f"wf.fail(\"script_error\", {self.throw_message(st['expr'])})")
+            self.throw_stmt(st)
         elif k == "try":
             self.try_stmt(st)
         else:
@@ -1438,7 +1859,7 @@ class Translator:
         self.tries_seen.add(id(st))
         parts = self.try_fallback_parts(st)
         if parts is None:
-            self.problem("try_catch", st["line"])
+            self.general_try(st)
             return
         name, call, fallback = parts
         target = lua_name(name)
@@ -1452,6 +1873,119 @@ class Translator:
         self.taint([name], call)
         self.taint([name], fallback)
         self.meaning_change("try_fallback", st["line"])
+
+    def general_try(self, st):
+        """`try { A } catch (e) { B }`: A runs in a closure under `pcall`, with the try depth raised so the script's own
+        checks and `throw` raise an error the `pcall` catches instead of ending the run. An activity failure, a library
+        refusal, a child that did not complete and an engine limit end the run through `workflow.fail` or the engine, which
+        no `pcall` catches. B runs with `e` bound to the caught value."""
+        line = st["line"]
+        if st["finally"] or st["handler"] is None:
+            self.problem("try_finally", line)
+            return
+        param = st["param"]
+        if param is not None and param[0] != "id":
+            self.problem("catch_binding_pattern", line)
+            return
+        self.meaning_change("catch_narrower", line)
+        tag, ok, err = self.fresh("js_t"), self.fresh("js_ok"), self.fresh("js_e")
+        frame = {"tags": set(), "loop_outside": bool(self.loops) or bool(self.try_frames and
+                                                                              self.try_frames[-1]["loop_outside"])}
+        if param is not None and self.refs_taint(st["block"]):
+            self.tainted.add(param[1])  # the caught value may carry another agent's output
+        self.use("js_throw" if self.child else "js_try")
+        self.emit("do")
+        self.indent += 1
+        self.emit(f"local {tag}")
+        if not self.child:
+            self.emit(f"js_try_depth = js_try_depth + 1")
+        self.emit(f"local {ok}, {err} = pcall(function()")
+        self.closure_body(st["block"], frame)
+        self.emit("end)")
+        if not self.child:
+            self.emit(f"js_try_depth = js_try_depth - 1")
+        self.emit(f"if {ok} then")
+        self.emit(f"  {tag} = {err}")
+        self.emit("else")
+        name = lua_name(param[1]) if param is not None else "_"
+        self.indent += 1
+        self.emit(f"{tag} = (function({name})")
+        self.closure_body(st["handler"], frame, [param[1]] if param is not None else [])
+        self.emit(f"end)(js_caught({err}))")
+        self.indent -= 1
+        self.emit("end")
+        self.act_on_tag(tag, frame["tags"], line)
+        self.indent -= 1
+        self.emit("end")
+
+    def closure_body(self, stmts, frame, params=()):
+        """The statements of a try body or handler, inside the closure the caller opened: no loop of the enclosing code is
+        reachable by `break` or `continue` from here, so those leave as tags."""
+        saved = self.loops
+        self.loops = []
+        self.try_frames.append(frame)
+        self.scopes.append(set(params))
+        self.indent += 1
+        self.body(stmts)
+        self.indent -= 1
+        self.scopes.pop()
+        self.try_frames.pop()
+        self.loops = saved
+
+    def act_on_tag(self, tag, tags, line):
+        """After a try: does what a `return`, `break` or `continue` inside it asked for, or passes the tag on to the
+        enclosing try's closure."""
+        if not tags:
+            return
+        self.emit(f"if {tag} ~= nil then")
+        self.indent += 1
+        if "return" in tags:
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"if {tag}.k == \"return\" then return {tag} end")
+            elif self.func_depth == 0:
+                self.emit(f"if {tag}.k == \"return\" then return wf.finish({tag}.v) end")
+            else:
+                self.emit(f"if {tag}.k == \"return\" then return {tag}.v end")
+        for k in ("break", "continue"):
+            if k not in tags:
+                continue
+            if self.loops:
+                if k == "break":
+                    self.emit(f"if {tag}.k == \"break\" then break end")
+                else:
+                    self.loops[-1]["continue"] = True
+                    self.emit(f"if {tag}.k == \"continue\" then goto {self.loops[-1]['label']} end")
+            elif self.try_frames:
+                self.try_frames[-1]["tags"].add(k)
+                self.emit(f"if {tag}.k == \"{k}\" then return {tag} end")
+            else:
+                self.problem(f"{k}_outside_loop", line)
+        self.indent -= 1
+        self.emit("end")
+
+    def throw_stmt(self, st):
+        """`throw x`: the thrown value is what a `catch` binds; outside every `try` the run ends with `script_error`, and
+        in a child run the item is null."""
+        expr = st["expr"]
+        is_error = expr["k"] == "new" and expr["callee"]["k"] == "id" and expr["callee"]["name"] == "Error"
+        if not self.child and not self.raising:
+            self.use("js_error")
+            self.emit(f"wf.fail(\"script_error\", {self.throw_message(expr)})")
+            return
+        value = self.fresh("js_v")
+        if is_error:
+            message = self.expr(expr["args"][0]) if expr["args"] else lua_quote("error")
+            self.emit(f"local {value} = {{name = \"Error\", message = {self.use('js_str')}({message})}}")
+            text = f"{value}.message"
+        else:
+            self.emit(f"local {value} = {self.expr(expr)}")
+            text = f"{self.use('js_str')}({value})"
+        if self.child:
+            self.emit(f"{self.use('js_throw')}(\"stage_threw\", {text}, {value}, true)")
+        else:
+            self.use("js_try")
+            self.emit(f"js_raise_value({value}, {text})")
 
     def throw_message(self, expr):
         if expr["k"] == "new" and expr["callee"]["k"] == "id" and expr["callee"]["name"] == "Error":
@@ -1643,8 +2177,17 @@ class Translator:
 
     def emit_nil_check(self, value, reply, line):
         self.emit(f"if {value} == nil then")
-        self.emit(f"  wf.fail(\"agent_failed\", {self.failure_message(reply, line)})")
+        fail = self.use("js_throw") if self.child else self.check_fail()
+        self.emit(f"  {fail}(\"agent_failed\", {self.failure_message(reply, line)})")
         self.emit("end")
+
+    def check_fail(self):
+        """The call a script-level check of the parent makes: `js_raise` when the script has a `try`, so the check is
+        caught inside one and ends the run outside every one; `wf.fail` otherwise."""
+        if self.raising:
+            self.use("js_try")
+            return "js_raise"
+        return "wf.fail"
 
     def agent_assign(self, js_name, node, declare):
         """`x = await agent(...)`: assigns the result, and ends the run when it is nil and the script never checks it."""
@@ -1677,7 +2220,11 @@ class Translator:
         self.emit(f"local {value}, {reply} = {text}")
         self.emit_nil_check(value, reply, call["line"])
         if returning:
-            self.emit(f"return wf.finish({value})" if self.func_depth == 0 else f"return {value}")
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"do return {{k = \"return\", v = {value}}} end")
+            else:
+                self.emit(f"return wf.finish({value})" if self.func_depth == 0 else f"return {value}")
         self.indent -= 1
         self.emit("end")
 
@@ -1687,12 +2234,97 @@ class Translator:
         if isinstance(node, dict):
             if node.get("k") == "id" and node["name"] in self.tainted:
                 return True
-            if node.get("k") == "call" and node["callee"]["k"] == "id" and node["callee"]["name"] in ("agent", "parallel"):
+            if node.get("k") == "call" and node["callee"]["k"] == "id" and \
+                    node["callee"]["name"] in ("agent", "parallel", "pipeline"):
                 return True
             return any(self.refs_taint(v) for v in node.values())
         if isinstance(node, (list, tuple)):
             return any(self.refs_taint(v) for v in node)
         return False
+
+    def pretaint(self, program):
+        """Marks, before anything is translated, every name that may hold another agent's output anywhere in the script,
+        by name and regardless of scope or order, until nothing changes. A loop that feeds one round's answer into the
+        next round's prompt is then tainted at its first call too. Marking too much only keeps a call read-only."""
+        functions = {}  # name to its parameter lists, for a call that passes a tainted argument
+
+        def collect(node):
+            if isinstance(node, dict):
+                if node.get("k") == "fundecl":
+                    functions.setdefault(node["name"], []).append(node["params"])
+                if node.get("k") == "var":
+                    for pattern, init in node["decls"]:
+                        if pattern[0] == "id" and init is not None and init["k"] in ("arrow", "fnexpr"):
+                            functions.setdefault(pattern[1], []).append(init["params"])
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, (list, tuple)):
+                for value in node:
+                    collect(value)
+
+        collect(program)
+        while True:
+            before = len(self.tainted)
+            self.pretaint_walk(program, functions)
+            if len(self.tainted) == before:
+                return
+
+    def pretaint_walk(self, node, functions):
+        if isinstance(node, (list, tuple)):
+            for value in node:
+                self.pretaint_walk(value, functions)
+            return
+        if not isinstance(node, dict):
+            return
+        k = node.get("k")
+        if k == "var":
+            for pattern, init in node["decls"]:
+                self.taint(pattern_names(pattern), init)
+        elif k == "assign":
+            self.taint([path_root(node["target"])], node["value"])
+        elif k == "forof":
+            self.taint(pattern_names(node["pattern"]), node["iter"])
+        elif k in ("fundecl", "arrow", "fnexpr"):
+            # A function whose body holds another agent's output gives it to its caller.
+            body = node["body"]
+            if self.refs_taint(body) and k == "fundecl":
+                self.tainted.add(node["name"])
+        elif k == "call":
+            callee, args = node["callee"], node["args"]
+            if callee["k"] == "member":
+                receiver = callee["obj"]
+                if callee["name"] == "push":
+                    for arg in args:
+                        self.taint([path_root(receiver)], arg)
+                if callee["name"] == "then" or self.refs_taint(receiver):
+                    for arg in args:
+                        if arg["k"] in ("arrow", "fnexpr"):
+                            self.tainted.update(pattern_names_list(arg["params"]))
+            elif callee["k"] == "id" and callee["name"] in functions:
+                for params in functions[callee["name"]]:
+                    for param, arg in zip(params, args):
+                        self.taint(pattern_names(param), arg)
+            elif callee["k"] == "id" and callee["name"] == "pipeline":
+                # Items that hold another agent's output reach every stage.
+                if args and self.refs_taint(args[0]):
+                    for stage in args[1:]:
+                        if stage["k"] in ("arrow", "fnexpr"):
+                            self.tainted.update(pattern_names_list(stage["params"]))
+                # Every stage after the first reads the one before it.
+                for stage in args[2:]:
+                    if stage["k"] in ("arrow", "fnexpr") and stage["params"]:
+                        self.tainted.update(pattern_names(stage["params"][0]))
+                    elif stage["k"] == "id" and stage["name"] in functions:
+                        for params in functions[stage["name"]]:
+                            if params:
+                                self.tainted.update(pattern_names(params[0]))
+        if k == "var":
+            for pattern, init in node["decls"]:
+                if pattern[0] == "id" and init is not None and init["k"] in ("arrow", "fnexpr") and \
+                        self.refs_taint(init["body"]):
+                    self.tainted.add(pattern[1])
+        for value in node.values():
+            self.pretaint_walk(value, functions)
 
     def taint(self, names, source):
         if source is not None and self.refs_taint(source):
@@ -1740,7 +2372,7 @@ class Translator:
         if writes:
             if self.refs_taint(prompt) or self.refs_taint(system):
                 self.meaning_change("untrusted_input_with_write", line)
-            if self.parallel_depth:
+            if self.parallel_depth and not info["isolated"]:
                 self.meaning_change("parallel_write", line)
 
     def combine(self, op, left, right):
@@ -1755,9 +2387,9 @@ class Translator:
 
     def function_text(self, params, emit_body):
         """Lua text of a function value. `emit_body` writes its statements; the parameters are in scope."""
-        saved = (self.lines, self.indent, self.loops)
+        saved = (self.lines, self.indent, self.loops, self.try_frames)
         names = [p[1] for p in params if p[0] == "id"]
-        self.lines, self.indent, self.loops = [], 0, []
+        self.lines, self.indent, self.loops, self.try_frames = [], 0, [], []
         self.func_depth += 1
         self.scopes.append(set(names))
         self.indent = 1
@@ -1766,7 +2398,7 @@ class Translator:
         self.scopes.pop()
         self.func_depth -= 1
         body = "\n".join(self.lines)
-        self.lines, self.indent, self.loops = saved
+        self.lines, self.indent, self.loops, self.try_frames = saved
         lua_params = ", ".join(lua_name(n) for n in names)
         return f"function({lua_params})\n{body}\n" + "  " * self.indent + "end" if body else \
             f"function({lua_params})\nend"
@@ -2050,10 +2682,18 @@ class Translator:
                 return f"{lua_name(name)}({', '.join(self.expr(a) for a in args)})"
             if name == "agent":
                 return self.agent_call(args, line, node)
+            if name in FAN_OUT_CALLS and self.child:
+                self.problem("nested_fan_out_in_stage", line)
+                self.drain(args)
+                return "nil"
             if name == "parallel":
                 return self.parallel_call(args, line)
+            if name == "pipeline":
+                return self.pipeline_call(args, line)
             if name in ("phase", "log") and len(args) == 1:
                 if name == "phase":
+                    if self.child:
+                        self.meaning_change("helper_phase_in_child", line)
                     return f"wf.phase({self.expr(args[0])})"
                 return f"wf.log({self.use('js_str')}({self.expr(args[0])}))"
             if name in ("phase", "log"):
@@ -2063,9 +2703,7 @@ class Translator:
                 return f"{self.use('js_str')}({self.expr(args[0])})"
             if name == "Boolean" and len(args) == 1:
                 return f"{self.use('js_truthy')}({self.expr(args[0])})"
-            if name == "pipeline":
-                self.problem("pipeline", line)
-            elif name in KNOWN_GLOBALS:
+            if name in KNOWN_GLOBALS:
                 self.problem("global_call:" + name, line)
             else:
                 self.problem("unknown_function:" + name, line)
@@ -2170,10 +2808,10 @@ class Translator:
         if id(node) not in self.claimed:
             self.meaning_change("unchecked_agent_result", line)
         prompt = self.expr(args[0])
-        options, info = self.options(args[1] if len(args) > 1 else None, line)
+        options, info = self.options(args[1] if len(args) > 1 else None, line, args[0])
         self.check_call(args[0], info, line)
         self.agent_calls += 1
-        return f"wf.agent({prompt}, {options})"
+        return f"{self.use('js_agent')}({prompt}, {options})"
 
     def agent_parts(self, call):
         args = call["args"]
@@ -2181,46 +2819,356 @@ class Translator:
             self.problem("agent_arity", call["line"])
             return "nil", "nil"
         prompt = self.expr(args[0])
-        options, info = self.options(args[1] if len(args) > 1 else None, call["line"])
+        options, info = self.options(args[1] if len(args) > 1 else None, call["line"], args[0])
         self.check_call(args[0], info, call["line"])
         self.agent_calls += 1
         return prompt, options
 
-    def options(self, node, line):
-        """The call's options as a table, the limits they need from the grant, and what the checks read of them."""
-        values = {}
-        info = {"tools": None, "system": None, "commands": False}
-        if node is not None:
-            if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
-                self.problem("dynamic_options", line)
+    def options(self, node, line, prompt=None):
+        """The call's options as a table, the limits they need from the grant, and what the checks read of them.
+        `prompt` is the call's prompt expression: a call that names no tools and carries another agent's output in its
+        prompt or `system` keeps the read-only set.
+
+        Options built in a variable (a `const` object, a spread of one, `Object.assign` onto a literal, or a helper's
+        parameter whose every call passes one) are resolved here into the option sets the call can see. The keys that
+        decide the grant or the cost must resolve to literals in every set; the others are read when the run has them."""
+        info = {"tools": None, "system": None, "commands": False, "implicit": False, "isolated": False}
+        literal = node is None or (node["k"] == "object" and all(p[0] == "prop" for p in node["props"]))
+        if literal:
+            emit = node
+            variants = [{prop[1]: prop[2] for prop in node["props"]}] if node is not None else [{}]
+        else:
+            resolved = self.resolve_options(node, line)
+            if resolved is None:
                 return "nil", info
-            for prop in node["props"]:
-                key = prop[1]
-                if key in ("agentType", "isolation"):
-                    self.problem("unsupported_option:" + key, prop[3])
+            emit, variants = resolved
+        problems_before, meaning_before = len(self.problems), len(self.meaning)
+        seen = set()
+        for values in variants:
+            for key, value in values.items():
+                if (key, id(value)) in seen:
+                    continue
+                seen.add((key, id(value)))
+                vline = value.get("line", line)
+                if key == "isolation":
+                    if not (value["k"] == "str" and value["value"] == "worktree"):
+                        self.problem("unsupported_option:isolation", vline)
+                elif key == "agentType":
+                    self.problem("unsupported_option:" + key, vline)
                 elif key not in AGENT_OPTION_KEYS:
-                    self.problem("agent_option:" + key, prop[3])
-                values[key] = prop[2]
-        info["tools"], info["commands"] = self.record_grant(values, line)
-        info["system"] = values.get("system")
-        props = list(node["props"]) if node is not None else []
-        if info["commands"]:
+                    self.problem("agent_option:" + key, vline)
+        isolated = {"isolation" in values and values["isolation"]["k"] == "str"
+                    and values["isolation"]["value"] == "worktree" for values in variants}
+        if len(isolated) > 1:
+            self.problem("dynamic_option:isolation", line)
+        elif True in isolated:
+            # A worktree of the call's own: agent.run version 3, under the grant's isolated_worktrees.
+            info["isolated"] = True
+            self.isolated_calls += 1
+            self.meaning_change("isolated_worktree", variants[0]["isolation"].get("line", line))
+        tainted = self.refs_taint(prompt) or any(self.refs_taint(values.get("system")) for values in variants)
+        outcomes = []
+        for values in variants:
+            outcome = self.record_grant(values, line, tainted)
+            if outcome not in outcomes:
+                outcomes.append(outcome)
+        if len(outcomes) > 1:
+            self.problem("dynamic_option:tools", line)
+        info["tools"], info["commands"], info["implicit"] = outcomes[0]
+        info["system"] = next((values["system"] for values in variants if "system" in values), None)
+        # One call reports each problem and meaning change once, however many option sets it can see.
+        self.problems[problems_before:] = list(dict.fromkeys(self.problems[problems_before:]))
+        self.meaning[meaning_before:] = list(dict.fromkeys(self.meaning[meaning_before:]))
+        if emit is None:
+            props = []
+        elif emit["k"] == "object":
+            props = list(emit["props"])
+        else:
+            props = [("spread", emit)]
+        if info["implicit"]:
+            # The default is written into the call, so the library's own default never stands in for it.
+            items = [{"k": "str", "value": tool, "line": line} for tool in info["tools"]]
+            props.append(("prop", "tools", {"k": "array", "items": items, "line": line}, line))
+            if info["commands"]:
+                props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
+        elif info["commands"]:
             # `Bash` is not a tool of the host: the call runs commands under the grant's prefixes instead.
-            props = [prop for prop in props if prop[1] != "tools"]
+            props = [prop for prop in props if prop[0] != "prop" or prop[1] != "tools"]
             kept = [tool for tool in info["tools"] if tool != "Bash"]
-            if kept:
-                items = [{"k": "str", "value": tool, "line": line} for tool in kept]
+            if kept or not literal:
+                # Options built elsewhere may still hold `Bash`: the list written last is the one the call gets.
+                items = [{"k": "str", "value": tool, "line": line} for tool in (kept or DEFAULT_TOOLS)]
                 props.append(("prop", "tools", {"k": "array", "items": items, "line": line}, line))
             props.append(("prop", "commands", {"k": "bool", "value": True, "line": line}, line))
         # A call the script leaves to the session's model or effort gets the operator's choice, in the call itself, so
-        # the library's own default never stands in for it; so does the vendor, when the operator names one.
+        # the library's own default never stands in for it; so does the vendor, when the operator names one. When only
+        # some of the option sets name it, the choice goes first, so a set that names it wins.
         for key, value in (("vendor", self.default_vendor), ("model", self.default_model),
                            ("effort", self.default_effort)):
-            if key not in values and value is not None:
-                props.append(("prop", key, {"k": "str", "value": value, "line": line}, line))
-        if not props:
-            return "nil", info
+            named = [key in values for values in variants]
+            if value is None or all(named):
+                continue
+            prop = ("prop", key, {"k": "str", "value": value, "line": line}, line)
+            if any(named):
+                props.insert(0, prop)
+            else:
+                props.append(prop)
+        # A call that names no cap gets the run's: the ceiling as its budget (not for Codex, which has none) and the
+        # grant's greatest deadline. When only some option sets name one, the cap goes first, so a set that names it wins.
+        codex = any(values.get("vendor", {}).get("value") == "codex" or ("vendor" not in values and
+                                                                         self.default_vendor == "codex")
+                    for values in variants)
+        caps = [("deadline_ms", {"k": "num", "text": str(CALL_DEADLINE_MS), "line": line})]
+        if not codex:
+            caps.insert(0, ("max_budget_usd", {"k": "num", "text": number_lua(self.call_budget()), "line": line}))
+        front = []
+        for key, value in caps:
+            named = [key in values for values in variants]
+            if all(named):
+                continue
+            if any(named) or not literal:
+                front.append(("prop", key, value, line))
+            else:
+                props.append(("prop", key, value, line))
+        props[0:0] = front
+        # A refused tool use does not end the call: it returns the vendor's answer and its refusals, as Claude Code
+        # goes on after one. Written last, so the script cannot turn it off.
+        props.append(("prop", "on_refusal", {"k": "str", "value": "return", "line": line}, line))
         return self.expr({"k": "object", "props": props, "line": line}), info
+
+    # options built in a variable
+    def resolve_options(self, node, line):
+        """`node` as (the expression to emit, the option sets it can hold), or None after naming the problem."""
+        if self.script is None:
+            self.problem("dynamic_options", line)
+            return None
+        failure = []
+        variants = self.option_variants(node, failure, set())
+        if variants is None:
+            for name in dict.fromkeys(failure or ["dynamic_options"]):
+                self.problem(name, line)
+            return None
+        return self.assign_as_object(node), variants
+
+    def assign_as_object(self, node):
+        """`Object.assign({...}, a, b)` as the object `{..., ...a, ...b}`: the same value, as the target is a literal."""
+        if self.is_object_assign(node):
+            first, rest = node["args"][0], node["args"][1:]
+            return {"k": "object", "props": list(first["props"]) + [("spread", arg) for arg in rest],
+                    "line": node["line"]}
+        return node
+
+    def is_object_assign(self, node):
+        callee = node.get("callee") if node["k"] == "call" else None
+        return (callee is not None and callee["k"] == "member" and callee["name"] == "assign"
+                and callee["obj"]["k"] == "id" and callee["obj"]["name"] == "Object"
+                and "Object" not in self.script_bindings() and node["args"] and node["args"][0]["k"] == "object"
+                and all(arg["k"] != "spread" for arg in node["args"]))
+
+    def option_variants(self, node, failure, active):
+        """The option sets `node` can hold when the run reaches it, each a key to the expression that gives its value,
+        or None (with the problem's name in `failure`) when one cannot be known before the run."""
+        k = node["k"]
+        if k == "null":
+            return [{}]
+        if k == "call" and self.is_object_assign(node):
+            node = self.assign_as_object(node)
+            k = "object"
+        if k == "object":
+            variants = [{}]
+            for prop in node["props"]:
+                if prop[0] == "prop":
+                    for values in variants:
+                        values[prop[1]] = prop[2]
+                elif prop[0] == "spread":
+                    inner = self.option_variants(prop[1], failure, active)
+                    if inner is None:
+                        if not failure:
+                            failure.append("dynamic_options_spread")
+                        return None
+                    variants = [{**values, **more} for values in variants for more in inner]
+                    if len(variants) > 64:
+                        failure.append("dynamic_options")
+                        return None
+                else:
+                    failure.append("dynamic_options")
+                    return None
+            return variants
+        if k == "id":
+            return self.name_variants(node["name"], failure, active)
+        return None
+
+    def script_bindings(self):
+        """Every name the whole script declares, to the places that declare it: ("var", kind, init), ("param",
+        function name or None, index) or ("other",)."""
+        if self.bindings is not None:
+            return self.bindings
+        found = {}
+
+        def add(name, place):
+            found.setdefault(name, []).append(place)
+
+        def walk(n, owner=None):
+            if isinstance(n, dict):
+                k = n.get("k")
+                if k == "fundecl":
+                    add(n["name"], ("other",))
+                    for index, pattern in enumerate(n["params"]):
+                        for name in pattern_names(pattern):
+                            add(name, ("param", n["name"] if pattern[0] == "id" else None, index))
+                    walk(n["body"])
+                    return
+                if k == "var":
+                    for pattern, init in n["decls"]:
+                        if pattern[0] == "id":
+                            add(pattern[1], ("var", n["kind"], init))
+                            if init is not None and init["k"] in ("arrow", "fnexpr"):
+                                walk_function(init, pattern[1] if n["kind"] == "const" else None)
+                            elif init is not None:
+                                walk(init)
+                        else:
+                            for name in pattern_names(pattern):
+                                add(name, ("other",))
+                            walk(init)
+                    return
+                if k in ("arrow", "fnexpr"):
+                    walk_function(n, None)
+                    return
+                if k == "forof":
+                    for name in pattern_names(n["pattern"]):
+                        add(name, ("other",))
+                elif k == "try" and n.get("param") is not None:
+                    for name in pattern_names(n["param"]):
+                        add(name, ("other",))
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        def walk_function(fn, name):
+            for index, pattern in enumerate(fn["params"]):
+                for param in pattern_names(pattern):
+                    add(param, ("param", name if pattern[0] == "id" else None, index))
+            walk(fn["body"])
+
+        walk(self.script)
+        self.bindings = found
+        return found
+
+    def name_variants(self, name, failure, active):
+        places = self.script_bindings().get(name, [])
+        if len(places) != 1 or name in active:
+            # Not declared, declared more than once (so which one a use means depends on scope), or a cycle.
+            failure.append("dynamic_options")
+            return None
+        place = places[0]
+        active = active | {name}
+        if place[0] == "var" and place[2] is not None:
+            if name in mutated_names(self.script) and not self.display_only_changes(name, failure):
+                return None
+            if place[1] != "const" and self.reassigned(name):
+                failure.append("dynamic_options")
+                return None
+            return self.option_variants(place[2], failure, active)
+        if place[0] == "param" and place[1] is not None:
+            if name in mutated_names(self.script):
+                failure.append("dynamic_options")
+                return None
+            return self.parameter_variants(place[1], place[2], failure, active)
+        failure.append("dynamic_options")
+        return None
+
+    def reassigned(self, name):
+        def walk(n):
+            if isinstance(n, dict):
+                if n.get("k") in ("assign", "update") and is_id(n["target"], name):
+                    return True
+                return any(walk(v) for v in n.values())
+            if isinstance(n, (list, tuple)):
+                return any(walk(v) for v in n)
+            return False
+        return walk(self.script)
+
+    def display_only_changes(self, name, failure):
+        """Whether every change the script makes to the options object `name` sets one key that only shapes the output
+        or the display (`name.label = ...`). A change to a key that decides the grant or the cost is named."""
+        ok = True
+
+        def walk(n):
+            nonlocal ok
+            if isinstance(n, dict):
+                k = n.get("k")
+                target = n.get("target") if k in ("assign", "update") else None
+                if target is not None and target["k"] in ("id", "member", "index") and path_root(target) == name:
+                    if k == "assign" and n["op"] == "=" and target["k"] == "member" and is_id(target["obj"], name):
+                        key = target["name"]
+                        if key == "agentType":
+                            failure.append("unsupported_option:agentType")
+                            ok = False
+                        elif key in STATIC_OPTION_KEYS:
+                            failure.append("dynamic_option:" + key)
+                            ok = False
+                        elif key not in AGENT_OPTION_KEYS:
+                            failure.append("agent_option:" + key)
+                            ok = False
+                    else:
+                        failure.append("dynamic_options")
+                        ok = False
+                elif k == "call" and n["callee"]["k"] == "member" and n["callee"]["name"] in ("push", "sort", "add") \
+                        and path_root(n["callee"]["obj"]) == name:
+                    failure.append("dynamic_options")
+                    ok = False
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        walk(self.script)
+        return ok
+
+    def parameter_variants(self, function, index, failure, active):
+        """The option sets a helper's parameter can hold: the union over every call of the helper, each of which must
+        pass options the translator can resolve. A helper used other than by calling it has calls the translator
+        cannot see."""
+        calls = []
+        uses = 0
+
+        def walk(n):
+            nonlocal uses
+            if isinstance(n, dict):
+                if n.get("k") == "id" and n["name"] == function:
+                    uses += 1
+                if n.get("k") == "call" and is_id(n["callee"], function):
+                    calls.append(n)
+                for value in n.values():
+                    walk(value)
+            elif isinstance(n, (list, tuple)):
+                for value in n:
+                    walk(value)
+
+        walk(self.script)
+        if not calls or uses != len(calls):
+            failure.append("dynamic_options")
+            return None
+        variants = []
+        for call in calls:
+            if any(arg["k"] == "spread" for arg in call["args"]):
+                failure.append("dynamic_options")
+                return None
+            if index >= len(call["args"]):
+                more = [{}]
+            else:
+                more = self.option_variants(call["args"][index], failure, active | {function})
+                if more is None:
+                    if not failure:
+                        failure.append("dynamic_options")
+                    return None
+            for values in more:
+                if values not in variants:
+                    variants.append(values)
+        return variants
 
     def record_vendor(self, values, line):
         """The call's vendor: its literal `vendor` option, else `--default-vendor`, else Claude.
@@ -2242,9 +3190,10 @@ class Translator:
             self.meaning_change("vendor:codex", line)
         return vendor
 
-    def record_grant(self, values, line):
+    def record_grant(self, values, line, tainted=False):
         """Adds the call's literal options to the grant and records what they leave to the session. Returns the call's
-        literal tools, or None, and whether the call runs commands."""
+        tools (its literal list, or the default of a call that names none, or None), whether the call runs commands,
+        and whether its tools are the default."""
         vendor = self.record_vendor(values, line) or "claude"
         self.record_choice(values, "model", self.default_model, self.models.setdefault(vendor, set()),
                            lambda v: MODEL_RE.match(v), line)
@@ -2253,9 +3202,24 @@ class Translator:
         tools = values.get("tools")
         listed = None
         commands = False
-        if tools is None:
-            self.tools_omitted = True
+        implicit = tools is None
+        if implicit and tainted:
+            # Another agent's output is untrusted text: a call that reads it gets no write and no command.
+            listed = list(DEFAULT_TOOLS)
+            self.tools.update(listed)
+            self.meaning_change("implicit_tools_tainted", line)
+        elif implicit:
+            # Claude Code gives such an agent every tool; the host's grant goes as far as edits in the worktree and the
+            # operator's command prefixes, and never to an MCP server.
+            listed = list(IMPLICIT_TOOLS)
+            self.tools.update(listed)
             self.meaning_change("implicit_tools", line)
+            if self.command_prefixes:
+                commands = True
+                self.commands.add(vendor)
+            if vendor == "codex":
+                # A Codex call that can Edit or Write runs workspace-write, which needs `commands.codex`.
+                self.commands.add("codex")
         elif tools["k"] == "array" and all(item["k"] == "str" for item in tools["items"]):
             listed = [item["value"] for item in tools["items"]]
             for tool in listed:
@@ -2281,9 +3245,9 @@ class Translator:
             if "max_budget_usd" in values:
                 self.problem("invalid_option_value:max_budget_usd", line)
         else:
-            self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
-        self.record_number(values, "deadline_ms", DEFAULT_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
-        return listed, commands
+            self.record_number(values, "max_budget_usd", self.call_budget(), self.budgets, float, line)
+        self.record_number(values, "deadline_ms", CALL_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
+        return listed, commands, implicit
 
     def record_choice(self, values, key, default, grant, valid, line):
         node = values.get(key)
@@ -2325,12 +3289,122 @@ class Translator:
                 opts = self.expr(option)
             else:
                 self.problem("parallel_option", line)
+        kinds = self.item_kinds(args[0])
         self.parallel_depth += 1
         try:
+            if kinds & {"helper", "inline"} and "bad" not in kinds:
+                # A helper or a thunk with a body runs in a child run; an agent thunk beside one does too.
+                return f"{self.use('js_fanout')}(\"fanout\", {self.fan_out_list(args[0], line)}, {opts}, args)"
             thunks = self.thunk_list(args[0], line)
         finally:
             self.parallel_depth -= 1
         return f"{self.use('js_parallel')}({thunks}, {opts})"
+
+    def item_kinds(self, node):
+        """What the items of a `parallel` are: `helper` for a thunk that calls a top-level helper, `agent` for a thunk
+        that is one agent call, `inline` for any other thunk (a block body, `async`, another expression), which runs in a
+        child run of its own, and `bad` for an item that is not a thunk."""
+        if node["k"] == "array":
+            if any(item["k"] == "spread" for item in node["items"]):
+                return {"agent"}
+            items = node["items"]
+        elif node["k"] == "call" and node["callee"]["k"] == "member" and node["callee"]["name"] == "map" \
+                and len(node["args"]) == 1 and node["args"][0]["k"] == "arrow" and node["args"][0]["kind"] == "expr":
+            items = [node["args"][0]["body"]]
+        else:
+            return {"agent"}
+        return {self.item_kind(item) for item in items} or {"agent"}
+
+    def item_kind(self, item):
+        if self.helper_thunk(item):
+            return "helper"
+        if item["k"] not in ("arrow", "fnexpr") or item["params"]:
+            return "bad"
+        if item["k"] == "arrow" and item["kind"] == "expr" and self.agent_thunk_body(item["body"]):
+            return "agent"
+        return "inline"
+
+    def agent_thunk_body(self, body):
+        """Whether an expression thunk's body is one agent call, or one agent call with `.then`."""
+        body = unwrap_await(body)
+        if is_agent_call(body) and not self.lookup("agent"):
+            return True
+        return (body["k"] == "call" and body["callee"]["k"] == "member" and body["callee"]["name"] == "then"
+                and len(body["args"]) == 1 and is_agent_call(unwrap_await(body["callee"]["obj"]))
+                and not self.lookup("agent"))
+
+    def helper_thunk(self, node):
+        """The call in `() => helper(...)`, when `helper` is a top-level function, or None."""
+        if node["k"] != "arrow" or node["kind"] != "expr" or node["params"]:
+            return None
+        body = unwrap_await(node["body"])
+        if body["k"] == "call" and body["callee"]["k"] == "id" and body["callee"]["name"] not in EFFECT_CALLS \
+                and self.is_top_function(body["callee"]["name"]):
+            return body
+        return None
+
+    def fan_out_item(self, node, line, captures=()):
+        """One fan-out item: `{workflow = "<child>@N", params = {a1 = ..., ...}}`; its arguments are data. A thunk that
+        is not a helper call runs its own body in a child run of its own (`inline_item`)."""
+        if self.item_kind(node) != "helper":
+            return self.inline_item(node, line, captures)
+        call = self.helper_thunk(node)
+        helper = call["callee"]["name"]
+        for arg in call["args"]:
+            if arg["k"] in ("arrow", "fnexpr"):
+                self.problem("fan_out_function_argument", arg["line"])
+        name = self.helper_child(helper, len(call["args"]), line)
+        params = ", ".join(f"a{i + 1} = {self.expr(arg)}" for i, arg in enumerate(call["args"]))
+        return f"{{workflow = {lua_quote(self.child_ref(name))}, params = {{{params}}}}}"
+
+    def inline_item(self, node, line, captures):
+        """A thunk with a body of its own, `() => { ...; return agent(...) }` or `async () => ...`, as one fan-out item of
+        a child bundle made for it: the body runs in the child as a helper's does. What it may read is the helper's
+        rule: the parameters of the `map` callback that made it (`captures`, passed as data), `args`, and the top-level
+        functions and constants a child can declare again. Any other name of the enclosing code is reported."""
+        body = node["body"] if node["k"] == "fnexpr" or node["kind"] == "block" else \
+            [{"k": "return", "expr": node["body"], "line": node["line"]}]
+        spec = self.inline_specs.get(id(node))
+        if spec is None:
+            free = free_names(body)
+            passed = [name for name in free if name in captures]
+            tops = []
+            good = self.fan_out_check(body, line)
+            for name in free:
+                if name in captures or name == "args":
+                    continue
+                if name in self.top_decls and self.resolves_to_top(name):
+                    tops.append(name)
+                elif self.lookup(name):
+                    self.problem("parallel_item_free_variable:" + name, node["line"])
+                    good = False
+            mutated = mutated_names(body)
+            for name in passed:
+                if name in mutated:
+                    # A copy would change where JavaScript changes the one value every item shares.
+                    self.problem("parallel_item_changes_variable:" + name, node["line"])
+                    good = False
+            decls = self.child_closure(tops, "parallel_item_free_variable", line)
+            count = len([c for c in self.child_specs.values() if c["kind"] == "inline"]) + 1
+            name = self.child_name(f"item-{count}", line)
+            spec = {"kind": "inline", "body": body, "captures": passed, "decls": decls, "name": name,
+                    "ok": good and decls is not None, "line": line}
+            self.inline_specs[id(node)] = spec
+            self.child_specs[name] = spec
+            self.children.append(name)
+        params = ", ".join(f"[{lua_quote(name)}] = {lua_name(name)}" for name in spec["captures"])
+        return f"{{workflow = {lua_quote(self.child_ref(spec['name']))}, params = {{{params}}}}}"
+
+    def fan_out_list(self, node, line):
+        if node["k"] == "array":
+            return "{" + ", ".join(self.fan_out_item(item, line) for item in node["items"]) + "}"
+        arrow = node["args"][0]
+        if self.refs_taint(node["callee"]["obj"]):
+            self.tainted.update(pattern_names_list(arrow["params"]))
+        captures = pattern_names_list(arrow["params"])
+        callback = self.function_text(arrow["params"],
+                                      lambda: self.emit(f"return {self.fan_out_item(arrow['body'], line, captures)}"))
+        return f"{self.use('js_map')}({self.expr(node['callee']['obj'])}, {callback})"
 
     def thunk_list(self, node, line):
         if node["k"] == "array":
@@ -2463,6 +3537,70 @@ def contains_call_of(node, names):
     return False
 
 
+def free_names(node):
+    """The names a function or expression reads and does not declare itself. Declarations anywhere inside count for
+    the whole tree, which can only miss a name; the child's own translation reports a name it then lacks."""
+    refs = []
+    bound = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            k = n.get("k")
+            if k == "id":
+                refs.append(n["name"])
+            elif k in ("arrow", "fnexpr", "fundecl"):
+                bound.update(pattern_names_list(n["params"]))
+                if k == "fundecl":
+                    bound.add(n["name"])
+            elif k == "var":
+                for pattern, _ in n["decls"]:
+                    bound.update(pattern_names(pattern))
+            elif k == "forof":
+                bound.update(pattern_names(n["pattern"]))
+            elif k == "try" and n["param"] is not None:
+                bound.update(pattern_names(n["param"]))
+            for value in n.values():
+                walk(value)
+        elif isinstance(n, (list, tuple)):
+            for value in n:
+                walk(value)
+
+    walk(node)
+    return list(dict.fromkeys(name for name in refs if name not in bound))
+
+
+def mutated_names(tree):
+    """The names that an assignment, an update or an in-place method (`push`, `sort`, a Set's `add`) changes."""
+    found = set()
+
+    def walk(n):
+        if isinstance(n, dict):
+            k = n.get("k")
+            if k in ("assign", "update"):
+                root = path_root(n["target"]) if n["target"]["k"] in ("id", "member", "index") else None
+                if root:
+                    found.add(root)
+            elif k == "call" and n["callee"]["k"] == "member" and n["callee"]["name"] in ("push", "sort", "add"):
+                root = path_root(n["callee"]["obj"]) if n["callee"]["obj"]["k"] in ("id", "member", "index") else None
+                if root:
+                    found.add(root)
+            for value in n.values():
+                walk(value)
+        elif isinstance(n, (list, tuple)):
+            for value in n:
+                walk(value)
+
+    walk(tree)
+    return found
+
+
+def kebab(name):
+    """`reviewFile` and `review_file` as `review-file`: a child bundle's name part."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name.replace("$", ""))
+    text = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return text or "helper"
+
+
 def declared_names(st):
     if st["k"] == "var":
         names = []
@@ -2486,6 +3624,17 @@ def ascii_literal_list(node):
     if node["k"] != "array" or any(item["k"] not in ("str", "num") for item in node["items"]):
         return False
     return all(item["k"] == "num" or item["value"].isascii() for item in node["items"])
+
+
+def contains_kind(node, kind):
+    """Whether the tree has a node of `kind`."""
+    if isinstance(node, dict):
+        if node.get("k") == kind:
+            return True
+        return any(contains_kind(v, kind) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(contains_kind(v, kind) for v in node)
+    return False
 
 
 def contains_function(node):
@@ -2543,28 +3692,122 @@ def header_lines(meta, meaning):
         "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py from a Claude Code",
         f"-- workflow script{': ' + description if description else ''}.",
         "-- Do not edit by hand: change the script and translate it again.",
-        "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel.",
+        "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel, and the",
+        "-- child bundles the translator wrote beside it when it fans out to a helper or runs a pipeline.",
     ]
     names = list(dict.fromkeys(name for name, _ in meaning))
     if names:
         lines.append("-- Meaning changes from the script (read before install), names only:")
-        row = "--"
-        for name in names:
-            if len(row) + len(name) + 2 > 118 and row != "--":
-                lines.append(row)
-                row = "--"
-            row += (" " if row == "--" else ", ") + name
-        lines.append(row)
+        lines.extend(wrap_names(names))
     return lines
+
+
+def child_header(parent, what, meaning):
+    """The header of a child bundle's main.lua: the parent's name passed the bundle-name rule, and the rest is fixed
+    text and meaning-change names."""
+    lines = [
+        "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py: a child run of",
+        f"-- {parent}, {header_text(what)}. Do not edit by hand: change the script and translate it again.",
+        "-- Its input is {args, params} for a fan-out item and {args, item, index} for a pipeline item.",
+    ]
+    names = list(dict.fromkeys(name for name, _ in meaning))
+    if names:
+        lines.append("-- Meaning changes from the script (read before install), names only:")
+        lines.extend(wrap_names(names))
+    return lines
+
+
+def wrap_names(names):
+    rows = []
+    row = "--"
+    for name in names:
+        if len(row) + len(name) + 2 > 118 and row != "--":
+            rows.append(row)
+            row = "--"
+        row += (" " if row == "--" else ", ") + name
+    rows.append(row)
+    return rows
+
+
+def prelude_names(translator, child):
+    """The prelude helpers the translation used, with the ones they call."""
+    needed = set()
+    pending = list(translator.helpers)
+    if child:
+        pending.append("js_throw")
+    elif translator.raising and set(pending) & set(SCRIPT_CHECK_HELPERS):
+        pending.append("js_try")
+    while pending:
+        helper = pending.pop()
+        if helper in needed:
+            continue
+        needed.add(helper)
+        pending.extend(HELPERS[helper][0])
+    return needed
+
+
+def number_lua(value):
+    """A number from the command line as Lua text: an integer when it is whole."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def prelude_of(translator, child):
+    """The prelude helpers the translation used, in a fixed order. In a child run a script-level check throws, so the
+    item is null, where the parent's run ends."""
+    needed = prelude_names(translator, child)
+    out = []
+    for helper in HELPER_ORDER:
+        if helper in needed:
+            text = HELPERS[helper][1]
+            if child and helper in SCRIPT_CHECK_HELPERS:
+                text = text.replace("wf.fail(", "js_throw(")
+            elif translator.raising and helper in SCRIPT_CHECK_HELPERS:
+                text = text.replace("wf.fail(", "js_raise(")
+            out.append(text)
+    return out
+
+
+def assemble_main(translator, header, body, child=False):
+    main = header + ["local wf = require(\"centurion.workflow\")"] + prelude_of(translator, child)
+    if child:
+        main += ["local js_input = json.decode(workflow.input())", "local args = js_input.args"]
+    else:
+        main += ["local args = json.decode(workflow.input())"]
+    if "js_cost" in prelude_names(translator, child):
+        # The parent's ceiling is the operator's; a child's is what its parent had left when it started the child.
+        main.append("js_cost.ceiling = js_input.cost_left or 0" if child else
+                    f"js_cost.ceiling = {number_lua(translator.max_run_usd)}")
+    if translator.top_names:
+        main.append("local " + ", ".join(translator.top_names))
+    main.extend(body)
+    return "\n".join(main) + "\n"
+
+
+def manifest_text(name, version, grants):
+    manifest = {
+        "schema_version": 1,
+        "name": name,
+        "version": version,
+        "entry": "main.lua",
+        "lua_version": "5.5",
+        "engine_version": "lua-5.5-v11",
+        "input_contract": {"schema_version": 1, "additional_properties": True, "required": {}},
+        "authorized_principals": ["local"],
+    }
+    if grants is not None:
+        manifest["grants"] = grants
+    return json.dumps(manifest, indent=2) + "\n"
 
 
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
-              command_prefixes: list | None = None):
+              command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD,
+              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES, read_dirs: list | None = None):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
-    prefixes, turns a call's `Bash` tool into commands under the grant."""
+    prefixes, turns a call's `Bash` tool into commands under the grant; `read_dirs`, absolute real paths checked by
+    `read_dir_error`, are directories every Claude call may read and never write (the grant's `read_dirs`)."""
     problems: list = []
     try:
         program = parse(src, problems)
@@ -2574,13 +3817,24 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     except (ValueError, IndexError, RecursionError) as error:
         return {"ok": False, "error": f"cannot read the script: {type(error).__name__}", "problems": named(problems),
                 "meaning_changes": []}
-    translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes)
+    translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes,
+                            name=name, version=version, max_run_usd=max_run_usd)
+    read = args_read(program)
     body = translator.program(program)
+    translator.finalize_children()
     translator.report_unreached_tries(program)
     meta = translator.meta or {}
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
         problems.append(("invalid_bundle_name", 0))
+    if read_dirs and "codex" in translator.vendors:
+        # Codex has no read-only directory of its own that has been checked: the host refuses its calls under one.
+        problems.append(("read_dirs_codex", 0))
+    if translator.agent_calls or translator.parallel_calls:
+        # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
+        translator.meaning_change("run_cost_ceiling", 0)
+        # Claude Code goes on after a refused tool use; so does every translated call, and the refusals are listed.
+        translator.meaning_change("refusals_not_fatal", 0)
     meaning = named(translator.meaning)
     if problems:
         return {"ok": False, "error": None, "problems": named(problems), "meaning_changes": meaning,
@@ -2592,35 +3846,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         return {"ok": False, "error": None, "problems": [], "meaning_changes": meaning, "blocked_by_strict": True,
                 "agent_calls": translator.agent_calls, "parallel_calls": translator.parallel_calls}
 
-    header = header_lines(meta, meaning) + ["local wf = require(\"centurion.workflow\")"]
-    prelude = []
-    needed = set()
-    pending = list(translator.helpers)
-    while pending:
-        helper = pending.pop()
-        if helper in needed:
-            continue
-        needed.add(helper)
-        pending.extend(HELPERS[helper][0])
-    for helper in HELPER_ORDER:
-        if helper in needed:
-            prelude.append(HELPERS[helper][1])
-    main = header + prelude + ["local args = json.decode(workflow.input())"]
-    if translator.top_names:
-        main.append("local " + ", ".join(translator.top_names))
-    main.extend(body)
-    main_text = "\n".join(main) + "\n"
-
-    manifest = {
-        "schema_version": 1,
-        "name": bundle_name,
-        "version": version,
-        "entry": "main.lua",
-        "lua_version": "5.5",
-        "engine_version": "lua-5.5-v11",
-        "input_contract": {"schema_version": 1, "additional_properties": True, "required": {}},
-        "authorized_principals": ["local"],
-    }
+    main_text = assemble_main(translator, header_lines(meta, meaning), body)
+    grants = None
     calls = translator.agent_calls + translator.parallel_calls
     if calls:
         if repository is None:
@@ -2638,9 +3865,6 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if "claude" in translator.vendors:
             limits["max_budget_usd"] = max(translator.budgets)
         limits["max_deadline_ms"] = max(translator.deadlines)
-        # A call that names no tools uses the read-only set, so the grant holds it as well.
-        if translator.tools_omitted:
-            translator.tools.update(DEFAULT_TOOLS)
         limits["tools"] = sorted(translator.tools)
         commands = {}
         if "claude" in translator.commands:
@@ -2649,16 +3873,53 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
             commands["codex"] = {"any_in_sandbox": True}
         if commands:
             limits["commands"] = commands
-        manifest["grants"] = [{"capability": "agent.run", "limits": limits}]
+        if translator.isolated_calls:
+            # Version 3's grant: a call with isolation runs in a worktree of its own, at most this many a run.
+            limits["isolated_worktrees"] = isolated_worktrees
+        if read_dirs:
+            # Version 3's grant: directories the calls may read and never write.
+            limits["read_dirs"] = list(read_dirs)
+        grants = [{"capability": "agent.run", "limits": limits}]
+    files = {"bundle.json": manifest_text(bundle_name, version, grants), "main.lua": main_text}
     return {
         "ok": True,
         "name": bundle_name,
+        "children": {name: translator.child_files[name] for name in translator.children
+                     if name in translator.child_files},
         "problems": [],
         "meaning_changes": meaning,
-        "files": {"bundle.json": json.dumps(manifest, indent=2) + "\n", "main.lua": main_text},
+        "files": files,
         "agent_calls": translator.agent_calls,
         "parallel_calls": translator.parallel_calls,
+        "args_read": read,
     }
+
+
+def args_read(program) -> list:
+    """The names the script reads of `args`, as `args.X` or `args['X']`, sorted and without repeats."""
+    names = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            obj = node.get("obj")
+            if isinstance(obj, dict) and obj.get("k") == "id" and obj.get("name") == "args":
+                if node.get("k") == "member":
+                    names.add(node["name"])
+                elif node.get("k") == "index" and isinstance(node.get("idx"), dict) and node["idx"].get("k") == "str":
+                    names.add(node["idx"]["value"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+
+    walk(program)
+    return sorted(names)
+
+
+def missing_args(read: list, given: dict) -> list:
+    """The names in `read` that the run's input `given` lacks: the script reads them as undefined."""
+    return [name for name in read if name not in given]
 
 
 def option_error(args) -> str | None:
@@ -2675,7 +3936,49 @@ def option_error(args) -> str | None:
                 "each 1 to 128 characters of A-Z, a-z, 0-9 and ._/=:@+-")
     if args.version < 1:
         return "--version must be 1 or more"
+    if not (0 < args.max_run_usd <= MAX_RUN_USD_LIMIT) or args.max_run_usd != args.max_run_usd:
+        return f"--max-run-usd must be more than 0 and at most {MAX_RUN_USD_LIMIT}"
+    if not 1 <= args.isolated_worktrees <= MAX_ISOLATED_WORKTREES:
+        return f"--isolated-worktrees must be from 1 to {MAX_ISOLATED_WORKTREES}"
+    if len(args.read_dir or []) > MAX_READ_DIRS:
+        return f"--read-dir may be given at most {MAX_READ_DIRS} times"
+    for value in args.read_dir or []:
+        message = read_dir_error(value, args.repository)
+        if message is not None:
+            return message
+    if args.run:
+        if args.catalogue is not None or args.json or args.strict:
+            return "--run takes one script, and no --catalogue, --json or --strict"
+        if args.timeout < 1:
+            return "--timeout must be 1 or more"
+        try:
+            if not isinstance(json.loads(args.input), dict):
+                return "--input must be a JSON object"
+        except ValueError:
+            return "--input must be a JSON object"
     return None
+
+
+def read_dir_error(value, repository):
+    """Why `value` cannot be a read directory, or None: it must be an absolute path to an existing directory, and
+    neither inside the repository nor holding it, since the calls write in a worktree of the repository."""
+    if not os.path.isabs(value):
+        return f"--read-dir {value}: must be an absolute path"
+    real = os.path.realpath(value)
+    if not os.path.isdir(real):
+        return f"--read-dir {value}: is not an existing directory"
+    if real == "/":
+        return f"--read-dir {value}: must not be the root directory"
+    if repository:
+        repo = os.path.realpath(repository)
+        if os.path.commonpath([real, repo]) in (real, repo):
+            return f"--read-dir {value}: must be apart from the repository, neither inside it nor holding it"
+    return None
+
+
+def read_dirs(values):
+    """The `--read-dir` values as real paths, without repeats and in their order."""
+    return list(dict.fromkeys(os.path.realpath(value) for value in values or []))
 
 
 def command_prefixes(values):
@@ -2693,9 +3996,121 @@ def command_prefixes(values):
     return prefixes
 
 
+# The repository a catalogue run names when the operator gives none: the bundles go to a temporary directory and are
+# never installed, so the path only has to pass the translator's own checks.
+CATALOGUE_REPOSITORY = "/catalogue/repository"
+
+
+def catalogue_scripts(directory: Path):
+    """The `.js` files under `directory`, at any depth, sorted by their path relative to it, so a second run lists them
+    in the same order."""
+    found = [path for path in directory.rglob("*.js") if path.is_file()]
+    return sorted(found, key=lambda path: path.relative_to(directory).as_posix())
+
+
+def catalogue(directory: Path, options: dict, out_root: Path):
+    """Translates every script under `directory` into its own folder of `out_root`, and returns the report: one entry per
+    script (`translated`, `unsupported` or `error`, with its construct and meaning-change names) and the totals per
+    construct and per meaning change, each as entries and files. Nothing is installed or run."""
+    files = []
+    constructs: dict = {}
+    meanings: dict = {}
+
+    def count(table, names):
+        for name in names:
+            entry = table.setdefault(name, {"entries": 0, "files": 0})
+            entry["entries"] += 1
+        for name in dict.fromkeys(names):
+            table[name]["files"] += 1
+
+    for index, path in enumerate(catalogue_scripts(directory)):
+        relative = path.relative_to(directory).as_posix()
+        try:
+            src = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            files.append({"script": relative, "status": "error", "error": "cannot read the file: " + type(error).__name__,
+                          "unsupported": [], "meaning_changes": []})
+            continue
+        result = translate(src, options.get("name"), 1, options["repository"], options.get("default_model"),
+                           options.get("default_effort"), False, options.get("default_vendor"),
+                           options.get("command_prefixes"), options.get("max_run_usd", DEFAULT_MAX_RUN_USD))
+        problems = [name for name, _ in result.get("problems", [])]
+        meaning = [name for name, _ in result.get("meaning_changes", [])]
+        if result["ok"]:
+            status = "translated"
+            write_bundle(result, out_root / f"{index:03d}")
+        elif problems:
+            status = "unsupported"
+        else:
+            status = "error"
+        count(constructs, problems)
+        count(meanings, meaning)
+        entry = {"script": relative, "status": status, "unsupported": sorted(dict.fromkeys(problems)),
+                 "meaning_changes": sorted(dict.fromkeys(meaning))}
+        if status == "error":
+            entry["error"] = header_text(result.get("error") or "")
+        files.append(entry)
+
+    def ordered(table):
+        return [{"name": name, **table[name]}
+                for name in sorted(table, key=lambda name: (-table[name]["files"], -table[name]["entries"], name))]
+
+    statuses = [entry["status"] for entry in files]
+    return {
+        "directory": str(directory),
+        "files": files,
+        "totals": {"files": len(files), "translated": statuses.count("translated"),
+                   "unsupported": statuses.count("unsupported"), "error": statuses.count("error")},
+        "constructs": ordered(constructs),
+        "meaning_changes": ordered(meanings),
+    }
+
+
+def print_catalogue(report):
+    for entry in report["files"]:
+        if entry["status"] == "translated":
+            print(f"{entry['script']}: translated")
+        elif entry["status"] == "unsupported":
+            print(f"{entry['script']}: unsupported: {', '.join(entry['unsupported'])}")
+        else:
+            print(f"{entry['script']}: error: {entry['error']}")
+    totals = report["totals"]
+    print(f"total: {totals['files']} files, {totals['translated']} translated, {totals['unsupported']} unsupported, "
+          f"{totals['error']} with an error")
+    for item in report["constructs"]:
+        print(f"construct {item['name']}: {item['entries']} entries in {item['files']} files")
+    for item in report["meaning_changes"]:
+        print(f"meaning change {item['name']}: {item['entries']} entries in {item['files']} files")
+
+
+def children_dir(out: Path) -> Path:
+    """Where the child bundles of the bundle in `out` go: beside it, never inside it, since every `.lua` file inside a
+    bundle's folder is one of its modules."""
+    return out.parent / (out.name + ".children")
+
+
+def write_bundle(result, out: Path):
+    """Writes a translation's files: `bundle.json` and `main.lua` in `out`, and each child bundle in its own folder of
+    `<out>.children/`. Returns the child bundle folders, in the order they were made."""
+    out.mkdir(parents=True, exist_ok=True)
+    for filename, text in result["files"].items():
+        (out / filename).write_text(text, encoding="utf-8")
+    folders = []
+    for name, files in result.get("children", {}).items():
+        folder = children_dir(out) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for filename, text in files.items():
+            (folder / filename).write_text(text, encoding="utf-8")
+        folders.append(folder)
+    return folders
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Translate a Claude Code workflow script into a Centurion bundle.")
-    parser.add_argument("script", type=Path)
+    parser.add_argument("script", type=Path, nargs="?")
+    parser.add_argument("--catalogue", type=Path, metavar="DIR",
+                        help="translate every .js script under DIR into a temporary directory and print, per script, "
+                             "translated or its unsupported constructs, and the totals per construct; installs nothing")
     parser.add_argument("--out", type=Path, help="bundle directory to write (only when nothing is unsupported)")
     parser.add_argument("--name", help="bundle name (default: meta.name)")
     parser.add_argument("--version", type=int, default=1)
@@ -2709,29 +4124,58 @@ def main(argv=None):
                              "Bash becomes commands under the grant (recorded as commands_prefixes)")
     parser.add_argument("--strict", action="store_true", help="a meaning change blocks the bundle like an unsupported construct")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument("--max-run-usd", type=float, default=DEFAULT_MAX_RUN_USD, metavar="USD",
+                        help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
+                             f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
+    parser.add_argument("--read-dir", action="append", metavar="PATH",
+                        help="a directory beside the repository that every Claude call may read (Read, Grep, Glob) and "
+                             "never write or run commands in; repeatable, at most "
+                             f"{MAX_READ_DIRS}. Absolute and existing; the grant's read_dirs, shown before the run")
+    parser.add_argument("--isolated-worktrees", type=int, default=DEFAULT_ISOLATED_WORKTREES, metavar="N",
+                        help="how many worktrees of their own the calls with isolation: 'worktree' may make in one run, "
+                             f"1 to {MAX_ISOLATED_WORKTREES} (default {DEFAULT_ISOLATED_WORKTREES}); written into the "
+                             "grant only when the script isolates a call")
+    run = parser.add_argument_group("paste and run (--run)")
+    run.add_argument("--run", action="store_true",
+                     help="translate, print the grant and the meaning changes, install the bundle, its child bundles "
+                          "and centurion-agent-call@2 and @3, start it with the delivery profile and wait until it settles")
+    run.add_argument("--input", default="{}", help="the run's input JSON, the script's args (default: {})")
+    run.add_argument("--centurion", type=Path, help="the centurion binary (default: $CENTURION_BIN, centurion on the "
+                                                    "PATH, then <home>/bin/centurion)")
+    run.add_argument("--database", type=Path, help="the database centurion uses (default: centurion's own)")
+    run.add_argument("--local", action="store_true", help="run in the centurion process, not through centuriond")
+    run.add_argument("--timeout", type=int, default=RUN_TIMEOUT_SECONDS, metavar="SECONDS",
+                     help=f"how long to wait for the run (default {RUN_TIMEOUT_SECONDS}, the delivery profile's deadline)")
     args = parser.parse_args(argv)
 
     message = option_error(args)
     if message is not None:
         print(f"error: {message}")
         return 1
+    if args.catalogue is not None:
+        return main_catalogue(args)
+    if args.script is None:
+        print("error: name a script, or a directory with --catalogue")
+        return 1
+    if args.run:
+        return main_run(args)
     try:
         src = args.script.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       args.strict, args.default_vendor, command_prefixes(args.command_prefix))
+                       args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
+                       args.isolated_worktrees, read_dirs(args.read_dir))
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
     report = {"script": str(args.script), "ok": result["ok"], "error": result.get("error"),
               "unsupported": problems, "meaning_changes": meaning, "blocked_by_strict": blocked, "bundle": None,
               "agent_calls": result.get("agent_calls", 0), "parallel_calls": result.get("parallel_calls", 0)}
+    report["children"] = []
     if result["ok"] and args.out is not None:
-        args.out.mkdir(parents=True, exist_ok=True)
-        for filename, text in result["files"].items():
-            (args.out / filename).write_text(text, encoding="utf-8")
+        report["children"] = [str(folder) for folder in write_bundle(result, args.out)]
         report["bundle"] = str(args.out)
     if args.json:
         print(json.dumps(report, indent=2))
@@ -2746,10 +4190,131 @@ def main(argv=None):
         if result["ok"]:
             print(f"translated {args.script.name} as {result['name']}" +
                   (f" into {report['bundle']}" if report["bundle"] else ""))
+            for name in result.get("children", {}):
+                folder = children_dir(args.out) / name if args.out is not None else None
+                print(f"child bundle {name}" + (f" in {folder}" if folder else ""))
     if result.get("error") and not problems:
         return 1
     if problems or blocked:
         return 2
+    return 0
+
+
+# How long `--run` waits for its run when the operator names nothing: the delivery profile's run deadline.
+RUN_TIMEOUT_SECONDS = 24 * 60 * 60
+# The child bundle a library `parallel` runs, beside this translator in a checkout and in an install.
+AGENT_CALL_LIBRARY = Path(__file__).resolve().parent.parent / "library" / "agent-call"
+# Its version 3, which a parallel with an isolated item runs.
+AGENT_CALL_LIBRARY_V3 = Path(__file__).resolve().parent.parent / "library" / "agent-call-v3"
+
+
+def centurion_binary(args):
+    """The centurion binary `--run` calls: `--centurion`, else `$CENTURION_BIN`, else `centurion` on the PATH, else the
+    one in Centurion's home (`$CENTURION_HOME`, else `~/.centurion`)."""
+    if args.centurion is not None:
+        return args.centurion
+    if os.environ.get("CENTURION_BIN"):
+        return Path(os.environ["CENTURION_BIN"])
+    found = shutil.which("centurion")
+    if found:
+        return Path(found)
+    home = Path(os.environ.get("CENTURION_HOME") or Path.home() / ".centurion")
+    return home / "bin" / "centurion"
+
+
+def main_run(args):
+    """`--run`: translate, show the grant and the meaning changes, install, start with the delivery profile, wait.
+    The run is started under a fresh idempotency key without waiting, so its id is printed before it is waited on; the
+    second start with the same key attaches to that run. Exit 0 when the run completed, centurion's exit code when it
+    did not, 1 when a step before the start failed, and 2 when the script does not translate."""
+    try:
+        src = args.script.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"error: cannot read {args.script}: {type(error).__name__}")
+        return 1
+    result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
+                       False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
+                       args.isolated_worktrees, read_dirs(args.read_dir))
+    if not result["ok"]:
+        if result.get("error"):
+            print(f"error: {result['error']}")
+        for construct, line in result.get("problems", []):
+            print(f"unsupported: {construct}" + (f" (line {line})" if line else ""))
+        return 1 if result.get("error") and not result.get("problems") else 2
+    binary = centurion_binary(args)
+    if not binary.exists():
+        print(f"error: no centurion binary at {binary}: pass --centurion")
+        return 1
+    manifest = json.loads(result["files"]["bundle.json"])
+    print(f"bundle: {result['name']}@{args.version}")
+    print("grant (read it before the run starts):")
+    for grant in manifest.get("grants", []):
+        print(f"  {grant['capability']}: {json.dumps(grant['limits'], sort_keys=True)}")
+    for name in result["children"]:
+        print(f"child bundle: {name}@{args.version} (holds the bundle's grant)")
+    print(f"run cost ceiling: {number_lua(args.max_run_usd)} USD")
+    for construct, line in result["meaning_changes"]:
+        print(f"meaning change: {construct}" + (f" (line {line})" if line else ""))
+    missing = missing_args(result.get("args_read", []), json.loads(args.input))
+    if missing:
+        # As in JavaScript, the script reads each as undefined (nil here); the run starts all the same.
+        print("warning: the script reads " + ", ".join("args." + header_text(name) for name in missing) +
+              ", which --input does not give: each is undefined when the script reads it")
+    sys.stdout.flush()
+
+    base = [str(binary)] + (["--database", str(args.database)] if args.database is not None else [])
+    local = ["--local"] if args.local else []
+
+    def centurion(*words):
+        return subprocess.run(base + list(words), capture_output=True, text=True, check=False)
+
+    with tempfile.TemporaryDirectory(prefix="js2lua-run-") as scratch:
+        out = args.out if args.out is not None else Path(scratch) / "bundle"
+        folders = write_bundle(result, out)
+        for folder in [AGENT_CALL_LIBRARY, AGENT_CALL_LIBRARY_V3] + folders + [out]:
+            installed = centurion("bundle", "install", str(folder))
+            if installed.returncode != 0:
+                print(f"error: bundle install {folder.name} failed: {installed.stdout.strip()} {installed.stderr.strip()}")
+                if "redefined" in installed.stderr:
+                    print("  a bundle of this name and version is installed with other text: pass --version "
+                          f"{args.version + 1} (or a later one)")
+                return 1
+            print(installed.stdout.strip())
+    key = "js2lua-" + uuid.uuid4().hex
+    ref = f"{result['name']}@{args.version}"
+    started = centurion("delivery", "start", ref, "--input", args.input, "--key", key, *local)
+    if started.returncode != 0 or not started.stdout.strip():
+        print(f"error: delivery start failed: {started.stdout.strip()} {started.stderr.strip()}")
+        return 1
+    print("run: " + started.stdout.split()[0])
+    sys.stdout.flush()
+    waited = centurion("delivery", "start", ref, "--input", args.input, "--key", key, "--wait", "--timeout",
+                       str(args.timeout), *local)
+    print(waited.stdout.rstrip())
+    for line in waited.stderr.splitlines():
+        if line.startswith("error"):
+            print(line)
+    return waited.returncode
+
+
+def main_catalogue(args):
+    """`--catalogue DIR`: exit 0 when every script was read and translated or listed, 1 when DIR is not a directory or
+    a script was named too."""
+    if args.script is not None or args.out is not None or args.name is not None:
+        print("error: --catalogue takes no script, --out or --name")
+        return 1
+    if not args.catalogue.is_dir():
+        print(f"error: {args.catalogue} is not a directory")
+        return 1
+    options = {"repository": args.repository or CATALOGUE_REPOSITORY, "default_model": args.default_model,
+               "default_effort": args.default_effort, "default_vendor": args.default_vendor,
+               "command_prefixes": command_prefixes(args.command_prefix), "max_run_usd": args.max_run_usd}
+    with tempfile.TemporaryDirectory(prefix="js2lua-catalogue-") as out_root:
+        report = catalogue(args.catalogue, options, Path(out_root))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_catalogue(report)
     return 0
 
 

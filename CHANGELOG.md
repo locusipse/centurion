@@ -4,6 +4,120 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Every Codex call also turns off `external_agent_memory_import`, so no memory
+  from other agents reaches a call; Codex 0.179.0, which has that feature, is
+  now the lowest version the runner accepts (it was 0.175.0).
+- The workflow library's `on_refusal = "return"` lets a call whose tool use
+  was refused return the answer the vendor still gave, as Claude Code goes
+  on; each refusal is logged and listed under `refusals` in the run's result
+  (`wf.refusals`, `wf.add_refusals`). The default, `"fail"`, is unchanged. A
+  `blocked` agent result now keeps that answer. The translator sets the option
+  on every call (meaning change `refusals_not_fatal`).
+- A version 3 grant's `read_dirs`: directories beside the repository a
+  Claude call may read and never write (`--add-dir`, `Edit(/DIR/**)` denied,
+  `denyWrite` with commands); refused for Codex and for a directory that is
+  missing, not its own real path or overlaps the worktrees. The translator's
+  `--read-dir` writes it.
+- The translator gives each call that names none a budget from the run cost
+  ceiling (at most 20 USD) and the grant's longest deadline, 25 minutes.
+- `--wait` through the daemon no longer ends with `resource_exhausted: at most
+  64 requests may be open` after about five minutes: the engine's client now
+  closes each five-second follow slice that times out (engine pin).
+- `compare.py` changes its state file under a lock, so two commands on one
+  directory keep each other's updates.
+- `js2lua.py --run` warns, before it starts, about each `args.X` the script
+  reads that `--input` does not give.
+
+- One process runs a database's work at a time. A runtime claims any run's
+  calls and stops the calls it claimed when it stops, so two in-process
+  starts that waited on one database ran some of each other's calls, and the
+  first to finish killed the other's (SIGKILL, exit 137, the run failing with
+  `attempts_exhausted`). `run start`, `script run` and `delivery start` with
+  `--wait` in-process now hold `<database>.centuriond.lock`, as `centuriond`
+  does, and are refused with `conflict` naming the holder's pid while
+  another process holds it.
+- An agent call's result has `exit_code` when the host killed its process
+  (137 for the SIGKILL of a stop or a deadline), and a process a signal
+  ended is `nonzero_exit` with 128 + the signal instead of `invalid_stdout`
+  or, after a result line, `completed`. The `agent run exited` record and
+  the call's span carry `exit_code`, `signal`, `ended_by` (`host_stop`,
+  `host_deadline`, `host_output_limit`, `signal` or `exit`) and `host_pid`
+  ([why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md)).
+
+- `centurion.agent@3`: version 2 plus `isolation = "worktree"`, which runs a
+  call in a worktree of its own, cut from a commit of the root worktree's
+  current state. An unchanged worktree is removed after the call; a changed
+  one is kept, its state committed and
+  `refs/centurion/calls/<root run id>/<activity id>` pointed at the commit,
+  and the result's `workspace.kept` says which. The grant's `isolated_worktrees`
+  (0 to 64) bounds how many one root run makes. The workflow library sends
+  the option, `wf.parallel` runs `centurion-agent-call@3`
+  (`library/agent-call-v3`) for an isolated item and returns each item's
+  `reply.workspace`, and the translator maps `isolation: 'worktree'`
+  (`--isolated-worktrees`, default 16). Versions 1 and 2 are unchanged
+  ([agent activity guide](docs/guides/agent-activity.md)).
+- The translator translates `try { ... } catch (e) { ... }`: a `throw`, the
+  translator's own checks and Lua errors inside the `try` are caught, and an
+  activity failure, a library refusal and an engine limit still end the run
+  (the meaning change `catch_narrower`). `finally` is not translated
+  ([try and catch](plugins/centurion/skills/author-workflow/references/translation.md#try-and-catch)).
+- A `parallel` item with a body of its own (`() => { ...; return agent(...) }`,
+  `async () => ...`) runs as a child run, one per item, under the helper
+  fan-out's rule for the names it reads
+  ([helper fan-out and pipeline](plugins/centurion/skills/author-workflow/references/translation.md#helper-fan-out-and-pipeline)).
+- The translator resolves options built in a variable: a `const` object, a
+  spread of one, `Object.assign` onto a literal, and a helper's parameter
+  that every caller fills with literals. The keys that decide the grant or
+  the cost must resolve before the run, and the grant is the union of the
+  callers' sets; `label`, `phase` and `schema` may come from the run. The
+  rest is refused as `dynamic_options`, `dynamic_options_spread` or
+  `dynamic_option:KEY`
+  ([options built in a variable](plugins/centurion/skills/author-workflow/references/translation.md#options-built-in-a-variable)).
+- The run cost ceiling of a translated bundle is shared among a fan-out's
+  children: each gets an equal share of what is left and returns what it
+  spent, so the tree stays within the ceiling plus the calls live when a
+  share was reached
+  ([the run cost ceiling](plugins/centurion/skills/author-workflow/references/translation.md#the-run-cost-ceiling)).
+
+- The translator's live comparison check, `compare.py`: a fixture
+  repository (tic-tac-toe for the terminal in C, with stubbed functions and a
+  `make test` that builds with `cc`), three scripts (a fan-out of a helper
+  then a build and a verify call, a pipeline, a plan, build and fix loop)
+  whose agents run `make test`, `make ttt` and `cc` in the sandbox, and a
+  verdict per pair, `match`, `data_dependent` or `differs`, by structure and
+  by end state (read in the Centurion run's own worktree), under 10 USD a
+  pair and 100 USD in all. It is tested offline; its live runs are the
+  maintainers'
+  ([the live comparison check](plugins/centurion/skills/author-workflow/references/translation.md#the-live-comparison-check)).
+- Paste and run: `js2lua.py SCRIPT.js --run` translates a Claude Code
+  workflow script, prints the grant and the meaning changes, installs the
+  bundle, its child bundles and `centurion-agent-call@2`, starts it with the
+  delivery profile (24 hours, 4096 attempts) and waits for it. Every
+  translated bundle enforces a run cost ceiling, `--max-run-usd` (default
+  5 USD): once its calls' recorded cost reaches it, no further call starts and
+  the run ends with `run_cost_ceiling`
+  ([paste and run](plugins/centurion/skills/author-workflow/references/translation.md#paste-and-run)).
+- The translator runs Claude Code's fan-out shapes as child runs: a
+  `parallel` whose items call a top-level helper, and
+  `pipeline(items, ...stages)`, which runs every stage on each item in order
+  with no barrier between items. Each gets a child bundle, written beside the
+  bundle in `<out>.children/`; a throw in an item makes it `null`, and an
+  activity failure, a library refusal or an engine limit in a child still ends
+  the run. The children's logs reach the parent's
+  ([helper fan-out and pipeline](plugins/centurion/skills/author-workflow/references/translation.md#helper-fan-out-and-pipeline)).
+- A translated call that names no tools gets `Read`, `Grep`, `Glob`, `Edit`
+  and `Write`, written into the call and the grant, and commands under the
+  prefixes of `--command-prefix`; a Codex call gets `commands.codex`. A call
+  whose prompt or `system` carries another agent's output keeps the read-only
+  set (the meaning change `implicit_tools_tainted`); the translator reads the
+  whole script for that before it translates a call. No translated call gets
+  an MCP server ([tools](plugins/centurion/skills/author-workflow/references/translation.md#tools)).
+- The workflow translator's catalogue mode: `js2lua.py --catalogue DIR`
+  translates every `.js` script under a directory into a temporary directory,
+  installs nothing, and prints per script `translated`, its unsupported
+  constructs or an error, then the totals per construct and per meaning
+  change, the same on every run
+  ([translation reference](plugins/centurion/skills/author-workflow/references/translation.md#translate-a-catalogue)).
 - `cmake --install` installs the licence notices of the code the programs
   link, as the `third-party-licenses` component under
   `share/centurion/licenses/<package>/`: Centurion, the engine, abseil, Botan,

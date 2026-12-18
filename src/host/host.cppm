@@ -30,9 +30,9 @@ export inline constexpr std::string_view worker_id = "centurion";
 export [[nodiscard]] auto make_extensions(engine::async::executor& on)
     -> std::expected<std::shared_ptr<engine::extension::registry>, engine::extension::error>;
 
-/// Registers and authorizes the agent activity in both its versions, `centurion.agent@1` and
-/// `centurion.agent@2`: Lua activities over the one `agent.run` capability, which a runtime opened with
-/// `runtime_options` serves. Version 2's code adds `contract = 2` to its input. Each call passes `unclear = "fail"`, so
+/// Registers and authorizes the agent activity in its three versions, `centurion.agent@1`, `@2` and `@3`: Lua
+/// activities over the one `agent.run` capability, which a runtime opened with `runtime_options` serves. Version 2's
+/// code adds `contract = 2` to its input and version 3's `contract = 3`. Each call passes `unclear = "fail"`, so
 /// an unclear once call fails with `effect_outcome_unknown` and never launches twice.
 /// @param registry The registry to add it to.
 /// @return Success, or the registration's or authorization's error.

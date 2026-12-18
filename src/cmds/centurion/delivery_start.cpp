@@ -12,6 +12,7 @@ import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.daemon;
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -101,6 +102,16 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
                                                       handlers::wait_timeout(args.timeout_seconds_))) {
       return *through;
     }
+  }
+  // A start that waits runs the database's work in this process until its run settles, so it holds the work lock first,
+  // before the run exists, and past the runtime's end, which stops what it claimed.
+  auto work = std::optional<daemon::work_lock>{};
+  if (args.wait_) {
+    auto taken = daemon::work_lock::take(invocation.options_.database_.path_, "centurion delivery start --wait, in-process");
+    if (!taken) {
+      return handlers::fail(invocation, taken.error());
+    }
+    work.emplace(std::move(*taken));
   }
   auto host = handlers::open_runtime(invocation);
   if (!host) {

@@ -1,0 +1,220 @@
+// Exercises a version 3 call with a worktree of its own against the fake `claude` and a temporary git repository: the
+// worktree cut from the root worktree's current state, an unchanged one removed, a changed one kept with its commit and
+// ref, the grant's bound, and a path that already exists. No model is called.
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdio.h>
+#include <stdlib.h>
+
+import std;
+import centurion.engine.crypto;
+import centurion.host.agent_contract;
+import centurion.host.agent_run;
+
+namespace {
+
+namespace contract = centurion::host::agent_contract;
+namespace runner   = centurion::host::agent_run;
+using contract::outcome;
+
+[[maybe_unused]] auto shell(std::string const& command) -> int {
+  return std::system(command.c_str());
+}
+
+[[maybe_unused]] auto output(std::string const& command) -> std::string {
+  auto text = std::string{};
+  auto pipe = ::popen(command.c_str(), "r");
+  REQUIRE(pipe != nullptr);
+  char buffer[512];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  ::pclose(pipe);
+  while (!text.empty() && text.back() == '\n') {
+    text.pop_back();
+  }
+  return text;
+}
+
+[[maybe_unused]] auto uuid() -> std::string {
+  auto text = centurion::engine::crypto::random_hex_token();
+  while (text.size() < 32) {
+    text += centurion::engine::crypto::random_hex_token();
+  }
+  return text.substr(0, 8) + "-" + text.substr(8, 4) + "-4" + text.substr(13, 3) + "-8" + text.substr(17, 3) + "-" +
+         text.substr(20, 12);
+}
+
+[[maybe_unused]] auto slurp(std::filesystem::path const& path) -> std::string {
+  auto file = std::ifstream(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>{file}, {}};
+}
+
+/// A temporary repository, worktree and evidence roots, and the fake claude.
+class fixture {
+  std::filesystem::path _root;
+
+public:
+  std::filesystem::path repository_;
+  std::filesystem::path worktrees_;
+  runner::options       settings_;
+
+  fixture() {
+    auto error = std::error_code{};
+    _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                 ("centurion-agent-isolated-" + centurion::engine::crypto::random_hex_token());
+    REQUIRE(std::filesystem::create_directory(_root));
+    repository_ = _root / "repo";
+    worktrees_  = _root / "state" / "worktrees";
+    REQUIRE(std::filesystem::create_directories(repository_));
+    auto const dir = repository_.string();
+    REQUIRE(shell("git init -q -b main '" + dir + "'") == 0);
+    {
+      auto out = std::ofstream(repository_ / "NOTES.md");
+      out << "notes\n";
+    }
+    {
+      auto out = std::ofstream(repository_ / ".gitignore");
+      out << "build.log\n";
+    }
+    REQUIRE(shell("git -C '" + dir + "' add -A && git -C '" + dir +
+                  "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.worktrees_root_ = worktrees_;
+    settings_.evidence_root_  = _root / "state" / "evidence";
+  }
+  ~fixture() {
+    auto error = std::error_code{};
+    std::filesystem::remove_all(_root, error);
+  }
+  fixture(fixture const&)                    = delete;
+  auto operator=(fixture const&) -> fixture& = delete;
+
+  auto limits(int isolated = 2) const -> contract::limits {
+    auto const text =
+        R"({"repository":")" + repository_.string() +
+        R"(","vendors":["claude"],"models":{"claude":["haiku"]},"efforts":{"claude":["low"]},"tools":["Read","Edit","Write"],"max_budget_usd":2,"max_deadline_ms":1200000,"isolated_worktrees":)" +
+        std::to_string(isolated) + "}";
+    auto checked = contract::validate_limits(text);
+    REQUIRE(checked);
+    return *checked;
+  }
+
+  auto call(std::string const& prompt, bool isolated = true) const -> contract::input {
+    auto const text =
+        R"({"contract":3,"vendor":"claude","prompt":")" + prompt +
+        R"(","model":"haiku","effort":"low","tools":["Read","Edit","Write"],"max_budget_usd":0.5,"deadline_ms":600000)" +
+        (isolated ? R"(,"isolation":"worktree"})" : "}");
+    auto const checked = contract::validate_input(text, limits());
+    REQUIRE(checked);
+    return *checked;
+  }
+
+  static auto scope(std::string const& root) -> runner::scope {
+    return {.root_run_id_ = root, .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
+  }
+
+  auto git(std::string const& at, std::string const& words) const -> std::string {
+    return output("git -C '" + at + "' " + words);
+  }
+};
+
+} // namespace
+
+#ifdef CENTURION_IMPULSOR_SESSION
+TEST_CASE("an isolated call that changes nothing runs in its own worktree, which is removed", "[host][agent][isolated]") {
+  auto const f     = fixture{};
+  auto const root  = uuid();
+  auto const where = fixture::scope(root);
+  // The root's worktree holds a change of an earlier call, tracked and untracked; the isolated call sees both.
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const root_tree = f.worktrees_ / root;
+  REQUIRE(std::filesystem::exists(root_tree / "NEW.txt"));
+  auto const root_status = f.git(root_tree.string(), "status --porcelain --untracked-files=all");
+
+  auto const done = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->outcome_ == outcome::completed);
+  REQUIRE(done->workspace_);
+  auto const path = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  CHECK(done->workspace_->path_ == path.string());
+  CHECK(done->workspace_->isolated_);
+  CHECK_FALSE(done->workspace_->kept_);
+  CHECK(done->workspace_->ref_.empty());
+  // The base is a commit of the root worktree's state on its HEAD: NEW.txt is in it, the ignored build.log is not.
+  auto const base = done->workspace_->base_commit_;
+  CHECK(f.git(root_tree.string(), "rev-parse " + base + "^") == f.git(root_tree.string(), "rev-parse HEAD"));
+  CHECK(f.git(root_tree.string(), "show " + base + ":NEW.txt") == "a new file");
+  CHECK(f.git(root_tree.string(), "cat-file -e " + base + ":build.log 2>&1; echo $?").ends_with("128"));
+  // Removed, and the root's worktree and its own index are untouched.
+  CHECK_FALSE(std::filesystem::exists(path));
+  CHECK(f.git(f.repository_.string(), "worktree list --porcelain | grep -c '^worktree '") == "2");
+  CHECK(f.git(root_tree.string(), "status --porcelain --untracked-files=all") == root_status);
+}
+
+TEST_CASE("an isolated call that changes its worktree keeps it, with a commit and a ref the root can merge",
+          "[host][agent][isolated]") {
+  auto const f     = fixture{};
+  auto const root  = uuid();
+  auto const where = fixture::scope(root);
+  auto const done  = runner::run(where, f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->outcome_ == outcome::completed);
+  REQUIRE(done->workspace_);
+  auto const path = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  CHECK(done->workspace_->kept_);
+  CHECK(std::filesystem::is_directory(path));
+  // The call ran in its worktree, never in the root's.
+  CHECK(slurp(path / "NEW.txt") == "a new file\n");
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "NEW.txt"));
+  auto const ref = "refs/centurion/calls/" + root + "/" + where.activity_id_;
+  CHECK(done->workspace_->ref_ == ref);
+  REQUIRE(done->workspace_->head_commit_.size() == 40);
+  CHECK(f.git(f.repository_.string(), "rev-parse " + ref) == done->workspace_->head_commit_);
+  CHECK(f.git(f.repository_.string(), "rev-parse " + ref + "^") == done->workspace_->base_commit_);
+  CHECK(f.git(f.repository_.string(), "show " + ref + ":NEW.txt") == "a new file");
+  // The root's worktree shares the object store, so it can merge the kept commit.
+  CHECK(shell("git -C '" + (f.worktrees_ / root).string() +
+              "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false merge -q --ff-only " + ref) == 0);
+  CHECK(slurp(f.worktrees_ / root / "NEW.txt") == "a new file\n");
+  // The fixed author and date make the commit of one state the same commit every time.
+  CHECK(f.git(f.repository_.string(), "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + ref) ==
+        "Centurion centurion@localhost 2000-01-01T00:00:00Z");
+
+  // The result carries it as version 3.
+  auto encoded      = *done;
+  encoded.contract_ = 3;
+  auto const text   = contract::to_json(encoded);
+  REQUIRE(text);
+  CHECK(text->contains("\"isolated\":true,\"kept\":true,\"head_commit\":\""));
+}
+
+TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("ok-text"), f.limits(1), f.settings_));
+  auto const past = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(1), f.settings_);
+  REQUIRE_FALSE(past);
+  CHECK(past.error().code_ == "agent_input_refused");
+  CHECK(past.error().reason_ == "the run's isolated worktrees are used: 1 of 1");
+  // A call without isolation still runs in the root's worktree.
+  auto const shared = runner::run(fixture::scope(root), f.call("ok-text", false), f.limits(1), f.settings_);
+  REQUIRE(shared);
+  CHECK(shared->workspace_->path_ == (f.worktrees_ / root).string());
+  CHECK_FALSE(shared->workspace_->isolated_);
+
+  auto const where = fixture::scope(root);
+  REQUIRE(std::filesystem::create_directories(f.worktrees_ / (root + ".calls") / where.activity_id_));
+  auto const taken = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(taken);
+  CHECK(taken->outcome_ == outcome::launch_failure);
+  CHECK(taken->reason_ == contract::launch_reason::worktree_failed);
+
+  // An activity id that is not a UUID is refused as a worktree failure.
+  auto odd         = fixture::scope(root);
+  odd.activity_id_ = "act-1";
+  auto const named = runner::run(odd, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(named);
+  CHECK(named->reason_ == contract::launch_reason::worktree_failed);
+}
+#endif

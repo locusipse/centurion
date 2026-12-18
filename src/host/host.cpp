@@ -62,6 +62,14 @@ end
 call.contract = 2
 return capability.call("agent.run", call, { unclear = "fail" }))lua"};
 
+// Version 3's code: the same call with `contract = 3`, whose input may ask for a worktree of the call's own.
+constexpr auto agent_v3_source = std::string_view{R"lua(local call = {}
+for key, value in pairs(input) do
+  call[key] = value
+end
+call.contract = 3
+return capability.call("agent.run", call, { unclear = "fail" }))lua"};
+
 // The workspace activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto workspace_source = std::string_view{R"lua(return capability.call("workspace.changes", input))lua"};
 
@@ -91,16 +99,17 @@ auto make_extensions(engine::async::executor& /*on*/)
 }
 
 auto add_agent_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  // Both versions over the one capability. Version 1's descriptor and code are unchanged.
+  // The three versions over the one capability. Version 1's and version 2's descriptors and code are unchanged.
   struct version {
     std::uint32_t    contract_;
     std::string      input_digest_;
     std::string      result_digest_;
     std::string_view source_;
   };
-  auto const versions = std::array<version, 2>{
+  auto const versions = std::array<version, 3>{
       version{1, agent_contract::input_schema_sha256(), agent_contract::result_schema_sha256(), agent_source},
-      version{2, agent_contract::input_schema_v2_sha256(), agent_contract::result_schema_v2_sha256(), agent_v2_source}};
+      version{2, agent_contract::input_schema_v2_sha256(), agent_contract::result_schema_v2_sha256(), agent_v2_source},
+      version{3, agent_contract::input_schema_v3_sha256(), agent_contract::result_schema_v3_sha256(), agent_v3_source}};
   for (auto const& each : versions) {
     auto const descriptor =
         engine::extension::activity_descriptor{.namespace_               = "centurion",

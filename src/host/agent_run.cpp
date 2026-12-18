@@ -81,6 +81,25 @@ struct roots {
   std::filesystem::path evidence_;
 };
 
+// True when every read directory exists as a directory named by its own real path (so no link can move it into the
+// worktrees later), and neither lies in the worktrees root nor holds it, so a call's own worktree is never read-only.
+auto read_dirs_usable(std::vector<std::string> const& dirs, std::filesystem::path const& worktrees) -> bool {
+  auto const within = [](std::filesystem::path const& inner, std::filesystem::path const& outer) {
+    auto [stop, at] = std::ranges::mismatch(outer, inner);
+    return stop == outer.end();
+  };
+  for (auto const& dir : dirs) {
+    auto       error = std::error_code{};
+    auto const path  = std::filesystem::path{dir};
+    auto const real  = std::filesystem::canonical(path, error);
+    if (error || real != path || !std::filesystem::is_directory(real, error) || error || within(real, worktrees) ||
+        within(worktrees, real)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 auto resolve_roots(options const& settings) -> std::optional<roots> {
   auto worktrees = settings.worktrees_root_;
   if (worktrees.empty()) {
@@ -326,7 +345,11 @@ public:
 struct worktree {
   std::filesystem::path path_;
   std::string           base_commit_;
+  bool                  isolated_{false};
 };
+
+/// Why a call's worktree could not be made: a launch failure with its reason, or a refusal before anything ran.
+using setup_error = std::variant<reason, refusal>;
 
 auto real(std::filesystem::path const& path) -> std::optional<std::filesystem::path> {
   auto error = std::error_code{};
@@ -344,21 +367,28 @@ auto git(std::filesystem::path const& program, std::vector<std::string> argument
   return result && result->code_ == 0 ? std::optional{trimmed(result->out_)} : std::nullopt;
 }
 
-/// The worktree of a run tree: created on first use, verified on later ones, under a lock beside it.
-auto prepare(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
+auto git_program(options const& settings) -> std::filesystem::path {
+  return settings.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : settings.git_;
+}
+
+/// git with the worktree's hardened flags: no hooks and no file-system monitor.
+auto hardened(std::vector<std::string> arguments) -> std::vector<std::string> {
+  arguments.insert(arguments.begin(), {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"});
+  return arguments;
+}
+
+auto commit_id(std::optional<std::string> const& text) -> bool {
+  return text && text->size() == 40 &&
+         std::ranges::all_of(*text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+/// The root's worktree, with the root's lock already held: created on first use, verified on later ones.
+auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
     -> std::expected<worktree, reason> {
-  auto const program = settings.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : settings.git_;
-  auto const env     = git_environment();
-  auto const path    = place.worktrees_ / where.root_run_id_;
-  auto const repo    = std::filesystem::path{granted.repository_};
-  if (!uuid(where.root_run_id_) || !program.is_absolute() || !agent_contract::verify_repository(repo) ||
-      !make_private(place.worktrees_)) {
-    return std::unexpected(reason::worktree_failed);
-  }
-  auto guard = lock{};
-  if (!guard.acquire(place.worktrees_ / (where.root_run_id_ + ".lock"), where.stop_)) {
-    return std::unexpected(reason::worktree_failed);
-  }
+  auto const program       = git_program(settings);
+  auto const env           = git_environment();
+  auto const path          = place.worktrees_ / where.root_run_id_;
+  auto const repo          = std::filesystem::path{granted.repository_};
   auto const expected      = git(program, {"-C", repo.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, env);
   auto const expected_real = expected ? real(*expected) : std::nullopt;
   if (!expected_real) {
@@ -392,11 +422,166 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
     return std::unexpected(reason::worktree_failed);
   }
   auto const head = git(program, {"-C", path.string(), "rev-parse", "HEAD"}, env);
-  if (!head || head->size() != 40 ||
-      !std::ranges::all_of(*head, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); })) {
+  if (!commit_id(head)) {
     return std::unexpected(reason::worktree_failed);
   }
   return worktree{path, *head};
+}
+
+/// Checks the ids, the program and the repository, and takes the root's lock beside its worktree.
+auto lock_root(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+               lock& guard) -> bool {
+  auto const program = git_program(settings);
+  auto const repo    = std::filesystem::path{granted.repository_};
+  return uuid(where.root_run_id_) && program.is_absolute() && agent_contract::verify_repository(repo) &&
+         make_private(place.worktrees_) && guard.acquire(place.worktrees_ / (where.root_run_id_ + ".lock"), where.stop_);
+}
+
+/// The worktree of a run tree: created on first use, verified on later ones, under a lock beside it.
+auto prepare(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
+    -> std::expected<worktree, reason> {
+  auto guard = lock{};
+  if (!lock_root(where, granted, settings, place, guard)) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  return prepare_locked(where, granted, settings, place);
+}
+
+/// Records a worktree's state, its tracked changes and its untracked files that are not ignored, as a commit whose
+/// parent is its HEAD, through a private index so the worktree's own index is untouched, with a fixed author and date.
+/// A state equal to HEAD's tree is HEAD itself.
+auto record_state(std::filesystem::path const& program, std::filesystem::path const& path, std::filesystem::path const& index)
+    -> std::optional<std::string> {
+  auto env = git_environment();
+  env.emplace_back("GIT_INDEX_FILE", index.string());
+  for (auto const* who : {"AUTHOR", "COMMITTER"}) {
+    env.emplace_back(std::format("GIT_{}_NAME", who), "Centurion");
+    env.emplace_back(std::format("GIT_{}_EMAIL", who), "centurion@localhost");
+    env.emplace_back(std::format("GIT_{}_DATE", who), "2000-01-01T00:00:00+0000");
+  }
+  auto       error = std::error_code{};
+  auto const clear = [&] { std::filesystem::remove(index, error); };
+  clear();
+  auto const at   = path.string();
+  auto const head = git(program, hardened({"-C", at, "rev-parse", "HEAD"}), env);
+  auto const base = git(program, hardened({"-C", at, "rev-parse", "HEAD^{tree}"}), env);
+  auto const tree = commit_id(head) && base && git(program, hardened({"-C", at, "read-tree", "HEAD"}), env) &&
+                            git(program, hardened({"-C", at, "add", "-A"}), env, 120s)
+                        ? git(program, hardened({"-C", at, "write-tree"}), env)
+                        : std::nullopt;
+  clear();
+  if (!commit_id(tree)) {
+    return std::nullopt;
+  }
+  if (*tree == *base) {
+    return head;
+  }
+  auto const commit = git(
+      program,
+      hardened({"-C", at, "commit-tree", "--no-gpg-sign", *tree, "-p", *head, "-m", "Centurion: the state of a worktree"}), env);
+  return commit_id(commit) ? commit : std::nullopt;
+}
+
+/// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
+auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".calls");
+}
+
+/// A worktree of the call's own, cut from a commit of the root worktree's current state, under the root's lock. The
+/// root's grant bounds how many one root run makes; a call past it is refused before anything runs.
+auto prepare_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
+    -> std::expected<worktree, setup_error> {
+  auto guard = lock{};
+  if (!uuid(where.activity_id_) || !lock_root(where, granted, settings, place, guard)) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  auto root = prepare_locked(where, granted, settings, place);
+  if (!root) {
+    return std::unexpected(root.error());
+  }
+  auto const calls = calls_directory(place, where);
+  auto const path  = calls / where.activity_id_;
+  auto const made  = calls / "made";
+  if (!make_private(calls)) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  // One line per isolated worktree this root has made, read and appended under the lock.
+  auto count = std::size_t{};
+  if (auto in = std::ifstream{made}) {
+    for (auto line = std::string{}; std::getline(in, line);) {
+      count += line.empty() ? 0 : 1;
+    }
+  }
+  if (count >= granted.isolated_worktrees_) {
+    return std::unexpected(refusal{"agent_input_refused", std::format("the run's isolated worktrees are used: {} of {}", count,
+                                                                      granted.isolated_worktrees_)});
+  }
+  auto       error  = std::error_code{};
+  auto const status = std::filesystem::symlink_status(path, error);
+  if (std::filesystem::exists(status)) {
+    return std::unexpected(reason::worktree_failed); // nothing reuses an isolated worktree
+  }
+  auto const program = git_program(settings);
+  auto const base    = record_state(program, root->path_, calls / ("." + where.activity_id_ + ".index"));
+  if (!base) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  {
+    auto out = std::ofstream{made, std::ios::app};
+    out << where.activity_id_ << '\n';
+    if (!out.flush()) {
+      return std::unexpected(reason::worktree_failed);
+    }
+  }
+  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), *base}),
+           git_environment(), 120s)) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  return worktree{path, *base, true};
+}
+
+/// The worktree a call runs in: its own when it asks for isolation, else the root's.
+auto place_call(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
+                options const& settings, roots const& place) -> std::expected<worktree, setup_error> {
+  if (call.isolation_) {
+    return prepare_isolated(where, granted, settings, place);
+  }
+  auto tree = prepare(where, granted, settings, place);
+  if (!tree) {
+    return std::unexpected(tree.error());
+  }
+  return std::move(*tree);
+}
+
+/// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed and a ref
+/// pointed at the commit, so the commit outlives the worktree and can be merged from the root's.
+auto finish_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                     agent_contract::result& out) -> void {
+  auto&      space   = *out.workspace_;
+  auto       guard   = lock{};
+  auto const program = git_program(settings);
+  auto const env     = git_environment();
+  auto const root    = place.worktrees_ / where.root_run_id_;
+  auto const changes =
+      lock_root(where, granted, settings, place, guard)
+          ? git(program, hardened({"-C", space.path_, "status", "--porcelain", "--untracked-files=all"}), env, 120s)
+          : std::nullopt;
+  if (changes && changes->empty()) {
+    if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
+      return;
+    }
+  }
+  // Changed, or not known to be unchanged: the worktree stays.
+  space.kept_ = true;
+  if (!changes) {
+    return;
+  }
+  auto const head = record_state(program, space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"));
+  auto const ref  = std::format("refs/centurion/calls/{}/{}", where.root_run_id_, where.activity_id_);
+  if (head && git(program, hardened({"-C", space.path_, "update-ref", ref, *head}), env)) {
+    space.head_commit_ = *head;
+    space.ref_         = ref;
+  }
 }
 
 /// The common cache variables, each pointed at its own directory under the call's cache root.
@@ -547,7 +732,7 @@ auto write_private(std::filesystem::path const& path, std::string_view bytes) ->
 }
 
 auto launch_codex(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
-                  options const& settings) -> agent_contract::result {
+                  options const& settings) -> std::expected<agent_contract::result, refusal> {
   using agent_contract::outcome;
   auto const place = resolve_roots(settings);
   auto const codex = resolve_codex(settings);
@@ -574,15 +759,19 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   if (!place) {
     return early(reason::worktree_failed);
   }
-  auto tree = prepare(where, granted, settings, *place);
+  auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
-    return early(tree.error());
+    if (auto const* refused = std::get_if<refusal>(&tree.error())) {
+      return std::unexpected(*refused);
+    }
+    return early(std::get<reason>(tree.error()));
   }
 
-  auto out          = agent_contract::result{};
-  out.contract_     = 2;
-  out.vendor_       = "codex";
-  out.workspace_    = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
+  auto out       = agent_contract::result{};
+  out.contract_  = 2;
+  out.vendor_    = "codex";
+  out.workspace_ = agent_contract::workspace_info{
+      .path_ = tree->path_.string(), .base_commit_ = tree->base_commit_, .isolated_ = tree->isolated_};
   auto const dir    = place->evidence_ / where.run_id_;
   auto const cast   = dir / (where.activity_id_ + ".cast");
   auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
@@ -636,6 +825,10 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     auto parsed       = agent_contract::parse_codex(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
+    // A process a signal ended leaves no stdout to read: it is a nonzero exit, not malformed output.
+    if (ended.outcome_ == lifecycle::nonzero_exit && !captured) {
+      out.outcome_ = outcome::nonzero_exit;
+    }
     break;
   }
   }
@@ -657,7 +850,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
 }
 
 auto launch(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted, options const& settings)
-    -> agent_contract::result {
+    -> std::expected<agent_contract::result, refusal> {
   using agent_contract::outcome;
   if (where.stop_.stop_requested()) {
     auto out     = agent_contract::result{};
@@ -679,7 +872,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   // Every version 2 Claude call reads Claude's event stream and keeps it; one with commands also
   // runs in its own TMPDIR.
-  auto const stream  = call.contract_ == 2;
+  auto const stream  = call.contract_ >= 2;
   auto       scratch = std::optional<call_directory>{};
   if (stream && call.commands_) {
     scratch.emplace(where);
@@ -697,13 +890,22 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!place) {
     return early(reason::worktree_failed);
   }
-  auto tree = prepare(where, granted, settings, *place);
+  if (!read_dirs_usable(call.read_dirs_, place->worktrees_)) {
+    return std::unexpected(
+        refusal{"agent_input_refused",
+                "a read directory must be an existing directory named by its real path, apart from the worktrees"});
+  }
+  auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
-    return early(tree.error());
+    if (auto const* refused = std::get_if<refusal>(&tree.error())) {
+      return std::unexpected(*refused);
+    }
+    return early(std::get<reason>(tree.error()));
   }
 
-  auto out         = agent_contract::result{};
-  out.workspace_   = agent_contract::workspace_info{tree->path_.string(), tree->base_commit_};
+  auto out       = agent_contract::result{};
+  out.workspace_ = agent_contract::workspace_info{
+      .path_ = tree->path_.string(), .base_commit_ = tree->base_commit_, .isolated_ = tree->isolated_};
   auto const cast  = place->evidence_ / where.run_id_ / (where.activity_id_ + ".cast");
   auto const jsonl = place->evidence_ / where.run_id_ / (where.activity_id_ + ".jsonl");
   if (!make_private(cast.parent_path())) {
@@ -759,6 +961,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
                          : agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
+    // A process a signal ended leaves no stdout to read: it is a nonzero exit, not malformed output.
+    if (ended.outcome_ == lifecycle::nonzero_exit && !captured) {
+      out.outcome_ = outcome::nonzero_exit;
+    }
     break;
   }
   }
@@ -1000,7 +1206,16 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
     return std::unexpected(refusal{"agent_admission_refused", "only an installed bundle may run the agent activity"});
   }
 #ifdef CENTURION_IMPULSOR_SESSION
-  return launch(where, call, granted, settings);
+  auto out = launch(where, call, granted, settings);
+  // An isolated call's worktree is checked once the call has ended, whatever its outcome.
+  if (out && out->workspace_ && out->workspace_->isolated_) {
+    if (auto const place = resolve_roots(settings)) {
+      finish_isolated(where, granted, settings, *place, *out);
+    } else {
+      out->workspace_->kept_ = true;
+    }
+  }
+  return out;
 #else
   static_cast<void>(call);
   static_cast<void>(granted);

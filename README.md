@@ -11,7 +11,7 @@ license.
 
 ## Status
 
-Status (2026-12-16):
+Status (2026-12-18):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
@@ -21,8 +21,9 @@ Status (2026-12-16):
   with `--local`. The activities are tested offline against a fake `claude`
   and a fake `codex`:
   - the agent activity, `centurion.agent@1` (headless Claude Code in a run's
-    worktree) and `centurion.agent@2` (Claude Code or Codex, with commands
-    under the grant); their live checks have not been run;
+    worktree), `centurion.agent@2` (Claude Code or Codex, with commands
+    under the grant) and `centurion.agent@3` (version 2, and a worktree of
+    the call's own on request); their live checks have not been run;
   - model turns with no vendor tool, `centurion.turn@1` (Claude Code, Codex
     or the Anthropic API), the file read `centurion.read_file@1`, and the
     workflow library's `wf.model` and `wf.tool_loop`;
@@ -32,7 +33,16 @@ Status (2026-12-16):
   - the delivery chain's bundles and Centurion's store activities.
 - Built and tested offline: model-call metrics (`centurion run metrics`),
   replay from recordings (`centurion recording export`) and Lua evals
-  (`centurion eval`). An observed live run on 2026-12-15 passed the turn eval
+  (`centurion eval`). Paste and run: the translator installs and runs a
+  Claude Code workflow script (`js2lua.py --run`), with its fan-out of a
+  helper, its `parallel` items with a body and its `pipeline` as child runs,
+  `try`/`catch` over script-level errors, options built in a variable and
+  `isolation: 'worktree'`, under a
+  run cost ceiling that a fan-out's children share, with per-call caps from
+  that ceiling and a 25-minute deadline, refused tool uses listed in the
+  result instead of ending the run, and directories to read beside the
+  repository (`--read-dir`); its live comparison with
+  Claude Code has not been run. An observed live run on 2026-12-15 passed the turn eval
   on Claude Code and Codex; two example evals failed live on open findings.
 - Partial: the session capability over the Impulsor library is exercised
   offline, and one authenticated Codex exec qualification has passed; the
@@ -83,7 +93,7 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
 | [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, scorers, recordings, replayed and live runs |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications (a maintainers' record: it needs an unpublished guest image) |
-| [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1` and `@2`: Claude Code, Codex and commands |
+| [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1`, `@2` and `@3`: Claude Code, Codex, commands and a worktree per call |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action (a maintainers' record: it needs a hosted Explorer deployment) |
 | [Publish approved process output](docs/guides/publish-process-output.md) | `scripts/publish-attempt-output.py` |
 | [Legacy](docs/legacy/README.md) | The retired product's docs (history) |

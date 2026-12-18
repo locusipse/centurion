@@ -2,6 +2,8 @@
 // keeps the defaults, and a run that waits at a gate for longer than the default deadline still runs its next activity.
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 import std;
@@ -252,6 +254,42 @@ TEST_CASE("a wait past the delivery deadline ends the run too", "[delivery][star
   auto const done  = space.continue_after(run, std::chrono::hours{25});
   CHECK(done.status_ == st::run_status::failed);
   CHECK(done.error_json_.value_or("").contains("run_deadline_exceeded"));
+}
+
+// Every process that runs a database's work claims any run's activities, not only its own, and stops what it claimed when
+// it ends. Two in-process starts that wait on one database would each run some of the other's calls, and the first to
+// finish would kill the calls it took from the second. So one process runs a database's work at a time: a waiting
+// in-process start holds the lock a daemon holds, and is refused while another process holds it.
+TEST_CASE("an in-process start that waits is refused while another process runs the database's work, and frees it after",
+          "[delivery][start][work]") {
+  auto const space = bench{};
+  auto const lock  = space.options().database_.path_.string() + ".centuriond.lock";
+  {
+    // Another process that runs this database's work: a daemon, or an in-process start that waits.
+    auto const held = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    REQUIRE(held >= 0);
+    REQUIRE(::flock(held, LOCK_EX | LOCK_NB) == 0);
+    for (auto const& start : {std::vector<std::string>{"delivery", "start"}, std::vector<std::string>{"run", "start"}}) {
+      auto words = start;
+      words.insert(words.end(), {"hold-then-check", "--key", "held-" + start.front(), "--local", "--wait", "--timeout", "30"});
+      auto const refused = space.cli(words);
+      INFO(refused.out_ << refused.err_);
+      CHECK(refused.code_ == 1);
+      CHECK(refused.err_.contains("conflict"));
+      CHECK(refused.err_.contains("runs the work of"));
+    }
+    // A start that doesn't wait runs nothing here, so it is not refused.
+    auto const queued = space.cli({"run", "start", "hold-then-check", "--key", "queued", "--local"});
+    INFO(queued.out_ << queued.err_);
+    CHECK(queued.code_ == 0);
+    ::close(held);
+  }
+  // Once the other process is gone the start runs, and frees the lock when it returns.
+  static_cast<void>(space.start({"delivery", "start"}, "after"));
+  auto const again = ::open(lock.c_str(), O_RDWR | O_CLOEXEC);
+  REQUIRE(again >= 0);
+  CHECK(::flock(again, LOCK_EX | LOCK_NB) == 0);
+  ::close(again);
 }
 
 TEST_CASE("through a daemon the start sends the delivery budget, and a plain start does not", "[delivery][start][daemon]") {

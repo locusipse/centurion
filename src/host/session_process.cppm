@@ -62,8 +62,10 @@ export struct turn_evidence {
 
 /// A process result with bounded evidence.
 export struct result {
-  outcome                      outcome_;            ///< The lifecycle and output classification.
-  std::optional<int>           exit_code_{};        ///< The child's exit code when it exited normally.
+  outcome outcome_; ///< The lifecycle and output classification.
+  /// The child's status: its exit code, or 128 + N when signal N ended it, including the SIGKILL the host sends on a
+  /// deadline or a stop request. None when its end was not seen.
+  std::optional<int>           exit_code_{};
   std::optional<std::string>   recording_sha256_{}; ///< SHA-256 of a finalized cast when available.
   session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
   std::optional<turn_evidence> turn_{};             ///< Verified Codex turn when available.

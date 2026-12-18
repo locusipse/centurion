@@ -37,7 +37,7 @@ export struct options {
 
 /// A refusal before anything ran. It is an activity failure, not a result.
 export struct refusal {
-  std::string code_;   ///< `agent_admission_refused`.
+  std::string code_;   ///< `agent_admission_refused`, or `agent_input_refused` past the grant's isolated worktrees.
   std::string reason_; ///< Fixed host text.
 };
 
@@ -53,12 +53,19 @@ export struct refusal {
 /// one `codex exec --json` with the argv of `agent_contract::codex_argv`, an 8 MiB stream bound, the schema in a 0600 file beside
 /// the evidence, a per-call `TMPDIR` with the common cache variables under it, and `CODEX_HOME` only when
 /// Centurion's own environment sets it; its stream is kept as `<evidence>/<run_id>/<activity_id>.jsonl` (mode 0600) and parsed by
-/// `agent_contract::parse_codex`. Every other end is a result with an outcome, never a refusal.
+/// `agent_contract::parse_codex`. A version 3 call with `isolation` runs instead in a worktree of its own,
+/// `<worktrees>/<root_run_id>.calls/<activity_id>` (both ids UUIDs), cut under the root's lock from a commit of the
+/// root worktree's current state (tracked changes and untracked files that are not ignored, recorded through a private
+/// index with a fixed author and date); a root that has made the grant's `isolated_worktrees` is refused
+/// `agent_input_refused`, and an existing path is `worktree_failed`. Once the call ends, whatever its outcome, an
+/// unchanged worktree is removed, and a changed one is kept, its state committed and
+/// `refs/centurion/calls/<root_run_id>/<activity_id>` pointed at the commit. Every other end is a result with an
+/// outcome, never a refusal.
 /// @param where The caller's identity and the cancellation token.
 /// @param call A call validated against `granted`.
 /// @param granted The validated grant limits.
 /// @param settings Host settings.
-/// @return The result (not yet encoded), or a refusal when the origin is not admitted.
+/// @return The result (not yet encoded), or a refusal when the origin is not admitted or the isolated worktrees are used.
 export [[nodiscard]] auto run(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
                               options const& settings) -> std::expected<agent_contract::result, refusal>;
 

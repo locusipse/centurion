@@ -89,51 +89,6 @@ auto connect_served(engine::commands::context& invocation)
   }
 }
 
-/// The start lock: an exclusive `flock` on `<database>.centuriond.lock` that `serve` takes before anything else and holds
-/// until it exits. `serve` migrates the store before it takes the daemon lock, so without it a
-/// `centuriond` still migrating is invisible to a client, which starts another after half a second; one
-/// still starting when the first is stopped would then take the daemon lock and serve. With it, a second `centuriond`
-/// exits at once with `conflict` whether the first is starting or serving, having opened nothing but its lock files, as
-/// the engine asks of the losers of a start race. The kernel releases it when the process exits by any means.
-class start_lock {
-  int _descriptor{-1};
-
-  explicit start_lock(int descriptor) noexcept : _descriptor(descriptor) {
-  }
-
-public:
-  start_lock(start_lock const&)                    = delete;
-  auto operator=(start_lock const&) -> start_lock& = delete;
-  start_lock(start_lock&& other) noexcept : _descriptor(std::exchange(other._descriptor, -1)) {
-  }
-  auto operator=(start_lock&&) -> start_lock& = delete;
-  ~start_lock() {
-    if (_descriptor >= 0) {
-      ::close(_descriptor);
-    }
-  }
-
-  /// Takes the start lock for @p database, without waiting.
-  /// @return The lock, or the message: `conflict: ...` when another `centuriond` holds it.
-  [[nodiscard]] static auto take(std::filesystem::path const& database) -> std::expected<start_lock, std::string> {
-    auto const path = std::filesystem::path{database.string() + ".centuriond.lock"};
-    // Close-on-exec: a process an activity starts must not keep the lock after the daemon exits.
-    auto const descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (descriptor < 0) {
-      return std::unexpected(std::format("cannot open the start lock {}: {}", path.string(), std::strerror(errno)));
-    }
-    if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
-      auto const failure = errno;
-      ::close(descriptor);
-      if (failure == EWOULDBLOCK) {
-        return std::unexpected(std::format("conflict: another centuriond is starting or serving {}", database.string()));
-      }
-      return std::unexpected(std::format("cannot lock {}: {}", path.string(), std::strerror(failure)));
-    }
-    return start_lock{descriptor};
-  }
-};
-
 auto not_served(engine::commands::context& invocation, std::string_view json_text) -> exit_code {
   if (invocation.json_) {
     invocation.out_ << json_text << '\n';
@@ -144,6 +99,74 @@ auto not_served(engine::commands::context& invocation, std::string_view json_tex
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// the work lock
+
+work_lock::work_lock(int descriptor) noexcept : _descriptor(descriptor) {
+}
+
+work_lock::work_lock(work_lock&& other) noexcept : _descriptor(std::exchange(other._descriptor, -1)) {
+}
+
+work_lock::~work_lock() {
+  if (_descriptor >= 0) {
+    ::close(_descriptor);
+  }
+}
+
+auto work_lock::holder(std::filesystem::path const& database) -> std::optional<std::string> {
+  auto const path       = std::filesystem::path{database.string() + ".centuriond.lock"};
+  auto const descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (descriptor < 0) {
+    return std::nullopt;
+  }
+  auto       text  = std::string(256, '\0');
+  auto const count = ::pread(descriptor, text.data(), text.size(), 0);
+  ::close(descriptor);
+  if (count <= 0) {
+    return std::nullopt;
+  }
+  text.resize(static_cast<std::size_t>(count));
+  if (auto const newline = text.find('\n'); newline != std::string::npos) {
+    text.resize(newline);
+  }
+  // Only what a holder writes: `pid N (what)`, printable.
+  if (!text.starts_with("pid ") || !std::ranges::all_of(text, [](char c) { return c >= ' ' && c <= '~'; })) {
+    return std::nullopt;
+  }
+  return text;
+}
+
+auto work_lock::take(std::filesystem::path const& database, std::string_view holder) -> std::expected<work_lock, std::string> {
+  auto const path       = std::filesystem::path{database.string() + ".centuriond.lock"};
+  auto const descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (descriptor < 0) {
+    return std::unexpected(std::format("cannot open the work lock {}: {}", path.string(), std::strerror(errno)));
+  }
+  if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+    auto const failure = errno;
+    ::close(descriptor);
+    if (failure != EWOULDBLOCK) {
+      return std::unexpected(std::format("cannot lock {}: {}", path.string(), std::strerror(failure)));
+    }
+    auto const named = work_lock::holder(database);
+    // The holder's note is written just after its lock, so a holder that is still starting may name none yet.
+    if (holder == program && (!named || named->ends_with(std::format("({})", program)))) {
+      return std::unexpected(std::format("conflict: another centuriond is starting or serving {}", database.string()));
+    }
+    return std::unexpected(std::format(
+        "conflict: {} runs the work of {}; one process runs a database's work at a time, so wait for it to end or start "
+        "the run through the daemon (without --local)",
+        named.value_or("another process (a centuriond, or an in-process start that waits)"), database.string()));
+  }
+  // Who holds it, for the message of the one refused. A failed write leaves the lock held and only the name missing.
+  auto const note = std::format("pid {} ({})\n", ::getpid(), holder);
+  if (::ftruncate(descriptor, 0) == 0) {
+    static_cast<void>(::pwrite(descriptor, note.data(), note.size(), 0));
+  }
+  return work_lock{descriptor};
+}
 
 // ---------------------------------------------------------------------------
 // handlers
@@ -164,8 +187,11 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (values.idle_exit_) {
     options.idle_exit_ = *values.idle_exit_;
   }
-  // One centuriond per database from its first step, before the store migration that precedes the daemon lock.
-  auto const starting = start_lock::take(database);
+  // One centuriond per database from its first step, before the store migration that precedes the daemon lock. A
+  // centuriond still migrating is invisible to a client, which starts another after half a second; with this lock the
+  // second exits at once with `conflict`, having opened nothing but its lock files, as the engine asks of the losers of
+  // a start race. It is the work lock, so no in-process start that waits runs work beside a daemon either.
+  auto const starting = work_lock::take(database, program);
   if (!starting) {
     return failed(invocation, starting.error());
   }

@@ -2,8 +2,8 @@ export const meta = { name: 'unsupported-js', description: 'Constructs the trans
 const out = await Promise.all([agent('a', { agentType: 'x:y' }), agent('b')])
 try {
   await agent('risky')
-} catch (e) {
-  log(String(e))
+} finally {
+  log('done')
 }
 const r = await pipeline([() => agent('c')])
 return { out, r, when: Date.now() }

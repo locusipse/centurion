@@ -5,7 +5,9 @@ worktree of a repository you name, and returns a bounded result: the outcome,
 the answer, the cost and a recording. The sections below give its bounds and refusals.
 `centurion.agent@2`, beside it over the same `agent.run` capability, runs
 Claude Code or Codex and may run commands under the grant
-(see *Commands* and *Two vendors in one run* below). Everything below uses a
+(see *Commands* and *Two vendors in one run* below). `centurion.agent@3` is
+version 2 plus `isolation = "worktree"`, which runs a call in a worktree of its
+own (see *A worktree per call* below). Everything below uses a
 real Claude Code or Codex login and spends money or tokens, so run it on
 purpose. The test suite never does: it runs a
 fake `claude` (`src/host/testdata/fake-claude`) and a fake `codex`
@@ -30,7 +32,10 @@ within it. Only an installed bundle is admitted: a `script run` that asks for
 the grant starts and then fails at the call with `agent_admission_refused`.
 
 **Run.** Install the bundle and start it with its input. `--local` runs it in
-this process, so no daemon is needed:
+this process, so no daemon is needed. A start that waits in-process runs the
+database's work alone: a second one on the same database, or a daemon, is
+refused with `conflict` until it returns; run several at once through the
+daemon, or give each its own database:
 
 ```sh
 centurion --database /absolute/agent.db bundle install /absolute/bundle-dir
@@ -104,6 +109,20 @@ the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
 Claude Code matches; `Write` is covered by the `Edit` rule.
 
+**Directories to read beside the repository.** A version 3 grant's `read_dirs`
+(1 to 8 absolute, normalized directories, none inside the repository and none
+holding it) lets every Claude call read them and never write them. Claude Code
+has no read-only flag for an extra directory, so each is passed as `--add-dir`,
+where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
+`Edit(/DIR/**)` among the disallowed ones (a deny wins over any allow and covers
+every tool that writes a file); a call with commands also has it in the
+sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
+real path and lie apart from the worktrees, or the call is refused
+`agent_input_refused`. A Codex call under such a grant is refused the same way.
+A refused write is a `permission_denials` entry, and a call that still ended in
+an answer keeps it in its `blocked` result; with the workflow library's
+`on_refusal = "return"`, the call goes on with that answer.
+
 **Two vendors in one run.** `centurion.agent@2` runs a call on the vendor it
 names, so one run can build with Claude Code and review with Codex in the
 same worktree. The workflow library
@@ -111,7 +130,7 @@ makes every call through it: `wf.agent(prompt, {vendor = "codex", model =
 ...})`, as the [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands)
 says.
 
-**Install Codex.** Codex CLI 0.175.0 or later, signed in for the same user,
+**Install Codex.** Codex CLI 0.179.0 or later, signed in for the same user,
 on `PATH` as an absolute executable or named by `CENTURION_CODEX` (an
 absolute path). Below that version a call is `launch_failure` with reason
 `codex_version`; with no `codex`, `codex_not_found`. The Colours guest image pins
@@ -176,7 +195,37 @@ call's vendor, and `run effects` its implementation,
 runs the example against both fakes
 (`src/cmds/centurion/centurion.t.cpp`, tag `[example]`).
 
-**Clean up.** Nothing removes a worktree. After you have read or taken what
+**A worktree per call (version 3).** `centurion.agent@3` takes version 2's
+input plus `isolation`, whose only value is `"worktree"`; without it a call
+works in the root's worktree, as in version 2. An isolated call needs a grant
+with `isolated_worktrees`, from 1 to 64: how many such worktrees one root run
+may make. A call past that number, or one under a grant without the key, is
+refused `agent_input_refused` before anything runs. Under the root's lock the
+runner makes the root's worktree if it is not there yet, records its current
+state (tracked changes and untracked files that are not ignored) as a commit
+on its `HEAD` through a private index, with the author `Centurion
+<centurion@localhost>` and the date 2000-01-01, and adds a detached worktree
+at that commit, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`. The
+call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
+sandbox and Codex's `--cd` are that worktree. A path that already exists is
+`launch_failure` with reason `worktree_failed`. When the call ends, whatever its
+outcome, the runner checks the worktree with `git status --porcelain
+--untracked-files=all`: unchanged, it is removed; changed, it is kept, its
+state is committed the same way and
+`refs/centurion/calls/<root run id>/<activity id>` points at the commit. The
+result's workspace object adds `workspace.isolated` (true), `workspace.kept`
+and, when kept, `workspace.head_commit` and `workspace.ref`; `workspace.path`
+is the call's worktree and `workspace.base_commit` the commit it was cut from. Merging a kept commit into the root's worktree is the
+workflow's: the commit is in the repository's object store, so a later call
+with `git merge` or `git cherry-pick` under its command prefixes can take it.
+Replay reads the recorded result and never makes, checks or removes a
+worktree. The workspace snapshot and `process.exec` still read the root's
+worktree only. A workflow-library call passes `isolation = "worktree"`
+([Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call)),
+and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
+(`library/agent-call-v3`).
+
+**Clean up.** Nothing removes a worktree but an unchanged isolated one. After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
 else to `$HOME/.local/state/centurion/worktrees`:
@@ -187,6 +236,17 @@ git -C /absolute/repository worktree remove --force "$root/ROOT_RUN_ID"
 git -C /absolute/repository worktree prune
 rm -f "$root/ROOT_RUN_ID.lock"
 rm -r "$(dirname "$root")/evidence/RUN_ID"
+```
+
+A root whose calls asked for isolation also has `ROOT_RUN_ID.calls/`: remove
+each kept worktree in it, then the directory, and the refs once the work is
+merged or no longer needed:
+
+```sh
+for path in "$root/ROOT_RUN_ID.calls"/*/; do git -C /absolute/repository worktree remove --force "$path"; done
+rm -r "$root/ROOT_RUN_ID.calls"
+git -C /absolute/repository for-each-ref --format='%(refname)' refs/centurion/calls/ROOT_RUN_ID \
+  | xargs -n 1 git -C /absolute/repository update-ref -d
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points

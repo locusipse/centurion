@@ -352,6 +352,8 @@ TEST_CASE("a call past its deadline is stopped and reported", "[host][agent]") {
     CHECK(result.outcome_ == outcome::timed_out);
     CHECK(std::chrono::steady_clock::now() - start < 20s);
     CHECK(result.workspace_);
+    // The host's deadline stopped it with SIGKILL, and the result says so as the shell does: 128 + 9.
+    CHECK(result.exit_code_ == std::optional<int>{128 + 9});
   }
   SECTION("the call's own deadline applies") {
     auto const result = run_ok(f, fixture::scope(uuid()), fixture::call("sleep", false, 1000));
@@ -380,6 +382,8 @@ TEST_CASE("cancellation stops the call", "[host][agent]") {
   worker.join();
   REQUIRE(result);
   CHECK(result->outcome_ == outcome::cancelled);
+  // The host stopped it with SIGKILL on the stop request: 128 + 9.
+  CHECK(result->exit_code_ == std::optional<int>{128 + 9});
 
   // A call cancelled before it starts never creates a worktree.
   auto early = fixture::scope(uuid());
@@ -389,6 +393,15 @@ TEST_CASE("cancellation stops the call", "[host][agent]") {
   auto const second = run_ok(f, early, fixture::call("ok-text"));
   CHECK(second.outcome_ == outcome::cancelled);
   CHECK_FALSE(std::filesystem::exists(f.worktrees_ / early.root_run_id_));
+}
+
+TEST_CASE("a call whose process a signal ends is a nonzero exit with 128 + the signal, even after a result line",
+          "[host][agent]") {
+  auto const f      = fixture{};
+  auto const result = run_ok(f, fixture::scope(uuid()), fixture::call("killed"));
+  CHECK(result.outcome_ == outcome::nonzero_exit);
+  CHECK(result.exit_code_ == std::optional<int>{128 + 9});
+  CHECK_FALSE(result.answer_);
 }
 
 TEST_CASE("calls of one root run share a worktree and concurrent first calls create one", "[host][agent]") {
