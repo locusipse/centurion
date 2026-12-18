@@ -1303,10 +1303,13 @@ local function js_fanout(kind, items, opts, input_args)
     wf.fail("invalid_options", "parallel concurrency must be an integer from 1 to 256")
   end
   js_cost_check()
+  -- Each child gets an equal share of what is left and returns what it spent, so the children together stay within
+  -- the ceiling, past it only by the calls live when a child reached its share.
+  local share = (js_cost.ceiling - js_cost.spent) / n
   local spec = {}
   for i = 1, n do
     local input = { args = input_args, params = items[i].params, item = items[i].item, index = items[i].index,
-      cost_left = js_cost.ceiling - js_cost.spent }
+      cost_left = share }
     spec[i] = { key = "item-" .. i, workflow = items[i].workflow, input = json.encode(input) }
   end
   workflow.children(group, { workflow = items[1].workflow, items = spec, concurrency = concurrency,
@@ -1318,7 +1321,8 @@ local function js_fanout(kind, items, opts, input_args)
     if not ok or type(reply) ~= "table" then reply = {} end
     local label = group .. ".item-" .. i
     if status ~= "completed" and reply.code == "run_cost_ceiling" then
-      wf.fail("run_cost_ceiling", label .. " reached the run's cost ceiling of " .. tostring(js_cost.ceiling) .. " USD")
+      wf.fail("run_cost_ceiling", label .. " reached its share, " .. tostring(share) .. " USD, of the run's cost ceiling of "
+        .. tostring(js_cost.ceiling) .. " USD")
     end
     if status ~= "completed" then
       wf.fail("parallel_child_failed", label .. " ended as " .. tostring(status) .. ": " .. tostring(reply.code)

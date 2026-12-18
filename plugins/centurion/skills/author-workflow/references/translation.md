@@ -84,11 +84,14 @@ call, a `parallel`, a fan-out or a `pipeline` starts, the sum is compared with t
 and no further call starts. This is the meaning change `run_cost_ceiling`.
 
 The ceiling is checked before a call, so the calls already running when it is reached can pass it, each by at most its
-own `max_budget_usd`. A child run of a fan-out or a `pipeline` gets what its parent had left when the group started,
-and its own calls are held to that; a child that reaches it ends the parent with `run_cost_ceiling`, and the parent adds
-each finished child's cost to its sum. The children of one group start together and each may spend up to that
-remainder, so a fan-out can pass the ceiling by up to the remainder times the number of items before the parent sees
-it; keep fan-outs small or the ceiling low. A Codex call records no cost and counts as nothing.
+own `max_budget_usd`. A child run of a fan-out or a `pipeline` gets an equal share of what its parent had left when the
+group started (the remainder divided by the number of items), and its own calls are held to that share; each child
+returns what it spent, and the parent adds it to its sum. A child that reaches its share ends the parent with
+`run_cost_ceiling`, naming the share. So the run tree's recorded cost stays within the ceiling plus the calls live when
+it, or a share, was reached: at most one call a child. A share is fixed when the group starts, so a child that spends
+little leaves its rest unused by the others. The children of a `parallel` of agent calls are one call each, bounded by
+their `max_budget_usd`. A Codex call records no cost and counts as nothing: Codex reports none, so a run of Codex
+calls is bounded by their deadlines and the grant's `max_run_tokens`, never by this ceiling.
 
 ### The live comparison check
 
