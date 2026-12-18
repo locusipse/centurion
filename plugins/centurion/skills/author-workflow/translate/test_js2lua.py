@@ -1342,7 +1342,7 @@ class IsolationTest(unittest.TestCase):
 
 class CostCeilingTest(unittest.TestCase):
     """The run cost ceiling: every call goes through `js_agent`, which refuses a call once the recorded cost reaches
-    `--max-run-usd`; a child run gets what its parent has left."""
+    `--max-run-usd`; each child run of a group gets an equal share of what its parent has left."""
 
     def test_every_call_is_counted_against_the_ceiling(self):
         result = js2lua.translate(fixture("ceiling"), None, 1, "/abs/repo")
@@ -1361,7 +1361,8 @@ class CostCeilingTest(unittest.TestCase):
         main = js2lua.translate(fixture("review"), None, 1, "/abs/repo")["files"]["main.lua"]
         self.assertIn("js_cost_add(costs.total)", main)
         result = js2lua.translate(fixture("pipeline"), None, 1, "/abs/repo")
-        self.assertIn("cost_left = js_cost.ceiling - js_cost.spent", result["files"]["main.lua"])
+        self.assertIn("local share = (js_cost.ceiling - js_cost.spent) / n", result["files"]["main.lua"])
+        self.assertIn("cost_left = share", result["files"]["main.lua"])
         child = result["children"]["pipeline-js-pipe-1"]["main.lua"]
         self.assertIn("js_cost.ceiling = js_input.cost_left or 0", child)
         self.assertIn("cost_usd = js_cost.spent", child)
@@ -1824,6 +1825,37 @@ class RunTest(unittest.TestCase):
             run_id = run.stdout.split()[0]
             started = [key for _, name, key in self.history(database, env, run_id) if name == "activity.scheduled"]
             self.assertEqual(started, ["[phase-1.agent-1]", "[phase-1.agent-2]"])
+
+    def run_ceiling_share(self, root, ceiling):
+        """Runs ceiling-share.js over three items under @p ceiling; returns the run's output and its calls' metrics."""
+        repo, database, env = self.run_env(root)
+        self.install_translation(database, env, "ceiling-share.js", Path(root) / "share", repo, "--max-run-usd", ceiling)
+        run = self.centurion(database, "run", "start", "ceiling-share-js@1", "--input", '{"xs":[1,2,3]}', "--wait",
+                             "--timeout", "60", "--local", **env)
+        metrics = self.centurion(database, "--json", "run", "metrics", run.stdout.split()[0], **env)
+        self.assertEqual(metrics.returncode, 0, metrics.stdout + metrics.stderr)
+        return run, json.loads(metrics.stdout)["total"]
+
+    def test_children_share_what_is_left_of_the_ceiling(self):
+        """Each child of a fan-out gets an equal share of what its parent has left, so the tree's spend stays within the
+        ceiling plus the calls live when a share was reached. Each fake call records 0.0055 USD."""
+        with TemporaryDirectory() as root:
+            # 0.05 / 3 is about 0.0167 a child: three calls (0.0165) fit in each share, and the run completes.
+            run, metrics = self.run_ceiling_share(root, "0.05")
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            self.assertEqual(self.result_of(run)["result"], {"counts": [3, 3, 3]})
+            self.assertEqual(metrics["calls"], 9)
+            self.assertLessEqual(metrics["cost_usd"], 0.05)
+        with TemporaryDirectory() as root:
+            # 0.03 / 3 is 0.01 a child: after two calls (0.011) a child's third never starts, and the run ends. Without
+            # the division each child would have had 0.03 and made its three calls, 0.0495 in all.
+            run, metrics = self.run_ceiling_share(root, "0.03")
+            self.assertIn("failed", run.stdout, run.stdout + run.stderr)
+            error = json.loads(run.stdout.split("error: ", 1)[1].splitlines()[0])
+            self.assertEqual(error["code"], "run_cost_ceiling")
+            self.assertIn("reached its share, 0.01 USD, of the run's cost ceiling of 0.03 USD", error["message"])
+            self.assertEqual(metrics["calls"], 6)
+            self.assertLessEqual(metrics["cost_usd"], 0.03 + 3 * 0.0055)  # the ceiling plus one live call a child
 
     def test_paste_and_run_installs_everything_and_runs_with_the_delivery_profile(self):
         with TemporaryDirectory() as root:
