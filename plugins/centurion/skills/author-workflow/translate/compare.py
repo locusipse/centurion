@@ -2,8 +2,10 @@
 """Compare a Claude Code workflow run with the run of its translation, by structure and by end state.
 
 The live comparison check of the translator: three scripts of the three shapes a translation must keep (a fan-out of a
-helper then a verify call, a pipeline, and a sequential plan, build, verify and fix loop) run against copies of one
-fixture repository, once in Claude Code and once through `js2lua.py --run`, and each pair gets a verdict:
+helper, then a build and a verify call; a pipeline; and a sequential plan, build, verify and fix loop) run against
+copies of one fixture repository, once in Claude Code and once through `js2lua.py --run`, and each pair gets a verdict.
+The fixture is tic-tac-toe for the terminal in C: a specification, a header, stubbed source files and a test that
+`make test` builds with `cc` and runs, failing until an agent writes the functions. The verdicts:
 
 - `match`: the same phases in the same order, the same number of agent calls and null items, a returned value of the
   same shape, the same files changed and the same test result;
@@ -19,10 +21,12 @@ Commands, run in this order for each pair:
     compare.py compare DIR PAIR --claude-record wf_ID.json [--claude-usd USD]
     compare.py summary DIR
 
-The Claude Code side is run by hand in Claude Code: `prepare` prints, per pair, the script and the arguments to run it
-with. `--claude-record` is the run record Claude Code writes beside its scripts (`workflows/wf_<id>.json`).
+The Claude Code side is run by hand in Claude Code: `prepare` prints, per pair, the directory to start Claude Code
+in, the script and the arguments to run it with. `--claude-record` is the run record Claude Code writes beside its
+scripts (`workflows/wf_<id>.json`). The Centurion side's agents work in the run's own worktree of the pair's other
+copy, and its end state is read there.
 
-Spending: a pair may spend 10 USD on both sides together and the comparison 30 USD in all. The Centurion side's run
+Spending: a pair may spend 10 USD on both sides together and the comparison 100 USD in all, retries included. The Centurion side's run
 cost ceiling is what the pair and the total have left, so `centurion` refuses to start when either has nothing left; a
 Claude Code side whose cost is not given with `--claude-usd` counts as the pair's whole ceiling. The state file
 (`DIR/compare-state.json`) records run ids, statuses, counts and amounts only: no prompt, answer or file content.
@@ -44,17 +48,21 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 FIXTURE_REPOSITORY = HERE / "compare" / "repo"
 SCRIPTS = HERE / "compare" / "scripts"
-# The pairs, in the order they are run: the script's file name, and the functions of the fixture it names.
+# The pairs, in the order they are run, and their scripts.
 PAIRS = {
     "fan-out-verify": "fan-out-verify.js",
     "pipeline": "pipeline.js",
     "plan-build-fix": "plan-build-fix.js",
 }
-FUNCTIONS = ["mean", "median", "spread"]
+# The fixture's source files, one item each in the scripts' fan-out and pipeline.
+UNITS = ["board", "rules", "render", "computer"]
 PAIR_CEILING_USD = 10.0
-TOTAL_CEILING_USD = 30.0
-COMMAND_PREFIX = "python3 -m unittest"
-TEST_COMMAND = ["python3", "-m", "unittest", "-q"]
+TOTAL_CEILING_USD = 100.0
+# The commands the agents may run, as `--command-prefix` gives them: the tests, the game, and the compiler alone.
+COMMAND_PREFIXES = ["make test", "make ttt", "cc"]
+TEST_COMMAND = ["make", "-s", "test"]
+# Run first, so the test result is of a fresh build and never of objects an earlier build left.
+CLEAN_COMMAND = ["make", "-s", "clean"]
 STATE = "compare-state.json"
 VERDICTS = ("match", "data_dependent", "differs")
 
@@ -99,7 +107,7 @@ def git(repo: Path, *words: str) -> subprocess.CompletedProcess:
 
 def init_repository(target: Path) -> str:
     """A copy of the fixture repository at `target`, committed; returns the commit."""
-    shutil.copytree(FIXTURE_REPOSITORY, target, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(FIXTURE_REPOSITORY, target, ignore=shutil.ignore_patterns("build"))
     for words in (("init", "-q"), ("add", "-A"),
                   ("-c", "user.name=compare", "-c", "user.email=compare@localhost", "commit", "-q", "-m", "fixture")):
         done = git(target, *words)
@@ -108,8 +116,10 @@ def init_repository(target: Path) -> str:
     return git(target, "rev-parse", "HEAD").stdout.strip()
 
 
-def script_args(repo: Path) -> dict:
-    return {"repo": str(repo), "functions": FUNCTIONS}
+def script_args() -> dict:
+    """The scripts' `args`. Their agents work in the current directory: Claude Code's session's, and the Centurion
+    run's worktree."""
+    return {"units": UNITS}
 
 
 def prepare(directory: Path) -> int:
@@ -126,7 +136,8 @@ def prepare(directory: Path) -> int:
             record[f"{side}_repo"] = str(repo)
             record[f"{side}_base"] = init_repository(repo)
         state["pairs"][pair] = record
-        print(f"{pair}: run {SCRIPTS / script} in Claude Code with args {json.dumps(script_args(Path(record['claude_repo'])))}")
+        print(f"{pair}: start Claude Code in {record['claude_repo']} and run {SCRIPTS / script} "
+              f"with args {json.dumps(script_args())}")
     save_state(directory, state)
     print(f"ceilings: {PAIR_CEILING_USD:g} USD a pair, {TOTAL_CEILING_USD:g} USD in all")
     return 0
@@ -168,8 +179,10 @@ def centurion_side(directory: Path, pair: str, args) -> int:
         return 1
     repo = Path(record["centurion_repo"])
     command = [sys.executable, str(HERE / "js2lua.py"), str(SCRIPTS / record["script"]), "--run",
-               "--repository", str(repo), "--command-prefix", COMMAND_PREFIX, "--max-run-usd", f"{ceiling:.2f}",
-               "--input", json.dumps(script_args(repo)), "--version", str(args.version)]
+               "--repository", str(repo), "--max-run-usd", f"{ceiling:.2f}",
+               "--input", json.dumps(script_args()), "--version", str(args.version)]
+    for prefix in COMMAND_PREFIXES:
+        command += ["--command-prefix", prefix]
     for flag, value in (("--centurion", args.centurion), ("--database", args.database)):
         if value is not None:
             command += [flag, str(value)]
@@ -189,10 +202,19 @@ def centurion_side(directory: Path, pair: str, args) -> int:
         "run_id": run["run_id"], "status": run["status"], "cost_usd": metrics.get("cost_usd", 0.0),
         "calls": metrics.get("calls"), "phases": phases_of_logs(outcome.get("logs")),
         "result": outcome.get("result"), "error_code": outcome.get("code"),
+        "worktree": run_worktree(repo, run["run_id"]),
     }
     save_state(directory, state)
     print(f"{pair}: {run['status']}, {record['centurion']['calls']} calls, {record['centurion']['cost_usd']:.4f} USD")
     return 0
+
+
+def run_worktree(repo: Path, run_id: str) -> str | None:
+    """The root run's worktree of `repo`, where its agents worked: the git worktree named after the run."""
+    for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
+        if line.startswith("worktree ") and Path(line[len("worktree "):]).name == run_id:
+            return line[len("worktree "):]
+    return None
 
 
 def centurion_metrics(args, run_id: str) -> dict:
@@ -309,9 +331,9 @@ def end_state(repo: Path, base: str) -> dict:
     """The files a run changed from the fixture commit, committed or not, and whether the tests pass."""
     changed = set(git(repo, "diff", "--name-only", base).stdout.split())
     changed |= {line[3:] for line in git(repo, "status", "--porcelain").stdout.splitlines() if line.startswith("??")}
-    changed = sorted(path for path in changed if "__pycache__" not in path)
-    tests = subprocess.run(TEST_COMMAND, cwd=repo, capture_output=True, text=True, check=False,
-                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    changed = sorted(changed)
+    subprocess.run(CLEAN_COMMAND, cwd=repo, capture_output=True, text=True, check=False)
+    tests = subprocess.run(TEST_COMMAND, cwd=repo, capture_output=True, text=True, check=False)
     return {"changed": changed, "tests_pass": tests.returncode == 0}
 
 
@@ -337,7 +359,8 @@ def compare(directory: Path, pair: str, args) -> int:
                         "phases": claude["phases"], "cost_usd": args.claude_usd}
     structure, structure_notes = compare_structure(claude, record["centurion"])
     claude_end = end_state(Path(record["claude_repo"]), record["claude_base"])
-    centurion_end = end_state(Path(record["centurion_repo"]), record["centurion_base"])
+    centurion_end = end_state(Path(record["centurion"].get("worktree") or record["centurion_repo"]),
+                              record["centurion_base"])
     ending, ending_notes = compare_end_state(claude_end, centurion_end)
     verdict = worse(structure, ending)
     record["verdict"] = {"verdict": verdict, "structure": structure, "end_state": ending,

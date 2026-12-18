@@ -1,17 +1,33 @@
 export const meta = {
   name: 'compare-pipeline',
-  description: 'For each function of the stats module: find its fault, then propose a fix, with no barrier between functions',
+  description: 'For each source file of the tic-tac-toe game: implement it, then review it, with no barrier between files',
+}
+
+const REVIEW = {
+  type: 'object',
+  properties: { file: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } },
+  required: ['file', 'problems'],
 }
 
 const results = await pipeline(
-  args.functions,
-  async (name) => await agent(
-    `In ${args.repo}, read stats/__init__.py and tests/test_stats.py and name the fault of ${name} in one sentence.`,
-    { model: 'haiku', effort: 'low', tools: ['Read', 'Grep'] },
+  args.units,
+  async (unit) => await agent(
+    `In the current repository, implement the functions of src/${unit}.c as README.md specifies and ` +
+      `tests/test_ttt.c checks. Edit only src/${unit}.c: other agents write the other files of src/ at the same ` +
+      `time, so do not run make. Check that your file compiles with ` +
+      `cc -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -fsyntax-only src/${unit}.c`,
+    { model: 'sonnet', effort: 'low', tools: ['Read', 'Grep', 'Edit', 'Bash'] },
   ),
-  async (fault, name) => await agent(
-    `A reviewer wrote about ${name}: ${fault}\nPropose the smallest fix as a unified diff. Do not edit files.`,
-    { model: 'haiku', effort: 'low', tools: ['Read'] },
+  async (report, unit) => await agent(
+    `In the current repository, review src/${unit}.c against README.md and the checks of tests/test_ttt.c. ` +
+      `Its author reported:\n${report}\nList the problems you find; an empty list when there are none. ` +
+      'Do not edit files.',
+    { model: 'haiku', effort: 'low', tools: ['Read', 'Grep'], schema: REVIEW },
   ),
 )
-return { functions: args.functions.length, proposals: results.filter((r) => r !== null).length }
+const reviewed = results.filter((r) => r !== null)
+return {
+  units: args.units.length,
+  reviewed: reviewed.length,
+  clean: reviewed.filter((r) => r.problems.length === 0).length,
+}

@@ -40,10 +40,13 @@ What changed in each tagged release of this repository, newest first.
   ([the run cost ceiling](plugins/centurion/skills/author-workflow/references/translation.md#the-run-cost-ceiling)).
 
 - The translator's live comparison check, `compare.py`: a fixture
-  repository, three scripts (a fan-out of a helper then a verify call, a
-  pipeline, a plan, build and fix loop), and a verdict per pair, `match`,
-  `data_dependent` or `differs`, by structure and by end state, under 10 USD
-  a pair and 30 USD in all. It is tested offline; its live runs are the
+  repository (tic-tac-toe for the terminal in C, with stubbed functions and a
+  `make test` that builds with `cc`), three scripts (a fan-out of a helper
+  then a build and a verify call, a pipeline, a plan, build and fix loop)
+  whose agents run `make test`, `make ttt` and `cc` in the sandbox, and a
+  verdict per pair, `match`, `data_dependent` or `differs`, by structure and
+  by end state (read in the Centurion run's own worktree), under 10 USD a
+  pair and 100 USD in all. It is tested offline; its live runs are the
   maintainers'
   ([the live comparison check](plugins/centurion/skills/author-workflow/references/translation.md#the-live-comparison-check)).
 - Paste and run: `js2lua.py SCRIPT.js --run` translates a Claude Code

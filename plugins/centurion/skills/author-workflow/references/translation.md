@@ -96,10 +96,14 @@ calls is bounded by their deadlines and the grant's `max_run_tokens`, never by t
 ### The live comparison check
 
 `translate/compare.py`, in a checkout (an install leaves it out), compares a Claude Code run of a script with the run
-of its translation. It has a fixture repository (`translate/compare/repo/`: a module of three faulty functions and
-their failing tests) and three scripts of the three shapes a translation must keep
-(`translate/compare/scripts/`): a fan-out of a helper then a verify call, a `pipeline`, and a sequential plan, build,
-verify and fix loop.
+of its translation. Its fixture repository (`translate/compare/repo/`) is tic-tac-toe for the terminal in C: a
+README that specifies the game and its functions, `include/ttt.h`, stubbed functions in `src/board.c`, `src/rules.c`,
+`src/render.c` and `src/computer.c`, a game loop in `src/main.c`, and `tests/test_ttt.c`, which `make test` builds
+with `cc` (C11, `-Wall -Wextra -Werror -pedantic`, no dependency, no network) and runs; it fails until the functions
+are written. Its three scripts (`translate/compare/scripts/`) are the three shapes a translation must keep: a fan-out
+that studies each source file, then a build and a verify call; a `pipeline` that implements, then reviews, each file;
+and a sequential plan, build, verify and fix loop. The calls that build or check run commands under three prefixes,
+`make test`, `make ttt` and `cc`.
 
 ```sh
 python3 compare.py prepare DIR                         # two git copies of the fixture per pair
@@ -108,14 +112,16 @@ python3 compare.py compare DIR PAIR --claude-record wf_ID.json [--claude-usd USD
 python3 compare.py summary DIR
 ```
 
-`prepare` prints, for each pair, the script and the arguments to run it with in Claude Code, on the pair's other copy;
-the run record is the `wf_<id>.json` Claude Code writes beside its scripts. `compare` gives each pair a verdict from
-the structure (phases in order, agent calls, null items, the shape of the returned value, the status) and the end
-state (the files changed from the fixture commit and whether the tests pass): `match`; `data_dependent` when only
-what the models' answers decide differs (a count, a loop's rounds, a phase one side never entered, other files changed
-to the same test result); `differs` otherwise. A pair may spend 10 USD on both sides and the check 30 USD in all: the
-Centurion side's run cost ceiling is what is left of both, and a Claude Code side whose cost is not given counts as
-the pair's whole ceiling. Its state file records ids, statuses, counts and amounts, never a prompt or an answer.
+`prepare` prints, for each pair, the copy to start Claude Code in, the script and the arguments to run it with; the
+run record is the `wf_<id>.json` Claude Code writes beside its scripts. The scripts' agents work in the current
+directory: Claude Code's session's, and on the Centurion side the run's own worktree of the pair's other copy, where
+`compare` reads its end state. `compare` gives each pair a verdict from the structure (phases in order, agent calls,
+null items, the shape of the returned value, the status) and the end state (the files changed from the fixture commit
+and whether `make test` passes after a clean build): `match`; `data_dependent` when only what the models' answers
+decide differs (a count, a loop's rounds, a phase one side never entered, other files changed to the same test
+result); `differs` otherwise. A pair may spend 10 USD on both sides and the check 100 USD in all, retries included:
+the Centurion side's run cost ceiling is what is left of both, and a Claude Code side whose cost is not given counts
+as the pair's whole ceiling. Its state file records ids, statuses, counts and amounts, never a prompt or an answer.
 
 ### Translate a catalogue
 
