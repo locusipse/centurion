@@ -510,8 +510,8 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   // Features 0.175.0 turns on by default that reach nothing outside the call: setup wizards, the terminal UI, model and
   // tool plumbing, and the shell the sandbox holds. 0.177.3 adds seven that only change how existing tools, models and
   // skills are presented in context: command_sessions_world_state, defer_async_user_messaging, defer_goal_tools,
-  // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions. 0.179.0 adds two that only shape the interactive terminal, which a call never opens:
-  // tui_extensions_statusline and tui_multi_backend.
+  // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions. 0.179.0 adds two
+  // that only shape the interactive terminal, which a call never opens: tui_extensions_statusline and tui_multi_backend.
   constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
                                                              "api_key_model_discovery",
                                                              "auth_elicitation",
