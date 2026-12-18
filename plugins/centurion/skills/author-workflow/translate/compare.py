@@ -37,12 +37,15 @@ Standard library only. This script calls no model itself; `centurion` starts a r
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -77,7 +80,26 @@ def load_state(directory: Path) -> dict:
 
 
 def save_state(directory: Path, state: dict) -> None:
-    (directory / STATE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    """Writes the state whole: to a file beside it, then renamed over it, so a reader never sees half of it."""
+    path = directory / STATE
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+@contextmanager
+def locked_state(directory: Path):
+    """The state, read under an exclusive lock on `DIR/compare-state.json.lock` and written back when the block ends
+    without an error, so two commands on one directory never lose each other's update. Hold it for a read, a change and
+    a write only: never across a run."""
+    with open(directory / (STATE + ".lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = load_state(directory)
+            yield state
+            save_state(directory, state)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def pair_spent(record: dict) -> float:
@@ -165,20 +187,24 @@ def parse_run_output(text: str) -> dict:
 
 
 def centurion_side(directory: Path, pair: str, args) -> int:
-    state = load_state(directory)
-    if pair not in state["pairs"]:
-        print(f"error: no pair {pair}: one of {', '.join(PAIRS)}")
-        return 1
-    record = state["pairs"][pair]
-    if "centurion" in record:
-        print(f"error: the Centurion side of {pair} has run: {record['centurion']['run_id']}")
-        return 1
-    ceiling = ceiling_left(state, pair)
-    if ceiling < 0.01:
-        print(f"error: {pair} has no money left under the ceilings (spent {total_spent(state):.2f} USD in all)")
-        return 1
-    repo = Path(record["centurion_repo"])
-    command = [sys.executable, str(HERE / "js2lua.py"), str(SCRIPTS / record["script"]), "--run",
+    # Under the lock: the check, and the share of the ceiling this side may spend, held in the file as its cost while
+    # the run goes on, so a side of another pair started meanwhile sees it spent.
+    with locked_state(directory) as state:
+        if pair not in state["pairs"]:
+            print(f"error: no pair {pair}: one of {', '.join(PAIRS)}")
+            return 1
+        record = state["pairs"][pair]
+        if "centurion" in record:
+            print(f"error: the Centurion side of {pair} has run or is running: {record['centurion'].get('run_id')}")
+            return 1
+        ceiling = math.floor(ceiling_left(state, pair) * 100) / 100
+        if ceiling < 0.01:
+            print(f"error: {pair} has no money left under the ceilings (spent {total_spent(state):.2f} USD in all)")
+            return 1
+        record["centurion"] = {"run_id": None, "status": "running", "cost_usd": ceiling}
+        repo = Path(record["centurion_repo"])
+        script = record["script"]
+    command = [sys.executable, str(HERE / "js2lua.py"), str(SCRIPTS / script), "--run",
                "--repository", str(repo), "--max-run-usd", f"{ceiling:.2f}",
                "--input", json.dumps(script_args()), "--version", str(args.version)]
     for prefix in COMMAND_PREFIXES:
@@ -194,18 +220,22 @@ def centurion_side(directory: Path, pair: str, args) -> int:
     print(done.stdout.rstrip())
     run = parse_run_output(done.stdout)
     if run["run_id"] is None:
+        with locked_state(directory) as state:
+            # Nothing ran: the held share goes back.
+            del state["pairs"][pair]["centurion"]
         print(f"error: the run did not start (exit {done.returncode})")
         return 1
     metrics = centurion_metrics(args, run["run_id"])
     outcome = run["outcome"] or {}
-    record["centurion"] = {
+    side = {
         "run_id": run["run_id"], "status": run["status"], "cost_usd": metrics.get("cost_usd", 0.0),
         "calls": metrics.get("calls"), "phases": phases_of_logs(outcome.get("logs")),
         "result": outcome.get("result"), "error_code": outcome.get("code"),
         "worktree": run_worktree(repo, run["run_id"]),
     }
-    save_state(directory, state)
-    print(f"{pair}: {run['status']}, {record['centurion']['calls']} calls, {record['centurion']['cost_usd']:.4f} USD")
+    with locked_state(directory) as state:
+        state["pairs"][pair]["centurion"] = side
+    print(f"{pair}: {run['status']}, {side['calls']} calls, {side['cost_usd']:.4f} USD")
     return 0
 
 
@@ -346,9 +376,13 @@ def compare_end_state(claude: dict, centurion: dict) -> tuple[str, list]:
 
 
 def compare(directory: Path, pair: str, args) -> int:
-    state = load_state(directory)
+    with locked_state(directory) as state:
+        return compare_locked(state, pair, args)
+
+
+def compare_locked(state: dict, pair: str, args) -> int:
     record = state["pairs"].get(pair)
-    if record is None or "centurion" not in record:
+    if record is None or "centurion" not in record or record["centurion"].get("status") == "running":
         print(f"error: run the Centurion side of {pair} first")
         return 1
     if args.claude_usd is not None and args.claude_usd < 0:
@@ -366,7 +400,6 @@ def compare(directory: Path, pair: str, args) -> int:
     record["verdict"] = {"verdict": verdict, "structure": structure, "end_state": ending,
                          "notes": structure_notes + ending_notes, "spent_usd": round(pair_spent(record), 4),
                          "over_pair_ceiling": pair_spent(record) > PAIR_CEILING_USD}
-    save_state(directory, state)
     print(f"{pair}: {verdict} (structure {structure}, end state {ending})")
     for note in structure_notes + ending_notes:
         print(f"  {note}")
