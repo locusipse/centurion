@@ -6,6 +6,7 @@ import std;
 import etcli;
 import etcli.run;
 import centurion.engine.commands;
+import centurion.engine.commands.handlers.shared;
 import centurion.engine.runtime;
 import centurion.engine.version;
 import centurion.daemon;
@@ -391,6 +392,64 @@ auto tool_entries(cmd::session& host) {
   };
 }
 
+// The engine's in-process starts that wait (`run start --wait` and `script run --wait`) run the database's work here
+// until their run settles: each holds the work lock first, as `delivery start --wait` does, so it runs no other process's
+// calls and no other process runs, then stops, its calls. The engine's command is called unchanged once the lock is held.
+template <typename Arguments> struct holding_work {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
+  static inline std::string_view holder_{};
+
+  static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
+    namespace handlers = engine::commands::handlers;
+    if (!arguments.wait_ || handlers::through_daemon(invocation, arguments.local_)) {
+      return command_(invocation, arguments);
+    }
+    // A daemon that serves the database refuses --local with its own message, before the lock is tried.
+    if (auto refused = handlers::refuse_local(invocation, arguments.local_)) {
+      return *refused;
+    }
+    auto const work = daemon::work_lock::take(invocation.options_.database_.path_, holder_);
+    if (!work) {
+      return handlers::fail(invocation, work.error());
+    }
+    return command_(invocation, arguments);
+  }
+};
+
+// Puts `holding_work` in front of a command bound with its values.
+template <typename Arguments, typename Reader>
+auto hold(cmd::reading_handler<Arguments, Reader>& handler, std::string_view holder) -> void {
+  holding_work<Arguments>::command_ = handler.run_;
+  holding_work<Arguments>::holder_  = holder;
+  handler.run_                      = &holding_work<Arguments>::run;
+}
+
+// The paths of the engine's starts that may wait, and what each names itself in the work lock.
+struct run_start_path {
+  static constexpr std::string_view path_   = "run start";
+  static constexpr std::string_view holder_ = "centurion run start --wait, in-process";
+};
+struct script_run_path {
+  static constexpr std::string_view path_   = "script run";
+  static constexpr std::string_view holder_ = "centurion script run --wait, in-process";
+};
+
+// @p entries with `holding_work` in front of the command of the entry named `Path::path_`.
+template <typename Path> auto hold_work(auto entries) {
+  std::apply(
+      [](auto&... entry) {
+        (
+            [](auto& each) {
+              if constexpr (std::remove_cvref_t<decltype(each)>::path() == Path::path_) {
+                hold(each.handler_, Path::holder_);
+              }
+            }(entry),
+            ...);
+      },
+      entries);
+  return entries;
+}
+
 // Whether the command line names `--daemon` itself.
 auto names_daemon(std::span<char const* const> argv) -> bool {
   for (std::size_t index = 1; index < argv.size(); ++index) {
@@ -422,10 +481,11 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   if (_mode != cmd::daemon_mode::automatic && !words.empty() && !names_daemon(argv)) {
     words.insert(words.begin() + 1, {"--daemon", cmd::daemon_mode_name(_mode).data()});
   }
-  auto const table = cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
-                                            cmd::script_entries(host), cmd::definition_entries(host), cmd::run_entries(host),
-                                            cmd::interaction_entries(host), daemon::serve_handlers(host), tool_entries(host),
-                                            action_entries(host), record_entries(host));
+  auto const table =
+      cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
+                             hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
+                             hold_work<run_start_path>(cmd::run_entries(host)), cmd::interaction_entries(host),
+                             daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
 }
 

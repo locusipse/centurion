@@ -32,7 +32,10 @@ within it. Only an installed bundle is admitted: a `script run` that asks for
 the grant starts and then fails at the call with `agent_admission_refused`.
 
 **Run.** Install the bundle and start it with its input. `--local` runs it in
-this process, so no daemon is needed:
+this process, so no daemon is needed. A start that waits in-process runs the
+database's work alone: a second one on the same database, or a daemon, is
+refused with `conflict` until it returns; run several at once through the
+daemon, or give each its own database:
 
 ```sh
 centurion --database /absolute/agent.db bundle install /absolute/bundle-dir

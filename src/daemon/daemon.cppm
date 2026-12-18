@@ -147,6 +147,40 @@ export struct composition {
 /// @return The composition, or the first registration's error.
 export [[nodiscard]] auto compose(std::filesystem::path const& database) -> std::expected<composition, std::string>;
 
+/// The right to run one database's work: an exclusive `flock` on `<database>.centuriond.lock`, which `serve` takes
+/// before anything else and an in-process start that waits takes before it starts its run, and holds until it returns.
+/// A runtime that runs work claims any run's activities, not only its own, and stops the calls it claimed when it
+/// stops: two at once on one database would each run some of the other's calls, and the first to stop would kill
+/// those. The lock file names its holder (`pid N (what)`), so the one refused can say who runs the work. The kernel
+/// releases it when the process exits by any means; it is close-on-exec, so no process an activity starts keeps it.
+export class work_lock {
+  int _descriptor{-1};
+
+  explicit work_lock(int descriptor) noexcept;
+
+public:
+  work_lock(work_lock const&)                    = delete;
+  auto operator=(work_lock const&) -> work_lock& = delete;
+  /// Moves a lock.
+  /// @param other The lock to move from; it holds nothing after.
+  work_lock(work_lock&& other) noexcept;
+  auto operator=(work_lock&&) -> work_lock& = delete;
+  /// Releases the lock.
+  ~work_lock();
+
+  /// Takes the lock for @p database, without waiting, and writes @p holder into it.
+  /// @param database The engine database.
+  /// @param holder What holds it, such as `centuriond` or `centurion delivery start --wait, in-process`.
+  /// @return The lock, or the message: `conflict: ...` naming the holder when another process holds it.
+  [[nodiscard]] static auto take(std::filesystem::path const& database, std::string_view holder)
+      -> std::expected<work_lock, std::string>;
+
+  /// The holder another process wrote into @p database's lock file, as `pid N (what)`, or none.
+  /// @param database The engine database.
+  /// @return The holder, or none when the file is missing or names none.
+  [[nodiscard]] static auto holder(std::filesystem::path const& database) -> std::optional<std::string>;
+};
+
 /// How an eval's own runtime differs from `centuriond`'s.
 export struct eval_runtime {
   bool                  replay_{true}; ///< A replay runtime answers turns from `recordings_` and calls no model; otherwise live.

@@ -43,13 +43,27 @@ call, query Loki for the run:
 
 `agent run started` is followed by one `agent tool denied` per refusal, then
 `agent run exited`, which gives the `outcome` and the counts `tool_uses` and
-`tool_denials`. A capability that fails without a result logs `agent run
-failed` with its `code` instead.
+`tool_denials`, and how the process ended: `exit_code` (128 + N when signal N
+ended it, so 137 is SIGKILL), `signal`, `ended_by` and `host_pid`, the pid of
+the Centurion process that ran the call. `ended_by` is `host_stop` when this
+host killed the process on a stop request (the run was cancelled, or the
+process running the attempt was stopping), `host_deadline` on the call's
+deadline, `host_output_limit` on its stdout bound, `signal` for a signal
+from outside the host and `exit` for the vendor's own exit. A capability
+that fails without a result logs `agent run failed` with its `code` instead.
+
+A call ended by `host_stop` in a run nobody cancelled was run by another
+process that stopped: every process that runs a database's work claims any
+run's calls. One process runs a database's work at a time: `centuriond`,
+or an in-process start that waits (`run start`, `script run` or `delivery
+start` with `--wait` and `--local`), which is refused with `conflict` while
+another holds `<database>.centuriond.lock`; the file names the holder's pid.
 
 ## 3. The span
 
 The call's `centurion.capability` span has `run_id`, `attempt_id` and
-`position`. Together these name one row of the effect log. The span id is
+`position`, and for an agent call the same `exit_code`, `signal`, `ended_by`
+and `host_pid` as its log record. Together these name one row of the effect log. The span id is
 derived from the same three values, so a link from Explorer and a record in
 Loki lead to the same call.
 
@@ -71,6 +85,9 @@ The result names what the logs only count:
 - `tools`: each tool use other than Bash in order, with its target and
   `ran`, `failed` or `denied`.
 - `commands`: each Bash command, with its exit code or `denied`.
+- `exit_code`: how the vendor's process ended, 128 + N when signal N ended
+  it. With `cancelled` or `timed_out` it is the host's SIGKILL (137); with
+  `nonzero_exit` and 137, something outside the host killed it.
 - `workspace.path`: the call's worktree. A refused target outside it means
   the agent wrote where its permissions do not reach.
 - `stream`: the evidence file holding Claude's whole event stream, kept for

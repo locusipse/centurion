@@ -64,8 +64,10 @@ the bundle as `centurion delivery start` does: a 24-hour run deadline, 4096 atte
 plain `run start`'s 30 minutes and 16 attempts. It starts the run under a fresh idempotency key without waiting, prints
 `run: ID`, then waits for that run (`--timeout`, default 24 hours) and prints how it settled. `--input` is the run's
 input, the script's `args` (default `{}`). The binary is `--centurion`, else `$CENTURION_BIN`, else `centurion` on
-the `PATH`, else `<home>/bin/centurion`; `--database` and `--local` go to it. Without `--out` the bundles are written
-to a temporary directory.
+the `PATH`, else `<home>/bin/centurion`; `--database` and `--local` go to it. With `--local` the wait runs the
+database's work in that process, alone: a second `--run --local` on the same database is refused with `conflict` until
+the first returns, so run several at once without `--local` (through the daemon) or each on its own `--database`.
+Without `--out` the bundles are written to a temporary directory.
 
 `--default-model` and `--default-effort` stay the operator's choice: a call that names neither is still
 `implicit_model` or `implicit_effort` without them, and `--run` prints each `default_model:M` it used. Read the grant

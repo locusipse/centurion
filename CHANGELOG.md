@@ -4,6 +4,22 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- One process runs a database's work at a time. A runtime claims any run's
+  calls and stops the calls it claimed when it stops, so two in-process
+  starts that waited on one database ran some of each other's calls, and the
+  first to finish killed the other's (SIGKILL, exit 137, the run failing with
+  `attempts_exhausted`). `run start`, `script run` and `delivery start` with
+  `--wait` in-process now hold `<database>.centuriond.lock`, as `centuriond`
+  does, and are refused with `conflict` naming the holder's pid while
+  another process holds it.
+- An agent call's result has `exit_code` when the host killed its process
+  (137 for the SIGKILL of a stop or a deadline), and a process a signal
+  ended is `nonzero_exit` with 128 + the signal instead of `invalid_stdout`
+  or, after a result line, `completed`. The `agent run exited` record and
+  the call's span carry `exit_code`, `signal`, `ended_by` (`host_stop`,
+  `host_deadline`, `host_output_limit`, `signal` or `exit`) and `host_pid`
+  ([why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md)).
+
 - `centurion.agent@3`: version 2 plus `isolation = "worktree"`, which runs a
   call in a worktree of its own, cut from a commit of the root worktree's
   current state. An unchanged worktree is removed after the call; a changed
