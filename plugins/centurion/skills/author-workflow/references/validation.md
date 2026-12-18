@@ -133,6 +133,7 @@ A version 2 grant names the vendors a bundle may call, keys `models` and
 | `commands.codex` | `{"any_in_sandbox": true}`, the only form: any command Codex's `workspace-write` sandbox permits. A Codex call with `Edit`, `Write` or `commands` needs it. |
 | `max_run_tokens` | `{"codex": N}`, 1 to 1,000,000,000 tokens, cached input included, across the root run's Codex calls; each launch is checked against the finished calls, so a `parallel` can pass it by the calls already live. |
 | `isolated_worktrees` | 0 to 64: how many worktrees of their own the root run's calls with `isolation = "worktree"` may make (`centurion.agent@3`); a grant with it is version 3's. Without it, or at 0, an isolated call is `agent_input_refused`; past it, too. Each kept worktree stays on disk until the operator removes it. |
+| `read_dirs` | 1 to 8 unique absolute, normalized directories, none inside the repository and none holding it; a grant with it is version 3's. Each Claude call may read them (`--add-dir`) and never write them (`Edit(//DIR/**)` denied, and in the sandbox's `denyWrite` for a call with commands). Before a call starts each must exist and be named by its real path, apart from the worktrees, or the call is `agent_input_refused`. A Codex call under such a grant is `agent_input_refused`. |
 
 Every command runs with the network off, and no key turns it on. Grant
 `commands` only for the calls that need them, and the fewest prefixes. The

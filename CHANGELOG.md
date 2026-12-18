@@ -4,6 +4,27 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The workflow library's `on_refusal = "return"` lets a call whose tool use
+  was refused return the answer the vendor still gave, as Claude Code goes
+  on; each refusal is logged and listed under `refusals` in the run's result
+  (`wf.refusals`, `wf.add_refusals`). The default, `"fail"`, is unchanged. A
+  `blocked` agent result now keeps that answer. The translator sets the option
+  on every call (meaning change `refusals_not_fatal`).
+- A version 3 grant's `read_dirs`: directories beside the repository a
+  Claude call may read and never write (`--add-dir`, `Edit(/DIR/**)` denied,
+  `denyWrite` with commands); refused for Codex and for a directory that is
+  missing, not its own real path or overlaps the worktrees. The translator's
+  `--read-dir` writes it.
+- The translator gives each call that names none a budget from the run cost
+  ceiling (at most 20 USD) and the grant's longest deadline, 25 minutes.
+- `--wait` through the daemon no longer ends with `resource_exhausted: at most
+  64 requests may be open` after about five minutes: the engine's client now
+  closes each five-second follow slice that times out (engine pin).
+- `compare.py` changes its state file under a lock, so two commands on one
+  directory keep each other's updates.
+- `js2lua.py --run` warns, before it starts, about each `args.X` the script
+  reads that `--input` does not give.
+
 - One process runs a database's work at a time. A runtime claims any run's
   calls and stops the calls it claimed when it stops, so two in-process
   starts that waited on one database ran some of each other's calls, and the

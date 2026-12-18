@@ -38,7 +38,10 @@ Status (2026-12-18):
   helper, its `parallel` items with a body and its `pipeline` as child runs,
   `try`/`catch` over script-level errors, options built in a variable and
   `isolation: 'worktree'`, under a
-  run cost ceiling that a fan-out's children share; its live comparison with
+  run cost ceiling that a fan-out's children share, with per-call caps from
+  that ceiling and a 25-minute deadline, refused tool uses listed in the
+  result instead of ending the run, and directories to read beside the
+  repository (`--read-dir`); its live comparison with
   Claude Code has not been run. An observed live run on 2026-12-15 passed the turn eval
   on Claude Code and Codex; two example evals failed live on open findings.
 - Partial: the session capability over the Impulsor library is exercised

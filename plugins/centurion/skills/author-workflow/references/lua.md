@@ -201,7 +201,8 @@ non-`completed` outcome means, as the example does with `workflow.fail`.
 
 - **The answer.** Without a `schema`, a completed result has `answer`, a
   string. With one, it has `structured`, the object Claude returned for that
-  schema, and no `answer`. Read `structured` fields only after the outcome
+  schema, and no `answer`. A `blocked` result keeps the answer Claude still
+  gave after the refusal, when it ended in one; its outcome stays `blocked`. Read `structured` fields only after the outcome
   check. Decode the result with `json.decode`; an empty array or object in it
   stays one.
 - **Also in the result:** `workspace.path` and `workspace.base_commit`,
@@ -312,6 +313,8 @@ moved to version 2.
 | `wf.defaults(opts)` | Sets the bundle's own `vendor`, and the `model` and `effort` of that vendor's calls, once, before the first `agent` or `parallel` call (later it is refused `invalid_defaults`). A call's own option wins; a call on the other vendor gets that vendor's defaults. |
 | `wf.parallel(thunks, opts)` | Runs each thunk's call as a child run and returns `results, failures, costs`. A thunk is a function that returns the prompt and, optionally, the options. It must not call `wf.agent`. `results.n` is the number of thunks and a slot is `nil` when that call's outcome was not `completed`; `failures` lists `{index, outcome, reason}`. `costs` holds the recorded `cost_usd` of each call (0 when none), `costs.n` and the sum `costs.total`, for every outcome. `opts.concurrency` is 1 to 256, default 4. |
 | `wf.compact(results)` | The non-nil values of a `parallel` result, in order. |
+| `wf.refusals()` | The refusals so far of calls made with `on_refusal = "return"`, each `{call, tool, target}`, oldest first. `wf.finish` lists them in the run's result as `refusals` when there are any. |
+| `wf.add_refusals(prefix, list)` | Adds a child run's `wf.refusals()` to this run's, each call named `prefix/<call>`, for a workflow that runs its own child bundles. |
 | `wf.phase(title)` | Starts a phase. Later call keys carry its number, so the history shows which phase made each call. |
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
@@ -339,6 +342,13 @@ run `agent_input_refused`. A Codex call's `schema` must be in the strict subset
 the `schema` row above describes. `label` and `phase` are accepted, logged and never
 sent. `isolation = "worktree"` runs the call in a worktree of its own (see
 [version 3](#version-3-a-worktree-per-call)); any other value is
+`invalid_options`. `on_refusal` is the library's own and never sent:
+`"fail"` (the default) keeps a `blocked` call a value, `nil` and the reply, as
+above; `"return"` returns the answer of a `blocked` call that still ended in
+one, as Claude Code goes on after a refused tool use, with the reply's
+`refusals` (each `{tool, target}`), logs each refusal and lists it in the
+run's result; a `parallel` item gets its value the same way. A `blocked` call
+with no answer is `nil` and the reply under either. Any other value is
 `invalid_options`. `agentType` is refused with `unsupported_option`, and any
 other key with `invalid_options`.
 

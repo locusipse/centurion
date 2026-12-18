@@ -17,7 +17,7 @@ translating needs `python3` and nothing else.
 python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
   [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
-  [--command-prefix "make test" ...] [--max-run-usd USD] [--strict] [--json]
+  [--command-prefix "make test" ...] [--max-run-usd USD] [--read-dir /abs/dir ...] [--strict] [--json]
 ```
 
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
@@ -35,6 +35,9 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
 - `--max-run-usd USD` is the bundle's [run cost ceiling](#the-run-cost-ceiling), more than 0 and at most 10000;
   the default is 5.
+- `--read-dir PATH`, repeatable up to 8 times, names a directory beside the repository that every Claude call may
+  read and never write (see [Read directories](#read-directories)). Each must be an absolute path to an existing
+  directory, neither inside the repository nor holding it; anything else exits 1.
 - `--isolated-worktrees N` is the grant's `isolated_worktrees`, 1 to 64, default 16: how many worktrees of their own
   the calls with `isolation: 'worktree'` may make in one run. It is written only when the script isolates a call.
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
@@ -69,6 +72,9 @@ database's work in that process, alone: a second `--run --local` on the same dat
 the first returns, so run several at once without `--local` (through the daemon) or each on its own `--database`.
 Without `--out` the bundles are written to a temporary directory.
 
+Before it installs anything, `--run` also prints one `warning:` line naming each `args.X` (or `args['X']`) the script
+reads that `--input` does not give. The run still starts: the script reads each as undefined, as JavaScript would.
+
 `--default-model` and `--default-effort` stay the operator's choice: a call that names neither is still
 `implicit_model` or `implicit_effort` without them, and `--run` prints each `default_model:M` it used. Read the grant
 and the meaning changes before the run starts: `--run` is for a script you would run in Claude Code as it is.
@@ -94,6 +100,28 @@ it, or a share, was reached: at most one call a child. A share is fixed when the
 little leaves its rest unused by the others. The children of a `parallel` of agent calls are one call each, bounded by
 their `max_budget_usd`. A Codex call records no cost and counts as nothing: Codex reports none, so a run of Codex
 calls is bounded by their deadlines and the grant's `max_run_tokens`, never by this ceiling.
+
+### Per-call caps
+
+Claude Code bounds a call by neither cost nor time. A translated Claude call that sets no `max_budget_usd` gets the
+run cost ceiling as its budget (`--max-run-usd`, at most the grant's greatest, 20 USD), and any call that sets no
+`deadline_ms` gets the grant's greatest deadline, 25 minutes (1500000 ms). The caps are written into the call; where
+the options come from a variable they are written first, so a script's own values still win, within the grant. A
+Codex call gets the deadline and no budget, as Codex has none.
+
+### Read directories
+
+`--read-dir PATH` gives every Claude call a directory to read beside the repository: a reference checkout, a
+specification, another project's sources. The grant gains `read_dirs`, the real paths in the order given, and `--run`
+prints it with the rest of the grant before anything is installed. Claude Code has no read-only flag for an extra
+directory, so a call gets each one as a working directory (`--add-dir PATH`), where `Read`, `Grep` and `Glob` read
+without a prompt, plus a deny rule `Edit(//PATH/**)` (`--disallowedTools`), which covers every tool that writes a file
+and wins over any allow rule. A call with commands also has each directory in its sandbox's `denyWrite`, and runs no
+command there beyond the granted prefixes. Before the call starts, the host checks that each directory exists, is
+named by its own real path and lies apart from the worktrees; a call outside that is refused `agent_input_refused`.
+A Codex call under such a grant is refused: the translator reports `read_dirs_codex`, as Codex's equivalent has not
+been checked. A write there is refused like any other, and with the meaning change `refusals_not_fatal` the call goes
+on with its answer and the refusal is listed in the run's result.
 
 ### The live comparison check
 
@@ -187,9 +215,10 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 
 Literal options set the grant, which is `agent.run`'s version 2 limits:
 `vendors` lists each vendor the calls use; `models` and `efforts` are keyed by vendor and hold each call's
-`model` and `effort` under its vendor; `max_budget_usd` is the largest budget of a Claude call (the library
-default for one that names none) and is left out when no call runs on Claude; `max_deadline_ms` is the largest
-`deadline_ms`, with the library default for a call that omits it. The grant always lists `tools`, for both vendors,
+`model` and `effort` under its vendor; `max_budget_usd` is the largest budget of a Claude call (the
+cap for one that names none, see [Per-call caps](#per-call-caps)) and is left out when no call runs on Claude;
+`max_deadline_ms` is the largest `deadline_ms`, with the cap for a call that omits it. `read_dirs` is written only
+with `--read-dir` (see [Read directories](#read-directories)). The grant always lists `tools`, for both vendors,
 with the tools of a call that names none (see [Tools](#tools)). `commands` is written only when a call
 needs it (see [Commands](#commands)):
 
@@ -435,6 +464,13 @@ JavaScript would have thrown. The same holds for a call whose value is dropped o
 translator cannot follow this way (a call inside an object literal, an argument or an expression-bodied arrow) is
 the meaning change `unchecked_agent_result`.
 
+A call whose vendor refused a tool use (a write outside the worktree, a command outside the prefixes) is not a
+failure, as in Claude Code: every translated call sets the library's `on_refusal = "return"`, so it returns the answer
+the vendor gave after the refusal, and the run goes on. Each refusal, `{call, tool, target}`, is logged and listed
+in the run's result under `refusals`, a child run's with the child's name before its call; the call's span keeps its
+denials too. A call the vendor ended without an answer is still `agent_failed`. This is the meaning change
+`refusals_not_fatal`, recorded once per bundle.
+
 ## What changes meaning
 
 A translation that succeeds can still behave differently. These differences do not block unless `--strict` is given.
@@ -459,6 +495,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
+| `refusals_not_fatal` | A refused tool use does not end the call or the run: the call returns its answer and the refusals are listed in the run's result (see [Results](#results)) |
 | `run_cost_ceiling` | The bundle stops calling agents once their recorded cost reaches `--max-run-usd` (see [The run cost ceiling](#the-run-cost-ceiling)); Claude Code has no such bound |
 | `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
 
@@ -483,6 +520,7 @@ to write the same thing:
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be a function of no parameters; a list the translator cannot see (a spread, a variable) is not one | write the thunks in the `parallel` call |
 | `unsupported_option:agentType` | The library cannot honour it | remove the option; the call runs the default agent |
 | `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
+| `read_dirs_codex` | `--read-dir` with a call on Codex, whose read-only equivalent has not been checked | run those calls on Claude, or drop `--read-dir` |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
 | `dynamic_option:model` (and `vendor`, `effort`, `tools`, `system`, `max_budget_usd`, `deadline_ms`, `isolation`) | The grant must be closed and known at install (see [Options built in a variable](#options-built-in-a-variable)) | write the literal value, in the call or in a `const` object |

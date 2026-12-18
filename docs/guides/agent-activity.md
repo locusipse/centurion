@@ -109,6 +109,20 @@ the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
 Claude Code matches; `Write` is covered by the `Edit` rule.
 
+**Directories to read beside the repository.** A version 3 grant's `read_dirs`
+(1 to 8 absolute, normalized directories, none inside the repository and none
+holding it) lets every Claude call read them and never write them. Claude Code
+has no read-only flag for an extra directory, so each is passed as `--add-dir`,
+where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
+`Edit(/DIR/**)` among the disallowed ones (a deny wins over any allow and covers
+every tool that writes a file); a call with commands also has it in the
+sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
+real path and lie apart from the worktrees, or the call is refused
+`agent_input_refused`. A Codex call under such a grant is refused the same way.
+A refused write is a `permission_denials` entry, and a call that still ended in
+an answer keeps it in its `blocked` result; with the workflow library's
+`on_refusal = "return"`, the call goes on with that answer.
+
 **Two vendors in one run.** `centurion.agent@2` runs a call on the vendor it
 names, so one run can build with Claude Code and review with Codex in the
 same worktree. The workflow library
