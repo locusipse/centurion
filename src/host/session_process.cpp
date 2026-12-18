@@ -52,6 +52,18 @@ auto cast_digest(std::filesystem::path const& path, std::size_t limit) -> std::o
   return engine::crypto::sha256_hex(data);
 }
 
+// A process's end as one status, as a shell reports it: its exit code, or 128 + N when signal N ended it. None when the
+// end names neither.
+auto status_of(session::exit_status const& exit) -> std::optional<int> {
+  if (exit.code_) {
+    return *exit.code_;
+  }
+  if (exit.signal_) {
+    return 128 + *exit.signal_;
+  }
+  return std::nullopt;
+}
+
 void update_screen(session::local::local_host& terminal, std::string_view id, observation const& observer,
                    live_terminal::registration const& registration) {
   try {
@@ -86,8 +98,8 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
     }
     if (exit->has_value()) {
       registration.reset();
-      auto const code = (**exit).code_;
-      if (!code && !(**exit).signal_) {
+      auto const code = status_of(**exit);
+      if (!code) {
         return {outcome::unknown};
       }
       auto const output = terminal.take_stdout(id);
@@ -134,17 +146,18 @@ auto wait(session::local::local_host& terminal, std::string_view id, request con
   }
 }
 
-auto stop_and_confirm(session::local::local_host& terminal, std::string_view id) -> bool {
+// Stops the session with SIGKILL and waits up to two seconds for its end: its status, or none when the end is not seen.
+auto stop_and_confirm(session::local::local_host& terminal, std::string_view id) -> std::optional<int> {
   static_cast<void>(terminal.kill(id, session::stop_signal::kill));
   auto const deadline = std::chrono::steady_clock::now() + 2s;
   do {
     auto const exit = terminal.exit_status_of(id);
     if (!exit || exit->has_value()) {
-      return exit && exit->has_value() && ((**exit).code_ || (**exit).signal_);
+      return exit && exit->has_value() ? status_of(**exit) : std::nullopt;
     }
     std::this_thread::sleep_for(5ms);
   } while (std::chrono::steady_clock::now() < deadline);
-  return false;
+  return std::nullopt;
 }
 
 auto observe_codex(session::local::local_host& terminal, std::string const& id, codex_request const& profile,
@@ -267,9 +280,12 @@ auto run(request const& profile) -> result {
   }
   auto result = wait(terminal, launched->session_id_, profile, registration);
   registration.reset();
-  if ((result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) &&
-      !stop_and_confirm(terminal, launched->session_id_)) {
-    result.outcome_ = outcome::unknown;
+  if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
+    // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.
+    result.exit_code_ = stop_and_confirm(terminal, launched->session_id_);
+    if (!result.exit_code_) {
+      result.outcome_ = outcome::unknown;
+    }
   }
   if (!terminal.close_group(group->group_id_)) {
     if (result.outcome_ != outcome::unknown) {

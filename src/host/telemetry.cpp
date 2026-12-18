@@ -1,5 +1,9 @@
 /// @file
 /// @brief Implements Centurion's telemetry hosts and the capability wrapper.
+module;
+
+#include <unistd.h>
+
 module centurion.host.telemetry;
 
 import std;
@@ -156,6 +160,37 @@ auto end_of(json::value result) -> command_end {
   return command_end{.exit_status_ = whole("exit_status"), .signal_ = whole("signal"), .timed_out_ = timed_out.value_or(false)};
 }
 
+/// How an agent's process ended, from its receipt: its status (an exit code, or 128 + N when signal N ended it), the
+/// signal, and who ended it. `host_stop`, `host_deadline` and `host_output_limit` are this host's SIGKILL on a stop
+/// request (the run was cancelled, or the process running the attempt was stopping), on the call's deadline and on its
+/// stdout bound; `signal` is a signal from outside the host; `exit` is the vendor's own exit; `unknown` is no status.
+struct agent_end {
+  std::optional<std::int64_t> exit_code_;
+  std::optional<std::int64_t> signal_;
+  std::string_view            ended_by_{"unknown"};
+};
+
+auto agent_end_of(json::value receipt, std::string_view outcome) -> agent_end {
+  auto       end  = agent_end{};
+  auto const code = receipt.at_key("exit_code").and_then([](json::value v) { return v.get<std::int64_t>(); });
+  if (code) {
+    end.exit_code_ = *code;
+  }
+  if (outcome == "cancelled") {
+    end.ended_by_ = "host_stop";
+  } else if (outcome == "timed_out") {
+    end.ended_by_ = "host_deadline";
+  } else if (outcome == "output_limit") {
+    end.ended_by_ = "host_output_limit";
+  } else if (end.exit_code_) {
+    end.ended_by_ = *end.exit_code_ > 128 ? "signal" : "exit";
+  }
+  if (end.exit_code_ && *end.exit_code_ > 128 && end.ended_by_ != "exit") {
+    end.signal_ = *end.exit_code_ - 128;
+  }
+  return end;
+}
+
 /// A capability with its calls observed. Its descriptor is the wrapped capability's, so the engine records the same
 /// contract and the same implementation.
 class observed_capability final : public cap::capability {
@@ -220,7 +255,9 @@ public:
     }
 
     auto const tools = kind == call_kind::agent && outcome ? tools_of(outcome->value_.root()) : tool_counts{};
-    auto const ended = kind == call_kind::exec && outcome ? std::optional{end_of(outcome->value_.root())} : std::nullopt;
+    auto const end   = kind == call_kind::agent && outcome ? agent_end_of(outcome->value_.root(), result.outcome_) : agent_end{};
+    auto const host_pid = static_cast<std::int64_t>(::getpid());
+    auto const ended    = kind == call_kind::exec && outcome ? std::optional{end_of(outcome->value_.root())} : std::nullopt;
     switch (kind) {
     case call_kind::agent:
       for (auto const& tool : tools.denied_) {
@@ -232,13 +269,45 @@ public:
             "agent run failed",
             {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"code", result.outcome_}});
       } else {
-        agent_log.in(in_span).info("agent run exited", {{"run_id", run_id},
-                                                        {"attempt_id", attempt},
-                                                        {"vendor", vendor},
-                                                        {"model", model},
-                                                        {"outcome", result.outcome_},
-                                                        {"tool_uses", std::to_string(tools.uses_)},
-                                                        {"tool_denials", std::to_string(tools.denied_.size())}});
+        // How the process ended and which process ran it: a call stopped by the host names the host's pid, so a call
+        // that another process's runtime claimed and stopped can be told apart.
+        auto const uses    = std::to_string(tools.uses_);
+        auto const denials = std::to_string(tools.denied_.size());
+        auto const logger  = agent_log.in(in_span);
+        if (end.exit_code_ && end.signal_) {
+          logger.info("agent run exited", {{"run_id", run_id},
+                                           {"attempt_id", attempt},
+                                           {"vendor", vendor},
+                                           {"model", model},
+                                           {"outcome", result.outcome_},
+                                           {"tool_uses", uses},
+                                           {"tool_denials", denials},
+                                           {"exit_code", *end.exit_code_},
+                                           {"signal", *end.signal_},
+                                           {"ended_by", end.ended_by_},
+                                           {"host_pid", host_pid}});
+        } else if (end.exit_code_) {
+          logger.info("agent run exited", {{"run_id", run_id},
+                                           {"attempt_id", attempt},
+                                           {"vendor", vendor},
+                                           {"model", model},
+                                           {"outcome", result.outcome_},
+                                           {"tool_uses", uses},
+                                           {"tool_denials", denials},
+                                           {"exit_code", *end.exit_code_},
+                                           {"ended_by", end.ended_by_},
+                                           {"host_pid", host_pid}});
+        } else {
+          logger.info("agent run exited", {{"run_id", run_id},
+                                           {"attempt_id", attempt},
+                                           {"vendor", vendor},
+                                           {"model", model},
+                                           {"outcome", result.outcome_},
+                                           {"tool_uses", uses},
+                                           {"tool_denials", denials},
+                                           {"ended_by", end.ended_by_},
+                                           {"host_pid", host_pid}});
+        }
       }
       break;
     case call_kind::session:
@@ -291,6 +360,16 @@ public:
       if (kind == call_kind::agent) {
         attributes.push_back(text("vendor", vendor));
         attributes.push_back(text("model", model));
+        if (outcome) {
+          if (end.exit_code_) {
+            attributes.push_back(otel::attribute{.key_ = "exit_code", .value_ = *end.exit_code_});
+          }
+          if (end.signal_) {
+            attributes.push_back(otel::attribute{.key_ = "signal", .value_ = *end.signal_});
+          }
+          attributes.push_back(text("ended_by", std::string{end.ended_by_}));
+          attributes.push_back(otel::attribute{.key_ = "host_pid", .value_ = host_pid});
+        }
       }
       if (ended) {
         if (ended->exit_status_) {

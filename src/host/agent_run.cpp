@@ -806,6 +806,10 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     auto parsed       = agent_contract::parse_codex(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
+    // A process a signal ended leaves no stdout to read: it is a nonzero exit, not malformed output.
+    if (ended.outcome_ == lifecycle::nonzero_exit && !captured) {
+      out.outcome_ = outcome::nonzero_exit;
+    }
     break;
   }
   }
@@ -933,6 +937,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
                          : agent_contract::parse(bytes, call.schema_.has_value(), ended.exit_code_);
     parsed.workspace_ = std::move(out.workspace_);
     out               = std::move(parsed);
+    // A process a signal ended leaves no stdout to read: it is a nonzero exit, not malformed output.
+    if (ended.outcome_ == lifecycle::nonzero_exit && !captured) {
+      out.outcome_ = outcome::nonzero_exit;
+    }
     break;
   }
   }
