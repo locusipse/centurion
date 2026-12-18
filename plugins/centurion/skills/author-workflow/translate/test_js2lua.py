@@ -69,7 +69,7 @@ class TranslationTest(unittest.TestCase):
         result = js2lua.translate(fixture("unsupported"), "unsupported-js", 1, "/abs/repo")
         self.assertFalse(result["ok"])
         constructs = sorted({c for c, _ in result["problems"]})
-        for expected in ("unsupported_option:agentType", "global_call:Promise.all", "pipeline_arity", "try_catch",
+        for expected in ("unsupported_option:agentType", "global_call:Promise.all", "pipeline_arity", "try_finally",
                          "global_call:Date.now"):
             self.assertIn(expected, constructs)
         self.assertNotIn("files", result)
@@ -661,9 +661,8 @@ class TryFallbackTest(unittest.TestCase):
                        "for (const q of ['a', 'b']) { out.push(await ask(q)) }\nreturn { out }\n")
         self.assertIn("if r == nil then\n    r = \"\"\n  end", main)
 
-    def test_near_misses_stay_try_catch(self):
+    def test_near_misses_are_general_tries(self):
         cases = {
-            "a finally": dict(finally_=" finally {\n  log('done')\n}"),
             "a catch that reads the error": dict(handler="x = String(e)"),
             "a catch that reads the error in a template": dict(handler="x = `failed: ${e.message}`"),
             "a catch that assigns another name": dict(handler="y = 'none'", head="let x = null\nlet y = null\n"),
@@ -675,25 +674,36 @@ class TryFallbackTest(unittest.TestCase):
             "a try that declares": dict(attempt="const x2 = await agent('Look.', " + TRY_AGENT + ")"),
             "a try that does not call the agent": dict(attempt="x = args.value"),
             "a try that wraps the call in an expression": dict(attempt="x = [await agent('Look.', " + TRY_AGENT + ")]"),
-            "a name that is not declared": dict(head=""),
-            "a destructured catch parameter": dict(catch="catch ({ message })", handler="x = 'none'"),
             "a compound assignment in the try": dict(attempt="x += await agent('Look.', " + TRY_AGENT + ")"),
         }
         for label, kwargs in cases.items():
             result = try_script(**kwargs)
-            self.assertFalse(result["ok"], label)
-            self.assertIn("try_catch", names_of(result["problems"]), label)
+            self.assertTrue(result["ok"], (label, result))
+            self.assertIn("catch_narrower", names_of(result["meaning_changes"]), label)
+            self.assertNotIn("try_fallback", names_of(result["meaning_changes"]), label)
+            self.assertIn("pcall(function()", result["files"]["main.lua"], label)
 
-    def test_a_try_without_a_catch_and_a_catch_over_an_empty_block_stay_try_catch(self):
-        for source in ("let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } finally { log('done') }\n",
-                       "let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } catch (e) { }\n"):
+    def test_a_finally_a_destructured_binding_and_an_undeclared_name_stay_unsupported(self):
+        cases = {
+            "try_finally": dict(finally_=" finally {\n  log('done')\n}"),
+            "catch_binding_pattern": dict(catch="catch ({ message })", handler="x = 'none'"),
+            "assignment_to_undeclared:x": dict(head=""),
+        }
+        for construct, kwargs in cases.items():
+            result = try_script(**kwargs)
+            self.assertFalse(result["ok"], construct)
+            self.assertIn(construct, names_of(result["problems"]), construct)
+        result = translate_script("let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } "
+                                  "finally { log('done') }\nreturn { x }\n")
+        self.assertIn("try_finally", names_of(result["problems"]))
+
+    def test_a_catch_over_an_empty_block_and_a_shadowed_agent_are_general_tries(self):
+        for source in ("let x = null\ntry { x = await agent('Look.', " + TRY_AGENT + ") } catch (e) { }\n",
+                       "const agent = async q => q\nlet x = null\ntry { x = await agent('a') } "
+                       "catch (e) { x = 'none' }\n"):
             result = translate_script(source + "return { x }\n")
-            self.assertIn("try_catch", names_of(result["problems"]), source)
-
-    def test_a_shadowed_agent_is_not_the_agent(self):
-        result = translate_script("const agent = async q => q\nlet x = null\ntry { x = await agent('a') } "
-                                  "catch (e) { x = 'none' }\nreturn { x }\n")
-        self.assertIn("try_catch", names_of(result["problems"]))
+            self.assertTrue(result["ok"], (source, result))
+            self.assertIn("catch_narrower", names_of(result["meaning_changes"]), source)
 
 
 # A stand-in for the host's `json` and `wf`, to run a translated main.lua under the plain `lua` binary. The encoder
@@ -926,10 +936,10 @@ class CatalogueTest(unittest.TestCase):
         self.assertEqual(lines[0], "b-review.js: translated")
         self.assertTrue(lines[1].startswith("d-broken.js: error: cannot read the script"), lines[1])
         self.assertTrue(lines[2].startswith("nested/a-unsupported.js: unsupported: "), lines[2])
-        self.assertIn("try_catch", lines[2])
+        self.assertIn("try_finally", lines[2])
         self.assertEqual(lines[3], "nested/deeper/c-sequence.js: translated")
         self.assertEqual(lines[4], "total: 4 files, 2 translated, 1 unsupported, 1 with an error")
-        self.assertIn("construct try_catch: 1 entries in 1 files", lines)
+        self.assertIn("construct try_finally: 1 entries in 1 files", lines)
         self.assertTrue(any(line.startswith("meaning change implicit_tools: ") for line in lines))
         self.assertNotIn("notes.txt", out)
 
@@ -1392,6 +1402,69 @@ class StringFormTest(LuaTestCase):
         self.assertEqual(fields, {"a": "1", "b": "1.5", "c": "true", "d": "null", "e": "x2"})
 
 
+class TryCatchTest(LuaTestCase):
+    """A general `try`: a pcall over a closure, whose `return`, `break` and `continue` leave it as tags; script-level
+    errors are caught with the value JavaScript would bind, and outside every `try` they still end the run."""
+
+    def test_a_thrown_value_a_check_and_a_lua_error_are_caught_with_their_values(self):
+        fields = self.run_main(
+            "let a = null\ntry { throw new Error('boom') } catch (e) { a = e.name + ':' + e.message }\n"
+            "let b = null\ntry { throw 'plain' } catch (e) { b = e }\n"
+            "let c = null\ntry { const s = [{ k: 1 }, 'x'].sort() } catch (e) { c = e.code }\n"
+            "let d = null\ntry { d = args.missing.deeper } catch (e) { d = e.name }\n"
+            "let f = 'kept'\ntry { const f2 = 1 } catch { f = 'lost' }\n"
+            "return { a, b, c, d, f }\n")
+        self.assertEqual(fields, {"a": "Error:boom", "b": "plain", "c": "sort_of_non_primitive", "d": "TypeError",
+                                  "f": "kept"})
+
+    def test_return_break_and_continue_leave_the_closure(self):
+        fields = self.run_main(
+            "function pick(n) {\n  try {\n    if (n > 1) return 'big'\n    throw new Error('small')\n  } catch (e) {\n"
+            "    return 'caught ' + e.message\n  }\n}\n"
+            "const seen = []\nfor (const n of [1, 2, 3, 4]) {\n  try {\n    if (n === 2) continue\n"
+            "    if (n === 4) break\n    seen.push(n)\n  } catch (e) {\n    seen.push(-1)\n  }\n}\n"
+            "return { one: pick(1), two: pick(2), seen: seen.join(',') }\n")
+        self.assertEqual(fields, {"one": "caught small", "two": "big", "seen": "1,3"})
+
+    def test_nested_tries_rethrow_and_pass_tags_outward(self):
+        fields = self.run_main(
+            "let outer = null\nlet inner = null\n"
+            "try {\n  try { throw new Error('first') } catch (e) { inner = e.message; throw new Error('second') }\n"
+            "} catch (e) {\n  outer = e.message\n}\n"
+            "const seen = []\nfor (const n of [1, 2, 3]) {\n  try {\n    try {\n      if (n === 2) break\n"
+            "      seen.push(n)\n    } catch (e) { }\n  } catch (e) { }\n}\n"
+            "function f() { try { try { return 'deep' } catch (e) { } } catch (e) { } return 'shallow' }\n"
+            "return { outer, inner, seen: seen.join(','), deep: f() }\n")
+        self.assertEqual(fields, {"outer": "second", "inner": "first", "seen": "1", "deep": "deep"})
+
+    def test_outside_every_try_a_check_and_a_throw_still_end_the_run(self):
+        head = "try { const z = 1 } catch (e) { }\n"
+        self.assertEqual(self.run_main(head + "const s = [{ k: 1 }].sort()\nreturn { n: s.length }\n"),
+                         "FAIL sort_of_non_primitive")
+        self.assertEqual(self.run_main(head + "throw new Error('out')\n"), "FAIL script_error")
+        # After a try the depth is back to 0: the same check after it ends the run.
+        self.assertEqual(self.run_main("try { throw 1 } catch (e) { }\nconst s = [[1]].sort()\nreturn {}\n"),
+                         "FAIL sort_of_non_primitive")
+
+    def test_a_script_without_a_try_keeps_its_checks_on_wf_fail(self):
+        main = main_of("const s = [args.a].sort()\nreturn { s }\n")
+        self.assertNotIn("js_raise", main)
+        self.assertIn('wf.fail("sort_of_non_primitive"', main)
+        main = main_of("try { const z = 1 } catch (e) { }\nconst s = [args.a].sort()\nreturn { s }\n")
+        self.assertIn('js_raise("sort_of_non_primitive"', main)
+
+    def test_a_try_in_a_helper_run_as_a_child_catches_its_own_throw(self):
+        result = translate_script(
+            "async function check(f) {\n  try {\n    if (f === 'bad') throw new Error('bad ' + f)\n"
+            "    return await agent('Check ' + f, " + TRY_AGENT + ")\n  } catch (e) {\n    return 'caught ' + e.message\n"
+            "  }\n}\nconst out = await parallel(args.files.map(f => () => check(f)))\nreturn { out }\n")
+        self.assertTrue(result["ok"], result)
+        child = next(iter(result["children"].values()))["main.lua"]
+        self.assertIn("pcall(function()", child)
+        self.assertIn('js_throw("stage_threw", ', child)
+        self.assertNotIn("js_try_depth", child)  # a child raises a catchable error with or without a try
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude.
 
@@ -1553,7 +1626,8 @@ class RunTest(unittest.TestCase):
     def install_translation(self, database, env, script, out, repo, *flags):
         self.assertEqual(js2lua.main([str(HERE / "fixtures" / script), "--out", str(out), "--repository", str(repo),
                                       *flags]), 0)
-        for folder in sorted(js2lua.children_dir(out).iterdir()) + [out]:
+        children = js2lua.children_dir(out)
+        for folder in [LIBRARY] + (sorted(children.iterdir()) if children.is_dir() else []) + [out]:
             installed = self.centurion(database, "bundle", "install", str(folder), **env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
 
@@ -1670,6 +1744,59 @@ class RunTest(unittest.TestCase):
                 self.assertTrue(any(line.startswith("installed " + name) for line in lines), name)
             outcome = json.loads(lines[settled + 1][len("  result: "):])
             self.assertEqual(len(outcome["result"]["results"]), 9)
+
+    def test_try_catches_script_level_errors_and_never_a_boundary(self):
+        """A `throw`, the translator's own checks and a Lua error inside `try` are caught and the run completes; a library
+        refusal, an activity failure and an engine limit inside `try` still end the run with their own code; a `try`
+        around a completed call replays to the same result; and outside every `try` a `throw` ends the run."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            out = Path(root) / "try"
+            self.install_translation(database, env, "try-catch.js", out, repo)
+
+            def start(mode, *extra):
+                return self.centurion(database, "run", "start", f"{extra[0] if extra else 'try-catch-js'}@1", "--input",
+                                      json.dumps({"mode": mode}), "--wait", "--timeout", "120", "--local", **env)
+
+            def failure(run):
+                self.assertIn("failed", run.stdout, run.stdout + run.stderr)
+                return json.loads(run.stdout.split("error: ", 1)[1].splitlines()[0])
+
+            run = start("caught")
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"], {"thrown": "boom", "failed": "agent_failed", "typed": "TypeError",
+                                                 "kept": "the answer"})
+            self.assertEqual(outcome["logs"], ["phase: Try", "asking"])
+            # Each call in a `try` was made once: the evaluations after it read its recorded result.
+            scheduled = [key for _, name, key in self.history(database, env, run.stdout.split()[0])
+                         if name == "activity.scheduled"]
+            self.assertEqual(scheduled, ["[phase-1.agent-1]", "[phase-1.agent-2]"])
+
+            # A library refusal inside `try` ends the run with the library's code, its log and its phase.
+            error = failure(start("refused"))
+            self.assertEqual(error["code"], "invalid_options")
+            self.assertEqual(error["logs"], ["phase: Try"])
+            self.assertEqual(error["phase"], "Try")
+
+            # An engine limit inside `try`: twenty calls pass the sixteen attempts of a plain run start.
+            run = start("limit")
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("resource_exhausted", run.stdout + run.stderr)
+
+            # Outside every `try` a throw still ends the run with script_error.
+            error = failure(start("thrown"))
+            self.assertEqual(error["code"], "script_error")
+            self.assertEqual(error["message"], "outside every try")
+
+            # An activity failure inside `try`: the same bundle under a grant whose model the call does not name.
+            manifest = json.loads((out / "bundle.json").read_text())
+            manifest["name"] = "try-catch-refused-js"
+            manifest["grants"][0]["limits"]["models"] = {"claude": ["sonnet"]}
+            (out / "bundle.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            error = failure(start("activity", "try-catch-refused-js"))
+            self.assertEqual(error["code"], "agent_input_refused")
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
