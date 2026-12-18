@@ -895,6 +895,75 @@ class VendorTest(unittest.TestCase):
             self.assertEqual(limits["commands"]["claude"], {"prefixes": [["make", "test"]]})  # repeats collapse
 
 
+class CatalogueTest(unittest.TestCase):
+    """`--catalogue DIR`: a line per script, the totals per construct, the same output twice, nothing installed."""
+
+    def make_catalogue(self, root):
+        root = Path(root)
+        (root / "nested" / "deeper").mkdir(parents=True)
+        shutil.copy(HERE / "fixtures" / "review.js", root / "b-review.js")
+        shutil.copy(HERE / "fixtures" / "unsupported.js", root / "nested" / "a-unsupported.js")
+        shutil.copy(HERE / "fixtures" / "sequence.js", root / "nested" / "deeper" / "c-sequence.js")
+        (root / "d-broken.js").write_text("const = ;\n", encoding="utf-8")
+        (root / "notes.txt").write_text("not a script\n", encoding="utf-8")
+        return root
+
+    def run_catalogue(self, *args):
+        run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), *args], capture_output=True, text=True,
+                             check=False)
+        return run.returncode, run.stdout
+
+    def test_each_script_has_a_line_and_the_totals_count_the_constructs(self):
+        with TemporaryDirectory() as root:
+            root = self.make_catalogue(root)
+            code, out = self.run_catalogue("--catalogue", str(root), "--default-model", "haiku",
+                                           "--default-effort", "low")
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "b-review.js: translated")
+        self.assertTrue(lines[1].startswith("d-broken.js: error: cannot read the script"), lines[1])
+        self.assertTrue(lines[2].startswith("nested/a-unsupported.js: unsupported: "), lines[2])
+        self.assertIn("try_catch", lines[2])
+        self.assertEqual(lines[3], "nested/deeper/c-sequence.js: translated")
+        self.assertEqual(lines[4], "total: 4 files, 2 translated, 1 unsupported, 1 with an error")
+        self.assertIn("construct try_catch: 1 entries in 1 files", lines)
+        self.assertTrue(any(line.startswith("meaning change implicit_tools: ") for line in lines))
+        self.assertNotIn("notes.txt", out)
+
+    def test_a_second_run_over_the_same_directory_prints_the_same(self):
+        with TemporaryDirectory() as root:
+            root = self.make_catalogue(root)
+            first = self.run_catalogue("--catalogue", str(root))
+            second = self.run_catalogue("--catalogue", str(root))
+            as_json = self.run_catalogue("--catalogue", str(root), "--json")
+        self.assertEqual(first, second)
+        self.assertEqual(first[0], 0)
+        # Without the defaults a call that names no model or effort is unsupported.
+        self.assertIn("total: 4 files, 2 translated, 1 unsupported, 1 with an error", first[1])
+        report = json.loads(as_json[1])
+        self.assertEqual(report["totals"], {"files": 4, "translated": 2, "unsupported": 1, "error": 1})
+        self.assertEqual([entry["script"] for entry in report["files"]],
+                         ["b-review.js", "d-broken.js", "nested/a-unsupported.js", "nested/deeper/c-sequence.js"])
+        self.assertEqual(report["constructs"][0]["name"], "implicit_effort")
+
+    def test_the_catalogue_installs_nothing_and_leaves_the_directory_as_it_was(self):
+        with TemporaryDirectory() as root:
+            root = self.make_catalogue(root)
+            before = sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
+            code, _ = self.run_catalogue("--catalogue", str(root), "--default-model", "haiku",
+                                         "--default-effort", "low")
+            after = sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
+        self.assertEqual(code, 0)
+        self.assertEqual(before, after)
+
+    def test_a_missing_directory_or_a_script_beside_it_is_an_error(self):
+        with TemporaryDirectory() as root:
+            self.assertEqual(self.run_catalogue("--catalogue", str(Path(root) / "missing"))[0], 1)
+            self.assertEqual(self.run_catalogue("--catalogue", root, str(HERE / "fixtures" / "review.js"))[0], 1)
+            self.assertEqual(self.run_catalogue("--catalogue", root, "--out", root)[0], 1)
+        self.assertEqual(self.run_catalogue()[0], 1)
+
+
 class LuaTestCase(unittest.TestCase):
     """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
     gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
