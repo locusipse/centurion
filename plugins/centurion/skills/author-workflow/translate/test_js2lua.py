@@ -48,7 +48,7 @@ class TranslationTest(unittest.TestCase):
         # The reviewers name no tools and get the file tools; the verify call reads their output and stays read-only.
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertIn('tools = {"Read", "Grep", "Glob"}', main.split("Check findings")[1].split("\n")[0])
-        self.assertEqual(limits["max_budget_usd"], 1)  # the default covers the calls that name none
+        self.assertEqual(limits["max_budget_usd"], 5)  # the run cost ceiling covers the calls that name none
 
     def test_then_becomes_a_post_function_run_on_every_slot(self):
         result = js2lua.translate(fixture("then-parallel"), None, 1, "/abs/repo")
@@ -282,7 +282,7 @@ class MeaningTest(unittest.TestCase):
         result = translate_probe(source, default_model="haiku", default_effort="low")
         self.assertTrue(result["ok"], result)
         self.assertIn('js_agent("Look.", {tools = {"Read", "Grep", "Glob", "Edit", "Write"}, model = "haiku", '
-                      'effort = "low", on_refusal = "return"})', result["files"]["main.lua"])
+                      'effort = "low", max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', result["files"]["main.lua"])
 
     def test_the_command_line_validates_the_defaults(self):
         script = str(HERE / "fixtures" / "meaning.js")
@@ -987,7 +987,7 @@ class ImplicitToolsTest(unittest.TestCase):
     def test_a_call_without_tools_gets_the_file_tools_in_its_options_and_the_grant(self):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS))
         self.assertTrue(result["ok"], result)
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, on_refusal = "return"}', result["files"]["main.lua"])
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}', result["files"]["main.lua"])
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertNotIn("commands", limits)
@@ -997,7 +997,7 @@ class ImplicitToolsTest(unittest.TestCase):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS),
                                  command_prefixes=[["make", "test"], ["git", "diff"]])
         self.assertTrue(result["ok"], result)
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true, on_refusal = "return"}',
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}',
                       result["files"]["main.lua"])
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
         self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"], ["git", "diff"]]}})
@@ -1009,7 +1009,7 @@ class ImplicitToolsTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         main = result["files"]["main.lua"]
         second = main.split("Fix what this says")[1].split("\n")[0]
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}', second)
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}', second)
         self.assertNotIn("commands", second)
         self.assertIn("implicit_tools_tainted", names_of(result["meaning_changes"]))
         self.assertNotIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
@@ -1019,7 +1019,7 @@ class ImplicitToolsTest(unittest.TestCase):
                        "return next\n", options=self.NO_TOOLS)
         main = translate_probe(source)["files"]["main.lua"]
         self.assertIn('js_agent("Go on.", {model = "haiku", effort = "low", system = note, '
-                      'tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
+                      'tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
 
     def test_output_fed_back_in_a_later_round_taints_the_first_call_too(self):
         # The first round's call is translated before the loop assigns `feedback` from an agent: the whole script is
@@ -1031,7 +1031,7 @@ class ImplicitToolsTest(unittest.TestCase):
                 "  feedback = out\n"
                 "}\n")
         main = main_of(body)
-        self.assertIn('Feedback: " .. js_str(feedback)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
+        self.assertIn('Feedback: " .. js_str(feedback)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
 
     def test_output_returned_by_a_helper_taints_the_caller(self):
         body = ("async function plan() { return await agent('Plan it.', " + self.NO_TOOLS + ") }\n"
@@ -1039,8 +1039,8 @@ class ImplicitToolsTest(unittest.TestCase):
                 "const done = await agent(`Do ${steps}`, " + self.NO_TOOLS + ")\n"
                 "return done\n")
         main = main_of(body)
-        self.assertIn('js_agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, on_refusal = "return"})', main)
-        self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
+        self.assertIn('js_agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
+        self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
 
     def test_a_codex_call_without_tools_runs_workspace_write(self):
         result = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
@@ -1067,7 +1067,7 @@ class ImplicitToolsTest(unittest.TestCase):
                                           "repository", "tools", "vendors"])
         main = result["files"]["main.lua"]
         self.assertNotIn("mcp", result["files"]["bundle.json"].lower())
-        self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
+        self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
         # Without a prefix nothing in the script gives a command.
         bare = translate_probe(fixture("hostile-grant"))
         self.assertNotIn("commands", json.loads(bare["files"]["bundle.json"])["grants"][0]["limits"])
@@ -1268,15 +1268,15 @@ class FanOutTest(unittest.TestCase):
                 "  async (prev) => await agent(`Fix ${prev}`, " + self.CALL + "))\nreturn r\n")
         child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
         self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", '
-                      '"Edit", "Write"}, on_refusal = "return"}', child)
-        self.assertIn('("Fix " .. js_str(prev)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}',
+                      '"Edit", "Write"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}', child)
+        self.assertIn('("Fix " .. js_str(prev)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}',
                       child)
 
     def test_items_from_another_agent_reach_every_stage_as_untrusted_text(self):
         body = ("const list = await agent('List.', { model: 'haiku', effort: 'low', schema: { type: 'array' } })\n"
                 "const r = await pipeline(list, async (x) => await agent(`One ${x}`, " + self.CALL + "))\nreturn r\n")
         child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
-        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}',
+        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}',
                       child)
 
     def test_the_command_line_writes_children_beside_the_bundle(self):
@@ -1357,10 +1357,12 @@ class DynamicOptionsTest(unittest.TestCase):
         self.assertEqual(limits["tools"], ["Grep", "Read"])  # every option set names its tools: no default is added
         main = result["files"]["main.lua"]
         # The operator's choice goes first where only some callers name the model, so a caller that names one wins.
-        self.assertIn('js_extend({}, {effort = "low", model = "haiku", tools = {"Read"}}, opts, {label = ', main)
+        self.assertIn('js_extend({}, {max_budget_usd = 5, deadline_ms = 1500000, effort = "low", model = "haiku", '
+                      'tools = {"Read"}}, opts, {label = ', main)
         # The objects are the script's own values when the run reaches the call.
-        self.assertIn('js_agent("Read the README ok-text", js_extend({}, READER, {on_refusal = "return"}))', main)
-        self.assertIn("js_extend({}, NAMED, {phase = \"Read\", label = ", main)
+        self.assertIn('js_agent("Read the README ok-text", js_extend({}, {max_budget_usd = 5, deadline_ms = 1500000}, '
+                      'READER, {on_refusal = "return"}))', main)
+        self.assertIn("NAMED, {phase = \"Read\", label = ", main)
         self.assertIn("shown.label = ", main)
 
     def test_a_call_names_each_problem_once_however_many_option_sets_it_sees(self):
@@ -1426,7 +1428,8 @@ class DynamicOptionsTest(unittest.TestCase):
         result = translate_script("const O = { model: 'haiku', effort: 'low', tools: ['Bash'] }\n"
                                   "const r = await agent('a', O)\nreturn r\n", command_prefixes=[["make", "test"]])
         self.assertTrue(result["ok"], result)
-        self.assertIn('js_extend({}, O, {tools = {"Read", "Grep", "Glob"}, commands = true, on_refusal = "return"})',
+        self.assertIn('js_extend({}, {max_budget_usd = 5, deadline_ms = 1500000}, O, {tools = {"Read", "Grep", "Glob"}, '
+                      'commands = true, on_refusal = "return"})',
                       result["files"]["main.lua"])
 
 
@@ -1545,6 +1548,44 @@ class ReadDirTest(unittest.TestCase):
                                           "--out", str(out)]), 0)
             limits = json.loads((out / "bundle.json").read_text())["grants"][0]["limits"]
             self.assertEqual(limits["read_dirs"], [str(reference.resolve())])
+
+
+class CallCapTest(unittest.TestCase):
+    """A call that names no budget gets the run cost ceiling as its cap, at most the grant's 20 USD, and one that names no
+    deadline the grant's greatest, 25 minutes; a script's own values win."""
+
+    def test_a_call_without_caps_gets_the_ceiling_and_the_longest_deadline(self):
+        result = js2lua.translate(fixture("caps"), None, 1, "/abs/repo", max_run_usd=3)
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        first = main.split("Look around")[1].split("\n")[0]
+        self.assertIn("max_budget_usd = 3", first)
+        self.assertIn("deadline_ms = 1500000", first)
+        second = main.split("Look closer")[1].split("\n")[0]
+        self.assertIn("max_budget_usd = 0.25", second)
+        self.assertIn("deadline_ms = 60000", second)
+        self.assertNotIn("max_budget_usd = 3", second)
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["max_budget_usd"], 3)
+        self.assertEqual(limits["max_deadline_ms"], 1500000)
+
+    def test_the_cap_is_never_above_the_grants_greatest(self):
+        result = js2lua.translate(fixture("caps"), None, 1, "/abs/repo", max_run_usd=50)
+        self.assertIn("max_budget_usd = 20,", result["files"]["main.lua"])
+        self.assertEqual(json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]["max_budget_usd"], 20)
+
+    def test_a_codex_call_gets_the_deadline_and_no_budget(self):
+        main = main_of("const a = await agent('x', { vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', "
+                       "tools: ['Read'] })\nreturn a\n")
+        call = main.split('js_agent("x"')[1].split("\n")[0]
+        self.assertIn("deadline_ms = 1500000", call)
+        self.assertNotIn("max_budget_usd", call)
+
+    def test_options_built_in_a_variable_get_the_caps_first_so_their_own_win(self):
+        main = main_of("const o = { model: 'haiku', effort: 'low', tools: ['Read'], max_budget_usd: 0.5 }\n"
+                       "const a = await agent('x', o)\nreturn a\n")
+        self.assertIn('js_extend({}, {deadline_ms = 1500000}, o', main)
+        self.assertIn("max_budget_usd = 0.5", main)
 
 
 class LuaTestCase(unittest.TestCase):
@@ -2155,6 +2196,25 @@ class RunTest(unittest.TestCase):
             self.assertEqual(outcome["refusals"], [{"call": "phase-0.agent-1", "tool": "Write",
                                                     "target": str(reference.resolve() / "written.txt")}])
             self.assertFalse((reference / "written.txt").exists())
+
+    def test_each_call_gets_its_cap_in_the_vendors_argv(self):
+        """The call that names no budget runs under the run cost ceiling, the one that names its own under that."""
+        with TemporaryDirectory() as root:
+            log = Path(root) / "argv.log"
+            wrapper = Path(root) / "claude"
+            wrapper.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec "{FAKE_CLAUDE}" "$@"\n')
+            wrapper.chmod(0o755)
+            repo, database, env = self.run_env(root, CENTURION_CLAUDE=str(wrapper))
+            self.install_translation(database, env, "caps.js", Path(root) / "caps", repo, "--max-run-usd", "3")
+            run = self.centurion(database, "run", "start", "caps-js@1", "--input", "{}", "--wait", "--timeout", "60",
+                                 "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            budgets = []
+            for line in log.read_text().splitlines():
+                argv = line.split()
+                if "--max-budget-usd" in argv:
+                    budgets.append(argv[argv.index("--max-budget-usd") + 1])
+            self.assertEqual(budgets, ["3", "0.25"])
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:
