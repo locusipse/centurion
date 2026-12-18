@@ -130,7 +130,7 @@ makes every call through it: `wf.agent(prompt, {vendor = "codex", model =
 ...})`, as the [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands)
 says.
 
-**Install Codex.** Codex CLI 0.175.0 or later, signed in for the same user,
+**Install Codex.** Codex CLI 0.179.0 or later, signed in for the same user,
 on `PATH` as an absolute executable or named by `CENTURION_CODEX` (an
 absolute path). Below that version a call is `launch_failure` with reason
 `codex_version`; with no `codex`, `codex_not_found`. The Colours guest image pins

@@ -191,13 +191,13 @@ auto alive(int pid) -> bool {
 } // namespace
 
 TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][agent][codex]") {
-  CHECK(runner::codex_version_ok("codex-cli 0.175.0"));
-  CHECK(runner::codex_version_ok("codex-cli 0.175.0\n"));
-  CHECK(runner::codex_version_ok("codex-cli 0.176.2"));
+  CHECK(runner::codex_version_ok("codex-cli 0.179.0"));
+  CHECK(runner::codex_version_ok("codex-cli 0.179.0\n"));
+  CHECK(runner::codex_version_ok("codex-cli 0.180.2"));
   CHECK(runner::codex_version_ok("codex-cli 1.0.0"));
-  CHECK_FALSE(runner::codex_version_ok("codex-cli 0.174.0"));
-  CHECK_FALSE(runner::codex_version_ok("0.175.0"));
-  CHECK_FALSE(runner::codex_version_ok("claude 0.175.0"));
+  CHECK_FALSE(runner::codex_version_ok("codex-cli 0.178.9"));
+  CHECK_FALSE(runner::codex_version_ok("0.179.0"));
+  CHECK_FALSE(runner::codex_version_ok("claude 0.179.0"));
   CHECK_FALSE(runner::codex_version_ok(""));
 }
 
@@ -466,7 +466,7 @@ TEST_CASE("a missing codex or one below the floor never launches", "[host][agent
   }
   SECTION("codex_version") {
     auto f = fixture{};
-    f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.174.0");
+    f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.178.9");
     auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::launch_failure);
     CHECK(result.reason_ == contract::launch_reason::codex_version);
@@ -510,7 +510,8 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   // Features 0.175.0 turns on by default that reach nothing outside the call: setup wizards, the terminal UI, model and
   // tool plumbing, and the shell the sandbox holds. 0.177.3 adds seven that only change how existing tools, models and
   // skills are presented in context: command_sessions_world_state, defer_async_user_messaging, defer_goal_tools,
-  // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions.
+  // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions. 0.179.0 adds two that only shape the interactive terminal, which a call never opens:
+  // tui_extensions_statusline and tui_multi_backend.
   constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
                                                              "api_key_model_discovery",
                                                              "auth_elicitation",
@@ -574,6 +575,8 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
                                                              "tool_search_always_defer_mcp_tools",
                                                              "tool_suggest",
                                                              "tui_app_server",
+                                                             "tui_extensions_statusline",
+                                                             "tui_multi_backend",
                                                              "tui_workspace",
                                                              "ultrafast_mode",
                                                              "unbounded_connection_retries",

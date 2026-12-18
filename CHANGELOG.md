@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Every Codex call also turns off `external_agent_memory_import`, so no memory
+  from other agents reaches a call; Codex 0.179.0, which has that feature, is
+  now the lowest version the runner accepts (it was 0.175.0).
 - The workflow library's `on_refusal = "return"` lets a call whose tool use
   was refused return the answer the vendor still gave, as Claude Code goes
   on; each refusal is logged and listed under `refusals` in the run's result
