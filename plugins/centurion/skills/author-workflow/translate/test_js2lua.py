@@ -1588,6 +1588,21 @@ class CallCapTest(unittest.TestCase):
         self.assertIn("max_budget_usd = 0.5", main)
 
 
+class ArgsReadTest(unittest.TestCase):
+    """The names of `args` the script reads, so `--run` can warn about the ones its input lacks."""
+
+    def test_the_translation_lists_each_name_read_once(self):
+        result = js2lua.translate(fixture("read-args"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["args_read"], ["count", "name"])
+        self.assertEqual(js2lua.translate(fixture("pipeline"), None, 1, "/abs/repo")["args_read"], ["items"])
+
+    def test_the_missing_names_are_those_the_input_lacks(self):
+        self.assertEqual(js2lua.missing_args(["count", "name"], {"name": "x"}), ["count"])
+        self.assertEqual(js2lua.missing_args(["count"], {"count": None}), [])
+        self.assertEqual(js2lua.missing_args([], {}), [])
+
+
 class LuaTestCase(unittest.TestCase):
     """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
     gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
@@ -2215,6 +2230,29 @@ class RunTest(unittest.TestCase):
                 if "--max-budget-usd" in argv:
                     budgets.append(argv[argv.index("--max-budget-usd") + 1])
             self.assertEqual(budgets, ["3", "0.25"])
+
+    def test_run_warns_before_the_start_about_args_the_input_lacks(self):
+        """The script reads args.name and args.count and the input gives only name: `--run` warns about count before
+        the run starts, and the run still goes on with it undefined, as JavaScript would."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
+                           CENTURION_BIN=str(CENTURION), **env)
+            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "read-args.js"),
+                                  "--run", "--repository", str(repo), "--database", database, "--local",
+                                  "--input", '{"name":"ada"}', "--timeout", "120"],
+                                 capture_output=True, text=True, env=environ, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = run.stdout.splitlines()
+            warned = [i for i, line in enumerate(lines) if line.startswith("warning: ")]
+            self.assertEqual(len(warned), 1, run.stdout)
+            self.assertIn("args.count", lines[warned[0]])
+            self.assertNotIn("args.name", lines[warned[0]])
+            started = next(i for i, line in enumerate(lines) if line.startswith("run: "))
+            self.assertLess(warned[0], started)
+            settled = next(i for i, line in enumerate(lines) if "  completed  " in line)
+            outcome = json.loads(lines[settled + 1][len("  result: "):])
+            self.assertEqual(outcome["result"]["many"], "missing")
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:
