@@ -1501,6 +1501,52 @@ class RefusalTest(unittest.TestCase):
         self.assertNotIn("refusals_not_fatal", names_of(result["meaning_changes"]))
 
 
+class ReadDirTest(unittest.TestCase):
+    """`--read-dir`: directories the calls may read and never write, in the grant's `read_dirs`."""
+
+    def test_the_grant_lists_each_directory_by_its_real_path(self):
+        with TemporaryDirectory() as root:
+            first = Path(root) / "reference"
+            second = Path(root) / "docs"
+            first.mkdir()
+            second.mkdir()
+            result = js2lua.translate(fixture("read-dir"), None, 1, "/abs/repo",
+                                      read_dirs=[str(first.resolve()), str(second.resolve())])
+            self.assertTrue(result["ok"], result)
+            limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+            self.assertEqual(limits["read_dirs"], [str(first.resolve()), str(second.resolve())])
+        without = js2lua.translate(fixture("read-dir"), None, 1, "/abs/repo")
+        self.assertNotIn("read_dirs", json.loads(without["files"]["bundle.json"])["grants"][0]["limits"])
+
+    def test_a_codex_call_cannot_have_them(self):
+        result = translate_script("const a = await agent('x', { vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', "
+                                  "tools: ['Read'] })\nreturn a\n", read_dirs=["/abs/reference"])
+        self.assertIn("read_dirs_codex", names_of(result["problems"]))
+
+    def test_the_command_line_checks_each_directory(self):
+        script = str(HERE / "fixtures" / "read-dir.js")
+        with TemporaryDirectory() as root:
+            repo = Path(root) / "repo"
+            (repo / "docs").mkdir(parents=True)
+            reference = Path(root) / "reference"
+            reference.mkdir()
+            (Path(root) / "file.txt").write_text("x")
+            for value in ("relative/dir", str(Path(root) / "missing"), str(Path(root) / "file.txt"),
+                          str((repo / "docs").resolve()), str(Path(root).resolve()), str(repo.resolve())):
+                self.assertEqual(js2lua.main([script, "--repository", str(repo.resolve()), "--read-dir", value]), 1, value)
+            many = []
+            for index in range(9):
+                folder = Path(root) / f"d{index}"
+                folder.mkdir()
+                many += ["--read-dir", str(folder.resolve())]
+            self.assertEqual(js2lua.main([script, "--repository", str(repo.resolve()), *many]), 1)
+            out = Path(root) / "bundle"
+            self.assertEqual(js2lua.main([script, "--repository", str(repo.resolve()), "--read-dir", str(reference),
+                                          "--out", str(out)]), 0)
+            limits = json.loads((out / "bundle.json").read_text())["grants"][0]["limits"]
+            self.assertEqual(limits["read_dirs"], [str(reference.resolve())])
+
+
 class LuaTestCase(unittest.TestCase):
     """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
     gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
@@ -2090,6 +2136,25 @@ class RunTest(unittest.TestCase):
             # A refused Bash call names no target: only a file tool's path or a search's pattern is kept.
             self.assertTrue(all(r["tool"] == "Bash" and "target" not in r for r in refusals), refusals)
             self.assertEqual(sum(1 for r in refusals if r["call"].startswith("pipeline-1.item-")), 2, refusals)
+
+    def test_a_call_reads_a_read_directory_and_is_refused_a_write_there(self):
+        """With `--read-dir`, against the fake claude, which reads the file through the directory the argv names and
+        is refused the write there by the rules the argv carries: the run completes with the answer and the refusal."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            reference = (Path(root) / "reference")
+            reference.mkdir()
+            (reference / "notes.txt").write_text("teal\n")
+            self.install_translation(database, env, "read-dir.js", Path(root) / "read-dir", repo, "--read-dir",
+                                     str(reference))
+            run = self.centurion(database, "run", "start", "read-dir-js@1", "--input", "{}", "--wait", "--timeout", "60",
+                                 "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"]["answer"], "read teal")
+            self.assertEqual(outcome["refusals"], [{"call": "phase-0.agent-1", "tool": "Write",
+                                                    "target": str(reference.resolve() / "written.txt")}])
+            self.assertFalse((reference / "written.txt").exists())
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:

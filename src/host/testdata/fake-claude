@@ -15,6 +15,9 @@
 #   stream-denied-edit  Edit is denied, with a Bash denial beside it
 #   stream-tools        without commands: Read a.txt (ran), Grep TODO in src (an error), Write /tmp/x.txt with content
 #                       TOOL-CONTENT (denied); the answer is text
+#   stream-read-dir     reads notes.txt in the directory after `--add-dir` (one word) and tries to write written.txt
+#                       there: the write is refused, as Claude Code refuses it, when `--disallowedTools` holds
+#                       `Edit(/<dir>/**)`, and made otherwise; the answer is "read <word>"
 #   stream-many         70 `make test` runs
 #   stream-no-result    no result line
 #   stream-two-results  two result lines
@@ -492,6 +495,39 @@ case "$last" in
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/tmp/x.txt","content":"TOOL-CONTENT"}}]}}\n'
   printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w","content":"Claude requested permissions to write to /tmp/x.txt, but you have not granted it yet.","is_error":true}]}}\n'
   stream_result '[{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":{"file_path":"/tmp/x.txt","content":"TOOL-CONTENT"}}]' '"result":"could not write"'
+  exit 0
+  ;;
+*stream-read-dir*)
+  stream_init
+  dir=
+  denied=
+  take=
+  for arg in "$@"; do
+    case "$take" in
+    add-dir) dir=$arg ;;
+    disallowed) denied=$arg ;;
+    esac
+    take=
+    case "$arg" in
+    --add-dir) take=add-dir ;;
+    --disallowedTools) take=disallowed ;;
+    esac
+  done
+  word=$(head -n 1 "$dir/notes.txt" 2>/dev/null)
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_r","name":"Read","input":{"file_path":"%s/notes.txt"}}]}}\n' "$dir"
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_r","content":"%s","is_error":false}]}}\n' "$word"
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"%s/written.txt","content":"x"}}]}}\n' "$dir"
+  case ",$denied," in
+  *",Edit(/$dir/**),"*)
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w","content":"Permission to write %s/written.txt has been denied.","is_error":true}]}}\n' "$dir"
+    stream_result "[{\"tool_name\":\"Write\",\"tool_use_id\":\"toolu_w\",\"tool_input\":{\"file_path\":\"$dir/written.txt\",\"content\":\"x\"}}]" "\"result\":\"read $word\""
+    ;;
+  *)
+    printf 'x' >"$dir/written.txt"
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_w","content":"ok","is_error":false}]}}\n'
+    stream_result '[]' "\"result\":\"read $word\""
+    ;;
+  esac
   exit 0
   ;;
 *stream-denied-edit*)
