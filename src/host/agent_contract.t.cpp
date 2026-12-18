@@ -586,6 +586,33 @@ TEST_CASE("A permission denial keeps its tool's target, cut at 512 bytes, and ne
   }
 }
 
+// A blocked call still carries the answer the vendor gave after the refusal, so a workflow that goes on after a refused
+// tool use, as Claude Code does, has it; a blocked call that did not end in an answer carries none.
+TEST_CASE("A blocked call keeps the vendor's answer when the vendor gave one", "[host][agent_contract]") {
+  auto const denial = R"([{"tool_name":"Write","tool_input":{"file_path":"/tmp/x.txt","content":"c"}}])";
+  auto const text   = contract::parse(envelope("success", false, denial, R"("result":"done without it")"), false, 0);
+  CHECK(text.outcome_ == outcome::blocked);
+  REQUIRE(text.answer_);
+  CHECK(*text.answer_ == "done without it");
+  CHECK(contract::to_json(text)->contains(R"("answer":"done without it")"));
+
+  auto const structured =
+      contract::parse(envelope("success", false, denial, R"("result":"x","structured_output":{"k":"v"})"), true, 0);
+  CHECK(structured.outcome_ == outcome::blocked);
+  REQUIRE(structured.structured_);
+  CHECK(*structured.structured_ == R"({"k":"v"})");
+
+  for (auto const& bytes :
+       {envelope("error_max_turns", true, denial, ""), envelope("success", true, denial, R"("result":"API error")"),
+        envelope("success", false, denial, std::format(R"("result":"{}")", std::string(65'537, 'a')))}) {
+    auto const parsed = contract::parse(bytes, false, 0);
+    CHECK(parsed.outcome_ == outcome::blocked);
+    CHECK_FALSE(parsed.answer_);
+  }
+  // A nonzero exit after the answer keeps the outcome and drops the answer.
+  CHECK_FALSE(contract::parse(envelope("success", false, denial, R"("result":"x")"), false, 1).answer_);
+}
+
 TEST_CASE("Permission denials are bounded names", "[host][agent_contract]") {
   auto denials = std::string{"["};
   for (auto i = 0; i < 40; ++i) {

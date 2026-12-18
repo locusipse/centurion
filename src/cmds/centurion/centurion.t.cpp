@@ -1607,6 +1607,62 @@ TEST_CASE("a library refusal fails the run with its code and the log", "[centuri
 #endif
 }
 
+// A call the vendor refused a tool use is blocked: by default a value, nil and the reply, and the run goes on.
+TEST_CASE("a blocked call returns nil and the reply by default", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"refusal-default"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer_is_nil":true)"));
+  CHECK(ran.out_.contains(R"("outcome":"blocked")"));
+  CHECK_FALSE(ran.out_.contains(R"("refusals")"));
+#endif
+}
+
+// With on_refusal = "return" a blocked call returns the vendor's answer with its refusals, as Claude Code goes on after
+// a refused tool use; a parallel item does the same, and the run's result lists every refusal with its call.
+TEST_CASE("on_refusal return gives the answer and lists the refusals in the run's result", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"refusal-return"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("answer":"could not")"));
+  CHECK(ran.out_.contains(R"("outcome":"blocked")"));
+  // The bench's grant is version 1's, whose result names the tool alone; a version 2 grant adds the target.
+  CHECK(ran.out_.contains(R"("refusals":[{"tool":"Bash"}])"));
+  CHECK(ran.out_.contains(R"("parallel_first":"could not")"));
+  CHECK(ran.out_.contains(R"("parallel_second":"the answer")"));
+  CHECK(ran.out_.contains(R"("failures":0)"));
+  CHECK(ran.out_.contains(R"("seen":2)"));
+  // The run's own result: each refusal with the call that met it, and a log line for each.
+  CHECK(ran.out_.contains(R"({"call":"phase-0.agent-1","tool":"Bash"})"));
+  CHECK(ran.out_.contains(R"({"call":"phase-0.parallel-2.item-1","tool":"Bash"})"));
+  CHECK(ran.out_.contains("call phase-0.agent-1 was refused Bash"));
+  CHECK(launches(bench.log_) == 3);
+  // The option is the library's: it never reaches the vendor.
+  CHECK_FALSE(std::ranges::contains(log_lines(bench.log_, "arg="), "return"));
+#endif
+}
+
+TEST_CASE("on_refusal takes fail or return", "[centurion][agent][library]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_library_test(bench);
+  auto const ran = bench.start("workflow-library", R"({"mode":"refusal-bad"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "invalid_options");
+  CHECK(launches(bench.log_) == 0);
+#endif
+}
+
 // label and phase are accepted, logged with the call's key, and never sent to the agent call.
 TEST_CASE("label and phase are accepted and logged", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION

@@ -282,7 +282,7 @@ class MeaningTest(unittest.TestCase):
         result = translate_probe(source, default_model="haiku", default_effort="low")
         self.assertTrue(result["ok"], result)
         self.assertIn('js_agent("Look.", {tools = {"Read", "Grep", "Glob", "Edit", "Write"}, model = "haiku", '
-                      'effort = "low"})', result["files"]["main.lua"])
+                      'effort = "low", on_refusal = "return"})', result["files"]["main.lua"])
 
     def test_the_command_line_validates_the_defaults(self):
         script = str(HERE / "fixtures" / "meaning.js")
@@ -987,17 +987,17 @@ class ImplicitToolsTest(unittest.TestCase):
     def test_a_call_without_tools_gets_the_file_tools_in_its_options_and_the_grant(self):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS))
         self.assertTrue(result["ok"], result)
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}}', result["files"]["main.lua"])
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, on_refusal = "return"}', result["files"]["main.lua"])
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertNotIn("commands", limits)
-        self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools", "run_cost_ceiling"})
+        self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools", "run_cost_ceiling", "refusals_not_fatal"})
 
     def test_a_command_prefix_gives_such_a_call_commands_under_the_grant(self):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS),
                                  command_prefixes=[["make", "test"], ["git", "diff"]])
         self.assertTrue(result["ok"], result)
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true}',
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true, on_refusal = "return"}',
                       result["files"]["main.lua"])
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
         self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"], ["git", "diff"]]}})
@@ -1009,7 +1009,7 @@ class ImplicitToolsTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         main = result["files"]["main.lua"]
         second = main.split("Fix what this says")[1].split("\n")[0]
-        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}', second)
+        self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}', second)
         self.assertNotIn("commands", second)
         self.assertIn("implicit_tools_tainted", names_of(result["meaning_changes"]))
         self.assertNotIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
@@ -1019,7 +1019,7 @@ class ImplicitToolsTest(unittest.TestCase):
                        "return next\n", options=self.NO_TOOLS)
         main = translate_probe(source)["files"]["main.lua"]
         self.assertIn('js_agent("Go on.", {model = "haiku", effort = "low", system = note, '
-                      'tools = {"Read", "Grep", "Glob"}})', main)
+                      'tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
 
     def test_output_fed_back_in_a_later_round_taints_the_first_call_too(self):
         # The first round's call is translated before the loop assigns `feedback` from an agent: the whole script is
@@ -1031,7 +1031,7 @@ class ImplicitToolsTest(unittest.TestCase):
                 "  feedback = out\n"
                 "}\n")
         main = main_of(body)
-        self.assertIn('Feedback: " .. js_str(feedback)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+        self.assertIn('Feedback: " .. js_str(feedback)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
 
     def test_output_returned_by_a_helper_taints_the_caller(self):
         body = ("async function plan() { return await agent('Plan it.', " + self.NO_TOOLS + ") }\n"
@@ -1039,8 +1039,8 @@ class ImplicitToolsTest(unittest.TestCase):
                 "const done = await agent(`Do ${steps}`, " + self.NO_TOOLS + ")\n"
                 "return done\n")
         main = main_of(body)
-        self.assertIn('js_agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}})', main)
-        self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+        self.assertIn('js_agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, on_refusal = "return"})', main)
+        self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
 
     def test_a_codex_call_without_tools_runs_workspace_write(self):
         result = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
@@ -1067,7 +1067,7 @@ class ImplicitToolsTest(unittest.TestCase):
                                           "repository", "tools", "vendors"])
         main = result["files"]["main.lua"]
         self.assertNotIn("mcp", result["files"]["bundle.json"].lower())
-        self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
+        self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"})', main)
         # Without a prefix nothing in the script gives a command.
         bare = translate_probe(fixture("hostile-grant"))
         self.assertNotIn("commands", json.loads(bare["files"]["bundle.json"])["grants"][0]["limits"])
@@ -1268,15 +1268,15 @@ class FanOutTest(unittest.TestCase):
                 "  async (prev) => await agent(`Fix ${prev}`, " + self.CALL + "))\nreturn r\n")
         child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
         self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", '
-                      '"Edit", "Write"}}', child)
-        self.assertIn('("Fix " .. js_str(prev)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}',
+                      '"Edit", "Write"}, on_refusal = "return"}', child)
+        self.assertIn('("Fix " .. js_str(prev)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}',
                       child)
 
     def test_items_from_another_agent_reach_every_stage_as_untrusted_text(self):
         body = ("const list = await agent('List.', { model: 'haiku', effort: 'low', schema: { type: 'array' } })\n"
                 "const r = await pipeline(list, async (x) => await agent(`One ${x}`, " + self.CALL + "))\nreturn r\n")
         child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
-        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}',
+        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, on_refusal = "return"}',
                       child)
 
     def test_the_command_line_writes_children_beside_the_bundle(self):
@@ -1359,7 +1359,7 @@ class DynamicOptionsTest(unittest.TestCase):
         # The operator's choice goes first where only some callers name the model, so a caller that names one wins.
         self.assertIn('js_extend({}, {effort = "low", model = "haiku", tools = {"Read"}}, opts, {label = ', main)
         # The objects are the script's own values when the run reaches the call.
-        self.assertIn('js_agent("Read the README ok-text", js_extend({}, READER))', main)
+        self.assertIn('js_agent("Read the README ok-text", js_extend({}, READER, {on_refusal = "return"}))', main)
         self.assertIn("js_extend({}, NAMED, {phase = \"Read\", label = ", main)
         self.assertIn("shown.label = ", main)
 
@@ -1426,7 +1426,7 @@ class DynamicOptionsTest(unittest.TestCase):
         result = translate_script("const O = { model: 'haiku', effort: 'low', tools: ['Bash'] }\n"
                                   "const r = await agent('a', O)\nreturn r\n", command_prefixes=[["make", "test"]])
         self.assertTrue(result["ok"], result)
-        self.assertIn('js_extend({}, O, {tools = {"Read", "Grep", "Glob"}, commands = true})',
+        self.assertIn('js_extend({}, O, {tools = {"Read", "Grep", "Glob"}, commands = true, on_refusal = "return"})',
                       result["files"]["main.lua"])
 
 
@@ -1471,6 +1471,34 @@ class CostCeilingTest(unittest.TestCase):
         for flags in (["--run", "--input", "[1]"], ["--run", "--input", "not json"], ["--run", "--strict"],
                       ["--run", "--json"], ["--run", "--timeout", "0"]):
             self.assertEqual(js2lua.main([script, "--repository", "/abs/repo", *flags]), 1, flags)
+
+
+class RefusalTest(unittest.TestCase):
+    """A call whose vendor refused a tool use goes on with its answer, as in Claude Code: every translated call sets the
+    library's `on_refusal = "return"`, and the bundle records `refusals_not_fatal` once."""
+
+    def test_every_call_returns_on_refusal_and_the_meaning_change_is_recorded_once(self):
+        result = js2lua.translate(fixture("refusals"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertEqual(main.count('on_refusal = "return"'), 3)
+        child = result["children"]["refusals-js-pipe-1"]["main.lua"]
+        self.assertEqual(child.count('on_refusal = "return"'), 1)
+        names = [name for name, _ in result["meaning_changes"]]
+        self.assertEqual(names.count("refusals_not_fatal"), 1)
+        # A child returns the refusals its calls met, and the parent adds them to its own.
+        self.assertIn("refusals = wf.refusals()", child)
+        self.assertIn("wf.add_refusals(", main)
+
+    def test_options_built_in_a_variable_get_it_too(self):
+        result = translate_script("const o = { model: 'haiku', effort: 'low' }\nconst a = await agent('x', o)\n"
+                                  "return a\n")
+        self.assertTrue(result["ok"], result)
+        self.assertIn('on_refusal = "return"', result["files"]["main.lua"])
+
+    def test_a_script_without_calls_has_no_refusal_meaning_change(self):
+        result = translate_script("log('hello')\n")
+        self.assertNotIn("refusals_not_fatal", names_of(result["meaning_changes"]))
 
 
 class LuaTestCase(unittest.TestCase):
@@ -2043,6 +2071,25 @@ class RunTest(unittest.TestCase):
             roots = [path for path in worktrees.iterdir() if path.is_dir() and not path.name.endswith(".calls")]
             self.assertEqual(len(roots), 1)
             self.assertFalse((roots[0] / "NEW.txt").exists())
+
+    def test_a_refused_tool_use_does_not_end_the_run_and_the_result_lists_it(self):
+        """Against the fake claude, whose `denial` answer refuses a Bash call: the sequential call, the parallel item and
+        the pipeline stage each go on with the vendor's answer, and the run's result lists the four refusals."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "refusals.js", Path(root) / "refusals", repo)
+            run = self.centurion(database, "run", "start", "refusals-js@1", "--input", '{"items":["a","b"]}', "--wait",
+                                 "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"]["first"], "could not")
+            self.assertEqual(outcome["result"]["pair"], ["could not", "the answer"])
+            self.assertEqual(outcome["result"]["staged"], ["could not", "could not"])
+            refusals = outcome["refusals"]
+            self.assertEqual(len(refusals), 4, refusals)
+            # A refused Bash call names no target: only a file tool's path or a search's pattern is kept.
+            self.assertTrue(all(r["tool"] == "Bash" and "target" not in r for r in refusals), refusals)
+            self.assertEqual(sum(1 for r in refusals if r["call"].startswith("pipeline-1.item-")), 2, refusals)
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:

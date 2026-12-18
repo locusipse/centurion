@@ -132,6 +132,42 @@ modes["ceiling"] = function()
   return wf.finish({ n = results.n })
 end
 
+-- A call the vendor refused a tool use: by default it is a value (nil and the reply, outcome blocked).
+modes["refusal-default"] = function()
+  local answer, reply = wf.agent("denial", LIMITS)
+  return wf.finish({ answer_is_nil = answer == nil, outcome = reply.outcome })
+end
+
+-- With on_refusal = "return" the call returns the vendor's answer and the refusals, sequentially and in a parallel, and
+-- the run's result lists every refusal.
+modes["refusal-return"] = function()
+  local options = { on_refusal = "return", max_budget_usd = LIMITS.max_budget_usd, deadline_ms = LIMITS.deadline_ms }
+  local answer, reply = wf.agent("denial", options)
+  local results, failures = wf.parallel({
+    function()
+      return "denial", options
+    end,
+    function()
+      return "ok-text", options
+    end,
+  })
+  return wf.finish({
+    answer = answer,
+    outcome = reply.outcome,
+    refusals = reply.refusals,
+    parallel_first = results[1],
+    parallel_second = results[2],
+    failures = #failures,
+    seen = #wf.refusals(),
+  })
+end
+
+-- on_refusal takes "fail" or "return" only.
+modes["refusal-bad"] = function()
+  wf.log("before the refusal")
+  return wf.agent("ok-text", { on_refusal = "ignore" })
+end
+
 local run = modes[input.mode]
 if run == nil then
   return workflow.fail(json.encode({ code = "unknown_mode", message = "no such mode: " .. input.mode }))
