@@ -3819,6 +3819,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
                 "meaning_changes": []}
     translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes,
                             name=name, version=version, max_run_usd=max_run_usd)
+    read = args_read(program)
     body = translator.program(program)
     translator.finalize_children()
     translator.report_unreached_tries(program)
@@ -3890,7 +3891,35 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         "files": files,
         "agent_calls": translator.agent_calls,
         "parallel_calls": translator.parallel_calls,
+        "args_read": read,
     }
+
+
+def args_read(program) -> list:
+    """The names the script reads of `args`, as `args.X` or `args['X']`, sorted and without repeats."""
+    names = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            obj = node.get("obj")
+            if isinstance(obj, dict) and obj.get("k") == "id" and obj.get("name") == "args":
+                if node.get("k") == "member":
+                    names.add(node["name"])
+                elif node.get("k") == "index" and isinstance(node.get("idx"), dict) and node["idx"].get("k") == "str":
+                    names.add(node["idx"]["value"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+
+    walk(program)
+    return sorted(names)
+
+
+def missing_args(read: list, given: dict) -> list:
+    """The names in `read` that the run's input `given` lacks: the script reads them as undefined."""
+    return [name for name in read if name not in given]
 
 
 def option_error(args) -> str | None:
@@ -4226,6 +4255,11 @@ def main_run(args):
     print(f"run cost ceiling: {number_lua(args.max_run_usd)} USD")
     for construct, line in result["meaning_changes"]:
         print(f"meaning change: {construct}" + (f" (line {line})" if line else ""))
+    missing = missing_args(result.get("args_read", []), json.loads(args.input))
+    if missing:
+        # As in JavaScript, the script reads each as undefined (nil here); the run starts all the same.
+        print("warning: the script reads " + ", ".join("args." + header_text(name) for name in missing) +
+              ", which --input does not give: each is undefined when the script reads it")
     sys.stdout.flush()
 
     base = [str(binary)] + (["--database", str(args.database)] if args.database is not None else [])
