@@ -81,6 +81,25 @@ struct roots {
   std::filesystem::path evidence_;
 };
 
+// True when every read directory exists as a directory named by its own real path (so no link can move it into the
+// worktrees later), and neither lies in the worktrees root nor holds it, so a call's own worktree is never read-only.
+auto read_dirs_usable(std::vector<std::string> const& dirs, std::filesystem::path const& worktrees) -> bool {
+  auto const within = [](std::filesystem::path const& inner, std::filesystem::path const& outer) {
+    auto [stop, at] = std::ranges::mismatch(outer, inner);
+    return stop == outer.end();
+  };
+  for (auto const& dir : dirs) {
+    auto       error = std::error_code{};
+    auto const path  = std::filesystem::path{dir};
+    auto const real  = std::filesystem::canonical(path, error);
+    if (error || real != path || !std::filesystem::is_directory(real, error) || error || within(real, worktrees) ||
+        within(worktrees, real)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 auto resolve_roots(options const& settings) -> std::optional<roots> {
   auto worktrees = settings.worktrees_root_;
   if (worktrees.empty()) {
@@ -870,6 +889,11 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   if (!place) {
     return early(reason::worktree_failed);
+  }
+  if (!read_dirs_usable(call.read_dirs_, place->worktrees_)) {
+    return std::unexpected(
+        refusal{"agent_input_refused",
+                "a read directory must be an existing directory named by its real path, apart from the worktrees"});
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {

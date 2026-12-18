@@ -108,6 +108,9 @@ export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
 export inline constexpr std::size_t max_commands_bytes = 24'576;
 /// Commands recorded in a version 2 result, at most.
 export inline constexpr std::size_t max_commands = 64;
+/// The most `read_dirs` a version 3 grant may name.
+export inline constexpr std::size_t max_read_dirs = 8;
+
 /// The greatest `isolated_worktrees` a version 3 grant may name.
 export inline constexpr std::uint64_t max_isolated_worktrees = 64;
 
@@ -163,7 +166,7 @@ export [[nodiscard]] auto input_schema_v3_json() -> std::string_view;
 /// `head_commit` and `ref`.
 /// @return The schema's canonical text.
 export [[nodiscard]] auto result_schema_v3_json() -> std::string_view;
-/// The canonical schema of version 3's grant limits: version 2's plus `isolated_worktrees`.
+/// The canonical schema of version 3's grant limits: version 2's plus `isolated_worktrees` and `read_dirs`.
 /// @return The schema's canonical text.
 export [[nodiscard]] auto limits_schema_v3_json() -> std::string_view;
 /// The lowercase SHA-256 of `input_schema_v3_json()`.
@@ -215,7 +218,10 @@ export struct limits {
   bool                           codex_commands_{false};  ///< Codex's `any_in_sandbox`, when granted.
   std::optional<std::uint64_t>   codex_max_run_tokens_{}; ///< The per-run Codex token ceiling, when granted.
   std::uint32_t                  isolated_worktrees_{0};  ///< Version 3: isolated worktrees one root run may make, 0 to 64.
-  std::uint32_t                  shape_{1};               ///< The version whose shape the grant was written in.
+  /// Version 3: 1 to 8 absolute, normalized directories apart from the repository that Claude calls may read and
+  /// never write; empty when the grant names none.
+  std::vector<std::string> read_dirs_{};
+  std::uint32_t            shape_{1}; ///< The version whose shape the grant was written in.
 };
 
 /// One call's input, after validation against its grant.
@@ -236,6 +242,8 @@ export struct input {
   std::vector<std::vector<std::string>> command_prefixes_{};
   /// A Claude call with commands: the per-command timeout, the grant's `max_command_ms` or else the call's deadline.
   std::uint64_t command_ms_{0};
+  /// A Claude call under a grant with `read_dirs`: the directories it may read and never write.
+  std::vector<std::string> read_dirs_{};
 };
 
 /// Checks the lexical form of a grant's repository path: a non-empty UTF-8 string of at most 4,096 bytes without control

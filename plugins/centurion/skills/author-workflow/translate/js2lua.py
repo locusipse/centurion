@@ -77,6 +77,8 @@ STATIC_OPTION_KEYS = ("vendor", "model", "effort", "tools", "system", "max_budge
 # How many isolated worktrees one run may make, when the script asks for any: the grant's `isolated_worktrees`.
 DEFAULT_ISOLATED_WORKTREES = 16
 MAX_ISOLATED_WORKTREES = 64
+# The most directories `--read-dir` may name: the grant's `read_dirs` bound.
+MAX_READ_DIRS = 8
 # The library's defaults: a call that names none of these uses them, so the grant must allow them.
 DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
@@ -3774,11 +3776,12 @@ def manifest_text(name, version, grants):
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
               command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD,
-              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES):
+              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES, read_dirs: list | None = None):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
-    prefixes, turns a call's `Bash` tool into commands under the grant."""
+    prefixes, turns a call's `Bash` tool into commands under the grant; `read_dirs`, absolute real paths checked by
+    `read_dir_error`, are directories every Claude call may read and never write (the grant's `read_dirs`)."""
     problems: list = []
     try:
         program = parse(src, problems)
@@ -3797,6 +3800,9 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
         problems.append(("invalid_bundle_name", 0))
+    if read_dirs and "codex" in translator.vendors:
+        # Codex has no read-only directory of its own that has been checked: the host refuses its calls under one.
+        problems.append(("read_dirs_codex", 0))
     if translator.agent_calls or translator.parallel_calls:
         # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
         translator.meaning_change("run_cost_ceiling", 0)
@@ -3843,6 +3849,9 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         if translator.isolated_calls:
             # Version 3's grant: a call with isolation runs in a worktree of its own, at most this many a run.
             limits["isolated_worktrees"] = isolated_worktrees
+        if read_dirs:
+            # Version 3's grant: directories the calls may read and never write.
+            limits["read_dirs"] = list(read_dirs)
         grants = [{"capability": "agent.run", "limits": limits}]
     files = {"bundle.json": manifest_text(bundle_name, version, grants), "main.lua": main_text}
     return {
@@ -3876,6 +3885,12 @@ def option_error(args) -> str | None:
         return f"--max-run-usd must be more than 0 and at most {MAX_RUN_USD_LIMIT}"
     if not 1 <= args.isolated_worktrees <= MAX_ISOLATED_WORKTREES:
         return f"--isolated-worktrees must be from 1 to {MAX_ISOLATED_WORKTREES}"
+    if len(args.read_dir or []) > MAX_READ_DIRS:
+        return f"--read-dir may be given at most {MAX_READ_DIRS} times"
+    for value in args.read_dir or []:
+        message = read_dir_error(value, args.repository)
+        if message is not None:
+            return message
     if args.run:
         if args.catalogue is not None or args.json or args.strict:
             return "--run takes one script, and no --catalogue, --json or --strict"
@@ -3887,6 +3902,28 @@ def option_error(args) -> str | None:
         except ValueError:
             return "--input must be a JSON object"
     return None
+
+
+def read_dir_error(value, repository):
+    """Why `value` cannot be a read directory, or None: it must be an absolute path to an existing directory, and
+    neither inside the repository nor holding it, since the calls write in a worktree of the repository."""
+    if not os.path.isabs(value):
+        return f"--read-dir {value}: must be an absolute path"
+    real = os.path.realpath(value)
+    if not os.path.isdir(real):
+        return f"--read-dir {value}: is not an existing directory"
+    if real == "/":
+        return f"--read-dir {value}: must not be the root directory"
+    if repository:
+        repo = os.path.realpath(repository)
+        if os.path.commonpath([real, repo]) in (real, repo):
+            return f"--read-dir {value}: must be apart from the repository, neither inside it nor holding it"
+    return None
+
+
+def read_dirs(values):
+    """The `--read-dir` values as real paths, without repeats and in their order."""
+    return list(dict.fromkeys(os.path.realpath(value) for value in values or []))
 
 
 def command_prefixes(values):
@@ -4035,6 +4072,10 @@ def main(argv=None):
     parser.add_argument("--max-run-usd", type=float, default=DEFAULT_MAX_RUN_USD, metavar="USD",
                         help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
                              f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
+    parser.add_argument("--read-dir", action="append", metavar="PATH",
+                        help="a directory beside the repository that every Claude call may read (Read, Grep, Glob) and "
+                             "never write or run commands in; repeatable, at most "
+                             f"{MAX_READ_DIRS}. Absolute and existing; the grant's read_dirs, shown before the run")
     parser.add_argument("--isolated-worktrees", type=int, default=DEFAULT_ISOLATED_WORKTREES, metavar="N",
                         help="how many worktrees of their own the calls with isolation: 'worktree' may make in one run, "
                              f"1 to {MAX_ISOLATED_WORKTREES} (default {DEFAULT_ISOLATED_WORKTREES}); written into the "
@@ -4070,7 +4111,7 @@ def main(argv=None):
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
                        args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                       args.isolated_worktrees)
+                       args.isolated_worktrees, read_dirs(args.read_dir))
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
@@ -4138,7 +4179,7 @@ def main_run(args):
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
                        False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                       args.isolated_worktrees)
+                       args.isolated_worktrees, read_dirs(args.read_dir))
     if not result["ok"]:
         if result.get("error"):
             print(f"error: {result['error']}")
