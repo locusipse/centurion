@@ -337,8 +337,29 @@ Each must lie within the grant for the call's vendor, as the table in the
 [agent activity](#the-agent-activity) section says; a call outside it ends the
 run `agent_input_refused`. A Codex call's `schema` must be in the strict subset
 the `schema` row above describes. `label` and `phase` are accepted, logged and never
-sent. `agentType` and `isolation` are refused with `unsupported_option`, and
-any other key with `invalid_options`.
+sent. `isolation = "worktree"` runs the call in a worktree of its own (see
+[version 3](#version-3-a-worktree-per-call)); any other value is
+`invalid_options`. `agentType` is refused with `unsupported_option`, and any
+other key with `invalid_options`.
+
+### Version 3: a worktree per call
+
+A call with `isolation = "worktree"` goes to `centurion.agent@3`, every other
+call to `centurion.agent@2` as before. The call works in a worktree of its
+own, cut from a commit of the root's worktree as it stands, so it sees the
+run's earlier work. `reply.workspace` (the second value of `wf.agent`) holds
+`path`, `base_commit`, `isolated` and `kept`; a call that changed its worktree
+keeps it, with `head_commit` and `ref`
+(`refs/centurion/calls/<root run id>/<activity id>`), and one that did not is
+removed. Merging is the workflow's: a later call in the root's worktree with
+`git merge` or `git cherry-pick` under its command prefixes. A `wf.parallel`
+with an isolated item runs every item through `centurion-agent-call@3`
+(`library/agent-call-v3`, installed beside `library/agent-call`), and its
+fourth return value, `workspaces`, holds each isolated item's `workspace`. The
+grant needs `isolated_worktrees`, the most worktrees one root run may make
+([validation reference](validation.md#grant-two-vendors-and-commands)); past
+it the call ends the run `agent_input_refused`. The bundle needs
+`lua-5.5-v11`.
 
 What ends the run through `workflow.fail`, so the code and the log reach the
 record: an activity failure of a call (`agent_input_refused`,

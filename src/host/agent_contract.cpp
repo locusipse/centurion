@@ -25,6 +25,15 @@ constexpr auto result_schema_v2 =
 constexpr auto limits_schema_v2 =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}}}})";
 
+// Version 3: version 2 plus the input's `isolation`, the result workspace's `isolated`, `kept`, `head_commit` and `ref`,
+// and the grant's `isolated_worktrees`. Versions 1 and 2 above never change.
+constexpr auto input_schema_v3 =
+    R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"},"isolation":{"enum":["worktree"]}}})";
+constexpr auto result_schema_v3 =
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"isolated":{"const":true},"kept":{"type":"boolean"},"head_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"ref":{"type":"string","maxLength":256}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+constexpr auto limits_schema_v3 =
+    R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}},"isolated_worktrees":{"type":"integer","minimum":0,"maximum":64}}})";
+
 constexpr std::array<std::string_view, 2>  known_vendors{"claude", "codex"};
 constexpr std::array<std::string_view, 11> strict_keywords{
     "type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf", "description", "$defs", "$ref"};
@@ -195,18 +204,41 @@ auto limits_schema_v2_sha256() -> std::string {
   return digest(limits_schema_v2);
 }
 
+auto input_schema_v3_json() -> std::string_view {
+  return input_schema_v3;
+}
+auto result_schema_v3_json() -> std::string_view {
+  return result_schema_v3;
+}
+auto limits_schema_v3_json() -> std::string_view {
+  return limits_schema_v3;
+}
+auto input_schema_v3_sha256() -> std::string {
+  return digest(input_schema_v3);
+}
+auto result_schema_v3_sha256() -> std::string {
+  return digest(result_schema_v3);
+}
+auto limits_schema_v3_sha256() -> std::string {
+  return digest(limits_schema_v3);
+}
+
 auto capability_input_schema_json() -> std::string {
-  // Version 2's input as the capability sees it: the activity's code has added `contract` 2.
-  auto v2 = std::string{input_schema_v2};
-  v2.replace(v2.find(R"("required":[)") + 12, 0, R"("contract",)");
-  v2.replace(v2.find(R"("properties":{)") + 14, 0, R"("contract":{"const":2},)");
-  return std::format(R"({{"anyOf":[{},{}]}})", input_schema, v2);
+  // Version 2's and version 3's input as the capability sees them: the activity's code has added `contract`.
+  auto const with_contract = [](std::string_view schema, int contract) {
+    auto text = std::string{schema};
+    text.replace(text.find(R"("required":[)") + 12, 0, R"("contract",)");
+    text.replace(text.find(R"("properties":{)") + 14, 0, std::format(R"("contract":{{"const":{}}},)", contract));
+    return text;
+  };
+  return std::format(R"({{"anyOf":[{},{},{}]}})", input_schema, with_contract(input_schema_v2, 2),
+                     with_contract(input_schema_v3, 3));
 }
 auto capability_result_schema_json() -> std::string {
-  return std::format(R"({{"anyOf":[{},{}]}})", result_schema, result_schema_v2);
+  return std::format(R"({{"anyOf":[{},{},{}]}})", result_schema, result_schema_v2, result_schema_v3);
 }
 auto capability_limits_schema_json() -> std::string {
-  return std::format(R"({{"anyOf":[{},{}]}})", limits_schema, limits_schema_v2);
+  return std::format(R"({{"anyOf":[{},{},{}]}})", limits_schema, limits_schema_v2, limits_schema_v3);
 }
 
 auto for_vendor(vendor_lists const& lists, std::string_view vendor) -> std::vector<std::string> const& {
@@ -349,13 +381,14 @@ template <typename Read>
 
 // Version 2's limits.
 auto limits_v2(json::value root) -> std::expected<limits, std::string> {
-  constexpr auto keys = std::array<std::string_view, 9>{"repository",     "vendors",         "models",   "efforts",       "tools",
-                                                        "max_budget_usd", "max_deadline_ms", "commands", "max_run_tokens"};
+  constexpr auto keys =
+      std::array<std::string_view, 10>{"repository",     "vendors",         "models",   "efforts",        "tools",
+                                       "max_budget_usd", "max_deadline_ms", "commands", "max_run_tokens", "isolated_worktrees"};
   constexpr auto required =
       std::array<std::string_view, 6>{"repository", "vendors", "models", "efforts", "tools", "max_deadline_ms"};
   if (!closed(root, keys) || std::ranges::any_of(required, [&](std::string_view key) { return !root.at_key(key); })) {
     return fixed("limits must have repository, vendors, models, efforts, tools and max_deadline_ms, and may have "
-                 "max_budget_usd, commands and max_run_tokens");
+                 "max_budget_usd, commands, max_run_tokens and isolated_worktrees");
   }
   auto       granted    = limits{};
   auto const repository = member<std::string_view>(root, "repository");
@@ -450,6 +483,15 @@ auto limits_v2(json::value root) -> std::expected<limits, std::string> {
     granted.codex_max_run_tokens_ = **tokens;
   }
   granted.shape_ = 2;
+  // Version 3's grant: how many isolated worktrees one root run may make.
+  if (auto const isolated = root.at_key("isolated_worktrees")) {
+    auto const count = integer(*isolated);
+    if (!count || *count > max_isolated_worktrees) {
+      return fixed("isolated_worktrees must be an integer from 0 to 64");
+    }
+    granted.isolated_worktrees_ = static_cast<std::uint32_t>(*count);
+    granted.shape_              = 3;
+  }
   return granted;
 }
 
@@ -699,15 +741,27 @@ auto strict_violation(json::value node, std::string const& at, bool root) -> std
 }
 
 // Version 2's input rules.
-auto input_v2(json::value root, limits const& granted) -> std::expected<input, std::string> {
+auto input_v2(json::value root, limits const& granted, std::uint32_t contract) -> std::expected<input, std::string> {
   constexpr auto keys =
       std::array<std::string_view, 11>{"contract", "vendor", "prompt",         "model",       "effort",  "tools",
                                        "schema",   "system", "max_budget_usd", "deadline_ms", "commands"};
-  if (!closed(root, keys)) {
+  constexpr auto keys_v3 =
+      std::array<std::string_view, 12>{"contract", "vendor",         "prompt",      "model",    "effort",    "tools",
+                                       "schema",   "max_budget_usd", "deadline_ms", "commands", "isolation", "system"};
+  if (contract == 3 ? !closed(root, keys_v3) : !closed(root, keys)) {
     return fixed("input has an unknown field");
   }
   auto call      = input{};
-  call.contract_ = 2;
+  call.contract_ = contract;
+  if (root.at_key("isolation")) {
+    if (member<std::string_view>(root, "isolation") != std::optional<std::string_view>{"worktree"}) {
+      return fixed("isolation must be \"worktree\"");
+    }
+    if (granted.shape_ < 3 || granted.isolated_worktrees_ == 0) {
+      return fixed("isolation needs a version 3 grant whose isolated_worktrees is above 0");
+    }
+    call.isolation_ = true;
+  }
 
   auto const vendor = member<std::string_view>(root, "vendor");
   if (!vendor || !among(known_vendors, *vendor) || !contains(granted.vendors_, *vendor)) {
@@ -842,12 +896,13 @@ auto validate_input(std::string_view input_json, limits const& granted) -> std::
   if (!minified || minified->size() > max_input_bytes) {
     return fixed("input is over 131072 bytes");
   }
-  // Only the version 2 activity's code adds `contract`; version 1's closed input never has it.
+  // Only the version 2 and 3 activities' code adds `contract`; version 1's closed input never has it.
   if (auto const contract = root.at_key("contract")) {
-    if (integer(*contract) != std::uint64_t{2}) {
-      return fixed("contract must be 2");
+    auto const version = integer(*contract);
+    if (version != std::uint64_t{2} && version != std::uint64_t{3}) {
+      return fixed("contract must be 2 or 3");
     }
-    return input_v2(root, granted);
+    return input_v2(root, granted, static_cast<std::uint32_t>(*version));
   }
   return input_v1(root, granted);
 }
@@ -940,7 +995,7 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
   }
   // Every version 2 Claude call reads the event stream; one with commands may also run Bash under
   // the grant's prefixes, in the sandbox.
-  auto const stream   = call.contract_ == 2 && call.vendor_ == "claude";
+  auto const stream   = call.contract_ >= 2 && call.vendor_ == "claude";
   auto const commands = stream && call.commands_;
   if (commands) {
     tools += ",Bash";
@@ -1448,7 +1503,7 @@ auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<i
 }
 
 auto to_json(result value) -> std::expected<std::string, std::string> {
-  auto const v2 = value.contract_ == 2;
+  auto const v2 = value.contract_ >= 2;
   if (v2) {
     // Bound what a runner reported: 64 commands, each at most 512 bytes cut on a character boundary.
     if (value.commands_.size() > max_commands) {
@@ -1492,7 +1547,15 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
     w.key("vendor").value(vendor).key("implementation").value(label);
     if (value.workspace_) {
       w.key("workspace").begin_object().key("path").value(value.workspace_->path_);
-      w.key("base_commit").value(value.workspace_->base_commit_).end_object();
+      w.key("base_commit").value(value.workspace_->base_commit_);
+      // Version 3: an isolated call's worktree, and the commit and ref it was kept under.
+      if (value.contract_ == 3 && value.workspace_->isolated_) {
+        w.key("isolated").value(true).key("kept").value(value.workspace_->kept_);
+        if (value.workspace_->kept_ && !value.workspace_->head_commit_.empty()) {
+          w.key("head_commit").value(value.workspace_->head_commit_).key("ref").value(value.workspace_->ref_);
+        }
+      }
+      w.end_object();
     }
     if (value.answer_) {
       w.key("answer").value(*value.answer_);
@@ -1536,7 +1599,7 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
     w.key("permission_denials").begin_array();
     for (auto const& denial : value.permission_denials_) {
       w.begin_object().key("tool_name").value(denial.tool_);
-      if (denial.target_ && value.contract_ == 2) { // version 1's result has no target
+      if (denial.target_ && v2) { // version 1's result has no target
         w.key("target").value(*denial.target_);
       }
       w.end_object();

@@ -132,6 +132,7 @@ A version 2 grant names the vendors a bundle may call, keys `models` and
 | `commands.claude` | `prefixes`: 1 to 32 argv prefixes of 1 to 8 tokens, each token 1 to 128 characters of `A-Z a-z 0-9 . _ / = : @ + -` (no space, `;` or glob). Optional `max_command_ms`, 1,000 to 1,500,000. |
 | `commands.codex` | `{"any_in_sandbox": true}`, the only form: any command Codex's `workspace-write` sandbox permits. A Codex call with `Edit`, `Write` or `commands` needs it. |
 | `max_run_tokens` | `{"codex": N}`, 1 to 1,000,000,000 tokens, cached input included, across the root run's Codex calls; each launch is checked against the finished calls, so a `parallel` can pass it by the calls already live. |
+| `isolated_worktrees` | 0 to 64: how many worktrees of their own the root run's calls with `isolation = "worktree"` may make (`centurion.agent@3`); a grant with it is version 3's. Without it, or at 0, an isolated call is `agent_input_refused`; past it, too. Each kept worktree stays on disk until the operator removes it. |
 
 Every command runs with the network off, and no key turns it on. Grant
 `commands` only for the calls that need them, and the fewest prefixes. The
@@ -199,6 +200,8 @@ keeps every rule of the previous section and adds these:
   `centurion --database DB bundle install "$SKILL/library/agent-call"` (the skill's directory, as the
   [skill](../SKILL.md) defines `$SKILL`). Without it
   the run fails with `parallel_child_failed` and the child status `refused`.
+  A `parallel` with an item that has `isolation = "worktree"` needs
+  `centurion-agent-call@3` ([`library/agent-call-v3`](../library/agent-call-v3/bundle.json)) too.
 - **Check with the fakes, and nothing else.** Run `bundle install` and
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
   `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to

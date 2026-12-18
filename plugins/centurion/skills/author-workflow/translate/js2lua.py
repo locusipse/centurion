@@ -68,7 +68,10 @@ PARALLEL_CALLS = {"agent", "parallel", "phase", "log"}
 KNOWN_GLOBALS = {"JSON", "Promise", "Math", "Object", "Array", "String", "Number", "Boolean", "Error", "console",
                  "pipeline", "schema", "schemas", "process", "require"}
 AGENT_OPTION_KEYS = {"vendor", "model", "effort", "tools", "system", "schema", "max_budget_usd", "deadline_ms", "label",
-                     "phase"}
+                     "phase", "isolation"}
+# How many isolated worktrees one run may make, when the script asks for any: the grant's `isolated_worktrees`.
+DEFAULT_ISOLATED_WORKTREES = 16
+MAX_ISOLATED_WORKTREES = 64
 # The library's defaults: a call that names none of these uses them, so the grant must allow them.
 DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
@@ -1380,6 +1383,7 @@ class Translator:
                  command_prefixes=None, name=None, version=1, child=False, max_run_usd=DEFAULT_MAX_RUN_USD):
         self.problems = problems
         self.max_run_usd = max_run_usd
+        self.isolated_calls = 0  # agent calls with isolation: 'worktree'; any makes the grant version 3
         self.name = name  # --name, or None for meta.name
         self.version = version
         self.child = child  # translating the body of a child run: a fan-out item or a pipeline item
@@ -1647,6 +1651,7 @@ class Translator:
         self.meaning.extend(child.meaning)
         self.tries_seen |= child.tries_seen  # a try in a child's body was translated there
         self.agent_calls += child.agent_calls
+        self.isolated_calls += child.isolated_calls
         self.vendors |= child.vendors
         for vendor, models in child.models.items():
             self.models.setdefault(vendor, set()).update(models)
@@ -2343,7 +2348,7 @@ class Translator:
         if writes:
             if self.refs_taint(prompt) or self.refs_taint(system):
                 self.meaning_change("untrusted_input_with_write", line)
-            if self.parallel_depth:
+            if self.parallel_depth and not info["isolated"]:
                 self.meaning_change("parallel_write", line)
 
     def combine(self, op, left, right):
@@ -2800,14 +2805,22 @@ class Translator:
         `prompt` is the call's prompt expression: a call that names no tools and carries another agent's output in its
         prompt or `system` keeps the read-only set."""
         values = {}
-        info = {"tools": None, "system": None, "commands": False, "implicit": False}
+        info = {"tools": None, "system": None, "commands": False, "implicit": False, "isolated": False}
         if node is not None:
             if node["k"] != "object" or any(p[0] != "prop" for p in node["props"]):
                 self.problem("dynamic_options", line)
                 return "nil", info
             for prop in node["props"]:
                 key = prop[1]
-                if key in ("agentType", "isolation"):
+                if key == "isolation":
+                    # A worktree of the call's own: agent.run version 3, under the grant's isolated_worktrees.
+                    if prop[2]["k"] == "str" and prop[2]["value"] == "worktree":
+                        info["isolated"] = True
+                        self.isolated_calls += 1
+                        self.meaning_change("isolated_worktree", prop[3])
+                    else:
+                        self.problem("unsupported_option:isolation", prop[3])
+                elif key == "agentType":
                     self.problem("unsupported_option:" + key, prop[3])
                 elif key not in AGENT_OPTION_KEYS:
                     self.problem("agent_option:" + key, prop[3])
@@ -3471,7 +3484,8 @@ def manifest_text(name, version, grants):
 
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
-              command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD):
+              command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD,
+              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
@@ -3535,6 +3549,9 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
             commands["codex"] = {"any_in_sandbox": True}
         if commands:
             limits["commands"] = commands
+        if translator.isolated_calls:
+            # Version 3's grant: a call with isolation runs in a worktree of its own, at most this many a run.
+            limits["isolated_worktrees"] = isolated_worktrees
         grants = [{"capability": "agent.run", "limits": limits}]
     files = {"bundle.json": manifest_text(bundle_name, version, grants), "main.lua": main_text}
     return {
@@ -3566,6 +3583,8 @@ def option_error(args) -> str | None:
         return "--version must be 1 or more"
     if not (0 < args.max_run_usd <= MAX_RUN_USD_LIMIT) or args.max_run_usd != args.max_run_usd:
         return f"--max-run-usd must be more than 0 and at most {MAX_RUN_USD_LIMIT}"
+    if not 1 <= args.isolated_worktrees <= MAX_ISOLATED_WORKTREES:
+        return f"--isolated-worktrees must be from 1 to {MAX_ISOLATED_WORKTREES}"
     if args.run:
         if args.catalogue is not None or args.json or args.strict:
             return "--run takes one script, and no --catalogue, --json or --strict"
@@ -3725,10 +3744,14 @@ def main(argv=None):
     parser.add_argument("--max-run-usd", type=float, default=DEFAULT_MAX_RUN_USD, metavar="USD",
                         help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
                              f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
+    parser.add_argument("--isolated-worktrees", type=int, default=DEFAULT_ISOLATED_WORKTREES, metavar="N",
+                        help="how many worktrees of their own the calls with isolation: 'worktree' may make in one run, "
+                             f"1 to {MAX_ISOLATED_WORKTREES} (default {DEFAULT_ISOLATED_WORKTREES}); written into the "
+                             "grant only when the script isolates a call")
     run = parser.add_argument_group("paste and run (--run)")
     run.add_argument("--run", action="store_true",
                      help="translate, print the grant and the meaning changes, install the bundle, its child bundles "
-                          "and centurion-agent-call@2, start it with the delivery profile and wait until it settles")
+                          "and centurion-agent-call@2 and @3, start it with the delivery profile and wait until it settles")
     run.add_argument("--input", default="{}", help="the run's input JSON, the script's args (default: {})")
     run.add_argument("--centurion", type=Path, help="the centurion binary (default: $CENTURION_BIN, centurion on the "
                                                     "PATH, then <home>/bin/centurion)")
@@ -3755,7 +3778,8 @@ def main(argv=None):
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd)
+                       args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
+                       args.isolated_worktrees)
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
@@ -3793,6 +3817,8 @@ def main(argv=None):
 RUN_TIMEOUT_SECONDS = 24 * 60 * 60
 # The child bundle a library `parallel` runs, beside this translator in a checkout and in an install.
 AGENT_CALL_LIBRARY = Path(__file__).resolve().parent.parent / "library" / "agent-call"
+# Its version 3, which a parallel with an isolated item runs.
+AGENT_CALL_LIBRARY_V3 = Path(__file__).resolve().parent.parent / "library" / "agent-call-v3"
 
 
 def centurion_binary(args):
@@ -3820,7 +3846,8 @@ def main_run(args):
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd)
+                       False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
+                       args.isolated_worktrees)
     if not result["ok"]:
         if result.get("error"):
             print(f"error: {result['error']}")
@@ -3852,7 +3879,7 @@ def main_run(args):
     with tempfile.TemporaryDirectory(prefix="js2lua-run-") as scratch:
         out = args.out if args.out is not None else Path(scratch) / "bundle"
         folders = write_bundle(result, out)
-        for folder in [AGENT_CALL_LIBRARY] + folders + [out]:
+        for folder in [AGENT_CALL_LIBRARY, AGENT_CALL_LIBRARY_V3] + folders + [out]:
             installed = centurion("bundle", "install", str(folder))
             if installed.returncode != 0:
                 print(f"error: bundle install {folder.name} failed: {installed.stdout.strip()} {installed.stderr.strip()}")

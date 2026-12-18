@@ -35,6 +35,8 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
 - `--max-run-usd USD` is the bundle's [run cost ceiling](#the-run-cost-ceiling), more than 0 and at most 10000;
   the default is 5.
+- `--isolated-worktrees N` is the grant's `isolated_worktrees`, 1 to 64, default 16: how many worktrees of their own
+  the calls with `isolation: 'worktree'` may make in one run. It is written only when the script isolates a call.
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
 - `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
@@ -57,7 +59,7 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js --run --repository /abs/path/to/r
 ```
 
 `--run` translates the script and, when it translates, prints the bundle's grant, its child bundles, the run cost
-ceiling and every meaning change, then installs `centurion-agent-call@2`, the child bundles and the bundle, and starts
+ceiling and every meaning change, then installs `centurion-agent-call@2` and `@3`, the child bundles and the bundle, and starts
 the bundle as `centurion delivery start` does: a 24-hour run deadline, 4096 attempts and 4 calls at once, instead of a
 plain `run start`'s 30 minutes and 16 attempts. It starts the run under a fresh idempotency key without waiting, prints
 `run: ID`, then waits for that run (`--timeout`, default 24 hours) and prints how it settled. `--input` is the run's
@@ -235,7 +237,7 @@ waits for all of them.
   grandchild run, and is reported (`nested_fan_out_in_stage`).
 - **Untrusted text.** A stage's `prev` holds an agent's answer, and so does an item of a list another agent wrote, so
   a call that carries them and names no tools keeps the read-only set (see [Tools](#tools)). Every writing call in a
-  child is `parallel_write`: all children share the root run's worktree.
+  child is `parallel_write` unless it has `isolation: 'worktree'`: all other children share the root run's worktree.
 - **Where the files go.** A bundle's folder holds only its own modules (every `.lua` file in it is one), so the child
   bundles are written beside the bundle, in `DIR.children/NAME-fn-HELPER/` and `DIR.children/NAME-pipe-N/`. A child
   bundle has no grant of its own; it holds its parent's. Its calls' models, efforts, tools and budgets are in the
@@ -415,9 +417,10 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `prompt_needs_shell` | A heuristic: the literal prompt text of a call without commands, of either vendor, asks to run a command, a test, a build, `git` or `npm`. A Claude call without commands has no shell; a Codex call can run read-only commands, but a test that writes build output fails in its read-only sandbox |
 | `path_outside_repository` | A heuristic: the literal prompt text names an absolute path, `~/` or `../` outside the grant's repository |
 | `untrusted_input_with_write` | A call that can `Edit` or `Write`, or has commands, has a prompt (or `system`) built from another agent's output, followed through names, templates, concatenation, loops, callbacks and `JSON.stringify` |
-| `parallel_write` | A call inside `parallel` can `Edit` or `Write`, has commands, or runs on Codex with `workspace-write` (it can `Edit` or `Write`); every item shares the root run's one worktree, and two builds in one tree collide |
+| `parallel_write` | A call inside `parallel` without `isolation: 'worktree'` can `Edit` or `Write`, has commands, or runs on Codex with `workspace-write` (it can `Edit` or `Write`); every such item shares the root run's one worktree, and two builds in one tree collide |
 | `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
 | `try_fallback` | The `catch` of the [try fallback](#the-try-fallback) takes fewer failures than in Claude Code |
+| `isolated_worktree` | A call with `isolation: 'worktree'` runs in a worktree of its own cut from a commit of the run's worktree as it stands, removed when unchanged and kept under `refs/centurion/calls/<root>/<activity>` when changed; the script merges it, and the grant's `isolated_worktrees` (`--isolated-worktrees`, default 16) bounds how many a run makes. Until a live comparison with Claude Code, the base and the cleanup may differ from its own |
 | `catch_narrower` | A [general `catch`](#try-and-catch) takes script-level errors only: an activity failure, a library refusal and an engine limit end the run where Claude Code's `catch` would take them |
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
@@ -444,7 +447,8 @@ to write the same thing:
 | `parallel_item_free_variable:NAME`, `parallel_item_changes_variable:NAME` | A thunk with a body reads a name of the enclosing code a child run cannot get, or changes a `map` parameter it gets as a copy (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) | pass the value through the list being mapped, or through `args`; return a new value instead of changing the item |
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be a function of no parameters; a list the translator cannot see (a spread, a variable) is not one | write the thunks in the `parallel` call |
-| `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
+| `unsupported_option:agentType` | The library cannot honour it | remove the option; the call runs the default agent |
+| `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
 | `dynamic_option:model` (and `vendor`, `effort`, `tools`, `max_budget_usd`, `deadline_ms`) | The grant must be closed and known at install | write the literal value |
@@ -468,8 +472,9 @@ A script with any of these produces no bundle. Fix the script (or port the const
 - The engine's bounds are tree-wide: 16 calls, 4 live and 30 minutes under a plain `run start`, 4096 calls, 4 live and
   24 hours under `delivery start` and `--run`. Count the calls the translator reports (`agent_calls`,
   `parallel_calls` in the JSON report) against them, and more than 64 items in one fan-out or `pipeline` end the run.
-- `parallel` items, fan-out items and pipeline items share the root run's worktree, so writing calls in them can
-  collide (`parallel_write` says when they can write).
+- `parallel` items, fan-out items and pipeline items share the root run's worktree unless a call isolates, so writing
+  calls in them can collide (`parallel_write` says when they can write). A kept isolated worktree waits for the script
+  to merge it, or for the operator to remove it.
 - A bundle with Codex calls: whether to add `max_run_tokens` (`{"codex": N}`) to the grant by hand, since the
   translator writes none.
 - A `js_map`, `filter`, or other helper over a `null` element follows the library's nil slots: check each one.

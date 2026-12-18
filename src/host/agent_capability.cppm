@@ -11,8 +11,8 @@ import centurion.host.store_capability;
 
 namespace centurion::host::agent_capability {
 
-/// Builds the `agent.run` capability, contract version 2: it serves `centurion.agent@1` and `centurion.agent@2`, telling
-/// them apart by the `contract` key the version 2 activity adds. Its calls default to `once`, so a retry
+/// Builds the `agent.run` capability, contract version 2: it serves `centurion.agent@1`, `@2` and `@3`, telling
+/// them apart by the `contract` key the version 2 and 3 activities add. Its calls default to `once`, so a retry
 /// returns the recorded call and an unclear one is never launched again. A call blocks a worker of the capability's own small
 /// pool until the vendor's call ends, so the engine's Lua executor is never blocked.
 ///

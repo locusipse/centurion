@@ -5,7 +5,9 @@ worktree of a repository you name, and returns a bounded result: the outcome,
 the answer, the cost and a recording. The sections below give its bounds and refusals.
 `centurion.agent@2`, beside it over the same `agent.run` capability, runs
 Claude Code or Codex and may run commands under the grant
-(see *Commands* and *Two vendors in one run* below). Everything below uses a
+(see *Commands* and *Two vendors in one run* below). `centurion.agent@3` is
+version 2 plus `isolation = "worktree"`, which runs a call in a worktree of its
+own (see *A worktree per call* below). Everything below uses a
 real Claude Code or Codex login and spends money or tokens, so run it on
 purpose. The test suite never does: it runs a
 fake `claude` (`src/host/testdata/fake-claude`) and a fake `codex`
@@ -176,7 +178,37 @@ call's vendor, and `run effects` its implementation,
 runs the example against both fakes
 (`src/cmds/centurion/centurion.t.cpp`, tag `[example]`).
 
-**Clean up.** Nothing removes a worktree. After you have read or taken what
+**A worktree per call (version 3).** `centurion.agent@3` takes version 2's
+input plus `isolation`, whose only value is `"worktree"`; without it a call
+works in the root's worktree, as in version 2. An isolated call needs a grant
+with `isolated_worktrees`, from 1 to 64: how many such worktrees one root run
+may make. A call past that number, or one under a grant without the key, is
+refused `agent_input_refused` before anything runs. Under the root's lock the
+runner makes the root's worktree if it is not there yet, records its current
+state (tracked changes and untracked files that are not ignored) as a commit
+on its `HEAD` through a private index, with the author `Centurion
+<centurion@localhost>` and the date 2000-01-01, and adds a detached worktree
+at that commit, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`. The
+call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
+sandbox and Codex's `--cd` are that worktree. A path that already exists is
+`launch_failure` with reason `worktree_failed`. When the call ends, whatever its
+outcome, the runner checks the worktree with `git status --porcelain
+--untracked-files=all`: unchanged, it is removed; changed, it is kept, its
+state is committed the same way and
+`refs/centurion/calls/<root run id>/<activity id>` points at the commit. The
+result's `workspace` adds `isolated` (true), `kept` and, when kept,
+`head_commit` and `ref`; `path` is the call's worktree and `base_commit` the
+commit it was cut from. Merging a kept commit into the root's worktree is the
+workflow's: the commit is in the repository's object store, so a later call
+with `git merge` or `git cherry-pick` under its command prefixes can take it.
+Replay reads the recorded result and never makes, checks or removes a
+worktree. The workspace snapshot and `process.exec` still read the root's
+worktree only. A workflow-library call passes `isolation = "worktree"`
+([Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call)),
+and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
+(`library/agent-call-v3`).
+
+**Clean up.** Nothing removes a worktree but an unchanged isolated one. After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
 else to `$HOME/.local/state/centurion/worktrees`:
@@ -187,6 +219,17 @@ git -C /absolute/repository worktree remove --force "$root/ROOT_RUN_ID"
 git -C /absolute/repository worktree prune
 rm -f "$root/ROOT_RUN_ID.lock"
 rm -r "$(dirname "$root")/evidence/RUN_ID"
+```
+
+A root whose calls asked for isolation also has `ROOT_RUN_ID.calls/`: remove
+each kept worktree in it, then the directory, and the refs once the work is
+merged or no longer needed:
+
+```sh
+for path in "$root/ROOT_RUN_ID.calls"/*/; do git -C /absolute/repository worktree remove --force "$path"; done
+rm -r "$root/ROOT_RUN_ID.calls"
+git -C /absolute/repository for-each-ref --format='%(refname)' refs/centurion/calls/ROOT_RUN_ID \
+  | xargs -n 1 git -C /absolute/repository update-ref -d
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points

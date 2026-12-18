@@ -23,7 +23,8 @@ export inline constexpr std::string_view implementation = "agent.run/claude-head
 export inline constexpr std::string_view claude_implementation_v2 = "agent.run/claude-headless@2";
 /// The implementation label of a version 2 Codex call.
 export inline constexpr std::string_view codex_implementation = "agent.run/codex-exec@1";
-/// The capability's contract version: it serves both activity versions.
+/// The capability's contract version: it serves the three activity versions. Version 3 of the activity only widens
+/// the capability's schemas by a third branch, so the recorded capability version stays the one earlier rows carry.
 export inline constexpr std::uint32_t capability_version = 2;
 /// The lowest Claude Code version whose flags this contract uses.
 export inline constexpr std::string_view minimum_claude_version = "2.1.337";
@@ -107,6 +108,8 @@ export inline constexpr std::uint64_t max_run_tokens = 1'000'000'000;
 export inline constexpr std::size_t max_commands_bytes = 24'576;
 /// Commands recorded in a version 2 result, at most.
 export inline constexpr std::size_t max_commands = 64;
+/// The greatest `isolated_worktrees` a version 3 grant may name.
+export inline constexpr std::uint64_t max_isolated_worktrees = 64;
 
 /// The most tool uses other than Bash a version 2 Claude result lists.
 export inline constexpr std::size_t max_tools = 128;
@@ -152,13 +155,34 @@ export [[nodiscard]] auto result_schema_v2_sha256() -> std::string;
 /// @return Sixty-four lowercase hex digits.
 export [[nodiscard]] auto limits_schema_v2_sha256() -> std::string;
 
-/// The capability's input schema: a version 1 input, or a version 2 input with `contract` 2.
+/// The canonical input schema of `centurion.agent@3`: version 2's plus `isolation`, without the `contract` key the
+/// activity's code adds. Its SHA-256 is the version 3 activity's input digest.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto input_schema_v3_json() -> std::string_view;
+/// The canonical result schema of `centurion.agent@3`: version 2's, whose workspace may add `isolated`, `kept`,
+/// `head_commit` and `ref`.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto result_schema_v3_json() -> std::string_view;
+/// The canonical schema of version 3's grant limits: version 2's plus `isolated_worktrees`.
+/// @return The schema's canonical text.
+export [[nodiscard]] auto limits_schema_v3_json() -> std::string_view;
+/// The lowercase SHA-256 of `input_schema_v3_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto input_schema_v3_sha256() -> std::string;
+/// The lowercase SHA-256 of `result_schema_v3_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto result_schema_v3_sha256() -> std::string;
+/// The lowercase SHA-256 of `limits_schema_v3_json()`.
+/// @return Sixty-four lowercase hex digits.
+export [[nodiscard]] auto limits_schema_v3_sha256() -> std::string;
+
+/// The capability's input schema: a version 1 input, or a version 2 or 3 input with its `contract`.
 /// @return The schema's canonical text.
 export [[nodiscard]] auto capability_input_schema_json() -> std::string;
-/// The capability's result schema: a version 1 or a version 2 result.
+/// The capability's result schema: a version 1, 2 or 3 result.
 /// @return The schema's canonical text.
 export [[nodiscard]] auto capability_result_schema_json() -> std::string;
-/// The capability's limits schema: version 1's limits or version 2's.
+/// The capability's limits schema: version 1's, 2's or 3's limits.
 /// @return The schema's canonical text.
 export [[nodiscard]] auto capability_limits_schema_json() -> std::string;
 
@@ -190,12 +214,13 @@ export struct limits {
   std::optional<claude_commands> claude_commands_{};  ///< Claude's commands, when granted.
   bool                           codex_commands_{false};  ///< Codex's `any_in_sandbox`, when granted.
   std::optional<std::uint64_t>   codex_max_run_tokens_{}; ///< The per-run Codex token ceiling, when granted.
+  std::uint32_t                  isolated_worktrees_{0};  ///< Version 3: isolated worktrees one root run may make, 0 to 64.
   std::uint32_t                  shape_{1};               ///< The version whose shape the grant was written in.
 };
 
 /// One call's input, after validation against its grant.
 export struct input {
-  std::uint32_t              contract_{1};       ///< 1 for `centurion.agent@1`, 2 for `centurion.agent@2`.
+  std::uint32_t              contract_{1};       ///< 1, 2 or 3: the `centurion.agent@N` the call came through.
   std::string                vendor_;            ///< "claude", or "codex" in version 2.
   std::string                prompt_;            ///< The whole prompt: UTF-8, no NUL.
   std::string                model_;             ///< A granted model name.
@@ -206,6 +231,7 @@ export struct input {
   double                     max_budget_usd_{0}; ///< Per-call budget in US dollars; 0 for Codex, which has none.
   std::uint64_t              deadline_ms_{0};    ///< Per-call deadline.
   bool                       commands_{false};   ///< Whether the call may run commands (version 2).
+  bool                       isolation_{false};  ///< Version 3: the call runs in a worktree of its own.
   /// A Claude call with commands: the grant's argv prefixes, each becoming one `Bash(<prefix>:*)` rule.
   std::vector<std::vector<std::string>> command_prefixes_{};
   /// A Claude call with commands: the per-command timeout, the grant's `max_command_ms` or else the call's deadline.
@@ -239,7 +265,8 @@ export [[nodiscard]] auto verify_repository(std::filesystem::path const& reposit
 export [[nodiscard]] auto strict_schema_violation(std::string_view schema_json) -> std::optional<std::string>;
 
 /// Validates one call's input: closed schema, every bound, and the grant. A refusal is `agent_input_refused`.
-/// An input without `contract` follows version 1's rules exactly; one with `contract` 2 follows version 2's.
+/// An input without `contract` follows version 1's rules exactly; one with `contract` 2 follows version 2's, and one with
+/// `contract` 3 version 2's plus `isolation`, which needs a version 3 grant with `isolated_worktrees` above 0.
 /// A Codex schema outside the strict subset is refused with the reason
 /// `schema_not_strict:<JSON pointer>`.
 /// @param input_json The activity's input object.
@@ -356,8 +383,12 @@ export struct usage_counts {
 
 /// The worktree a call ran in.
 export struct workspace_info {
-  std::string path_;        ///< The worktree directory.
-  std::string base_commit_; ///< The 40-hex commit it was cut from.
+  std::string path_;            ///< The worktree directory.
+  std::string base_commit_;     ///< The 40-hex commit it was cut from.
+  bool        isolated_{false}; ///< Version 3: a worktree of the call's own.
+  bool        kept_{false};     ///< Version 3: it changed, so it was kept and its state committed.
+  std::string head_commit_{};   ///< Version 3, when kept: the commit of its state.
+  std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<root_run_id>/<activity_id>`.
 };
 
 /// The bytes a denial's target keeps, cut on a character boundary.
