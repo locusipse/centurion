@@ -1008,6 +1008,26 @@ end"""),
   end
   return tostring(v)
 end"""),
+    "js_try": (["js_str"], """local js_try_depth = 0
+local function js_raise(code, message)
+  if js_try_depth > 0 then
+    error({ js_throw = true, code = code, message = message }, 0)
+  end
+  return wf.fail(code, message)
+end
+local function js_raise_value(value, message)
+  if js_try_depth > 0 then
+    error({ js_throw = true, thrown = true, value = value, code = "script_error", message = message }, 0)
+  end
+  return wf.fail("script_error", message)
+end
+local function js_caught(err)
+  if type(err) == "table" and err.js_throw then
+    if err.thrown then return err.value end
+    return { name = "Error", message = js_str(err.message), code = err.code }
+  end
+  return { name = "TypeError", message = js_str(err) }
+end"""),
     "js_truthy": ([], "local function js_truthy(v)\n  return v ~= nil and v ~= false and v ~= 0 and v ~= \"\"\nend"),
     "js_add": (["js_str"], "local function js_add(a, b)\n  if type(a) == \"string\" or type(b) == \"string\" then\n"
                            "    return js_str(a) .. js_str(b)\n  end\n  return a + b\nend"),
@@ -1258,8 +1278,15 @@ end"""),
                                 "    results[i] = library[i]\n"
                                 "    if posts[i] then results[i] = posts[i](library[i]) end\n  end\n"
                                 "  return js_sized(results, library.n)\nend"),
-    "js_throw": ([], """local function js_throw(code, message)
-  error({ js_throw = true, code = code, message = message }, 0)
+    "js_throw": ([], """local function js_throw(code, message, value, thrown)
+  error({ js_throw = true, code = code, message = message, value = value, thrown = thrown }, 0)
+end
+local function js_caught(err)
+  if type(err) == "table" and err.js_throw then
+    if err.thrown then return err.value end
+    return { name = "Error", message = tostring(err.message), code = err.code }
+  end
+  return { name = "TypeError", message = tostring(err) }
 end"""),
     "js_fanout": (["js_sized", "js_cost"], """local js_fanouts = { fanout = 0, pipeline = 0 }
 local function js_fanout(kind, items, opts, input_args)
@@ -1381,6 +1408,10 @@ class Translator:
         self.indent = 0
         self.func_depth = 0
         self.loops = []
+        # The `try` bodies and handlers being translated in the current function, innermost last: each is a closure, so a
+        # `return`, `break` or `continue` in it leaves the closure as a tag the code after the `pcall` acts on.
+        self.try_frames = []
+        self.raising = False  # the script has a `try`: its checks raise a catchable error inside one
         self.counter = 0
         self.helpers = set()
         self.top_names = []
@@ -1430,6 +1461,7 @@ class Translator:
         names = list(dict.fromkeys(names))
         self.bundle_name = self.name or (self.meta or {}).get("name") or "bundle"
         self.record_top(top)
+        self.raising = contains_kind(top, "try")
         self.scopes.append(set(names))
         self.top_names = [lua_name(n) for n in names]
         self.pretaint(stmts)
@@ -1711,7 +1743,10 @@ class Translator:
                 self.agent_value(st["expr"], st["line"], returning=True)
                 return
             value = self.expr(st["expr"]) if st["expr"] is not None else "nil"
-            if self.func_depth == 0:
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"do return {{k = \"return\", v = {value}}} end")
+            elif self.func_depth == 0:
                 self.emit(f"do return wf.finish({value}) end")
             else:
                 self.emit(f"do return {value} end")
@@ -1734,22 +1769,21 @@ class Translator:
             self.for_of(st)
         elif k == "for":
             self.for_classic(st)
-        elif k == "break":
-            if not self.loops:
-                self.problem("break_outside_loop", st["line"])
-            self.emit("break")
-        elif k == "continue":
-            if not self.loops:
-                self.problem("continue_outside_loop", st["line"])
+        elif k in ("break", "continue"):
+            if self.loops:
+                if k == "break":
+                    self.emit("break")
+                else:
+                    self.loops[-1]["continue"] = True
+                    self.emit(f"goto {self.loops[-1]['label']}")
+            elif self.try_frames and self.try_frames[-1]["loop_outside"]:
+                # The loop is outside the try's closure: the tag leaves the closure, and the code after the pcall acts.
+                self.try_frames[-1]["tags"].add(k)
+                self.emit(f"do return {{k = \"{k}\"}} end")
             else:
-                self.loops[-1]["continue"] = True
-                self.emit(f"goto {self.loops[-1]['label']}")
+                self.problem(f"{k}_outside_loop", st["line"])
         elif k == "throw":
-            self.use("js_error")
-            if self.child:
-                self.emit(f"{self.use('js_throw')}(\"stage_threw\", {self.throw_message(st['expr'])})")
-            else:
-                self.emit(f"wf.fail(\"script_error\", {self.throw_message(st['expr'])})")
+            self.throw_stmt(st)
         elif k == "try":
             self.try_stmt(st)
         else:
@@ -1786,7 +1820,7 @@ class Translator:
         self.tries_seen.add(id(st))
         parts = self.try_fallback_parts(st)
         if parts is None:
-            self.problem("try_catch", st["line"])
+            self.general_try(st)
             return
         name, call, fallback = parts
         target = lua_name(name)
@@ -1800,6 +1834,119 @@ class Translator:
         self.taint([name], call)
         self.taint([name], fallback)
         self.meaning_change("try_fallback", st["line"])
+
+    def general_try(self, st):
+        """`try { A } catch (e) { B }`: A runs in a closure under `pcall`, with the try depth raised so the script's own
+        checks and `throw` raise an error the `pcall` catches instead of ending the run. An activity failure, a library
+        refusal, a child that did not complete and an engine limit end the run through `workflow.fail` or the engine, which
+        no `pcall` catches. B runs with `e` bound to the caught value."""
+        line = st["line"]
+        if st["finally"] or st["handler"] is None:
+            self.problem("try_finally", line)
+            return
+        param = st["param"]
+        if param is not None and param[0] != "id":
+            self.problem("catch_binding_pattern", line)
+            return
+        self.meaning_change("catch_narrower", line)
+        tag, ok, err = self.fresh("js_t"), self.fresh("js_ok"), self.fresh("js_e")
+        frame = {"tags": set(), "loop_outside": bool(self.loops) or bool(self.try_frames and
+                                                                              self.try_frames[-1]["loop_outside"])}
+        if param is not None and self.refs_taint(st["block"]):
+            self.tainted.add(param[1])  # the caught value may carry another agent's output
+        self.use("js_throw" if self.child else "js_try")
+        self.emit("do")
+        self.indent += 1
+        self.emit(f"local {tag}")
+        if not self.child:
+            self.emit(f"js_try_depth = js_try_depth + 1")
+        self.emit(f"local {ok}, {err} = pcall(function()")
+        self.closure_body(st["block"], frame)
+        self.emit("end)")
+        if not self.child:
+            self.emit(f"js_try_depth = js_try_depth - 1")
+        self.emit(f"if {ok} then")
+        self.emit(f"  {tag} = {err}")
+        self.emit("else")
+        name = lua_name(param[1]) if param is not None else "_"
+        self.indent += 1
+        self.emit(f"{tag} = (function({name})")
+        self.closure_body(st["handler"], frame, [param[1]] if param is not None else [])
+        self.emit(f"end)(js_caught({err}))")
+        self.indent -= 1
+        self.emit("end")
+        self.act_on_tag(tag, frame["tags"], line)
+        self.indent -= 1
+        self.emit("end")
+
+    def closure_body(self, stmts, frame, params=()):
+        """The statements of a try body or handler, inside the closure the caller opened: no loop of the enclosing code is
+        reachable by `break` or `continue` from here, so those leave as tags."""
+        saved = self.loops
+        self.loops = []
+        self.try_frames.append(frame)
+        self.scopes.append(set(params))
+        self.indent += 1
+        self.body(stmts)
+        self.indent -= 1
+        self.scopes.pop()
+        self.try_frames.pop()
+        self.loops = saved
+
+    def act_on_tag(self, tag, tags, line):
+        """After a try: does what a `return`, `break` or `continue` inside it asked for, or passes the tag on to the
+        enclosing try's closure."""
+        if not tags:
+            return
+        self.emit(f"if {tag} ~= nil then")
+        self.indent += 1
+        if "return" in tags:
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"if {tag}.k == \"return\" then return {tag} end")
+            elif self.func_depth == 0:
+                self.emit(f"if {tag}.k == \"return\" then return wf.finish({tag}.v) end")
+            else:
+                self.emit(f"if {tag}.k == \"return\" then return {tag}.v end")
+        for k in ("break", "continue"):
+            if k not in tags:
+                continue
+            if self.loops:
+                if k == "break":
+                    self.emit(f"if {tag}.k == \"break\" then break end")
+                else:
+                    self.loops[-1]["continue"] = True
+                    self.emit(f"if {tag}.k == \"continue\" then goto {self.loops[-1]['label']} end")
+            elif self.try_frames:
+                self.try_frames[-1]["tags"].add(k)
+                self.emit(f"if {tag}.k == \"{k}\" then return {tag} end")
+            else:
+                self.problem(f"{k}_outside_loop", line)
+        self.indent -= 1
+        self.emit("end")
+
+    def throw_stmt(self, st):
+        """`throw x`: the thrown value is what a `catch` binds; outside every `try` the run ends with `script_error`, and
+        in a child run the item is null."""
+        expr = st["expr"]
+        is_error = expr["k"] == "new" and expr["callee"]["k"] == "id" and expr["callee"]["name"] == "Error"
+        if not self.child and not self.raising:
+            self.use("js_error")
+            self.emit(f"wf.fail(\"script_error\", {self.throw_message(expr)})")
+            return
+        value = self.fresh("js_v")
+        if is_error:
+            message = self.expr(expr["args"][0]) if expr["args"] else lua_quote("error")
+            self.emit(f"local {value} = {{name = \"Error\", message = {self.use('js_str')}({message})}}")
+            text = f"{value}.message"
+        else:
+            self.emit(f"local {value} = {self.expr(expr)}")
+            text = f"{self.use('js_str')}({value})"
+        if self.child:
+            self.emit(f"{self.use('js_throw')}(\"stage_threw\", {text}, {value}, true)")
+        else:
+            self.use("js_try")
+            self.emit(f"js_raise_value({value}, {text})")
 
     def throw_message(self, expr):
         if expr["k"] == "new" and expr["callee"]["k"] == "id" and expr["callee"]["name"] == "Error":
@@ -1991,9 +2138,17 @@ class Translator:
 
     def emit_nil_check(self, value, reply, line):
         self.emit(f"if {value} == nil then")
-        fail = self.use("js_throw") if self.child else "wf.fail"
+        fail = self.use("js_throw") if self.child else self.check_fail()
         self.emit(f"  {fail}(\"agent_failed\", {self.failure_message(reply, line)})")
         self.emit("end")
+
+    def check_fail(self):
+        """The call a script-level check of the parent makes: `js_raise` when the script has a `try`, so the check is
+        caught inside one and ends the run outside every one; `wf.fail` otherwise."""
+        if self.raising:
+            self.use("js_try")
+            return "js_raise"
+        return "wf.fail"
 
     def agent_assign(self, js_name, node, declare):
         """`x = await agent(...)`: assigns the result, and ends the run when it is nil and the script never checks it."""
@@ -2026,7 +2181,11 @@ class Translator:
         self.emit(f"local {value}, {reply} = {text}")
         self.emit_nil_check(value, reply, call["line"])
         if returning:
-            self.emit(f"return wf.finish({value})" if self.func_depth == 0 else f"return {value}")
+            if self.try_frames:
+                self.try_frames[-1]["tags"].add("return")
+                self.emit(f"do return {{k = \"return\", v = {value}}} end")
+            else:
+                self.emit(f"return wf.finish({value})" if self.func_depth == 0 else f"return {value}")
         self.indent -= 1
         self.emit("end")
 
@@ -2189,9 +2348,9 @@ class Translator:
 
     def function_text(self, params, emit_body):
         """Lua text of a function value. `emit_body` writes its statements; the parameters are in scope."""
-        saved = (self.lines, self.indent, self.loops)
+        saved = (self.lines, self.indent, self.loops, self.try_frames)
         names = [p[1] for p in params if p[0] == "id"]
-        self.lines, self.indent, self.loops = [], 0, []
+        self.lines, self.indent, self.loops, self.try_frames = [], 0, [], []
         self.func_depth += 1
         self.scopes.append(set(names))
         self.indent = 1
@@ -2200,7 +2359,7 @@ class Translator:
         self.scopes.pop()
         self.func_depth -= 1
         body = "\n".join(self.lines)
-        self.lines, self.indent, self.loops = saved
+        self.lines, self.indent, self.loops, self.try_frames = saved
         lua_params = ", ".join(lua_name(n) for n in names)
         return f"function({lua_params})\n{body}\n" + "  " * self.indent + "end" if body else \
             f"function({lua_params})\nend"
@@ -3065,6 +3224,17 @@ def ascii_literal_list(node):
     return all(item["k"] == "num" or item["value"].isascii() for item in node["items"])
 
 
+def contains_kind(node, kind):
+    """Whether the tree has a node of `kind`."""
+    if isinstance(node, dict):
+        if node.get("k") == kind:
+            return True
+        return any(contains_kind(v, kind) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(contains_kind(v, kind) for v in node)
+    return False
+
+
 def contains_function(node):
     if isinstance(node, dict):
         if node.get("k") in ("arrow", "fnexpr", "fundecl"):
@@ -3163,6 +3333,8 @@ def prelude_names(translator, child):
     pending = list(translator.helpers)
     if child:
         pending.append("js_throw")
+    elif translator.raising and set(pending) & set(SCRIPT_CHECK_HELPERS):
+        pending.append("js_try")
     while pending:
         helper = pending.pop()
         if helper in needed:
@@ -3187,6 +3359,8 @@ def prelude_of(translator, child):
             text = HELPERS[helper][1]
             if child and helper in SCRIPT_CHECK_HELPERS:
                 text = text.replace("wf.fail(", "js_throw(")
+            elif translator.raising and helper in SCRIPT_CHECK_HELPERS:
+                text = text.replace("wf.fail(", "js_raise(")
             out.append(text)
     return out
 

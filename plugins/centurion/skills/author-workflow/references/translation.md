@@ -157,7 +157,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | `agent(...).then(r => expr)` as a parallel item | the item's post-processing; it runs on every slot, nil included, as `.then` runs on a null result |
 | `phase(title)`, `log(msg)` | `wf.phase`, `wf.log` |
 | `return value` at top level | `wf.finish(value)` |
-| `throw new Error(msg)` or `throw x` | `wf.fail("script_error", msg)` |
+| `throw new Error(msg)` or `throw x` | `wf.fail("script_error", msg)`; in a script with a `try`, an error a `catch` takes inside one (see [Try and catch](#try-and-catch)) |
 | `if`, `for…of`, C-style `for`, `while`, `break`, `continue` | Lua loops (`continue` is a `goto`) |
 | `a && b`, `a || b`, `a ?? b`, `c ? a : b`, `===`, `!==`, `+` on strings | the same meaning (right operands are lazy) |
 | templates, `String(x)`, string `+`, `Boolean(x)`, `JSON.parse(s)` | `..` with `js_str` (an array joins its items' text with `,`, a hole or `null` is empty, an object is `[object Object]`, as JavaScript does), `json.decode` |
@@ -168,6 +168,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | `xs.sort()` with no comparator | `js_sort`: in place, by string, stable; a missing item ends the run |
 | `Object.keys(o)`, `Object.entries(o)` | `js_keys`, `js_entries` (pairs are two-item arrays: `e[0]`, `e[1]`) |
 | `let x = null; try { x = await agent(...) } catch { x = EXPR }` | `x = wf.agent(...)`, then `if x == nil then x = EXPR end` (see [The try fallback](#the-try-fallback)) |
+| any other `try { A } catch (e) { B }` | a `pcall` over a closure holding `A`, then `B` with `e` bound (see [Try and catch](#try-and-catch)) |
 | `typeof x`, `Array.isArray(x)` | `js_typeof`, `type(x) == "table"` |
 | `.length`, `.map`, `.filter` (also `.filter(Boolean)`), `.find`, `.some`, `.every`, `.forEach`, `.join`, `.concat`, `.includes`, `.push`, `.slice`, `.trim`, `.split`, `.startsWith`, `.endsWith`, `.toLowerCase`, `.toUpperCase` | prelude helpers, emitted only when used |
 
@@ -286,8 +287,35 @@ assignment of one already declared name to the call in the `try`, and in the `ca
 an expression that does not read the caught error and does not call `agent` or `parallel`. The translation is the
 meaning change `try_fallback`: the `catch` of Claude Code also takes a refused input and an unknown outcome, which end
 the run here.
-Every other `try`, such as one with a `finally`, a second statement, a `catch` that reads the error or assigns
-another name, or a `const` inside the `try`, is `try_catch`.
+Every other `try` is translated as a general one, below.
+
+### Try and catch
+
+`try { A } catch (e) { B }`, with or without the binding, becomes a `pcall` over a closure holding `A`; when it fails,
+`B` runs with `e` bound to what was caught:
+
+- **What a `catch` takes.** Script-level errors only: a `throw` (then `e` is the thrown value, and `new Error(msg)` is
+  `{name = "Error", message = msg}`), the translator's own checks (`agent_failed` for a failed call the script reads
+  without a check, `spread_of_non_array`, `set_of_non_primitive`, `sort_of_non_primitive`, `object_keys_of_non_object`;
+  `e` is `{name = "Error", message, code}`) and any other Lua error, such as a read of a missing value (`e` is
+  `{name = "TypeError", message}`). This holds at any depth of the calls the translator emits: the prelude keeps a
+  `try` depth, and a check raises an error while it is above 0 and ends the run through `wf.fail` otherwise. Outside
+  every `try` nothing changes.
+- **What it never takes.** An activity failure (a refused input, `agent_input_refused`; an unclear outcome), a library
+  refusal (such as `invalid_options`), a child run that did not complete (`parallel_child_failed`), the run cost
+  ceiling, an engine limit (`resource_exhausted`, the run deadline) and the instruction and memory limits end the run
+  inside a `try` too, with the code, the log and the phase they carry: they leave through `workflow.fail` or the engine,
+  which no `pcall` catches. This is the meaning change `catch_narrower`, recorded for every such `try`.
+- **Control flow.** `return`, `break` and `continue` inside `A` or `B` leave the closure as a tag that the code after
+  the `pcall` acts on, through any number of nested `try`s. A `const` or `let` inside `A` is local to `A`.
+- **Replay.** An agent call inside `A` suspends the run as anywhere else; the next evaluation runs `A` again from the
+  start and reads the call's recorded result, so a `try` around calls is deterministic.
+- **In a child run** (a helper fan-out item or a pipeline item) a check and a `throw` raise an error whether or not a
+  `try` is open: a `catch` in the helper takes it, and without one the item is `null`.
+
+`finally` is not translated (`try_finally`): it would not run when one of the failures above unwinds the body. A
+`catch` that destructures its error is `catch_binding_pattern`. A `try` inside code the translator does not emit is
+still `try_catch`.
 
 ### Model and effort
 
@@ -382,6 +410,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `parallel_write` | A call inside `parallel` can `Edit` or `Write`, has commands, or runs on Codex with `workspace-write` (it can `Edit` or `Write`); every item shares the root run's one worktree, and two builds in one tree collide |
 | `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
 | `try_fallback` | The `catch` of the [try fallback](#the-try-fallback) takes fewer failures than in Claude Code |
+| `catch_narrower` | A [general `catch`](#try-and-catch) takes script-level errors only: an activity failure, a library refusal and an engine limit end the run where Claude Code's `catch` would take them |
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
@@ -399,7 +428,8 @@ to write the same thing:
 
 | Construct | Why it is reported | Write instead |
 |---|---|---|
-| `try_catch` | A failed call ends the run; it does not throw into the script, so only the [try fallback](#the-try-fallback) translates | check the value: `agent` returns `nil` when the outcome is not `completed` |
+| `try_finally`, `catch_binding_pattern` | A `finally` would not run when a boundary failure unwinds the body; a destructured error is not translated (see [Try and catch](#try-and-catch)) | move the `finally` code after the `try`; bind the error to a name |
+| `try_catch` | A `try` inside code the translator does not emit, such as an item it reports | fix the construct around it |
 | `pipeline_arity`, `pipeline_option`, `pipeline_stage` | A `pipeline` needs items and at least one stage, takes no options, and a stage is an arrow, a function expression or a top-level function's name | write the stages inline |
 | `parallel_helper_free_variable:NAME`, `pipeline_stage_free_variable:NAME` | A child run cannot share a value that changes, or one whose value calls an agent (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) | pass it as an argument, or through `args` |
 | `nested_fan_out_in_stage`, `parallel_mixed_items`, `fan_out_function_argument`, `child_name_collision`, `invalid_child_name` | A fan-out inside a child run, helper and agent items in one `parallel`, a function passed to a helper, two helpers whose names differ only in case or `_`, a child name past 64 characters | move the fan-out to the top level, split the `parallel`, rename |
