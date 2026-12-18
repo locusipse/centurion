@@ -1155,10 +1155,70 @@ class FanOutTest(unittest.TestCase):
                 "const r = await parallel(['a'].map(x => () => look(x)))\nreturn r\n")
         self.assertIn("helper_phase_in_child", names_of(translate_script(body)["meaning_changes"]))
 
-    def test_helper_and_agent_items_in_one_parallel_are_reported(self):
+    def test_helper_and_agent_items_in_one_parallel_each_run_in_a_child(self):
         body = ("async function look(x) { return await agent(`Look ${x}`, " + self.CALL + ") }\n"
                 "const r = await parallel([() => look('a'), () => agent('b', " + self.CALL + ")])\nreturn r\n")
-        self.assertIn("parallel_mixed_items", names_of(translate_script(body)["problems"]))
+        result = translate_script(body)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(sorted(result["children"]), ["probe-js-fn-look", "probe-js-item-1"])
+        self.assertIn('{workflow = "probe-js-fn-look@1", params = {a1 = "a"}}, '
+                      '{workflow = "probe-js-item-1@1", params = {}}', result["files"]["main.lua"])
+
+    def test_a_thunk_with_a_body_runs_in_a_child_of_its_own(self):
+        """A block body or an `async` thunk is one item of a child bundle made for it: the `map` callback's parameters
+        are passed as data, top-level constants and functions are declared again in the child."""
+        body = ("const P = 'Check'\nfunction label(x) { return P + ' ' + x }\n"
+                "const r = await parallel(args.xs.map((x, i) => async () => {\n  const a = await agent(label(x), "
+                + self.CALL + ")\n  return { a, i }\n}))\n"
+                "const s = await parallel([() => { return agent('b', " + self.CALL + ") }])\nreturn { r, s }\n")
+        result = translate_script(body)
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertIn('return {workflow = "probe-js-item-1@1", params = {["x"] = x, ["i"] = i}}', main)
+        self.assertIn('js_fanout("fanout", {{workflow = "probe-js-item-2@1", params = {}}}, nil, args)', main)
+        child = result["children"]["probe-js-item-1"]["main.lua"]
+        self.assertIn('local x = js_input.params["x"]', child)
+        self.assertIn("P = \"Check\"", child)
+        self.assertIn("label = function(x)", child)
+        self.assertIn("return js_child_finish(js_ok, js_value)", child)
+        grant = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(grant["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])  # the calls name no tools
+
+    def test_a_thunk_that_reads_or_changes_what_a_child_cannot_share_is_reported(self):
+        cases = {
+            # A local of the enclosing code is not data the child gets.
+            "parallel_item_free_variable:seen": "function f(xs) {\n  const seen = []\n  return parallel(xs.map(x => "
+                                                "async () => { return seen.length + x }))\n}\nreturn await f([1])\n",
+            # A top-level name that changes cannot be declared again in the child.
+            "parallel_item_free_variable:count": "let count = 0\ncount = 1\nconst r = await parallel([async () => "
+                                                 "{ return count }])\nreturn r\n",
+            # A captured parameter the item changes would be a copy, where every JavaScript item shares the one value.
+            "parallel_item_changes_variable:x": "const r = await parallel(args.xs.map(x => () => { x.done = true; "
+                                                "return x }))\nreturn r\n",
+            "nested_fan_out_in_stage": "const r = await parallel([async () => { return parallel([() => agent('a', "
+                                       + self.CALL + ")]) }])\nreturn r\n",
+        }
+        for construct, body in cases.items():
+            result = translate_script(body)
+            self.assertFalse(result["ok"], construct)
+            self.assertIn(construct, names_of(result["problems"]), construct)
+        # An item that is not a thunk at all stays parallel_item_not_thunk.
+        result = translate_script("const r = await parallel([args.thunk])\nreturn r\n")
+        self.assertIn("parallel_item_not_thunk", names_of(result["problems"]))
+
+    def test_a_try_inside_a_thunk_with_a_body_is_translated_in_its_child(self):
+        body = ("const r = await parallel(args.ds.map(d => async () => {\n  try {\n    const result = await agent(d.prompt, "
+                + self.CALL + ")\n    return { result }\n  } catch (e) {\n    return { result: 'none', error: "
+                "String(e && e.message ? e.message : e) }\n  }\n}))\nreturn { n: r.length }\n")
+        result = translate_script(body)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("catch_narrower", names_of(result["meaning_changes"]))
+        self.assertIn("pcall(function()", result["children"]["probe-js-item-1"]["main.lua"])
+
+    def test_a_writing_item_with_a_body_is_parallel_write(self):
+        result = translate_script("const r = await parallel([async () => { return agent('Edit it', "
+                                  "{ model: 'haiku', effort: 'low', tools: ['Edit'] }) }])\nreturn r\n")
+        self.assertIn("parallel_write", names_of(result["meaning_changes"]))
 
     def test_a_function_argument_and_a_name_collision_are_reported(self):
         body = ("async function look(f) { return await agent('x', " + self.CALL + ") }\n"
@@ -1744,6 +1804,22 @@ class RunTest(unittest.TestCase):
                 self.assertTrue(any(line.startswith("installed " + name) for line in lines), name)
             outcome = json.loads(lines[settled + 1][len("  result: "):])
             self.assertEqual(len(outcome["result"]["results"]), 9)
+
+    def test_parallel_items_with_a_body_run_as_child_runs_and_a_throw_is_a_null(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "inline-items.js", Path(root) / "inline", repo)
+            run = self.centurion(database, "run", "start", "inline-items-js@1", "--input",
+                                 '{"files":["a","bad","c"]}', "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"]["reviews"], [{"file": "a", "index": 0, "answer": "the answer"},
+                                                            {"file": "c", "index": 2, "answer": "the answer"}])
+            self.assertEqual(outcome["result"]["nulls"], 1)
+            self.assertEqual(outcome["result"]["pair"], ["the answer", "block item"])
+            self.assertEqual(outcome["logs"], ["phase: Review", "fanout-1.item-1: reviewing a",
+                                               "fanout-1.item-2: threw stage_threw: cannot review bad",
+                                               "fanout-1.item-3: reviewing c"])
 
     def test_try_catches_script_level_errors_and_never_a_boundary(self):
         """A `throw`, the translator's own checks and a Lua error inside `try` are caught and the run completes; a library
