@@ -181,6 +181,55 @@ class CeilingTest(unittest.TestCase):
             self.assertIn("no money left", out)
 
 
+class StateLockTest(unittest.TestCase):
+    """Two commands on one directory never lose each other's update: each reads, changes and writes the state file
+    under a lock, and a Centurion side holds its share of the ceiling in the file while its run goes on."""
+
+    def test_concurrent_updates_all_land(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root) / "d"
+            quiet(compare.prepare, directory)
+            script = ("import sys, time\nsys.path.insert(0, sys.argv[1])\nimport compare\nfrom pathlib import Path\n"
+                      "with compare.locked_state(Path(sys.argv[2])) as state:\n"
+                      "    seen = state.setdefault('seen', [])\n    time.sleep(0.05)\n    seen.append(sys.argv[3])\n")
+            workers = [subprocess.Popen([sys.executable, "-c", script, str(HERE), str(directory), str(index)])
+                       for index in range(8)]
+            for worker in workers:
+                self.assertEqual(worker.wait(), 0)
+            self.assertEqual(sorted(compare.load_state(directory)["seen"]), [str(index) for index in range(8)])
+
+    def test_a_centurion_side_keeps_what_another_command_wrote_while_it_ran(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root) / "d"
+            quiet(compare.prepare, directory)
+            seen = {}
+
+            def run(command, **kwargs):
+                if "--run" not in command:  # the metrics read and git: nothing to read here
+                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
+                # While this side runs, its share is held in the file, and another command records a pair of its own.
+                held = compare.load_state(directory)["pairs"]["pipeline"]["centurion"]
+                seen["held"] = (held["status"], held["cost_usd"])
+                with compare.locked_state(directory) as state:
+                    state["pairs"]["plan-build-fix"]["claude"] = {"run_id": "other", "cost_usd": 1.0}
+                return subprocess.CompletedProcess(command, 0, stdout="run: r-1\nr-1  completed  x\n"
+                                                   '  result: {"result":{"units":4},"logs":[]}\n', stderr="")
+
+            original = compare.subprocess.run
+            compare.subprocess.run = run
+            try:
+                code, out = quiet(compare.main, ["centurion", str(directory), "pipeline", "--centurion",
+                                                 str(Path(root) / "none")])
+            finally:
+                compare.subprocess.run = original
+            self.assertEqual(code, 0, out)
+            self.assertEqual(seen["held"], ("running", 10.0))
+            pairs = compare.load_state(directory)["pairs"]
+            self.assertEqual(pairs["plan-build-fix"]["claude"]["run_id"], "other")
+            self.assertEqual(pairs["pipeline"]["centurion"]["run_id"], "r-1")
+            self.assertEqual(pairs["pipeline"]["centurion"]["status"], "completed")
+
+
 class PrepareTest(unittest.TestCase):
     def test_prepare_copies_the_fixture_twice_per_pair_and_names_the_claude_side(self):
         with TemporaryDirectory() as root:
