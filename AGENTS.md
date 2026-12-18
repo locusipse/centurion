@@ -287,7 +287,8 @@ Register every new README or spec in this table or from a linked document.
 - `plugins/centurion/` is installed by `cmake --install` under
   `share/centurion/plugins/centurion` beside the marketplace file in
   `share/centurion/.claude-plugin/`, without the translator's `test_*.py` and
-  `fixtures/` (the top-level `CMakeLists.txt`).
+  `fixtures/`, and without the comparison check, `compare.py` and `compare/`
+  (the top-level `CMakeLists.txt`).
 - `cmake/`: target helpers, the architecture check, the LLVM toolchain and
   lint, as in impulsor. `extern/centurion-engine/`: the engine.
 

@@ -11,7 +11,7 @@ license.
 
 ## Status
 
-Status (2026-12-16):
+Status (2026-12-18):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
@@ -32,7 +32,10 @@ Status (2026-12-16):
   - the delivery chain's bundles and Centurion's store activities.
 - Built and tested offline: model-call metrics (`centurion run metrics`),
   replay from recordings (`centurion recording export`) and Lua evals
-  (`centurion eval`). An observed live run on 2026-12-15 passed the turn eval
+  (`centurion eval`). Paste and run: the translator installs and runs a
+  Claude Code workflow script (`js2lua.py --run`), with its fan-out of a
+  helper and its `pipeline` as child runs, under a run cost ceiling; its live
+  comparison with Claude Code has not been run. An observed live run on 2026-12-15 passed the turn eval
   on Claude Code and Codex; two example evals failed live on open findings.
 - Partial: the session capability over the Impulsor library is exercised
   offline, and one authenticated Codex exec qualification has passed; the
