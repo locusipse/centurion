@@ -69,7 +69,7 @@ class TranslationTest(unittest.TestCase):
         result = js2lua.translate(fixture("unsupported"), "unsupported-js", 1, "/abs/repo")
         self.assertFalse(result["ok"])
         constructs = sorted({c for c, _ in result["problems"]})
-        for expected in ("unsupported_option:agentType", "global_call:Promise.all", "pipeline", "try_catch",
+        for expected in ("unsupported_option:agentType", "global_call:Promise.all", "pipeline_arity", "try_catch",
                          "global_call:Date.now"):
             self.assertIn(expected, constructs)
         self.assertNotIn("files", result)
@@ -1073,6 +1073,156 @@ class ImplicitToolsTest(unittest.TestCase):
             self.assertIn(construct, names_of(refused["problems"]), options)
 
 
+class FanOutTest(unittest.TestCase):
+    """Helper fan-out and `pipeline`: one child bundle per helper or per pipeline, beside the parent, with the stages or
+    the helper and the top-level values they read."""
+
+    CALL = "{ model: 'haiku', effort: 'low' }"
+
+    def test_a_helper_fan_out_writes_a_child_bundle_per_helper(self):
+        result = js2lua.translate(fixture("fan-out"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(list(result["children"]), ["fan-out-js-fn-review-file"])
+        main = result["files"]["main.lua"]
+        self.assertIn('js_fanout("fanout", js_map(args.files, function(f)', main)
+        self.assertIn('return {workflow = "fan-out-js-fn-review-file@1", params = {a1 = f, a2 = 1}}', main)
+        child = result["children"]["fan-out-js-fn-review-file"]
+        manifest = json.loads(child["bundle.json"])
+        self.assertEqual(manifest["name"], "fan-out-js-fn-review-file")
+        self.assertNotIn("grants", manifest)  # it holds the parent's agent.run grant, narrowed to it
+        body = child["main.lua"]
+        self.assertIn("local args = js_input.args", body)
+        self.assertIn("return reviewFile(js_input.params.a1, js_input.params.a2)", body)
+        self.assertIn('js_throw("stage_threw", ', body)  # a throw makes the item null
+        self.assertIn("return js_child_finish(js_ok, js_value)", body)
+        self.assertIn('PREFIX = "Review"', body)  # the literal constant it reads
+        self.assertIn("FINDINGS = {", body)  # and the schema constant
+        self.assertIn("parallel_write", names_of(result["meaning_changes"]))
+
+    def test_the_child_calls_add_to_the_parents_grant(self):
+        body = ("async function build(x) { return await agent(`Build ${x}`, { model: 'sonnet', effort: 'high', "
+                "tools: ['Edit'] }) }\n"
+                "const r = await parallel(['a', 'b'].map(x => () => build(x)))\nreturn r\n")
+        result = translate_script(body)
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["models"], {"claude": ["sonnet"]})
+        self.assertEqual(limits["efforts"], {"claude": ["high"]})
+        self.assertEqual(limits["tools"], ["Edit"])
+
+    def test_a_helper_that_reads_a_mutable_top_level_name_is_reported(self):
+        for head in ("let seen = []\n", "const seen = []\nseen.push('x')\n", "var seen = 1\n"):
+            body = (head + "async function look(x) { return await agent(`Look ${x} ${seen}`, " + self.CALL + ") }\n"
+                    "const r = await parallel(['a'].map(x => () => look(x)))\nreturn r\n")
+            result = translate_script(body)
+            self.assertFalse(result["ok"], head)
+            self.assertIn("parallel_helper_free_variable:seen", names_of(result["problems"]), head)
+
+    def test_a_helper_may_read_constants_functions_and_args(self):
+        body = ("const ROOT = '/abs/repo'\nconst label = (x) => `${ROOT}/${x}`\n"
+                "async function look(x) { return await agent(`Look ${label(x)} for ${args.goal}`, " + self.CALL + ") }\n"
+                "const r = await parallel([() => look('a'), () => look('b')])\nreturn r\n")
+        result = translate_script(body)
+        self.assertTrue(result["ok"], result)
+        child = result["children"]["probe-js-fn-look"]["main.lua"]
+        self.assertIn('ROOT = "/abs/repo"', child)
+        self.assertIn("label = function(x)", child)
+
+    def test_a_constant_whose_value_calls_an_agent_is_not_shared(self):
+        body = ("const plan = await agent('Plan.', " + self.CALL + ")\n"
+                "async function look(x) { return await agent(`Look ${x} ${plan}`, " + self.CALL + ") }\n"
+                "const r = await parallel(['a'].map(x => () => look(x)))\nreturn r\n")
+        self.assertIn("parallel_helper_free_variable:plan", names_of(translate_script(body)["problems"]))
+
+    def test_a_fan_out_inside_a_helper_or_a_stage_is_reported(self):
+        body = ("async function both(x) { return await parallel([() => agent(`a ${x}`, " + self.CALL + ")]) }\n"
+                "const r = await parallel(['a'].map(x => () => both(x)))\nreturn r\n")
+        self.assertIn("nested_fan_out_in_stage", names_of(translate_script(body)["problems"]))
+        body = ("const r = await pipeline(['a'], async (x) => await pipeline([x], async (y) => y))\nreturn r\n")
+        self.assertIn("nested_fan_out_in_stage", names_of(translate_script(body)["problems"]))
+
+    def test_a_phase_inside_a_helper_is_a_meaning_change(self):
+        body = ("async function look(x) { phase('Inner'); return await agent(`Look ${x}`, " + self.CALL + ") }\n"
+                "const r = await parallel(['a'].map(x => () => look(x)))\nreturn r\n")
+        self.assertIn("helper_phase_in_child", names_of(translate_script(body)["meaning_changes"]))
+
+    def test_helper_and_agent_items_in_one_parallel_are_reported(self):
+        body = ("async function look(x) { return await agent(`Look ${x}`, " + self.CALL + ") }\n"
+                "const r = await parallel([() => look('a'), () => agent('b', " + self.CALL + ")])\nreturn r\n")
+        self.assertIn("parallel_mixed_items", names_of(translate_script(body)["problems"]))
+
+    def test_a_function_argument_and_a_name_collision_are_reported(self):
+        body = ("async function look(f) { return await agent('x', " + self.CALL + ") }\n"
+                "const r = await parallel([() => look(() => 1)])\nreturn r\n")
+        self.assertIn("fan_out_function_argument", names_of(translate_script(body)["problems"]))
+        body = ("async function lookAt(x) { return await agent(`a ${x}`, " + self.CALL + ") }\n"
+                "async function look_at(x) { return await agent(`b ${x}`, " + self.CALL + ") }\n"
+                "const r = await parallel([() => lookAt(1), () => look_at(2)])\nreturn r\n")
+        self.assertIn("child_name_collision", names_of(translate_script(body)["problems"]))
+
+    def test_a_pipeline_writes_one_child_that_runs_every_stage_in_order(self):
+        result = js2lua.translate(fixture("pipeline"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(list(result["children"]), ["pipeline-js-pipe-1"])
+        main = result["files"]["main.lua"]
+        self.assertIn('js_pipeline(args.items, "pipeline-js-pipe-1@1", args)', main)
+        child = result["children"]["pipeline-js-pipe-1"]["main.lua"]
+        self.assertIn("local js_stage_1 = function(item)", child)
+        self.assertIn("local js_stage_2 = function(prev, item, index)", child)
+        order = [child.index("js_prev = js_stage_1(js_prev, js_item, js_input.index)"),
+                 child.index("js_prev = js_stage_2(js_prev, js_item, js_input.index)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('RULE = "Answer briefly."', child)
+
+    def test_a_stage_may_be_a_top_level_function(self):
+        body = ("async function first(x) { return await agent(`One ${x}`, " + self.CALL + ") }\n"
+                "const r = await pipeline(['a', 'b'], first, (prev) => prev)\nreturn r\n")
+        result = translate_script(body)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("js_prev = first(js_prev, js_item, js_input.index)",
+                      result["children"]["probe-js-pipe-1"]["main.lua"])
+
+    def test_pipeline_shapes_that_do_not_translate_are_named(self):
+        cases = (("const r = await pipeline(['a'])\n", "pipeline_arity"),
+                 ("const r = await pipeline(['a'], (x) => x, { concurrency: 2 })\n", "pipeline_option"),
+                 ("const r = await pipeline(['a'], 'stage')\n", "pipeline_stage"),
+                 ("let n = 0\nconst r = await pipeline(['a'], (x) => x + n)\n", "pipeline_stage_free_variable:n"))
+        for body, construct in cases:
+            result = translate_script(body + "return r\n")
+            self.assertFalse(result["ok"], body)
+            self.assertIn(construct, names_of(result["problems"]), body)
+
+    def test_a_stage_that_reads_the_previous_answer_keeps_the_read_only_set(self):
+        body = ("const r = await pipeline(['a'],\n"
+                "  async (x) => await agent(`One ${x}`, " + self.CALL + "),\n"
+                "  async (prev) => await agent(`Fix ${prev}`, " + self.CALL + "))\nreturn r\n")
+        child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
+        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", '
+                      '"Edit", "Write"}}', child)
+        self.assertIn('("Fix " .. js_str(prev)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}',
+                      child)
+
+    def test_items_from_another_agent_reach_every_stage_as_untrusted_text(self):
+        body = ("const list = await agent('List.', { model: 'haiku', effort: 'low', schema: { type: 'array' } })\n"
+                "const r = await pipeline(list, async (x) => await agent(`One ${x}`, " + self.CALL + "))\nreturn r\n")
+        child = translate_script(body)["children"]["probe-js-pipe-1"]["main.lua"]
+        self.assertIn('("One " .. js_str(x)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}}',
+                      child)
+
+    def test_the_command_line_writes_children_beside_the_bundle(self):
+        with TemporaryDirectory() as root:
+            out = Path(root) / "bundle"
+            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "pipeline.js"),
+                                  "--out", str(out), "--repository", "/abs/repo", "--json"], capture_output=True,
+                                 text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            report = json.loads(run.stdout)
+            child = Path(root) / "bundle.children" / "pipeline-js-pipe-1"
+            self.assertEqual(report["children"], [str(child)])
+            self.assertTrue((child / "main.lua").exists())
+            # Every .lua file inside a bundle's folder is one of its modules, so no child is inside it.
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["bundle.json", "main.lua"])
+
+
 class LuaTestCase(unittest.TestCase):
     """Run a translated script's main.lua under the plain `lua` binary, with the stand-ins above. Needs `lua`; the
     gate (`make test-all`, CENTURION_REQUIRE_RUN=1) fails without it, and a bare run skips."""
@@ -1342,6 +1492,96 @@ class RunTest(unittest.TestCase):
             self.assertIn('"implementation":"agent.run/claude-headless@2"', effects)
             self.assertIn('"implementation":"agent.run/codex-exec@1"', effects)
             self.assertIn('"commands":true', effects)
+
+    def run_env(self, root, **extra):
+        """A repository, a worktrees directory and a migrated database under `root`, for one run test."""
+        root = Path(root)
+        repo = root / "repo"
+        repo.mkdir()
+        repo = repo.resolve()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        worktrees = root / "worktrees"
+        worktrees.mkdir()
+        database = str(root / "centurion.db")
+        env = {"CENTURION_WORKTREES": str(worktrees), **extra}
+        self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
+        return repo, database, env
+
+    def install_translation(self, database, env, script, out, repo, *flags):
+        self.assertEqual(js2lua.main([str(HERE / "fixtures" / script), "--out", str(out), "--repository", str(repo),
+                                      *flags]), 0)
+        for folder in sorted(js2lua.children_dir(out).iterdir()) + [out]:
+            installed = self.centurion(database, "bundle", "install", str(folder), **env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+
+    def runs_by_item(self, database, env):
+        """Each pipeline child run's id, by the item its result names."""
+        listed = self.centurion(database, "run", "list", "--all", **env).stdout.splitlines()
+        runs = {}
+        for index, line in enumerate(listed):
+            if index + 1 < len(listed) and listed[index + 1].startswith("  result: "):
+                value = json.loads(listed[index + 1][len("  result: "):])
+                item = (value.get("result") or {}).get("item") if isinstance(value.get("result"), dict) else None
+                if item is not None:
+                    runs[item] = line.split()[0]
+        return runs
+
+    def history(self, database, env, run):
+        """The run's events as (time, name, key) triples."""
+        events = []
+        for line in self.centurion(database, "run", "history", run, **env).stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                events.append((parts[1], parts[2], parts[3] if len(parts) > 3 else ""))
+        return events
+
+    def test_a_helper_fan_out_runs_a_child_per_item_and_a_throw_is_a_null(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "fan-out.js", Path(root) / "fan", repo)
+            run = self.centurion(database, "run", "start", "fan-out-js@1", "--input", '{"files":["a","bad","c"]}',
+                                 "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"], {"done": 2, "total": 3, "files": ["a", "c"]})
+            # The children's logs reach the parent's, in item order.
+            self.assertEqual(outcome["logs"], ["phase: Review", "fanout-1.item-1: reviewing a",
+                                               "fanout-1.item-2: threw stage_threw: cannot review bad",
+                                               "fanout-1.item-3: reviewing c"])
+
+    def test_a_pipeline_has_no_barrier_and_a_throwing_stage_is_a_null(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "pipeline.js", Path(root) / "pipe", repo)
+            run = self.centurion(database, "run", "start", "pipeline-js@1", "--input",
+                                 '{"items":["slow","fast","boom"]}', "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"]["nulls"], 1)
+            self.assertEqual([r["item"] for r in outcome["result"]["results"]], ["slow", "fast"])
+            self.assertEqual(outcome["result"]["results"][1], {"item": "fast", "index": 1, "prev": "the answer",
+                                                               "second": "the answer"})
+            self.assertIn("pipeline-1.item-3: threw stage_threw: stage one refused boom", outcome["logs"])
+            # The fast item reached stage two while the slow one was still in stage one: no barrier between items.
+            runs = self.runs_by_item(database, env)
+            slow = self.history(database, env, runs["slow"])
+            fast = self.history(database, env, runs["fast"])
+            slow_first_done = next(t for t, name, key in slow if name == "activity.completed" and "agent-1" in key)
+            fast_second_started = next(t for t, name, key in fast if name == "activity.scheduled" and "agent-2" in key)
+            self.assertLess(fast_second_started, slow_first_done)
+
+    def test_an_engine_limit_in_a_pipeline_child_ends_the_parent(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "pipeline.js", Path(root) / "pipe", repo)
+            # Nine items of two calls each pass the default run's sixteen attempts.
+            items = json.dumps({"items": list("abcdefghi")})
+            run = self.centurion(database, "run", "start", "pipeline-js@1", "--input", items, "--wait", "--timeout",
+                                 "120", "--local", **env)
+            self.assertNotIn("completed", run.stdout)
+            self.assertIn("parallel_child_failed", run.stdout + run.stderr)
+            self.assertIn("resource_exhausted", run.stdout + run.stderr)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
