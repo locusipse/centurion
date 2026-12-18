@@ -220,10 +220,10 @@ TEST_CASE("A version 2 call is checked against its vendor's grant", "[host][agen
   auto const claude_only = *contract::validate_limits(v1_limits);
   CHECK(reason(with(codex_call, "model", R"("haiku")"), claude_only) == "vendor must be claude or codex and granted");
   CHECK_FALSE(reason(with(claude_call, "vendor", R"("gemini")"), both()).empty());
-  // The contract key is 2 or nothing, and the input stays closed.
-  CHECK(reason(with(claude_call, "contract", "1"), both()) == "contract must be 2");
-  CHECK(reason(with(claude_call, "contract", "3"), both()) == "contract must be 2");
-  CHECK(reason(with(claude_call, "contract", R"("2")"), both()) == "contract must be 2");
+  // The contract key is 2, 3 (version 3's activity) or nothing, and the input stays closed.
+  CHECK(reason(with(claude_call, "contract", "1"), both()) == "contract must be 2 or 3");
+  CHECK(reason(with(claude_call, "contract", "4"), both()) == "contract must be 2 or 3");
+  CHECK(reason(with(claude_call, "contract", R"("2")"), both()) == "contract must be 2 or 3");
   CHECK(reason(with(claude_call, "extra", "1"), both()) == "input has an unknown field");
   CHECK(reason(with(claude_call, "tools", R"(["Bash"])"), both()) ==
         "tools must be 1 to 5 unique tools from Read, Grep, Glob, Edit and Write");

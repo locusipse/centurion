@@ -16,6 +16,7 @@ import js2lua  # noqa: E402
 
 REPO = HERE.parents[4]
 LIBRARY = HERE.parent / "library" / "agent-call"
+LIBRARY_V3 = HERE.parent / "library" / "agent-call-v3"
 FAKE_CLAUDE = REPO / "src" / "host" / "testdata" / "fake-claude"
 FAKE_CODEX = REPO / "src" / "host" / "testdata" / "fake-codex"
 CENTURION = Path(os.environ.get("CENTURION_BIN", REPO / "build" / "debug" / "bin" / "centurion"))
@@ -1293,6 +1294,52 @@ class FanOutTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in out.iterdir()), ["bundle.json", "main.lua"])
 
 
+class IsolationTest(unittest.TestCase):
+    CALL = "{ model: 'haiku', effort: 'low', tools: ['Edit'], isolation: 'worktree' }"
+
+    def test_isolation_is_sent_and_makes_the_grant_version_3(self):
+        result = translate_script("const r = await agent('Edit it', " + self.CALL + ")\nreturn r\n")
+        self.assertTrue(result["ok"], result)
+        self.assertIn('isolation = "worktree"', result["files"]["main.lua"])
+        self.assertIn("isolated_worktree", names_of(result["meaning_changes"]))
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["isolated_worktrees"], js2lua.DEFAULT_ISOLATED_WORKTREES)
+        bounded = js2lua.translate("const r = await agent('Edit it', " + self.CALL + ")\nreturn r\n", "probe-js", 1,
+                                   "/abs/repo", "haiku", "low", isolated_worktrees=3)
+        self.assertEqual(json.loads(bounded["files"]["bundle.json"])["grants"][0]["limits"]["isolated_worktrees"], 3)
+
+    def test_a_script_without_isolation_keeps_a_version_2_grant(self):
+        result = translate_script("const r = await agent('Edit it', { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
+                                  "return r\n")
+        self.assertNotIn("isolated_worktrees", json.loads(result["files"]["bundle.json"])["grants"][0]["limits"])
+
+    def test_an_isolated_writer_in_parallel_is_no_parallel_write(self):
+        isolated = translate_script("const r = await parallel([() => agent('a', " + self.CALL + "), () => agent('b', "
+                                    + self.CALL + ")])\nreturn r\n")
+        self.assertTrue(isolated["ok"], isolated)
+        self.assertNotIn("parallel_write", names_of(isolated["meaning_changes"]))
+        shared = translate_script("const r = await parallel([() => agent('a', { model: 'haiku', effort: 'low', "
+                                  "tools: ['Edit'] })])\nreturn r\n")
+        self.assertIn("parallel_write", names_of(shared["meaning_changes"]))
+        # A helper's isolated call, in its child run, adds to the parent's grant.
+        helper = translate_script("async function look(x) { return agent(`Edit ${x}`, " + self.CALL + ") }\n"
+                                  "const r = await parallel([() => look('a')])\nreturn r\n")
+        self.assertTrue(helper["ok"], helper)
+        self.assertNotIn("parallel_write", names_of(helper["meaning_changes"]))
+        self.assertIn("isolated_worktrees", json.loads(helper["files"]["bundle.json"])["grants"][0]["limits"])
+
+    def test_an_isolation_other_than_a_literal_worktree_is_refused(self):
+        for value in ("'branch'", "args.mode"):
+            result = translate_script("const r = await agent('a', { model: 'haiku', effort: 'low', isolation: "
+                                      + value + " })\nreturn r\n")
+            self.assertIn("unsupported_option:isolation", names_of(result["problems"]), value)
+
+    def test_the_bound_is_checked_on_the_command_line(self):
+        for bad in ("0", "65"):
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "isolated.js"), "--repository", "/abs/repo",
+                                          "--isolated-worktrees", bad]), 1)
+
+
 class CostCeilingTest(unittest.TestCase):
     """The run cost ceiling: every call goes through `js_agent`, which refuses a call once the recorded cost reaches
     `--max-run-usd`; a child run gets what its parent has left."""
@@ -1687,7 +1734,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(js2lua.main([str(HERE / "fixtures" / script), "--out", str(out), "--repository", str(repo),
                                       *flags]), 0)
         children = js2lua.children_dir(out)
-        for folder in [LIBRARY] + (sorted(children.iterdir()) if children.is_dir() else []) + [out]:
+        for folder in [LIBRARY, LIBRARY_V3] + (sorted(children.iterdir()) if children.is_dir() else []) + [out]:
             installed = self.centurion(database, "bundle", "install", str(folder), **env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
 
@@ -1820,6 +1867,42 @@ class RunTest(unittest.TestCase):
             self.assertEqual(outcome["logs"], ["phase: Review", "fanout-1.item-1: reviewing a",
                                                "fanout-1.item-2: threw stage_threw: cannot review bad",
                                                "fanout-1.item-3: reviewing c"])
+
+    def test_isolated_calls_each_write_in_a_worktree_of_their_own(self):
+        """A call with isolation runs through version 3: one that changed its worktree keeps it under a ref, one that
+        did not is removed, and the root's worktree sees none of their writes until the script merges them."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "isolated.js", Path(root) / "isolated", repo)
+            run = self.centurion(database, "run", "start", "isolated-js@1", "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            outcome = self.result_of(run)
+            self.assertEqual(outcome["result"], {"one": "edited", "pair": ["the answer", "edited"],
+                                                 "helped": ["edited", "edited"]})
+            refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/centurion/calls"],
+                                  capture_output=True, text=True, check=True).stdout.split()
+            self.assertEqual(len(refs), 4)  # the four calls that wrote; the one that only read left nothing
+            worktrees = Path(root) / "worktrees"
+            calls = [path for path in worktrees.glob("*.calls/*") if path.is_dir()]
+            self.assertEqual(len(calls), 4)
+            for path in calls:
+                self.assertEqual((path / "NEW.txt").read_text(), "a new file\n")
+            # The root counts the five worktrees it made against the grant, the removed one too.
+            made = (next(worktrees.glob("*.calls")) / "made").read_text().split()
+            self.assertEqual(len(made), 5)
+            self.assertLess({path.name for path in calls}, set(made))
+            roots = [path for path in worktrees.iterdir() if path.is_dir() and not path.name.endswith(".calls")]
+            self.assertEqual(len(roots), 1)
+            self.assertFalse((roots[0] / "NEW.txt").exists())
+
+    def test_isolated_calls_past_the_grant_end_the_run_refused(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            self.install_translation(database, env, "isolated.js", Path(root) / "isolated", repo,
+                                     "--isolated-worktrees", "2")
+            run = self.centurion(database, "run", "start", "isolated-js@1", "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("failed", run.stdout, run.stdout + run.stderr)
+            self.assertIn("isolated worktrees are used", run.stdout + run.stderr)
 
     def test_try_catches_script_level_errors_and_never_a_boundary(self):
         """A `throw`, the translator's own checks and a Lua error inside `try` are caught and the run completes; a library
