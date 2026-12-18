@@ -8,14 +8,13 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `42b2db7` (the engine's `main` at `cfcb4d1` plus one client
-fix not yet merged there; move the pin to `main` once the fix merges). What the recent pins brought, newest first:
+**Pinned:** `e86c4bc` (the engine's `main`). What the recent pins brought, newest first:
 
-- `42b2db7`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
+- `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
   `--wait` that follows a run in five-second slices no longer runs out of the
   connection's 64 open requests after about five minutes
-  ([docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/42b2db7bd22e5ba5ac6b70c0c21dd816b04d96d6/docs/protocol.md)).
+  ([docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/e86c4bc326f88de81b1c36bf27f1d8a516023960/docs/protocol.md)).
 
 - `5f87a06`: the engine's own docs, code comments and formatter settings,
   which change no behaviour; the engine's command line on
