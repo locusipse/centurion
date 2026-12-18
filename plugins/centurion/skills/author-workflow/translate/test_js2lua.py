@@ -1340,6 +1340,96 @@ class IsolationTest(unittest.TestCase):
                                           "--isolated-worktrees", bad]), 1)
 
 
+class DynamicOptionsTest(unittest.TestCase):
+    """Options built in a variable: a `const` object, a spread of one, `Object.assign` onto a literal, or a helper's
+    parameter that every call fills with literals. The keys that decide the grant or the cost must resolve before the
+    run; `label`, `phase` and `schema` may be computed when it runs."""
+
+    def translate(self, body, head=""):
+        return translate_script(body, head, default_model="haiku", default_effort="low")
+
+    def test_the_fixture_translates_and_its_grant_is_the_union_of_every_option_set(self):
+        result = js2lua.translate(fixture("dynamic-options"), None, 1, "/abs/repo", "haiku", "low")
+        self.assertTrue(result["ok"], result)
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["models"], {"claude": ["haiku", "sonnet"]})
+        self.assertEqual(limits["efforts"], {"claude": ["high", "low", "medium"]})
+        self.assertEqual(limits["tools"], ["Grep", "Read"])  # every option set names its tools: no default is added
+        main = result["files"]["main.lua"]
+        # The operator's choice goes first where only some callers name the model, so a caller that names one wins.
+        self.assertIn('js_extend({}, {effort = "low", model = "haiku", tools = {"Read"}}, opts, {label = ', main)
+        # The objects are the script's own values when the run reaches the call.
+        self.assertIn('js_agent("Read the README ok-text", js_extend({}, READER))', main)
+        self.assertIn("js_extend({}, NAMED, {phase = \"Read\", label = ", main)
+        self.assertIn("shown.label = ", main)
+
+    def test_a_call_names_each_problem_once_however_many_option_sets_it_sees(self):
+        result = self.translate("async function ask(o) { return agent('a', { ...o, agentType: 'x:y' }) }\n"
+                                "const a = await ask({ model: 'haiku' })\nconst b = await ask({ model: 'sonnet' })\n"
+                                "return [a, b]\n")
+        self.assertEqual([name for name, _ in result["problems"]].count("unsupported_option:agentType"), 1)
+        self.assertEqual([name for name, _ in result["meaning_changes"]].count("default_effort:low"), 1)
+
+    def test_a_key_that_decides_the_grant_or_the_cost_must_resolve_before_the_run(self):
+        cases = {
+            # Spread from the run's input: any key could come from it.
+            "const r = await agent('a', { ...args.options, label: 'x' })\nreturn r\n": "dynamic_options_spread",
+            "const o = { model: args.model }\nconst r = await agent('a', o)\nreturn r\n": "dynamic_option:model",
+            "const o = { model: 'haiku' }\nif (args.deep) o.model = 'sonnet'\nconst r = await agent('a', o)\n"
+            "return r\n": "dynamic_option:model",
+            "const o = { model: 'haiku' }\no.tools = ['Edit']\nconst r = await agent('a', o)\nreturn r\n":
+                "dynamic_option:tools",
+            "const o = { model: 'haiku' }\no.agentType = 'x:y'\nconst r = await agent('a', o)\nreturn r\n":
+                "unsupported_option:agentType",
+            "const o = {}\no[args.key] = 'haiku'\nconst r = await agent('a', o)\nreturn r\n": "dynamic_options",
+            # A helper whose caller passes what the run knows, or which is used other than by a call.
+            "async function ask(o) { return agent('a', o) }\nconst r = await ask(args.options)\nreturn r\n":
+                "dynamic_options",
+            "async function ask(o) { return agent('a', o) }\nconst f = ask\nconst r = await ask({})\nreturn r\n":
+                "dynamic_options",
+            # Callers that give a helper's call different tools: one call, two grants of tools.
+            "async function ask(o) { return agent('a', o) }\nconst a = await ask({ tools: ['Read'] })\n"
+            "const b = await ask({ tools: ['Edit'] })\nreturn [a, b]\n": "dynamic_option:tools",
+            "async function ask(o) { return agent('a', { ...o }) }\nconst a = await ask({ isolation: 'worktree' })\n"
+            "const b = await ask({})\nreturn [a, b]\n": "dynamic_option:isolation",
+            # Assigning onto an object the script holds changes it: only a fresh literal target is read.
+            "const base = { tools: ['Read'] }\nconst r = await agent('a', Object.assign(base, { model: 'haiku' }))\n"
+            "return r\n": "dynamic_options",
+            # A name declared twice: which one the call reads depends on scope.
+            "const o = { model: 'haiku' }\nasync function f() { const o = { model: 'sonnet' }\nreturn o }\n"
+            "const r = await agent('a', o)\nreturn r\n": "dynamic_options",
+            "const r = await agent('a', args.deep ? { model: 'sonnet' } : { model: 'haiku' })\nreturn r\n":
+                "dynamic_options",
+        }
+        for body, expected in cases.items():
+            result = self.translate(body)
+            self.assertFalse(result["ok"], body)
+            self.assertIn(expected, names_of(result["problems"]), body)
+
+    def test_display_keys_may_come_from_the_run(self):
+        result = self.translate("const S = { type: 'object' }\nconst o = { model: 'haiku', tools: ['Read'] }\n"
+                                "o.label = 'look ' + args.who\no.phase = args.phase\n"
+                                "const r = await agent('a', { ...o, schema: args.strict ? S : S })\nreturn r\n")
+        self.assertTrue(result["ok"], result)
+
+    def test_a_helper_passes_its_options_on_and_the_tainted_rule_holds(self):
+        result = self.translate("async function ask(p, o) { return agent(p, { ...o }) }\n"
+                                "const first = await ask('a', { model: 'haiku' })\n"
+                                "const second = await ask(`check ${first}`, { model: 'haiku' })\nreturn second\n")
+        self.assertTrue(result["ok"], result)
+        # The helper's prompt can carry another agent's output, so its call keeps the read-only set.
+        self.assertIn("implicit_tools_tainted", names_of(result["meaning_changes"]))
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
+
+    def test_bash_in_options_built_elsewhere_is_replaced_by_the_command_grant(self):
+        result = translate_script("const O = { model: 'haiku', effort: 'low', tools: ['Bash'] }\n"
+                                  "const r = await agent('a', O)\nreturn r\n", command_prefixes=[["make", "test"]])
+        self.assertTrue(result["ok"], result)
+        self.assertIn('js_extend({}, O, {tools = {"Read", "Grep", "Glob"}, commands = true})',
+                      result["files"]["main.lua"])
+
+
 class CostCeilingTest(unittest.TestCase):
     """The run cost ceiling: every call goes through `js_agent`, which refuses a call once the recorded cost reaches
     `--max-run-usd`; each child run of a group gets an equal share of what its parent has left."""
@@ -1590,7 +1680,8 @@ class RunTest(unittest.TestCase):
 
     def centurion(self, database, *args, **env):
         # The home is the database's directory, so nothing here reads or writes the real ~/.centurion.
-        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(database).parent), **env)
+        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(database).parent))
+        environ.update(env)
         return subprocess.run([str(CENTURION), "--database", database, *args], capture_output=True, text=True,
                               env=environ, check=False)
 
@@ -1773,6 +1864,32 @@ class RunTest(unittest.TestCase):
             self.assertEqual(outcome["logs"], ["phase: Review", "fanout-1.item-1: reviewing a",
                                                "fanout-1.item-2: threw stage_threw: cannot review bad",
                                                "fanout-1.item-3: reviewing c"])
+
+    def test_options_built_in_a_variable_reach_each_call(self):
+        """Each call gets the model and effort its options resolve to: a const, a spread, a helper's callers and the
+        operator's choice where a caller names none."""
+        with TemporaryDirectory() as root:
+            # The agent's environment is cleared, so a wrapper with the log's path written in it records each argv.
+            log = Path(root) / "argv.log"
+            wrapper = Path(root) / "claude"
+            wrapper.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec "{FAKE_CLAUDE}" "$@"\n')
+            wrapper.chmod(0o755)
+            repo, database, env = self.run_env(root, CENTURION_CLAUDE=str(wrapper))
+            self.install_translation(database, env, "dynamic-options.js", Path(root) / "dyn", repo,
+                                     "--default-model", "haiku", "--default-effort", "low")
+            run = self.centurion(database, "run", "start", "dynamic-options-js@1", "--input", '{"who":"me"}',
+                                 "--wait", "--timeout", "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            calls = []
+            for line in log.read_text().splitlines():
+                argv = line.split()
+                if "--model" not in argv:
+                    continue  # the version check before the first call
+                calls.append((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]))
+            self.assertEqual(calls, [("sonnet", "medium"), ("sonnet", "medium"), ("haiku", "low"), ("sonnet", "high"),
+                                     ("haiku", "low"), ("haiku", "low")])
+            # The labels computed when the run reached the call are in the run's logs.
+            self.assertIn("reader me", " ".join(self.result_of(run)["logs"]))
 
     def test_a_pipeline_has_no_barrier_and_a_throwing_stage_is_a_null(self):
         with TemporaryDirectory() as root:
