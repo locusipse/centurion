@@ -1388,6 +1388,7 @@ class Translator:
         self.top_stmts = []
         self.mutated = set()  # top-level names a statement assigns or changes in place
         self.child_specs = {}  # child bundle name to what it runs
+        self.inline_specs = {}  # a parallel item with a body of its own (its node's id) to its child's spec
         self.child_files = {}  # child bundle name to its files, name to text
         self.children = []  # the child bundle names, in the order they were made
         self.repository = repository
@@ -1636,13 +1637,15 @@ class Translator:
             child.parallel_depth = 1  # every child of a fan-out shares the root run's worktree
             body = child.child_program(spec)
             self.absorb(child)
-            what = "one pipeline item" if spec["kind"] == "pipeline" else "one fan-out item of " + spec["helper"]
+            what = {"pipeline": "one pipeline item", "inline": "one parallel item with a body of its own"}.get(
+                spec["kind"]) or "one fan-out item of " + spec["helper"]
             main = assemble_main(child, child_header(self.bundle_name, what, child.meaning), body, child=True)
             self.child_files[name] = {"bundle.json": manifest_text(name, self.version, None), "main.lua": main}
 
     def absorb(self, child):
         """Adds a child's calls to this bundle's grant and its meaning changes to this report."""
         self.meaning.extend(child.meaning)
+        self.tries_seen |= child.tries_seen  # a try in a child's body was translated there
         self.agent_calls += child.agent_calls
         self.vendors |= child.vendors
         for vendor, models in child.models.items():
@@ -1669,6 +1672,13 @@ class Translator:
             self.emit("local js_ok, js_value = pcall(function()")
             self.emit(f"  return {lua_name(spec['helper'])}({params})")
             self.emit("end)")
+        elif spec["kind"] == "inline":
+            self.scopes.append(set(spec["captures"]))
+            for name in spec["captures"]:
+                self.emit(f"local {lua_name(name)} = js_input.params[{lua_quote(name)}]")
+            text = self.function_text([], lambda: self.function_body(spec["body"]))
+            self.emit(f"local js_ok, js_value = pcall({text})")
+            self.scopes.pop()
         else:
             stages = []
             for index, stage in enumerate(spec["stages"]):
@@ -2950,12 +2960,10 @@ class Translator:
             else:
                 self.problem("parallel_option", line)
         kinds = self.item_kinds(args[0])
-        if "helper" in kinds and kinds != {"helper"}:
-            self.problem("parallel_mixed_items", line)
-            return "nil"
         self.parallel_depth += 1
         try:
-            if kinds == {"helper"}:
+            if kinds & {"helper", "inline"} and "bad" not in kinds:
+                # A helper or a thunk with a body runs in a child run; an agent thunk beside one does too.
                 return f"{self.use('js_fanout')}(\"fanout\", {self.fan_out_list(args[0], line)}, {opts}, args)"
             thunks = self.thunk_list(args[0], line)
         finally:
@@ -2963,15 +2971,37 @@ class Translator:
         return f"{self.use('js_parallel')}({thunks}, {opts})"
 
     def item_kinds(self, node):
-        """What the items of a `parallel` are: `helper` for a thunk that calls a top-level helper, `agent` otherwise."""
+        """What the items of a `parallel` are: `helper` for a thunk that calls a top-level helper, `agent` for a thunk
+        that is one agent call, `inline` for any other thunk (a block body, `async`, another expression), which runs in a
+        child run of its own, and `bad` for an item that is not a thunk."""
         if node["k"] == "array":
-            items = [item for item in node["items"] if item["k"] != "spread"]
+            if any(item["k"] == "spread" for item in node["items"]):
+                return {"agent"}
+            items = node["items"]
         elif node["k"] == "call" and node["callee"]["k"] == "member" and node["callee"]["name"] == "map" \
                 and len(node["args"]) == 1 and node["args"][0]["k"] == "arrow" and node["args"][0]["kind"] == "expr":
             items = [node["args"][0]["body"]]
         else:
             return {"agent"}
-        return {"helper" if self.helper_thunk(item) else "agent" for item in items} or {"agent"}
+        return {self.item_kind(item) for item in items} or {"agent"}
+
+    def item_kind(self, item):
+        if self.helper_thunk(item):
+            return "helper"
+        if item["k"] not in ("arrow", "fnexpr") or item["params"]:
+            return "bad"
+        if item["k"] == "arrow" and item["kind"] == "expr" and self.agent_thunk_body(item["body"]):
+            return "agent"
+        return "inline"
+
+    def agent_thunk_body(self, body):
+        """Whether an expression thunk's body is one agent call, or one agent call with `.then`."""
+        body = unwrap_await(body)
+        if is_agent_call(body) and not self.lookup("agent"):
+            return True
+        return (body["k"] == "call" and body["callee"]["k"] == "member" and body["callee"]["name"] == "then"
+                and len(body["args"]) == 1 and is_agent_call(unwrap_await(body["callee"]["obj"]))
+                and not self.lookup("agent"))
 
     def helper_thunk(self, node):
         """The call in `() => helper(...)`, when `helper` is a top-level function, or None."""
@@ -2983,8 +3013,11 @@ class Translator:
             return body
         return None
 
-    def fan_out_item(self, node, line):
-        """One fan-out item: `{workflow = "<child>@N", params = {a1 = ..., ...}}`; its arguments are data."""
+    def fan_out_item(self, node, line, captures=()):
+        """One fan-out item: `{workflow = "<child>@N", params = {a1 = ..., ...}}`; its arguments are data. A thunk that
+        is not a helper call runs its own body in a child run of its own (`inline_item`)."""
+        if self.item_kind(node) != "helper":
+            return self.inline_item(node, line, captures)
         call = self.helper_thunk(node)
         helper = call["callee"]["name"]
         for arg in call["args"]:
@@ -2994,14 +3027,53 @@ class Translator:
         params = ", ".join(f"a{i + 1} = {self.expr(arg)}" for i, arg in enumerate(call["args"]))
         return f"{{workflow = {lua_quote(self.child_ref(name))}, params = {{{params}}}}}"
 
+    def inline_item(self, node, line, captures):
+        """A thunk with a body of its own, `() => { ...; return agent(...) }` or `async () => ...`, as one fan-out item of
+        a child bundle made for it: the body runs in the child as a helper's does. What it may read is the helper's
+        rule: the parameters of the `map` callback that made it (`captures`, passed as data), `args`, and the top-level
+        functions and constants a child can declare again. Any other name of the enclosing code is reported."""
+        body = node["body"] if node["k"] == "fnexpr" or node["kind"] == "block" else \
+            [{"k": "return", "expr": node["body"], "line": node["line"]}]
+        spec = self.inline_specs.get(id(node))
+        if spec is None:
+            free = free_names(body)
+            passed = [name for name in free if name in captures]
+            tops = []
+            good = self.fan_out_check(body, line)
+            for name in free:
+                if name in captures or name == "args":
+                    continue
+                if name in self.top_decls and self.resolves_to_top(name):
+                    tops.append(name)
+                elif self.lookup(name):
+                    self.problem("parallel_item_free_variable:" + name, node["line"])
+                    good = False
+            mutated = mutated_names(body)
+            for name in passed:
+                if name in mutated:
+                    # A copy would change where JavaScript changes the one value every item shares.
+                    self.problem("parallel_item_changes_variable:" + name, node["line"])
+                    good = False
+            decls = self.child_closure(tops, "parallel_item_free_variable", line)
+            count = len([c for c in self.child_specs.values() if c["kind"] == "inline"]) + 1
+            name = self.child_name(f"item-{count}", line)
+            spec = {"kind": "inline", "body": body, "captures": passed, "decls": decls, "name": name,
+                    "ok": good and decls is not None, "line": line}
+            self.inline_specs[id(node)] = spec
+            self.child_specs[name] = spec
+            self.children.append(name)
+        params = ", ".join(f"[{lua_quote(name)}] = {lua_name(name)}" for name in spec["captures"])
+        return f"{{workflow = {lua_quote(self.child_ref(spec['name']))}, params = {{{params}}}}}"
+
     def fan_out_list(self, node, line):
         if node["k"] == "array":
             return "{" + ", ".join(self.fan_out_item(item, line) for item in node["items"]) + "}"
         arrow = node["args"][0]
         if self.refs_taint(node["callee"]["obj"]):
             self.tainted.update(pattern_names_list(arrow["params"]))
+        captures = pattern_names_list(arrow["params"])
         callback = self.function_text(arrow["params"],
-                                      lambda: self.emit(f"return {self.fan_out_item(arrow['body'], line)}"))
+                                      lambda: self.emit(f"return {self.fan_out_item(arrow['body'], line, captures)}"))
         return f"{self.use('js_map')}({self.expr(node['callee']['obj'])}, {callback})"
 
     def thunk_list(self, node, line):
@@ -3416,8 +3488,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes,
                             name=name, version=version, max_run_usd=max_run_usd)
     body = translator.program(program)
-    translator.report_unreached_tries(program)
     translator.finalize_children()
+    translator.report_unreached_tries(program)
     meta = translator.meta or {}
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):

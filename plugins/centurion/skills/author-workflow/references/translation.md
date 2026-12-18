@@ -205,6 +205,14 @@ waits for all of them.
   name in kebab case; `reviewFile` is `fn-review-file`). The arguments are evaluated in the parent and passed as data,
   so a function is not an argument (`fan_out_function_argument`). One child bundle serves every fan-out of the same
   helper. The group key of the `N`th fan-out is `fanout-N`.
+- **A thunk with a body of its own.** `parallel(xs.map((x, i) => async () => { ...; return agent(...) }))`, and any
+  other item that is a thunk but neither one agent call nor a helper call (a block body, `async`, another expression),
+  runs its body once per item in a child bundle made for that thunk, `NAME-item-N` (the `N`th such thunk of the
+  script). It follows the helper's rule: the `map` callback's parameters are evaluated in the parent and passed as data,
+  so the item must not assign to them or change them in place (`parallel_item_changes_variable:NAME`: a copy would change
+  where every JavaScript item shares one value); any other name of the enclosing code is
+  `parallel_item_free_variable:NAME`. In a `parallel` with such an item or a helper item, a `() => agent(...)` item runs
+  in a child run too, so a failed call there is a `null` with a `threw agent_failed` line in the log.
 - **`pipeline(items, ...stages)`** runs one child run per item of the child bundle `NAME-pipe-N` (the `N`th
   `pipeline` of the script), which runs every stage on that item in order: a stage gets `(prev, item, index)`, where
   `prev` is the previous stage's value and, for the first stage, the item. Items do not wait for each other: an item
@@ -233,7 +241,7 @@ waits for all of them.
   bundle has no grant of its own; it holds its parent's. Its calls' models, efforts, tools and budgets are in the
   parent's grant.
 
-A `parallel` that mixes helper items with `() => agent(...)` items is `parallel_mixed_items`. More than 64 items in
+More than 64 items in
 one fan-out or `pipeline` pass the engine's bound on a run's children and end the run.
 
 ### JSON text, sets and sorting
@@ -432,9 +440,10 @@ to write the same thing:
 | `try_catch` | A `try` inside code the translator does not emit, such as an item it reports | fix the construct around it |
 | `pipeline_arity`, `pipeline_option`, `pipeline_stage` | A `pipeline` needs items and at least one stage, takes no options, and a stage is an arrow, a function expression or a top-level function's name | write the stages inline |
 | `parallel_helper_free_variable:NAME`, `pipeline_stage_free_variable:NAME` | A child run cannot share a value that changes, or one whose value calls an agent (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) | pass it as an argument, or through `args` |
-| `nested_fan_out_in_stage`, `parallel_mixed_items`, `fan_out_function_argument`, `child_name_collision`, `invalid_child_name` | A fan-out inside a child run, helper and agent items in one `parallel`, a function passed to a helper, two helpers whose names differ only in case or `_`, a child name past 64 characters | move the fan-out to the top level, split the `parallel`, rename |
+| `nested_fan_out_in_stage`, `fan_out_function_argument`, `child_name_collision`, `invalid_child_name` | A fan-out inside a child run, a function passed to a helper, two helpers whose names differ only in case or `_`, a child name past 64 characters | move the fan-out to the top level, rename |
+| `parallel_item_free_variable:NAME`, `parallel_item_changes_variable:NAME` | A thunk with a body reads a name of the enclosing code a child run cannot get, or changes a `map` parameter it gets as a copy (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) | pass the value through the list being mapped, or through `args`; return a new value instead of changing the item |
 | `global_call:Promise.all`, `global_call:Promise.resolve` | Concurrency comes only from `parallel` | `parallel(thunks)` |
-| `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be `() => agent(...)` or `() => helper(...)` with a top-level helper; a block-bodied or `async` thunk is neither | write the call inline in the arrow, or move the body into a top-level helper |
+| `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be a function of no parameters; a list the translator cannot see (a spread, a variable) is not one | write the thunks in the `parallel` call |
 | `unsupported_option:agentType`, `unsupported_option:isolation` | The library cannot honour them | remove the option; the call runs the default agent |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
