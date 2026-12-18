@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Paste and run: `js2lua.py SCRIPT.js --run` translates a Claude Code
+  workflow script, prints the grant and the meaning changes, installs the
+  bundle, its child bundles and `centurion-agent-call@2`, starts it with the
+  delivery profile (24 hours, 4096 attempts) and waits for it. Every
+  translated bundle enforces a run cost ceiling, `--max-run-usd` (default
+  5 USD): once its calls' recorded cost reaches it, no further call starts and
+  the run ends with `run_cost_ceiling`
+  ([paste and run](plugins/centurion/skills/author-workflow/references/translation.md#paste-and-run)).
 - The translator runs Claude Code's fan-out shapes as child runs: a
   `parallel` whose items call a top-level helper, and
   `pipeline(items, ...stages)`, which runs every stage on each item in order

@@ -17,7 +17,7 @@ translating needs `python3` and nothing else.
 python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
   [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
-  [--command-prefix "make test" ...] [--strict] [--json]
+  [--command-prefix "make test" ...] [--max-run-usd USD] [--strict] [--json]
 ```
 
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
@@ -33,6 +33,8 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
 - `--command-prefix "make test"`, repeatable, lets a call whose `tools` hold `Bash` run commands under the grant
   (see [Commands](#commands)). Each value is 1 to 8 words, each 1 to 128 characters of `A-Z`, `a-z`, `0-9` and
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
+- `--max-run-usd USD` is the bundle's [run cost ceiling](#the-run-cost-ceiling), more than 0 and at most 10000;
+  the default is 5.
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
 - `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
@@ -45,6 +47,46 @@ Text from the script never becomes code in the bundle. A construct name in the r
 `[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`); the `main.lua` header carries only the
 description as one line of printable ASCII and the meaning-change names; a string literal escapes every byte
 outside printable ASCII; and no path appears in `main.lua` (the grant's `repository` is in `bundle.json`).
+
+### Paste and run
+
+```sh
+python3 "$SKILL/translate/js2lua.py" SCRIPT.js --run --repository /abs/path/to/repository \
+  --default-model MODEL --default-effort EFFORT [--command-prefix "make test" ...] [--max-run-usd USD] \
+  [--input '{"files":["a"]}'] [--database DB] [--centurion PATH] [--local] [--timeout SECONDS] [--out DIR]
+```
+
+`--run` translates the script and, when it translates, prints the bundle's grant, its child bundles, the run cost
+ceiling and every meaning change, then installs `centurion-agent-call@2`, the child bundles and the bundle, and starts
+the bundle as `centurion delivery start` does: a 24-hour run deadline, 4096 attempts and 4 calls at once, instead of a
+plain `run start`'s 30 minutes and 16 attempts. It starts the run under a fresh idempotency key without waiting, prints
+`run: ID`, then waits for that run (`--timeout`, default 24 hours) and prints how it settled. `--input` is the run's
+input, the script's `args` (default `{}`). The binary is `--centurion`, else `$CENTURION_BIN`, else `centurion` on
+the `PATH`, else `<home>/bin/centurion`; `--database` and `--local` go to it. Without `--out` the bundles are written
+to a temporary directory.
+
+`--default-model` and `--default-effort` stay the operator's choice: a call that names neither is still
+`implicit_model` or `implicit_effort` without them, and `--run` prints each `default_model:M` it used. Read the grant
+and the meaning changes before the run starts: `--run` is for a script you would run in Claude Code as it is.
+
+The exit status is 0 when the run completed, centurion's own when it did not (3 when it failed), 2 when the script does
+not translate and 1 when an option is invalid or a step before the start failed. A bundle of the same name and version
+with other text is not reinstalled: pass the next `--version`.
+
+### The run cost ceiling
+
+Claude Code has no dollar bound on a workflow. A translated bundle has one: each call goes through the prelude's
+`js_agent`, which adds the call's recorded `cost_usd` to the run's sum, and `parallel` adds its `costs.total`. Before a
+call, a `parallel`, a fan-out or a `pipeline` starts, the sum is compared with the ceiling (`--max-run-usd`, default
+5 USD); once it is reached, the run ends through `wf.fail("run_cost_ceiling")`, with its log and phase in the record,
+and no further call starts. This is the meaning change `run_cost_ceiling`.
+
+The ceiling is checked before a call, so the calls already running when it is reached can pass it, each by at most its
+own `max_budget_usd`. A child run of a fan-out or a `pipeline` gets what its parent had left when the group started,
+and its own calls are held to that; a child that reaches it ends the parent with `run_cost_ceiling`, and the parent adds
+each finished child's cost to its sum. The children of one group start together and each may spend up to that
+remainder, so a fan-out can pass the ceiling by up to the remainder times the number of items before the parent sees
+it; keep fan-outs small or the ceiling low. A Codex call records no cost and counts as nothing.
 
 ### Translate a catalogue
 
@@ -319,6 +361,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
+| `run_cost_ceiling` | The bundle stops calling agents once their recorded cost reaches `--max-run-usd` (see [The run cost ceiling](#the-run-cost-ceiling)); Claude Code has no such bound |
 | `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
 
 The two prompt heuristics and the untrusted-input check read literal text and syntactic flow only. They have false
@@ -359,8 +402,9 @@ A script with any of these produces no bundle. Fix the script (or port the const
 
 ## Limits to report in the handoff
 
-- The engine's bounds are tree-wide (16 calls, 4 live, 30 minutes): count the calls the translator reports
-  (`agent_calls`, `parallel_calls` in the JSON report) against them.
+- The engine's bounds are tree-wide: 16 calls, 4 live and 30 minutes under a plain `run start`, 4096 calls, 4 live and
+  24 hours under `delivery start` and `--run`. Count the calls the translator reports (`agent_calls`,
+  `parallel_calls` in the JSON report) against them, and more than 64 items in one fan-out or `pipeline` end the run.
 - `parallel` items, fan-out items and pipeline items share the root run's worktree, so writing calls in them can
   collide (`parallel_write` says when they can write).
 - A bundle with Codex calls: whether to add `max_run_tokens` (`{"codex": N}`) to the grant by hand, since the

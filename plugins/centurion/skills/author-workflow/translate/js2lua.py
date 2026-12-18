@@ -34,9 +34,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 # --- Errors -------------------------------------------------------------------------------------------------------------
@@ -70,6 +74,9 @@ DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
 DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
+# The run cost ceiling a translated bundle enforces when the operator names none, in USD, and the largest one allowed.
+DEFAULT_MAX_RUN_USD = 5
+MAX_RUN_USD_LIMIT = 10000
 # The read-only set: the tools of a call that names none and whose prompt carries another agent's output.
 DEFAULT_TOOLS = ("Read", "Grep", "Glob")
 # The tools of any other call that names none: the file tools the host may grant, edits in the worktree included.
@@ -1223,11 +1230,29 @@ end"""),
     "js_typeof": ([], "local function js_typeof(v)\n  if v == nil then return \"undefined\" end\n"
                       "  if type(v) == \"table\" then return \"object\" end\n  return type(v)\nend"),
     "js_error": (["js_str"], "local function js_error(message)\n  return js_str(message)\nend"),
-    "js_parallel": (["js_len", "js_sized"], "local function js_parallel(thunks, opts)\n  local posts = {}\n  local wrapped = {}\n"
+    "js_cost": ([], """local js_cost = { ceiling = 0, spent = 0 }
+local function js_cost_check()
+  if js_cost.spent >= js_cost.ceiling then
+    wf.fail("run_cost_ceiling", "the run's recorded cost reached its ceiling of " .. tostring(js_cost.ceiling)
+      .. " USD: no further agent call starts")
+  end
+end
+local function js_cost_add(usd)
+  if type(usd) == "number" then js_cost.spent = js_cost.spent + usd end
+end"""),
+    "js_agent": (["js_cost"], """local function js_agent(prompt, options)
+  js_cost_check()
+  local value, reply = wf.agent(prompt, options)
+  if reply ~= nil then js_cost_add(reply.cost_usd) end
+  return value, reply
+end"""),
+    "js_parallel": (["js_len", "js_sized", "js_cost"], "local function js_parallel(thunks, opts)\n  local posts = {}\n  local wrapped = {}\n"
                                 "  for i = 1, js_len(thunks) do\n    wrapped[i] = function()\n"
                                 "      local prompt, options, post = thunks[i]()\n"
                                 "      posts[i] = post or false\n      return prompt, options\n    end\n  end\n"
-                                "  local library = wf.parallel(wrapped, opts)\n"
+                                "  js_cost_check()\n"
+                                "  local library, _, costs = wf.parallel(wrapped, opts)\n"
+                                "  js_cost_add(costs.total)\n"
                                 "  local results = {}\n"
                                 "  for i = 1, library.n do\n"
                                 "    results[i] = library[i]\n"
@@ -1236,7 +1261,7 @@ end"""),
     "js_throw": ([], """local function js_throw(code, message)
   error({ js_throw = true, code = code, message = message }, 0)
 end"""),
-    "js_fanout": (["js_sized"], """local js_fanouts = { fanout = 0, pipeline = 0 }
+    "js_fanout": (["js_sized", "js_cost"], """local js_fanouts = { fanout = 0, pipeline = 0 }
 local function js_fanout(kind, items, opts, input_args)
   js_fanouts[kind] = js_fanouts[kind] + 1
   local group = kind .. "-" .. js_fanouts[kind]
@@ -1247,9 +1272,11 @@ local function js_fanout(kind, items, opts, input_args)
   if math.type(concurrency) ~= "integer" or concurrency < 1 or concurrency > 256 then
     wf.fail("invalid_options", "parallel concurrency must be an integer from 1 to 256")
   end
+  js_cost_check()
   local spec = {}
   for i = 1, n do
-    local input = { args = input_args, params = items[i].params, item = items[i].item, index = items[i].index }
+    local input = { args = input_args, params = items[i].params, item = items[i].item, index = items[i].index,
+      cost_left = js_cost.ceiling - js_cost.spent }
     spec[i] = { key = "item-" .. i, workflow = items[i].workflow, input = json.encode(input) }
   end
   workflow.children(group, { workflow = items[1].workflow, items = spec, concurrency = concurrency,
@@ -1260,10 +1287,14 @@ local function js_fanout(kind, items, opts, input_args)
     local ok, reply = pcall(json.decode, body)
     if not ok or type(reply) ~= "table" then reply = {} end
     local label = group .. ".item-" .. i
+    if status ~= "completed" and reply.code == "run_cost_ceiling" then
+      wf.fail("run_cost_ceiling", label .. " reached the run's cost ceiling of " .. tostring(js_cost.ceiling) .. " USD")
+    end
     if status ~= "completed" then
       wf.fail("parallel_child_failed", label .. " ended as " .. tostring(status) .. ": " .. tostring(reply.code)
         .. ": " .. tostring(reply.message))
     end
+    js_cost_add(reply.cost_usd)
     if type(reply.logs) == "table" then
       for j = 1, #reply.logs do wf.log(label .. ": " .. tostring(reply.logs[j])) end
     end
@@ -1282,8 +1313,8 @@ end"""),
   end
   return js_fanout("pipeline", items, nil, input_args)
 end"""),
-    "js_child_finish": (["js_str"], """local function js_child_finish(ok, value)
-  local out = { logs = wf.logs() }
+    "js_child_finish": (["js_str", "js_cost"], """local function js_child_finish(ok, value)
+  local out = { logs = wf.logs(), cost_usd = js_cost.spent }
   if ok then
     out.result = value
   else
@@ -1319,8 +1350,9 @@ NON_PRIMITIVE_KINDS = ("object", "array", "arrow", "fnexpr", "new", "regex")
 
 class Translator:
     def __init__(self, problems, repository=None, default_model=None, default_effort=None, default_vendor=None,
-                 command_prefixes=None, name=None, version=1, child=False):
+                 command_prefixes=None, name=None, version=1, child=False, max_run_usd=DEFAULT_MAX_RUN_USD):
         self.problems = problems
+        self.max_run_usd = max_run_usd
         self.name = name  # --name, or None for meta.name
         self.version = version
         self.child = child  # translating the body of a child run: a fan-out item or a pipeline item
@@ -1565,7 +1597,8 @@ class Translator:
             if not spec["ok"]:
                 continue
             child = Translator(self.problems, self.repository, self.default_model, self.default_effort,
-                               self.default_vendor, self.command_prefixes, name=name, version=self.version, child=True)
+                               self.default_vendor, self.command_prefixes, name=name, version=self.version, child=True,
+                               max_run_usd=self.max_run_usd)
             child.tainted = set(self.tainted)
             child.literals = dict(self.literals)
             child.parallel_depth = 1  # every child of a fan-out shares the root run's worktree
@@ -2580,7 +2613,7 @@ class Translator:
         options, info = self.options(args[1] if len(args) > 1 else None, line, args[0])
         self.check_call(args[0], info, line)
         self.agent_calls += 1
-        return f"wf.agent({prompt}, {options})"
+        return f"{self.use('js_agent')}({prompt}, {options})"
 
     def agent_parts(self, call):
         args = call["args"]
@@ -3124,9 +3157,8 @@ def wrap_names(names):
     return rows
 
 
-def prelude_of(translator, child):
-    """The prelude helpers the translation used, with the ones they call, in a fixed order. In a child run a script-level
-    check throws, so the item is null, where the parent's run ends."""
+def prelude_names(translator, child):
+    """The prelude helpers the translation used, with the ones they call."""
     needed = set()
     pending = list(translator.helpers)
     if child:
@@ -3137,6 +3169,18 @@ def prelude_of(translator, child):
             continue
         needed.add(helper)
         pending.extend(HELPERS[helper][0])
+    return needed
+
+
+def number_lua(value):
+    """A number from the command line as Lua text: an integer when it is whole."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def prelude_of(translator, child):
+    """The prelude helpers the translation used, in a fixed order. In a child run a script-level check throws, so the
+    item is null, where the parent's run ends."""
+    needed = prelude_names(translator, child)
     out = []
     for helper in HELPER_ORDER:
         if helper in needed:
@@ -3153,6 +3197,10 @@ def assemble_main(translator, header, body, child=False):
         main += ["local js_input = json.decode(workflow.input())", "local args = js_input.args"]
     else:
         main += ["local args = json.decode(workflow.input())"]
+    if "js_cost" in prelude_names(translator, child):
+        # The parent's ceiling is the operator's; a child's is what its parent had left when it started the child.
+        main.append("js_cost.ceiling = js_input.cost_left or 0" if child else
+                    f"js_cost.ceiling = {number_lua(translator.max_run_usd)}")
     if translator.top_names:
         main.append("local " + ", ".join(translator.top_names))
     main.extend(body)
@@ -3177,7 +3225,7 @@ def manifest_text(name, version, grants):
 
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
-              command_prefixes: list | None = None):
+              command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
@@ -3192,7 +3240,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         return {"ok": False, "error": f"cannot read the script: {type(error).__name__}", "problems": named(problems),
                 "meaning_changes": []}
     translator = Translator(problems, repository, default_model, default_effort, default_vendor, command_prefixes,
-                            name=name, version=version)
+                            name=name, version=version, max_run_usd=max_run_usd)
     body = translator.program(program)
     translator.report_unreached_tries(program)
     translator.finalize_children()
@@ -3200,6 +3248,9 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
         problems.append(("invalid_bundle_name", 0))
+    if translator.agent_calls or translator.parallel_calls:
+        # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
+        translator.meaning_change("run_cost_ceiling", 0)
     meaning = named(translator.meaning)
     if problems:
         return {"ok": False, "error": None, "problems": named(problems), "meaning_changes": meaning,
@@ -3267,6 +3318,18 @@ def option_error(args) -> str | None:
                 "each 1 to 128 characters of A-Z, a-z, 0-9 and ._/=:@+-")
     if args.version < 1:
         return "--version must be 1 or more"
+    if not (0 < args.max_run_usd <= MAX_RUN_USD_LIMIT) or args.max_run_usd != args.max_run_usd:
+        return f"--max-run-usd must be more than 0 and at most {MAX_RUN_USD_LIMIT}"
+    if args.run:
+        if args.catalogue is not None or args.json or args.strict:
+            return "--run takes one script, and no --catalogue, --json or --strict"
+        if args.timeout < 1:
+            return "--timeout must be 1 or more"
+        try:
+            if not isinstance(json.loads(args.input), dict):
+                return "--input must be a JSON object"
+        except ValueError:
+            return "--input must be a JSON object"
     return None
 
 
@@ -3322,7 +3385,7 @@ def catalogue(directory: Path, options: dict, out_root: Path):
             continue
         result = translate(src, options.get("name"), 1, options["repository"], options.get("default_model"),
                            options.get("default_effort"), False, options.get("default_vendor"),
-                           options.get("command_prefixes"))
+                           options.get("command_prefixes"), options.get("max_run_usd", DEFAULT_MAX_RUN_USD))
         problems = [name for name, _ in result.get("problems", [])]
         meaning = [name for name, _ in result.get("meaning_changes", [])]
         if result["ok"]:
@@ -3413,6 +3476,20 @@ def main(argv=None):
                              "Bash becomes commands under the grant (recorded as commands_prefixes)")
     parser.add_argument("--strict", action="store_true", help="a meaning change blocks the bundle like an unsupported construct")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument("--max-run-usd", type=float, default=DEFAULT_MAX_RUN_USD, metavar="USD",
+                        help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
+                             f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
+    run = parser.add_argument_group("paste and run (--run)")
+    run.add_argument("--run", action="store_true",
+                     help="translate, print the grant and the meaning changes, install the bundle, its child bundles "
+                          "and centurion-agent-call@2, start it with the delivery profile and wait until it settles")
+    run.add_argument("--input", default="{}", help="the run's input JSON, the script's args (default: {})")
+    run.add_argument("--centurion", type=Path, help="the centurion binary (default: $CENTURION_BIN, centurion on the "
+                                                    "PATH, then <home>/bin/centurion)")
+    run.add_argument("--database", type=Path, help="the database centurion uses (default: centurion's own)")
+    run.add_argument("--local", action="store_true", help="run in the centurion process, not through centuriond")
+    run.add_argument("--timeout", type=int, default=RUN_TIMEOUT_SECONDS, metavar="SECONDS",
+                     help=f"how long to wait for the run (default {RUN_TIMEOUT_SECONDS}, the delivery profile's deadline)")
     args = parser.parse_args(argv)
 
     message = option_error(args)
@@ -3424,13 +3501,15 @@ def main(argv=None):
     if args.script is None:
         print("error: name a script, or a directory with --catalogue")
         return 1
+    if args.run:
+        return main_run(args)
     try:
         src = args.script.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
     result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       args.strict, args.default_vendor, command_prefixes(args.command_prefix))
+                       args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd)
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
@@ -3464,6 +3543,95 @@ def main(argv=None):
     return 0
 
 
+# How long `--run` waits for its run when the operator names nothing: the delivery profile's run deadline.
+RUN_TIMEOUT_SECONDS = 24 * 60 * 60
+# The child bundle a library `parallel` runs, beside this translator in a checkout and in an install.
+AGENT_CALL_LIBRARY = Path(__file__).resolve().parent.parent / "library" / "agent-call"
+
+
+def centurion_binary(args):
+    """The centurion binary `--run` calls: `--centurion`, else `$CENTURION_BIN`, else `centurion` on the PATH, else the
+    one in Centurion's home (`$CENTURION_HOME`, else `~/.centurion`)."""
+    if args.centurion is not None:
+        return args.centurion
+    if os.environ.get("CENTURION_BIN"):
+        return Path(os.environ["CENTURION_BIN"])
+    found = shutil.which("centurion")
+    if found:
+        return Path(found)
+    home = Path(os.environ.get("CENTURION_HOME") or Path.home() / ".centurion")
+    return home / "bin" / "centurion"
+
+
+def main_run(args):
+    """`--run`: translate, show the grant and the meaning changes, install, start with the delivery profile, wait.
+    The run is started under a fresh idempotency key without waiting, so its id is printed before it is waited on; the
+    second start with the same key attaches to that run. Exit 0 when the run completed, centurion's exit code when it
+    did not, 1 when a step before the start failed, and 2 when the script does not translate."""
+    try:
+        src = args.script.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        print(f"error: cannot read {args.script}: {type(error).__name__}")
+        return 1
+    result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
+                       False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd)
+    if not result["ok"]:
+        if result.get("error"):
+            print(f"error: {result['error']}")
+        for construct, line in result.get("problems", []):
+            print(f"unsupported: {construct}" + (f" (line {line})" if line else ""))
+        return 1 if result.get("error") and not result.get("problems") else 2
+    binary = centurion_binary(args)
+    if not binary.exists():
+        print(f"error: no centurion binary at {binary}: pass --centurion")
+        return 1
+    manifest = json.loads(result["files"]["bundle.json"])
+    print(f"bundle: {result['name']}@{args.version}")
+    print("grant (read it before the run starts):")
+    for grant in manifest.get("grants", []):
+        print(f"  {grant['capability']}: {json.dumps(grant['limits'], sort_keys=True)}")
+    for name in result["children"]:
+        print(f"child bundle: {name}@{args.version} (holds the bundle's grant)")
+    print(f"run cost ceiling: {number_lua(args.max_run_usd)} USD")
+    for construct, line in result["meaning_changes"]:
+        print(f"meaning change: {construct}" + (f" (line {line})" if line else ""))
+    sys.stdout.flush()
+
+    base = [str(binary)] + (["--database", str(args.database)] if args.database is not None else [])
+    local = ["--local"] if args.local else []
+
+    def centurion(*words):
+        return subprocess.run(base + list(words), capture_output=True, text=True, check=False)
+
+    with tempfile.TemporaryDirectory(prefix="js2lua-run-") as scratch:
+        out = args.out if args.out is not None else Path(scratch) / "bundle"
+        folders = write_bundle(result, out)
+        for folder in [AGENT_CALL_LIBRARY] + folders + [out]:
+            installed = centurion("bundle", "install", str(folder))
+            if installed.returncode != 0:
+                print(f"error: bundle install {folder.name} failed: {installed.stdout.strip()} {installed.stderr.strip()}")
+                if "redefined" in installed.stderr:
+                    print("  a bundle of this name and version is installed with other text: pass --version "
+                          f"{args.version + 1} (or a later one)")
+                return 1
+            print(installed.stdout.strip())
+    key = "js2lua-" + uuid.uuid4().hex
+    ref = f"{result['name']}@{args.version}"
+    started = centurion("delivery", "start", ref, "--input", args.input, "--key", key, *local)
+    if started.returncode != 0 or not started.stdout.strip():
+        print(f"error: delivery start failed: {started.stdout.strip()} {started.stderr.strip()}")
+        return 1
+    print("run: " + started.stdout.split()[0])
+    sys.stdout.flush()
+    waited = centurion("delivery", "start", ref, "--input", args.input, "--key", key, "--wait", "--timeout",
+                       str(args.timeout), *local)
+    print(waited.stdout.rstrip())
+    for line in waited.stderr.splitlines():
+        if line.startswith("error"):
+            print(line)
+    return waited.returncode
+
+
 def main_catalogue(args):
     """`--catalogue DIR`: exit 0 when every script was read and translated or listed, 1 when DIR is not a directory or
     a script was named too."""
@@ -3475,7 +3643,7 @@ def main_catalogue(args):
         return 1
     options = {"repository": args.repository or CATALOGUE_REPOSITORY, "default_model": args.default_model,
                "default_effort": args.default_effort, "default_vendor": args.default_vendor,
-               "command_prefixes": command_prefixes(args.command_prefix)}
+               "command_prefixes": command_prefixes(args.command_prefix), "max_run_usd": args.max_run_usd}
     with tempfile.TemporaryDirectory(prefix="js2lua-catalogue-") as out_root:
         report = catalogue(args.catalogue, options, Path(out_root))
     if args.json:

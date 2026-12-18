@@ -57,5 +57,6 @@ python3 ~/.centurion/share/centurion/plugins/centurion/skills/author-workflow/tr
   --out DIR --repository /abs/path/to/repository
 ```
 
-The [translation reference](skills/author-workflow/references/translation.md) has its options and what it cannot
-translate. To install the delivery chain for a repository, run `centurion delivery install --repository PATH`.
+With `--run` in place of `--out`, it also installs the translation and runs it with `centurion delivery start`'s
+budget, under a run cost ceiling. The [translation reference](skills/author-workflow/references/translation.md) has
+its options and what it cannot translate. To install the delivery chain for a repository, run `centurion delivery install --repository PATH`.
