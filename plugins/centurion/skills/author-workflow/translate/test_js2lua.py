@@ -32,7 +32,7 @@ class TranslationTest(unittest.TestCase):
         main = result["files"]["main.lua"]
         self.assertIn('require("centurion.workflow")', main)
         self.assertIn("js_parallel(js_map(concerns, function(c)", main)
-        self.assertIn('wf.agent(("Check findings ok-verdict: "', main)
+        self.assertIn('js_agent(("Check findings ok-verdict: "', main)
         self.assertIn('wf.phase("Review")', main)
         self.assertIn("local args = json.decode(workflow.input())", main)
         self.assertNotIn("setmetatable", main)  # not available in a bundle
@@ -280,7 +280,7 @@ class MeaningTest(unittest.TestCase):
                   "const note = await agent('Look.')\nif (!note) throw new Error('none')\nreturn { note }\n")
         result = translate_probe(source, default_model="haiku", default_effort="low")
         self.assertTrue(result["ok"], result)
-        self.assertIn('wf.agent("Look.", {tools = {"Read", "Grep", "Glob", "Edit", "Write"}, model = "haiku", '
+        self.assertIn('js_agent("Look.", {tools = {"Read", "Grep", "Glob", "Edit", "Write"}, model = "haiku", '
                       'effort = "low"})', result["files"]["main.lua"])
 
     def test_the_command_line_validates_the_defaults(self):
@@ -643,7 +643,7 @@ class TryFallbackTest(unittest.TestCase):
             result = try_script(catch=catch)
             self.assertTrue(result["ok"], (catch, result))
             main = result["files"]["main.lua"]
-            self.assertRegex(main, r'x = wf\.agent\("Look\.", .*\)\nif x == nil then\n  x = "none"\nend', catch)
+            self.assertRegex(main, r'x = js_agent\("Look\.", .*\)\nif x == nil then\n  x = "none"\nend', catch)
             self.assertIn("try_fallback", names_of(result["meaning_changes"]))
             self.assertNotIn("agent_failed", main)
             self.assertNotIn("unchecked_agent_result", names_of(result["meaning_changes"]))
@@ -804,7 +804,7 @@ class VendorTest(unittest.TestCase):
     def test_without_a_default_vendor_a_call_runs_on_claude_as_before(self):
         result = translate_probe(call_source("{ model: 'haiku', effort: 'low', tools: ['Read'] }"))
         self.assertEqual(self.limits(result)["vendors"], ["claude"])
-        self.assertNotIn("vendor", result["files"]["main.lua"].split("wf.agent(")[1].split("\n")[0])
+        self.assertNotIn("vendor", result["files"]["main.lua"].split("js_agent(")[1].split("\n")[0])
 
     def test_a_vendor_that_is_not_a_literal_or_not_known_is_reported(self):
         result = translate_probe(call_source("{ vendor: args.vendor, model: 'haiku', effort: 'low', tools: ['Read'] }"))
@@ -845,7 +845,7 @@ class VendorTest(unittest.TestCase):
         result = translate_probe(source, command_prefixes=[["make", "test"]])
         limits = self.limits(result)
         self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
-        self.assertNotIn("tools =", result["files"]["main.lua"].split("wf.agent(")[1].split("\n")[0])
+        self.assertNotIn("tools =", result["files"]["main.lua"].split("js_agent(")[1].split("\n")[0])
 
     def test_a_codex_call_with_bash_gets_commands_any_in_sandbox(self):
         source = call_source("{ vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read', 'Bash'] }")
@@ -980,7 +980,7 @@ class ImplicitToolsTest(unittest.TestCase):
         limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertNotIn("commands", limits)
-        self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools"})
+        self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools", "run_cost_ceiling"})
 
     def test_a_command_prefix_gives_such_a_call_commands_under_the_grant(self):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS),
@@ -1007,7 +1007,7 @@ class ImplicitToolsTest(unittest.TestCase):
         source = probe("const next = await agent('Go on.', { model: 'haiku', effort: 'low', system: note })\n"
                        "return next\n", options=self.NO_TOOLS)
         main = translate_probe(source)["files"]["main.lua"]
-        self.assertIn('wf.agent("Go on.", {model = "haiku", effort = "low", system = note, '
+        self.assertIn('js_agent("Go on.", {model = "haiku", effort = "low", system = note, '
                       'tools = {"Read", "Grep", "Glob"}})', main)
 
     def test_output_fed_back_in_a_later_round_taints_the_first_call_too(self):
@@ -1028,7 +1028,7 @@ class ImplicitToolsTest(unittest.TestCase):
                 "const done = await agent(`Do ${steps}`, " + self.NO_TOOLS + ")\n"
                 "return done\n")
         main = main_of(body)
-        self.assertIn('wf.agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}})', main)
+        self.assertIn('js_agent("Plan it.", {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}})', main)
         self.assertIn('js_str(steps)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}})', main)
 
     def test_a_codex_call_without_tools_runs_workspace_write(self):
@@ -1221,6 +1221,48 @@ class FanOutTest(unittest.TestCase):
             self.assertTrue((child / "main.lua").exists())
             # Every .lua file inside a bundle's folder is one of its modules, so no child is inside it.
             self.assertEqual(sorted(p.name for p in out.iterdir()), ["bundle.json", "main.lua"])
+
+
+class CostCeilingTest(unittest.TestCase):
+    """The run cost ceiling: every call goes through `js_agent`, which refuses a call once the recorded cost reaches
+    `--max-run-usd`; a child run gets what its parent has left."""
+
+    def test_every_call_is_counted_against_the_ceiling(self):
+        result = js2lua.translate(fixture("ceiling"), None, 1, "/abs/repo")
+        main = result["files"]["main.lua"]
+        self.assertEqual(main.count("js_agent("), 4)  # the helper and its three calls
+        self.assertEqual(main.count("wf.agent("), 1)  # only inside the helper
+        self.assertIn("js_cost.ceiling = 5\n", main)
+        self.assertIn("run_cost_ceiling", names_of(result["meaning_changes"]))
+        self.assertIn('wf.fail("run_cost_ceiling"', main)
+
+    def test_the_ceiling_is_the_operators(self):
+        main = js2lua.translate(fixture("ceiling"), None, 1, "/abs/repo", max_run_usd=2.5)["files"]["main.lua"]
+        self.assertIn("js_cost.ceiling = 2.5\n", main)
+
+    def test_parallel_and_children_count_too(self):
+        main = js2lua.translate(fixture("review"), None, 1, "/abs/repo")["files"]["main.lua"]
+        self.assertIn("js_cost_add(costs.total)", main)
+        result = js2lua.translate(fixture("pipeline"), None, 1, "/abs/repo")
+        self.assertIn("cost_left = js_cost.ceiling - js_cost.spent", result["files"]["main.lua"])
+        child = result["children"]["pipeline-js-pipe-1"]["main.lua"]
+        self.assertIn("js_cost.ceiling = js_input.cost_left or 0", child)
+        self.assertIn("cost_usd = js_cost.spent", child)
+        # In a child the ceiling still ends the run: it is not a script-level throw.
+        self.assertIn('wf.fail("run_cost_ceiling"', child)
+
+    def test_a_script_without_calls_has_no_ceiling(self):
+        result = translate_script("log('hello')\n")
+        self.assertNotIn("js_cost", result["files"]["main.lua"])
+        self.assertNotIn("run_cost_ceiling", names_of(result["meaning_changes"]))
+
+    def test_the_command_line_validates_the_ceiling_and_the_run_options(self):
+        script = str(HERE / "fixtures" / "ceiling.js")
+        for value in ("0", "-1", "nan", "20000"):
+            self.assertEqual(js2lua.main([script, "--repository", "/abs/repo", "--max-run-usd", value]), 1, value)
+        for flags in (["--run", "--input", "[1]"], ["--run", "--input", "not json"], ["--run", "--strict"],
+                      ["--run", "--json"], ["--run", "--timeout", "0"]):
+            self.assertEqual(js2lua.main([script, "--repository", "/abs/repo", *flags]), 1, flags)
 
 
 class LuaTestCase(unittest.TestCase):
@@ -1582,6 +1624,52 @@ class RunTest(unittest.TestCase):
             self.assertNotIn("completed", run.stdout)
             self.assertIn("parallel_child_failed", run.stdout + run.stderr)
             self.assertIn("resource_exhausted", run.stdout + run.stderr)
+
+    def test_a_run_whose_cost_reaches_the_ceiling_starts_no_further_call(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            out = Path(root) / "ceiling"
+            # Each fake call records 0.0055 USD: after two calls the sum passes 0.01, so the third never starts.
+            self.assertEqual(js2lua.main([str(HERE / "fixtures" / "ceiling.js"), "--out", str(out), "--repository",
+                                          str(repo), "--max-run-usd", "0.01"]), 0)
+            self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
+            run = self.centurion(database, "run", "start", "ceiling-js@1", "--input", "{}", "--wait", "--timeout",
+                                 "60", "--local", **env)
+            self.assertIn("failed", run.stdout)
+            error = json.loads(run.stdout.split("error: ", 1)[1].splitlines()[0])
+            self.assertEqual(error["code"], "run_cost_ceiling")
+            self.assertEqual(error["logs"], ["phase: Spend", "first done", "second done"])
+            self.assertEqual(error["phase"], "Spend")
+            run_id = run.stdout.split()[0]
+            started = [key for _, name, key in self.history(database, env, run_id) if name == "activity.scheduled"]
+            self.assertEqual(started, ["[phase-1.agent-1]", "[phase-1.agent-2]"])
+
+    def test_paste_and_run_installs_everything_and_runs_with_the_delivery_profile(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            # Nine items of two calls each: eighteen attempts, past the sixteen of a plain run start, within the
+            # delivery profile's 4096.
+            items = json.dumps({"items": list("abcdefghi")})
+            environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
+                           CENTURION_BIN=str(CENTURION), **env)
+            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "pipeline.js"),
+                                  "--run", "--repository", str(repo), "--database", database, "--local",
+                                  "--input", items, "--timeout", "120"],
+                                 capture_output=True, text=True, env=environ, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = run.stdout.splitlines()
+            grant = next(i for i, line in enumerate(lines) if line.startswith("grant"))
+            meaning = next(i for i, line in enumerate(lines) if line == "meaning change: run_cost_ceiling")
+            started = next(i for i, line in enumerate(lines) if line.startswith("run: "))
+            settled = next(i for i, line in enumerate(lines) if "  completed  " in line)
+            self.assertLess(grant, started)
+            self.assertLess(meaning, started)
+            self.assertLess(started, settled)
+            self.assertEqual(lines[started].split()[1], lines[settled].split()[0])
+            for name in ("centurion-agent-call@2", "pipeline-js-pipe-1@1", "pipeline-js@1"):
+                self.assertTrue(any(line.startswith("installed " + name) for line in lines), name)
+            outcome = json.loads(lines[settled + 1][len("  result: "):])
+            self.assertEqual(len(outcome["result"]["results"]), 9)
 
     def check_review(self, outcome):
         self.assertEqual(outcome["result"]["reviewed"], 3)
