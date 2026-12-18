@@ -1295,6 +1295,47 @@ auto read_metadata(json::value root, result& out) -> void {
   }
 }
 
+// Reads the outcome and the answer of a Claude result whose denials are already read: schema_unmet, vendor_failed,
+// nonzero_exit, answer_limit or completed with its answer, in that order.
+auto read_answer(json::value root, bool had_schema, std::string_view subtype, bool is_error, std::optional<int> exit_code,
+                 result& out) -> void {
+  constexpr auto retries    = std::string_view{"error_max_structured_output_retries"};
+  auto const     succeeded  = subtype == "success" && !is_error;
+  auto           structured = std::optional<std::string>{};
+  if (auto const found = root.at_key("structured_output"); found && found->type() == json::value_type::object) {
+    if (auto text = json::minify(*found)) {
+      structured = std::move(*text);
+    }
+  }
+  if (subtype == retries || (had_schema && succeeded && !structured)) {
+    out.outcome_ = outcome::schema_unmet;
+    return;
+  }
+  if (is_error || subtype != "success") {
+    out.outcome_ = outcome::vendor_failed;
+    return;
+  }
+  if (exit_code && *exit_code != 0) {
+    out.outcome_ = outcome::nonzero_exit;
+    return;
+  }
+
+  auto answer = std::optional<std::string>{};
+  if (had_schema) {
+    answer = std::move(structured);
+  } else if (auto const text = member<std::string_view>(root, "result")) {
+    answer = std::string{*text};
+  } else {
+    return;
+  }
+  if (answer->size() > max_answer_bytes) {
+    out.outcome_ = outcome::answer_limit;
+    return;
+  }
+  out.outcome_                                 = outcome::completed;
+  (had_schema ? out.structured_ : out.answer_) = std::move(answer);
+}
+
 // Reads one Claude result object into @p out, in the order `parse` states. With @p bash_commands (a version 2 call with
 // commands) a denied Bash call is a recorded command, not a denial.
 auto read_result(json::value root, bool had_schema, bool bash_commands, result& out) -> void {
@@ -1329,45 +1370,12 @@ auto read_result(json::value root, bool had_schema, bool bash_commands, result& 
     blocking = blocking || !(bash_commands && entry.type() == json::value_type::object &&
                              member<std::string_view>(entry, "tool_name") == "Bash");
   }
+  read_answer(root, had_schema, *subtype, *is_error, exit_code, out);
+  // A refused tool use makes the call blocked whatever came after it. The answer the vendor still gave is kept, so a
+  // workflow that goes on after a refusal, as Claude Code does, can use it; any other end keeps no answer.
   if (blocking) {
     out.outcome_ = outcome::blocked;
-    return;
   }
-
-  auto const succeeded  = *subtype == "success" && !*is_error;
-  auto       structured = std::optional<std::string>{};
-  if (auto const found = root.at_key("structured_output"); found && found->type() == json::value_type::object) {
-    if (auto text = json::minify(*found)) {
-      structured = std::move(*text);
-    }
-  }
-  if (*subtype == retries || (had_schema && succeeded && !structured)) {
-    out.outcome_ = outcome::schema_unmet;
-    return;
-  }
-  if (*is_error || *subtype != "success") {
-    out.outcome_ = outcome::vendor_failed;
-    return;
-  }
-  if (exit_code && *exit_code != 0) {
-    out.outcome_ = outcome::nonzero_exit;
-    return;
-  }
-
-  auto answer = std::optional<std::string>{};
-  if (had_schema) {
-    answer = std::move(structured);
-  } else if (auto const text = member<std::string_view>(root, "result")) {
-    answer = std::string{*text};
-  } else {
-    return;
-  }
-  if (answer->size() > max_answer_bytes) {
-    out.outcome_ = outcome::answer_limit;
-    return;
-  }
-  out.outcome_                                 = outcome::completed;
-  (had_schema ? out.structured_ : out.answer_) = std::move(answer);
 }
 
 } // namespace

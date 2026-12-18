@@ -1334,6 +1334,7 @@ local function js_fanout(kind, items, opts, input_args)
         .. ": " .. tostring(reply.message))
     end
     js_cost_add(reply.cost_usd)
+    wf.add_refusals(label, reply.refusals)
     if type(reply.logs) == "table" then
       for j = 1, #reply.logs do wf.log(label .. ": " .. tostring(reply.logs[j])) end
     end
@@ -1353,7 +1354,7 @@ end"""),
   return js_fanout("pipeline", items, nil, input_args)
 end"""),
     "js_child_finish": (["js_str", "js_cost"], """local function js_child_finish(ok, value)
-  local out = { logs = wf.logs(), cost_usd = js_cost.spent }
+  local out = { logs = wf.logs(), cost_usd = js_cost.spent, refusals = wf.refusals() }
   if ok then
     out.result = value
   else
@@ -2902,8 +2903,9 @@ class Translator:
                 props.insert(0, prop)
             else:
                 props.append(prop)
-        if not props:
-            return "nil", info
+        # A refused tool use does not end the call: it returns the vendor's answer and its refusals, as Claude Code
+        # goes on after one. Written last, so the script cannot turn it off.
+        props.append(("prop", "on_refusal", {"k": "str", "value": "return", "line": line}, line))
         return self.expr({"k": "object", "props": props, "line": line}), info
 
     # options built in a variable
@@ -3798,6 +3800,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     if translator.agent_calls or translator.parallel_calls:
         # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
         translator.meaning_change("run_cost_ceiling", 0)
+        # Claude Code goes on after a refused tool use; so does every translated call, and the refusals are listed.
+        translator.meaning_change("refusals_not_fatal", 0)
     meaning = named(translator.meaning)
     if problems:
         return {"ok": False, "error": None, "problems": named(problems), "meaning_changes": meaning,
