@@ -84,6 +84,10 @@ DEFAULT_MODEL = "haiku"
 DEFAULT_EFFORT = "low"
 DEFAULT_BUDGET_USD = 1
 DEFAULT_DEADLINE_MS = 600000
+# A translated call that names no cap gets the run cost ceiling as its budget, at most the grant's greatest, and the
+# grant's greatest deadline, 25 minutes: Claude Code bounds a call by neither, so the run's own bounds stand in.
+MAX_CALL_BUDGET_USD = 20
+CALL_DEADLINE_MS = 1500000
 # The run cost ceiling a translated bundle enforces when the operator names none, in USD, and the largest one allowed.
 DEFAULT_MAX_RUN_USD = 5
 MAX_RUN_USD_LIMIT = 10000
@@ -1451,6 +1455,10 @@ class Translator:
 
     def meaning_change(self, name, line):
         self.meaning.append((name, line))
+
+    def call_budget(self):
+        """The budget of a call that names none: the run cost ceiling, at most the grant's greatest."""
+        return min(self.max_run_usd, MAX_CALL_BUDGET_USD)
 
     def fresh(self, base):
         self.counter += 1
@@ -2905,6 +2913,24 @@ class Translator:
                 props.insert(0, prop)
             else:
                 props.append(prop)
+        # A call that names no cap gets the run's: the ceiling as its budget (not for Codex, which has none) and the
+        # grant's greatest deadline. When only some option sets name one, the cap goes first, so a set that names it wins.
+        codex = any(values.get("vendor", {}).get("value") == "codex" or ("vendor" not in values and
+                                                                         self.default_vendor == "codex")
+                    for values in variants)
+        caps = [("deadline_ms", {"k": "num", "text": str(CALL_DEADLINE_MS), "line": line})]
+        if not codex:
+            caps.insert(0, ("max_budget_usd", {"k": "num", "text": number_lua(self.call_budget()), "line": line}))
+        front = []
+        for key, value in caps:
+            named = [key in values for values in variants]
+            if all(named):
+                continue
+            if any(named) or not literal:
+                front.append(("prop", key, value, line))
+            else:
+                props.append(("prop", key, value, line))
+        props[0:0] = front
         # A refused tool use does not end the call: it returns the vendor's answer and its refusals, as Claude Code
         # goes on after one. Written last, so the script cannot turn it off.
         props.append(("prop", "on_refusal", {"k": "str", "value": "return", "line": line}, line))
@@ -3219,8 +3245,8 @@ class Translator:
             if "max_budget_usd" in values:
                 self.problem("invalid_option_value:max_budget_usd", line)
         else:
-            self.record_number(values, "max_budget_usd", DEFAULT_BUDGET_USD, self.budgets, float, line)
-        self.record_number(values, "deadline_ms", DEFAULT_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
+            self.record_number(values, "max_budget_usd", self.call_budget(), self.budgets, float, line)
+        self.record_number(values, "deadline_ms", CALL_DEADLINE_MS, self.deadlines, lambda t: int(float(t)), line)
         return listed, commands, implicit
 
     def record_choice(self, values, key, default, grant, valid, line):
