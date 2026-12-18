@@ -365,6 +365,37 @@ public:
   }
 };
 
+/// An `agent.run` stand-in whose receipt ends as given: its outcome and, when set, its exit code.
+class ended_agent final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  std::string                _end;
+
+public:
+  explicit ended_agent(std::string end) : _end(std::move(end)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    auto const text   = std::format(R"({{{},"vendor":"claude","model":"claude-test","permission_denials":[],"commands":[],)"
+                                    R"("commands_truncated":false}})",
+                                    _end);
+    auto       value  = json::document::parse(text);
+    auto       record = json::document::parse(text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "ended_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
 /// A `process.exec` stand-in that answers with the given exit status, timeout and signal, its output carrying the planted text.
 class ended_exec final : public cap::capability {
   cap::capability_descriptor _descriptor{.name_                 = "process.exec",
@@ -618,6 +649,53 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
     }
   }
   CHECK(metrics.contains("centurion.agent.tool_denials"));
+}
+
+// How an agent's process ended is on its log record and its span: the exit code, the signal when one ended it, who ended
+// it (this host on a stop request, its deadline or its output bound, or a signal from outside it) and the host's pid, so
+// a call killed by another process that ran the same database's work can be told from one the vendor ended.
+TEST_CASE("an agent call's end names its exit code, its signal, who ended it and the host's pid", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const stopped   = host::observe(std::make_shared<ended_agent>(R"("outcome":"cancelled","exit_code":137)"));
+    auto const deadline  = host::observe(std::make_shared<ended_agent>(R"("outcome":"timed_out","exit_code":137)"));
+    auto const killed    = host::observe(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":137)"));
+    auto const exited    = host::observe(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":3)"));
+    REQUIRE(call_agent(*stopped, "", 1).has_value());
+    REQUIRE(call_agent(*deadline, "", 2).has_value());
+    REQUIRE(call_agent(*killed, "", 3).has_value());
+    REQUIRE(call_agent(*exited, "", 4).has_value());
+  }
+  auto const requests = collector.requests();
+  auto const logs     = items_of(requests, "/v1/logs");
+  auto const spans    = items_of(requests, "/v1/traces");
+  auto const pid      = std::to_string(::getpid());
+  struct expected_end {
+    std::string_view outcome_;
+    std::string_view exit_code_;
+    std::string_view signal_;
+    std::string_view ended_by_;
+  };
+  for (auto const& end :
+       {expected_end{"cancelled", "137", "9", "host_stop"}, expected_end{"timed_out", "137", "9", "host_deadline"},
+        expected_end{"nonzero_exit", "137", "9", "signal"}, expected_end{"nonzero_exit", "3", "", "exit"}}) {
+    INFO(end.outcome_ << " " << end.exit_code_);
+    auto const* record = find_item(logs, "agent run exited", "ended_by", end.ended_by_);
+    REQUIRE(record != nullptr);
+    CHECK(record->attributes_.at("outcome") == end.outcome_);
+    CHECK(record->attributes_.at("exit_code") == end.exit_code_);
+    CHECK(record->attributes_.contains("signal") == !end.signal_.empty());
+    if (!end.signal_.empty()) {
+      CHECK(record->attributes_.at("signal") == end.signal_);
+    }
+    CHECK(record->attributes_.at("host_pid") == pid);
+    auto const* span = find_item(spans, std::string{host::capability_span}, "ended_by", end.ended_by_);
+    REQUIRE(span != nullptr);
+    CHECK(span->span_id_ == record->span_id_);
+    CHECK(span->attributes_.at("exit_code") == end.exit_code_);
+    CHECK(span->attributes_.at("host_pid") == pid);
+  }
 }
 
 // A failed check: the span names its activity and carries how the command ended, a failed check logs its ids and
