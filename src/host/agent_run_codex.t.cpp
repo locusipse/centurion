@@ -1028,3 +1028,51 @@ TEST_CASE("git, a compiler and make run in a writing call under the installed co
             .contains("compiled"));
   CHECK(sandbox.under("make -v | head -1").contains("GNU Make"));
 }
+
+// What a call may not reach, against the installed Codex's own sandbox, no model: under the profile of a writing call, the
+// worktree of another root run and every state store (its own run's included) are unreadable, as is any file outside
+// the profile, and a write outside it fails. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run.
+TEST_CASE("a call under the installed codex reads no other run's worktree and no state store",
+          "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const scenario = git_scenario{*found};
+  auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
+  auto const sandbox  = scenario.sandbox();
+  if (!scenario.runs(sandbox)) {
+    SKIP("codex sandbox does not run here");
+  }
+  auto const  root   = scenario.scratch_.path_;
+  auto const  other  = root / "worktrees" / "other-run";
+  auto const  states = root / "states";
+  auto const& own    = states / "this-run.git";
+  auto const& theirs = states / "other-run.git";
+  REQUIRE(std::filesystem::create_directories(other));
+  for (auto const& store : {own, theirs}) {
+    REQUIRE(shell("git init -q --bare " + shell_quote(store.string())) == 0);
+    auto marker = std::ofstream(store / "marker.txt");
+    marker << "kept work\n";
+  }
+  {
+    auto secret = std::ofstream(other / "secret.txt");
+    secret << "another experiment's code\n";
+  }
+
+  CHECK_FALSE(sandbox.under("cat " + shell_quote((other / "secret.txt").string())).contains("another experiment"));
+  CHECK_FALSE(sandbox.under("ls " + shell_quote(other.string()) + " && echo listed").contains("listed"));
+  for (auto const& store : {own, theirs}) {
+    CAPTURE(store);
+    CHECK_FALSE(sandbox.under("cat " + shell_quote((store / "marker.txt").string())).contains("kept work"));
+    CHECK_FALSE(sandbox.under("cat " + shell_quote((store / "HEAD").string())).contains("refs/heads"));
+    CHECK_FALSE(
+        sandbox.under("git --git-dir=" + shell_quote(store.string()) + " rev-parse --is-bare-repository").contains("true"));
+  }
+  CHECK_FALSE(sandbox.under("ls " + shell_quote(states.string()) + " && echo listed").contains("listed"));
+  // A write outside the profile fails, in the stores' directory too.
+  sandbox.under("touch " + shell_quote((root / "written.txt").string()));
+  sandbox.under("touch " + shell_quote((states / "written.txt").string()));
+  CHECK_FALSE(std::filesystem::exists(root / "written.txt"));
+  CHECK_FALSE(std::filesystem::exists(states / "written.txt"));
+}
