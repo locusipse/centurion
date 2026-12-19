@@ -633,9 +633,14 @@ export struct model_call_row {
   std::optional<double>        cost_usd_{};           ///< The cost in US dollars; empty when the call is unpriced.
   /// `cli_reported`, `tokens_only`, `api_list_price` or `api_unpriced`; empty when no call reached the vendor.
   std::optional<std::string> billing_{};
-  std::uint64_t              latency_ms_{};           ///< The call's duration.
-  std::string                implementation_{"real"}; ///< `real`, or `replay` for a call answered from a recording.
-  std::int64_t               ended_at_ms_{};          ///< When the call ended, in Unix milliseconds; 0 means now.
+  std::uint64_t              latency_ms_{}; ///< The call's duration.
+  /// `real`; `replay` for a call answered from a recording; `reuse` for a call answered from an earlier run's recorded result.
+  std::string  implementation_{"real"};
+  std::int64_t ended_at_ms_{}; ///< When the call ended, in Unix milliseconds; 0 means now.
+  /// For a `reuse` call, the run whose call answered it, and its calling activity; both are required for it and refused for any
+  /// other call.
+  std::optional<std::string> source_run_id_{};
+  std::optional<std::string> source_activity_id_{}; ///< See `source_run_id_`.
 };
 
 /// Records one finished call, in one transaction. A key already recorded is `record_conflict`: an attempt ends once.
@@ -666,6 +671,7 @@ export struct model_call_totals {
   std::optional<std::uint64_t> latency_p50_ms_{};     ///< The median latency (nearest rank); empty with no call.
   std::optional<std::uint64_t> latency_p95_ms_{};     ///< The 95th percentile latency (nearest rank); empty with no call.
   std::uint64_t                replayed_calls_{};     ///< Calls answered from a recording: counted apart, never in the rest.
+  std::uint64_t reused_calls_{}; ///< Calls answered from an earlier run's result: counted apart, never in the rest.
 };
 
 /// The totals of one vendor and model.
@@ -680,11 +686,100 @@ export struct model_call_metrics {
   model_call_totals             total_;  ///< Every call together.
 };
 
-/// Sums @p rows by vendor and model. A replayed call is only counted, in `replayed_calls_`: it adds no tokens, cost or
-/// latency. Latencies are percentiles by nearest rank over the real calls.
+/// Sums @p rows by vendor and model. A replayed call is only counted, in `replayed_calls_`, and a reused one in `reused_calls_`:
+/// neither adds tokens, cost or latency. Latencies are percentiles by nearest rank over the real calls.
 /// @param rows The calls of a run tree.
 /// @return The groups and the totals.
 export [[nodiscard]] auto summarize_model_calls(std::span<model_call_row const> rows) -> model_call_metrics;
+
+/// The models a start chose in place of its script's: by vendor and by the model the script names. A call that names an old
+/// model gets that model's replacement, else its vendor's; a call with neither is left as it is.
+export struct start_models {
+  std::map<std::string, std::string, std::less<>> vendors_{}; ///< Vendor to the model that replaces the call's.
+  std::map<std::string, std::string, std::less<>> models_{};  ///< Old model to the model that replaces it.
+
+  /// Whether the start chose no model.
+  /// @return True when neither map has an entry.
+  [[nodiscard]] auto empty() const noexcept -> bool {
+    return vendors_.empty() && models_.empty();
+  }
+  /// Whether two starts chose the same.
+  /// @return True when both maps are equal.
+  [[nodiscard]] auto operator==(start_models const&) const -> bool = default;
+};
+
+/// What a `delivery start` was asked for beyond the bundle and its input, written before the run starts under the start's
+/// principal and request key, which the run's admission also names.
+export struct start_choices_row {
+  std::string                principal_;       ///< The start's principal, 1 to 128 bytes.
+  std::string                request_key_;     ///< The start's request key, 1 to 256 bytes.
+  std::optional<std::string> resume_run_id_{}; ///< The run whose calls may answer this run's, when the start asks to resume.
+  start_models               models_{};        ///< The models chosen in place of the script's.
+  std::int64_t               created_at_ms_{}; ///< Set when the row is written; ignored on input.
+};
+
+/// Records a start's choices, in one transaction. The same choices under the same key again change nothing, so a start that is
+/// sent twice is one start; other choices under the key are `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param row The choices. Each model is 1 to 128 bytes, and at most 32 are chosen.
+/// @return Success, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_start_choices(database& target, start_choices_row const& row) -> std::expected<void, error>;
+
+/// Reads the choices a start recorded. A store written before migration 0016 has none.
+/// @param source An open connection.
+/// @param principal The start's principal.
+/// @param request_key The start's request key.
+/// @return The choices, empty when the start recorded none, or `invalid_input` or `storage`.
+export [[nodiscard]] auto find_start_choices(database& source, std::string_view principal, std::string_view request_key)
+    -> std::expected<std::optional<start_choices_row>, error>;
+
+/// The state of the root run's shared worktree right after one agent call, as a commit in a store of the run's own.
+export struct call_state_row {
+  std::string  root_run_id_;      ///< The root run of the tree.
+  std::string  run_id_;           ///< The run that made the call.
+  std::string  activity_id_;      ///< The calling activity.
+  std::string  base_commit_;      ///< The commit the worktree stands at: 40 lowercase hexadecimal digits.
+  std::string  state_commit_;     ///< The state commit: 40 lowercase hexadecimal digits.
+  std::string  store_path_;       ///< The bare repository that keeps the state, an absolute path of at most 4096 bytes.
+  std::int64_t recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
+};
+
+/// Records a call's worktree state. The same state again changes nothing; another under the same key is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param row The state.
+/// @return Success, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_call_state(database& target, call_state_row const& row) -> std::expected<void, error>;
+
+/// The recorded states of a root run's calls, oldest first. A store written before migration 0016 has none.
+/// @param source An open connection.
+/// @param root_run_id The root run.
+/// @return The states, or `invalid_input` or `storage`.
+export [[nodiscard]] auto call_states(database& source, std::string_view root_run_id)
+    -> std::expected<std::vector<call_state_row>, error>;
+
+/// What a resumed run says about one call.
+export struct resume_note_row {
+  std::string  root_run_id_; ///< The root run of the tree.
+  std::string  run_id_;      ///< The run that made the call.
+  std::string  activity_id_; ///< The calling activity.
+  std::string  kind_; ///< `miss`: why no earlier call answered it. `mixed_state`: its worktree state may hold a sibling's edits.
+  std::string  reason_;           ///< One fixed word, 1 to 64 bytes.
+  std::string  detail_;           ///< Text for people, at most 512 bytes.
+  std::int64_t recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
+};
+
+/// Records a note. A note of the same kind for the same call is replaced.
+/// @param target A connection from `open_writer`.
+/// @param row The note.
+/// @return Success, or `invalid_input` or `storage`.
+export [[nodiscard]] auto put_resume_note(database& target, resume_note_row const& row) -> std::expected<void, error>;
+
+/// The notes of a root run's calls, oldest first. A store written before migration 0016 has none.
+/// @param source An open connection.
+/// @param root_run_id The root run.
+/// @return The notes, or `invalid_input` or `storage`.
+export [[nodiscard]] auto resume_notes(database& source, std::string_view root_run_id)
+    -> std::expected<std::vector<resume_note_row>, error>;
 
 /// The most cases of one eval: the engine's ceiling on the children of one run tree.
 export inline constexpr std::size_t max_eval_cases = 64;

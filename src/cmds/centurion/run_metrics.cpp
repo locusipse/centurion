@@ -53,6 +53,9 @@ void write_block(engine::commands::context& invocation, std::string_view heading
   if (totals.replayed_calls_ > 0) {
     invocation.out_ << std::format(", {} replayed", totals.replayed_calls_);
   }
+  if (totals.reused_calls_ > 0) {
+    invocation.out_ << std::format(", {} reused from an earlier run", totals.reused_calls_);
+  }
   invocation.out_ << '\n';
   if (totals.calls_ == 0) {
     return;
@@ -85,7 +88,14 @@ void write_text(engine::commands::context& invocation, std::string_view root, st
 } // namespace
 
 void write_model_call_totals(engine::json::writer& out, store::model_call_totals const& totals) {
-  out.key("calls").value(totals.calls_).key("replayed_calls").value(totals.replayed_calls_).key("outcomes").begin_object();
+  out.key("calls")
+      .value(totals.calls_)
+      .key("replayed_calls")
+      .value(totals.replayed_calls_)
+      .key("reused_calls")
+      .value(totals.reused_calls_)
+      .key("outcomes")
+      .begin_object();
   for (auto const& [name, count] : totals.outcomes_) {
     out.key(name).value(count);
   }

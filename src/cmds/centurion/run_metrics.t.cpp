@@ -185,10 +185,11 @@ TEST_CASE("run metrics sums a root run's calls by vendor and model, with replays
   REQUIRE(shown.code_ == 0);
   auto const doc = parse(shown.out_);
   CHECK(doc.root().at_key("models")->get_array()->size() == 2);
-  CHECK(at(doc, "/models/0") ==
-        R"({"vendor":"claude","model":"sonnet","calls":3,"replayed_calls":1,"outcomes":{"completed":2,"vendor_failed":1},)"
-        R"("tokens":{"input":30,"output":15,"cache_read":null,"cache_write":null},"cost_usd":1,"unpriced_calls":0,)"
-        R"("latency_ms":{"p50":200,"p95":300}})");
+  CHECK(
+      at(doc, "/models/0") ==
+      R"({"vendor":"claude","model":"sonnet","calls":3,"replayed_calls":1,"reused_calls":0,"outcomes":{"completed":2,"vendor_failed":1},)"
+      R"("tokens":{"input":30,"output":15,"cache_read":null,"cache_write":null},"cost_usd":1,"unpriced_calls":0,)"
+      R"("latency_ms":{"p50":200,"p95":300}})");
   CHECK(at(doc, "/models/1/vendor") == "codex");
   CHECK(at(doc, "/models/1/unpriced_calls") == "1");
   CHECK(at(doc, "/total/calls") == "4");
@@ -210,7 +211,7 @@ TEST_CASE("run metrics reads a store from before the table as having no call, an
   {
     auto scripts = std::vector<sqlite::migration_file>{};
     for (auto const& file : store::migration_files()) {
-      if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015")) {
+      if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015") && !file.name_.starts_with("0016")) {
         scripts.push_back(file);
       }
     }
