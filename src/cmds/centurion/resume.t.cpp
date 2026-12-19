@@ -540,3 +540,38 @@ TEST_CASE("a run that continues in another process finds the worktree as its las
   CHECK(read(tree / "NEW.txt") == "a new file\n");
   CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
 }
+
+TEST_CASE("the worktree is as the last reused call left it before anything reads it", "[resume]") {
+  auto const w = world{};
+
+  SECTION("a run whose calls are all reused reads the earlier run's changes") {
+    auto const first = w.start_input("first", R"({"changes":true})");
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    auto const diff = string_at(first.out_, "/result/changes/diff");
+    REQUIRE(diff.contains("+a new file"));
+    REQUIRE(diff.contains("+The agent added this line."));
+    auto const again = w.start_input("again", R"({"changes":true})", {"--resume", run_of(first)});
+    INFO(again.out_ << again.err_);
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.vendor_calls() == 3);
+    CHECK(w.reused(run_of(again)) == 3);
+    CHECK(string_at(again.out_, "/result/changes/diff") == diff);
+  }
+
+  SECTION("a group's item that is reused after a sibling's miss still brings its edits") {
+    // The writer is the group's last item, unchanged; item 2 changed.
+    auto const first = w.start_input("first", R"({"mode":"parallel","changes":true})");
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    REQUIRE(w.vendor_calls() == 4);
+    auto const again = w.start_input("again", R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
+                                     {"--resume", run_of(first)});
+    INFO(again.out_ << again.err_);
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    auto const run = run_of(again);
+    CHECK(w.reused(run) == 2);
+    CHECK(w.vendor_calls() == 6);
+    CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
+    CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+    CHECK(w.has_note(run, "mixed_state"));
+  }
+}
