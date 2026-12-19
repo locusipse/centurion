@@ -374,6 +374,9 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   }
   // Git reads no global configuration, and the compiler's and Apple's tool caches are in the call's TMPDIR too.
   CHECK(get("GIT_CONFIG_GLOBAL") == "/dev/null");
+  // Git looks for its default excludes file under the configuration home, which is the call's, so the sandbox's refusal
+  // of the owner's `~/.config` is no warning on every command.
+  CHECK(get("XDG_CONFIG_HOME") == *tmpdir + "/config");
   CHECK(get("xcrun_db") == *tmpdir + "/xcrun_db");
   CHECK(get("CLANG_MODULE_CACHE_PATH") == *tmpdir + "/cache/clang");
   // The call's directory is gone once the call ended.
@@ -964,6 +967,7 @@ struct git_scenario {
             contract::codex_profile_config(true, work_, {}, paths),
             work_,
             {{"GIT_CONFIG_GLOBAL", "/dev/null"},
+             {"XDG_CONFIG_HOME", (call_ / "config").string()},
              {"TMPDIR", call_.string()},
              {"xcrun_db", (call_ / "xcrun_db").string()},
              {"CLANG_MODULE_CACHE_PATH", (call_ / "cache" / "clang").string()}}};
@@ -1039,6 +1043,9 @@ TEST_CASE("git, a compiler and make run in a writing call under the installed co
   }
   sandbox.under("echo two > a.txt");
   CHECK(sandbox.under("git status --short").contains("M a.txt"));
+  // Git's default excludes file is looked for in the call's own configuration home, not in the owner's `~/.config`, which
+  // the profile closes: no warning on any command.
+  CHECK_FALSE(sandbox.under("git status --short").contains("unable to access"));
   CHECK(sandbox.under("git diff").contains("+two"));
   CHECK(sandbox.under("git log --oneline").contains("init"));
   CHECK(sandbox.under("printf 'int main(void){return 0;}' > t.c && cc t.c -o t.out && ./t.out && echo compiled")
