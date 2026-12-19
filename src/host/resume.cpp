@@ -167,15 +167,15 @@ using run_calls = std::map<std::pair<std::string, std::uint64_t>, st::capability
 
 /// Everything one resumed run needs of its earlier run, found once.
 struct plan {
-  std::mutex                                    mutex_;
-  std::string                                   source_root_;
-  std::optional<miss>                           refused_;
-  store::start_models                           models_;
-  store::start_models                           source_models_;
-  std::vector<store::call_state_row>            states_;
-  std::vector<position>                         misses_; ///< The places of the calls that ended the prefix, from the notes.
-  std::optional<store::call_state_row>          best_;
-  bool                                          restored_{false};
+  std::mutex                         mutex_;
+  std::string                        source_root_;
+  std::optional<miss>                refused_;
+  store::start_models                models_;
+  store::start_models                source_models_;
+  std::vector<store::call_state_row> states_;
+  std::string                        base_;       ///< The commit the earlier run's worktree started from, if it recorded one.
+  std::vector<position>              misses_;     ///< The places of the calls that ended the prefix, from the notes.
+  bool                               set_{false}; ///< A reused call has set the worktree to a state in this process.
   std::map<std::string, run_calls, std::less<>> calls_;
 };
 
@@ -255,6 +255,9 @@ class resuming final : public cap::capability {
       if (auto opened = store::open_reader(*_settings.store_file_, _settings.identity_); opened && *opened) {
         if (auto rows = store::call_states((*opened)->connection_, made->source_root_)) {
           made->states_ = std::move(*rows);
+          if (!made->states_.empty()) {
+            made->base_ = made->states_.front().base_commit_;
+          }
         }
       }
     }
@@ -440,32 +443,21 @@ class resuming final : public cap::capability {
                             .stop_        = context.cancellation_};
   }
 
-  /// Makes the resumed root's worktree just before the first live agent call: at the earlier run's base commit, with the files of
-  /// the state after the last call that was answered.
-  auto prepare_worktree(plan& made, cap::capability_context const& context, agent_contract::limits const& granted)
-      -> std::expected<void, std::string> {
-    auto const lock = std::scoped_lock{made.mutex_};
-    if (made.restored_ || !made.best_ || made.refused_) {
-      return {};
+  /// The row that says the resumed root's worktree stood in this state after the reused call, as a live call's row does.
+  void record_call_state(cap::capability_context const& context, agent_run::advanced const& set) const {
+    auto out = writer();
+    if (!out) {
+      return;
     }
-    auto const worktree = agent_run::worktree_path(context.root_run_id_, _settings.agent_);
-    if (!worktree) {
-      return std::unexpected("the root run's worktree has no place");
+    auto const put = store::put_call_state(*out, store::call_state_row{.root_run_id_  = context.root_run_id_,
+                                                                       .run_id_       = context.run_id_,
+                                                                       .activity_id_  = context.activity_id_,
+                                                                       .base_commit_  = set.base_commit_,
+                                                                       .state_commit_ = set.state_commit_,
+                                                                       .store_path_   = set.store_.string()});
+    if (!put) {
+      resume_log.warn("the state of a reused call could not be recorded", {{"reason", std::string{put.error().message()}}});
     }
-    auto error = std::error_code{};
-    if (std::filesystem::exists(*worktree, error)) {
-      made.restored_ = true;
-      return {};
-    }
-    auto const source = agent_run::source_state{.store_     = made.best_->store_path_,
-                                                .state_ref_ = std::format("refs/centurion/states/{}", made.best_->activity_id_),
-                                                .state_commit_ = made.best_->state_commit_};
-    auto const ready  = agent_run::advance(scope_of(context), granted, _settings.agent_, made.best_->base_commit_, source);
-    if (!ready) {
-      return std::unexpected(ready.error().detail_);
-    }
-    made.restored_ = true;
-    return {};
   }
 
 public:
@@ -540,31 +532,84 @@ public:
 
     auto const grouped = where && std::ranges::any_of(*where, [](segment const& each) { return each.group_; });
     if (auto const* reused = std::get_if<hit>(&decided)) {
-      {
-        auto const lock = std::scoped_lock{made->mutex_};
-        if (reused->state_ && (!made->best_ || reused->state_->recorded_at_ms_ > made->best_->recorded_at_ms_)) {
-          made->best_ = *reused->state_;
+      auto worktree = std::optional<std::filesystem::path>{};
+      auto kept     = std::optional<std::filesystem::path>{};
+      auto failure  = std::optional<miss>{};
+      if (agent && grant) {
+        // The worktree is set to the state the reused call left, under the root's lock, before anything reads it. A hit that
+        // cannot set it is a miss, so the call runs on the worktree as it is.
+        auto source = std::optional<agent_run::source_state>{};
+        if (reused->state_) {
+          source = agent_run::source_state{.store_        = reused->state_->store_path_,
+                                           .state_ref_    = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
+                                           .state_commit_ = reused->state_->state_commit_};
+        }
+        if (!reused->kept_ref_.empty()) {
+          source = agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
+        }
+        auto const advanced = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, source);
+        if (!advanced) {
+          using agent_run::advance_failure;
+          switch (advanced.error().kind_) {
+          case advance_failure::base_missing:
+            failure = miss{"resume_base_missing", advanced.error().detail_};
+            break;
+          case advance_failure::source_missing:
+            failure = miss{"worktree_state_missing", advanced.error().detail_};
+            break;
+          case advance_failure::conflict:
+            failure = miss{"worktree_state_conflict", advanced.error().detail_};
+            break;
+          case advance_failure::failed:
+            co_return refuse("resume_restore_failed", advanced.error().detail_);
+          }
+        } else {
+          worktree = !isolated ? std::optional{advanced->worktree_} : std::nullopt;
+          kept     = !reused->kept_ref_.empty() ? std::optional{advanced->store_} : std::nullopt;
+          if (reused->state_) {
+            record_call_state(context, *advanced);
+            auto const lock = std::scoped_lock{made->mutex_};
+            if (grouped && !made->misses_.empty()) {
+              // A sibling of the same parallel group ran live while this call was answered.
+              note(context, "mixed_state", "live_sibling",
+                   "the worktree may hold the edits a sibling in the same parallel group made while this state was set");
+            }
+            made->set_ = true;
+          }
         }
       }
-      if (grouped && reused->state_) {
-        note(context, "mixed_state", "parallel_group",
-             "the worktree state recorded after this call may hold the edits a sibling in the same parallel group made at the "
-             "same time");
+      if (!failure) {
+        record_reuse(context, *effective, *reused);
+        auto const text     = reused->output_;
+        auto       value    = json::document::parse(text);
+        auto       recorded = json::document::parse(text);
+        if (value && recorded) {
+          co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
+        }
+        co_return refuse("resume_result_unreadable", "the earlier run's recorded result could not be read");
       }
-      record_reuse(context, *effective, *reused);
-      auto value    = json::document::parse(reused->output_);
-      auto recorded = json::document::parse(reused->output_);
-      if (value && recorded) {
-        co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
-      }
-      co_return refuse("resume_result_unreadable", "the earlier run's recorded result could not be read");
+      decided = *failure;
     }
 
     auto const& why = std::get<miss>(decided);
     miss_here(why);
-    if (agent && grant && made) {
-      if (auto prepared = prepare_worktree(*made, context, *grant); !prepared) {
-        co_return refuse("resume_restore_failed", prepared.error());
+    if (agent && grant && made && !made->refused_ && !isolated) {
+      {
+        auto const lock = std::scoped_lock{made->mutex_};
+        if (grouped && made->set_) {
+          // A reused sibling of the same group has already set the worktree: this call's edits and its state are mixed.
+          note(context, "mixed_state", "live_sibling",
+               "the worktree already holds the state of a sibling in the same parallel group that was answered from the earlier "
+               "run");
+        }
+      }
+    }
+    if (agent && grant && made && !made->refused_) {
+      // Whatever runs live starts from the earlier run's worktree base, even when nothing was answered.
+      if (auto const ready = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt); !ready) {
+        if (ready.error().kind_ == agent_run::advance_failure::failed) {
+          co_return refuse("resume_restore_failed", ready.error().detail_);
+        }
       }
     }
     co_return co_await _inner->call(std::move(context), input, limits);
