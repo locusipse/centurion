@@ -103,7 +103,10 @@ redirection (`cat > file`) where the call's `Edit` rule allows. Neither reaches
 further than the call's `Read` and `Edit` tools. The runner appends a fixed note
 to the system prompt, after your `system` text: it names the prefixes and tells
 Claude to run each command on its own, because a chained command is refused
-whole when any part is refused. A Codex call whose worktree is read-only gets a
+whole when any part is refused. The sandbox of a call with commands also lists
+the directory that holds the root runs' state stores (below) in its
+`filesystem.denyRead`, so a command reads no run's kept work; this key has not
+been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
 note too: a command that writes, such as a test run, fails there because of
 the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules

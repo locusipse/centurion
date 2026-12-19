@@ -1012,7 +1012,15 @@ auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
   for (auto const& path : paths.deny_write_) {
     w.value(path.string());
   }
-  w.end_array().end_object();
+  w.end_array();
+  if (!paths.deny_read_.empty()) {
+    w.key("denyRead").begin_array();
+    for (auto const& path : paths.deny_read_) {
+      w.value(path.string());
+    }
+    w.end_array();
+  }
+  w.end_object();
   w.end_object().end_object();
   // Only strings, booleans and containers in a fixed shape: the writer cannot fail here.
   return w.finish().value_or(std::string{});

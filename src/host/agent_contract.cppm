@@ -287,12 +287,14 @@ export [[nodiscard]] auto validate_input(std::string_view input_json, limits con
 export struct claude_sandbox_paths {
   std::filesystem::path              write_{};      ///< The call's directory, where its TMPDIR and caches point.
   std::vector<std::filesystem::path> deny_write_{}; ///< Each directory under Claude Code's temporary tree at the start.
+  std::vector<std::filesystem::path> deny_read_{};  ///< Directories the call's commands may not read: the state stores' root.
 };
 
 /// The `--settings` a Claude call with commands passes: the sandbox on, no
 /// unsandboxed escape, no automatic approval of sandboxed commands outside the rules, no allowed network domain, no
-/// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given) and
-/// `denyWrite` (in the order given). Key paths as Claude Code 2.1.341 names them.
+/// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given), `denyWrite`
+/// and, when there are any, `denyRead` (each in the order given). Key paths as Claude Code 2.1.341 names them; `denyRead`
+/// has not been seen against a live Claude Code.
 /// @param paths The call's directory and the directories to deny.
 /// @return The settings JSON, compact.
 export [[nodiscard]] auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string;

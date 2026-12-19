@@ -186,9 +186,10 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   auto const& lines    = calls.front();
   auto const  call_dir = env_of(lines, "TMPDIR");
   REQUIRE(call_dir);
-  auto expected =
-      contract::argv(CENTURION_FAKE_CLAUDE, input,
-                     contract::claude_sandbox_paths{*call_dir, {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"}});
+  auto expected = contract::argv(CENTURION_FAKE_CLAUDE, input,
+                                 contract::claude_sandbox_paths{*call_dir,
+                                                                {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"},
+                                                                {f.worktrees_.parent_path() / "states"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);

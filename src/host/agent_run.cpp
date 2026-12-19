@@ -123,6 +123,13 @@ auto resolve_roots(options const& settings) -> std::optional<roots> {
   return roots{std::move(worktrees), evidence.lexically_normal(), std::move(states)};
 }
 
+/// The directory that holds the root runs' state stores, by its real parent, as a sandbox names a path.
+auto states_root(roots const& place) -> std::filesystem::path {
+  auto       error  = std::error_code{};
+  auto const parent = std::filesystem::canonical(place.states_.parent_path(), error);
+  return error ? place.states_ : parent / place.states_.filename();
+}
+
 #ifdef CENTURION_IMPULSOR_SESSION
 constexpr auto fixed_path = std::string_view{"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"};
 
@@ -1016,9 +1023,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_ = agent_contract::argv(claude->string(), call,
-                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings)}
-                                            : agent_contract::claude_sandbox_paths{}),
+      .argv_      = agent_contract::argv(
+          claude->string(), call,
+          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings), {states_root(*place)}}
+                  : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
