@@ -23,6 +23,8 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
   real, non-bare git work tree.
 - `--name` defaults to `meta.name`.
+- `--version N` is the bundle version written to `bundle.json` (and, with `--run`, installed). Without it a written
+  bundle is version 1, and `--run` installs [the first free or unchanged version](#bundle-versions).
 - `--name` must be 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter; anything else is the
   unsupported construct `invalid_bundle_name`.
 - `--default-model M` and `--default-effort E` give a call that names no `model` or `effort` that value (see
@@ -80,8 +82,22 @@ reads that `--input` does not give. The run still starts: the script reads each 
 and the meaning changes before the run starts: `--run` is for a script you would run in Claude Code as it is.
 
 The exit status is 0 when the run completed, centurion's own when it did not (3 when it failed), 2 when the script does
-not translate and 1 when an option is invalid or a step before the start failed. A bundle of the same name and version
-with other text is not reinstalled: pass the next `--version`.
+not translate and 1 when an option is invalid or a step before the start failed. With `--version N`, a bundle of that
+name and version installed with other text is not reinstalled: pass the next `--version`, or leave it out.
+
+### Bundle versions
+
+Without `--version`, `--run` installs the bundle and its child bundles at version 1, 2, ... and stops at the first
+version where every install answers `installed` (new) or `unchanged` (the same text); an install refused because the
+version holds other text moves on to the next. So the same script, translated with the same options, reuses its
+installed version; an edited script gets the next free one; and an edit reverted reuses the older one. The walk is
+part of `--run`: a translation written with `--out` is version 1 unless `--version` says otherwise. At most 1000
+versions are tried.
+
+Every `main.lua` header records the SHA-256 of the script's bytes and the translator's version
+(`-- Script SHA-256: ...`, `-- Translator version: N`). The header is frozen with the bundle, so the installed source
+(`centurion run export RUN`) says which script made it. The script's path is not recorded, and an option that changes
+the translation (a default model, a command prefix) is a different text of the same script, so a new version.
 
 ### The run cost ceiling
 

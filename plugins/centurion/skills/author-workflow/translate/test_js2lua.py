@@ -2,6 +2,9 @@
 constructs, and, when the centurion binary exists, that translated bundles install and run to completion with the fake
 claude. Run with `python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py`."""
 from pathlib import Path
+import contextlib
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -1793,6 +1796,37 @@ class TryCatchTest(LuaTestCase):
         self.assertNotIn("js_try_depth", child)  # a child raises a catchable error with or without a try
 
 
+class HeaderProvenanceTest(unittest.TestCase):
+    """The header of main.lua names the script that made it and the translator that read it."""
+
+    def test_the_header_holds_the_scripts_sha256_and_the_translator_version(self):
+        source = script("const r = await agent('Look.', { model: 'haiku', effort: 'low', tools: ['Read'] })\n"
+                        "return { r: r || 'none' }\n")
+        main = translate_script_text(source)
+        expected = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        self.assertIn(f"-- Script SHA-256: {expected}\n", main)
+        self.assertIn(f"-- Translator version: {js2lua.TRANSLATOR_VERSION}\n", main)
+
+    def test_the_hash_is_of_the_bytes_so_a_changed_script_has_another(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "flow.js"
+            path.write_bytes(b"return { a: 1 }\r\n")
+            text, digest = js2lua.read_script(path)
+            self.assertEqual(digest, hashlib.sha256(b"return { a: 1 }\r\n").hexdigest())
+            self.assertEqual(text, "return { a: 1 }\n")
+            path.write_bytes(b"return { a: 2 }\r\n")
+            self.assertNotEqual(js2lua.read_script(path)[1], digest)
+
+    def test_the_command_line_takes_no_version_below_one(self):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(js2lua.main(["x.js", "--version", "0"]), 1)
+        self.assertIn("--version must be 1 or more", printed.getvalue())
+
+
+def translate_script_text(source):
+    return js2lua.translate(source, "flow", 1, "/abs/repo")["files"]["main.lua"]
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude.
 
@@ -2253,6 +2287,56 @@ class RunTest(unittest.TestCase):
             settled = next(i for i, line in enumerate(lines) if "  completed  " in line)
             outcome = json.loads(lines[settled + 1][len("  result: "):])
             self.assertEqual(outcome["result"]["many"], "missing")
+
+    def paste_and_run(self, root, repo, database, env, script, *flags):
+        """`js2lua.py SCRIPT --run` against the fake claude, in its own process; the process's output."""
+        environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
+                       CENTURION_BIN=str(CENTURION), **env)
+        return subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(script), "--run", "--repository", str(repo),
+                               "--database", database, "--local", "--timeout", "120", *flags],
+                              capture_output=True, text=True, env=environ, check=False)
+
+    def test_an_install_without_a_version_reuses_an_unchanged_script_and_takes_the_next_free_one_for_an_edit(self):
+        """Without `--version` the install walks 1, 2, ... to the first version that is new or unchanged: the same script
+        twice is `unchanged`, an edit is version 2, the edit reverted is version 1 again, and the installed source's
+        header holds the script's SHA-256."""
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            first = "export const meta = { name: 'walk-js' }\nconst a = await agent('Say one. ok-text', " \
+                    "{ model: 'haiku', effort: 'low', tools: ['Read'] })\nreturn { a }\n"
+            second = first.replace("Say one.", "Say two.")
+            path = Path(root) / "walk.js"
+
+            def start(text):
+                path.write_text(text)
+                run = self.paste_and_run(root, repo, database, env, path)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                return run.stdout
+
+            out = start(first)
+            self.assertIn("installed walk-js@1", out)
+            self.assertIn("bundle: walk-js@1", out)
+            out = start(first)
+            self.assertIn("unchanged walk-js@1", out)
+            self.assertIn("bundle: walk-js@1", out)
+            out = start(second)
+            self.assertIn("installed walk-js@2", out)
+            self.assertIn("bundle: walk-js@2", out)
+            out = start(first)
+            self.assertIn("unchanged walk-js@1", out)
+            self.assertIn("bundle: walk-js@1", out)
+            # The runs' frozen source says which script made it.
+            exported = self.centurion(database, "run", "list", "--all", **env).stdout
+            digests = {hashlib.sha256(text.encode("utf-8")).hexdigest() for text in (first, second)}
+            run_ids = [line.split()[0] for line in exported.splitlines() if line and not line.startswith(" ")]
+            frozen = "".join(self.centurion(database, "run", "export", run_id, **env).stdout for run_id in run_ids)
+            for digest in digests:
+                self.assertIn("Script SHA-256: " + digest, frozen)
+            # A pinned version is installed as it is and refused when the text differs.
+            path.write_text(second)
+            pinned = self.paste_and_run(root, repo, database, env, path, "--version", "1")
+            self.assertEqual(pinned.returncode, 1, pinned.stdout)
+            self.assertIn("pass --version 2", pinned.stdout)
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:

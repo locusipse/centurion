@@ -4,6 +4,11 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `js2lua.py --run` without `--version` installs the bundle at the first
+  version that is new or unchanged (1, 2, ...), so an unchanged script reuses
+  its bundle and an edited one gets the next free version; `--version N` still
+  pins one. Every `main.lua` header records the script's SHA-256 and the
+  translator's version.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
