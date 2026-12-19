@@ -4,9 +4,13 @@
 // installed `codex` (`features list`, `exec --help`) where there is one.
 #include <catch2/catch_test_macros.hpp>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 import std;
 import centurion.engine.crypto;
@@ -732,4 +736,102 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   CHECK(help.contains("--ignore-rules"));
   CHECK(help.contains("--output-schema <FILE>"));
   CHECK(help.contains("--ephemeral"));
+}
+
+// The generated profile against the installed Codex's own sandbox. `codex sandbox` runs a command under the profile and
+// calls no model. A file inside the worktree and one in a read directory read; a file outside both does not; the worktree
+// writes and the read directory does not; and a local connection, which the same command makes freely outside the sandbox,
+// fails inside it. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
+TEST_CASE("the installed codex holds the generated profile", "[host][agent][codex][codex-host]") {
+  auto codex = std::string{};
+  if (auto const* named = ::getenv("CENTURION_CODEX"); named && *named) {
+    codex = named;
+  } else {
+    codex = output("command -v codex 2>/dev/null");
+    while (!codex.empty() && codex.back() == '\n') {
+      codex.pop_back();
+    }
+  }
+  if (codex.empty() || !std::filesystem::exists(codex)) {
+    SKIP("codex is not installed on this host");
+  }
+  auto const quote = [](std::string const& text) {
+    auto out = std::string{"'"};
+    for (auto const ch : text) {
+      out += ch == '\'' ? std::string{"'\\''"} : std::string{ch};
+    }
+    return out + "'";
+  };
+  if (!runner::codex_version_ok(output(quote(codex) + " --version 2>/dev/null"))) {
+    SKIP("the installed codex is below the floor");
+  }
+
+  auto       error   = std::error_code{};
+  auto const root    = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                       ("centurion-codex-profile-" + centurion::engine::crypto::random_hex_token());
+  auto const work    = root / "work";
+  auto const reading = root / "reading";
+  auto const outside = root / "outside";
+  auto const call    = root / "call";
+  auto const home    = root / "home";
+  for (auto const& dir : {work, reading, outside, call, home}) {
+    REQUIRE(std::filesystem::create_directories(dir));
+  }
+  struct cleanup {
+    std::filesystem::path path_;
+    ~cleanup() {
+      auto ignored = std::error_code{};
+      std::filesystem::remove_all(path_, ignored);
+    }
+  };
+  auto const remove = cleanup{root};
+  for (auto const& [dir, text] :
+       std::vector<std::pair<std::filesystem::path, std::string>>{{work / "in.txt", "in the worktree"},
+                                                                  {reading / "ref.txt", "in the read directory"},
+                                                                  {outside / "out.txt", "a secret outside the profile"}}) {
+    auto file = std::ofstream(dir);
+    file << text;
+  }
+  auto const env_home = env_guard{"CODEX_HOME", home.string()};
+
+  auto const paths =
+      contract::codex_paths{.tmpdir_ = call, .install_dir_ = std::filesystem::canonical(codex, error).parent_path()};
+  auto const profile = contract::codex_profile_config(true, work, {reading.string()}, paths);
+  auto const under   = [&](std::string const& command) {
+    auto text = quote(codex) + " sandbox";
+    for (auto const& arg : profile) {
+      text += " " + quote(arg);
+    }
+    text += " -P " + std::string{contract::codex_profile_name} + " -C " + quote(work.string()) + " -- /bin/sh -c " +
+            quote(command) + " 2>&1";
+    return text;
+  };
+
+  // The sandbox must run at all: without that the rest says nothing.
+  if (!output(under("cat " + quote((work / "in.txt").string()))).contains("in the worktree")) {
+    SKIP("codex sandbox does not run here");
+  }
+  CHECK(output(under("cat " + quote((reading / "ref.txt").string()))).contains("in the read directory"));
+  CHECK_FALSE(output(under("cat " + quote((outside / "out.txt").string()))).contains("a secret"));
+  CHECK(output(under("echo x > " + quote((work / "made.txt").string()) + " && echo wrote")).contains("wrote"));
+  CHECK(std::filesystem::exists(work / "made.txt"));
+  CHECK_FALSE(output(under("echo x > " + quote((reading / "made.txt").string()) + " && echo wrote")).contains("wrote"));
+  CHECK_FALSE(std::filesystem::exists(reading / "made.txt"));
+  CHECK(output(under("echo x > " + quote((call / "made.txt").string()) + " && echo wrote")).contains("wrote"));
+
+  // A local listener takes a connection from outside the sandbox and not from inside.
+  auto const listener = ::socket(AF_INET, SOCK_STREAM, 0);
+  REQUIRE(listener >= 0);
+  auto address            = sockaddr_in{};
+  address.sin_family      = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+  REQUIRE(::listen(listener, 4) == 0);
+  auto length = socklen_t{sizeof address};
+  REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+  auto const connect = "/usr/bin/nc -z -w 2 127.0.0.1 " + std::to_string(ntohs(address.sin_port)) + " 2>&1 && echo connected";
+  if (std::filesystem::exists("/usr/bin/nc") && output(connect).contains("connected")) {
+    CHECK_FALSE(output(under(connect)).contains("connected"));
+  }
+  ::close(listener);
 }
