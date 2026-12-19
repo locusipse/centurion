@@ -8,6 +8,7 @@ import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.host.model_override;
 import centurion.host.turn_capability;
+import centurion.store;
 
 namespace {
 
@@ -72,4 +73,55 @@ TEST_CASE("a turn of another vendor, or with no vendor, is passed on as it is", 
   auto const none = std::string_view{R"({"model":"sonnet"})"};
   CHECK(received({{"claude", "haiku"}}, none) == none);
   CHECK(received({}, R"({"vendor":"claude","model":"sonnet"})") == R"({"vendor":"claude","model":"sonnet"})");
+}
+
+namespace {
+
+namespace store = centurion::store;
+
+auto models_of(std::map<std::string, std::string, std::less<>> vendors, std::map<std::string, std::string, std::less<>> old = {})
+    -> store::start_models {
+  auto out     = store::start_models{};
+  out.vendors_ = std::move(vendors);
+  out.models_  = std::move(old);
+  return out;
+}
+
+auto applied(store::start_models const& models, std::string_view input) -> std::string {
+  auto const data   = json::document::parse(input);
+  auto const result = centurion::host::model_override::apply(models, data->root());
+  return result ? json::minify(result->root()).value_or("") : std::string{input};
+}
+
+} // namespace
+
+TEST_CASE("a start's model for an old model wins over its model for the vendor", "[host][model_override]") {
+  auto const models = models_of({{"claude", "haiku"}}, {{"sonnet", "opus"}});
+  CHECK(applied(models, R"({"vendor":"claude","model":"sonnet","effort":"low"})") ==
+        R"({"vendor":"claude","model":"opus","effort":"low"})");
+  CHECK(applied(models, R"({"vendor":"claude","model":"opus","effort":"low"})") ==
+        R"({"vendor":"claude","model":"haiku","effort":"low"})");
+  CHECK(applied(models_of({}, {{"sonnet", "opus"}}), R"({"vendor":"claude","model":"haiku"})") ==
+        R"({"vendor":"claude","model":"haiku"})");
+}
+
+TEST_CASE("a call whose models cannot be read is refused before the capability sees it", "[host][model_override]") {
+  auto inner    = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
+  auto wrapped  = centurion::host::model_override::wrap_chosen(inner, [](cap::capability_context const&) {
+    return std::expected<std::optional<store::start_models>, std::string>{std::unexpected(std::string{"unreadable"})};
+  });
+  auto data     = json::document::parse(R"({"vendor":"claude","model":"sonnet"})");
+  auto limits   = json::document::parse("{}");
+  auto executor = centurion::engine::async::thread_executor{};
+  auto scope    = centurion::engine::async::task_scope{executor};
+  auto outcome  = std::optional<cap::call_outcome>{};
+  auto run      = [&]() -> centurion::engine::async::task<void> {
+    outcome = co_await wrapped->call(cap::capability_context{}, data->root(), limits->root());
+  };
+  REQUIRE(scope.spawn(run()));
+  REQUIRE(scope.join().failures_.empty());
+  REQUIRE(outcome.has_value());
+  REQUIRE_FALSE(outcome->has_value());
+  CHECK(outcome->error().code_ == "start_choices_unavailable");
+  CHECK(inner->inputs_.empty());
 }
