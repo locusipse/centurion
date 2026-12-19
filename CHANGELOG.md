@@ -25,7 +25,9 @@ What changed in each tagged release of this repository, newest first.
   the installed Codex, with `codex sandbox` and no model, whether the profile
   holds (a read inside it works, a read and a write outside it fail, and a write in
   `/var/tmp` fails); if not,
-  every Codex call is refused `codex_unbounded` before launch.
+  every Codex call is refused `codex_unbounded` before launch. A process a
+  command leaves running (`nohup`, a server, a new session) is not ended when a
+  Codex call ends by itself; the guide records the limit.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).

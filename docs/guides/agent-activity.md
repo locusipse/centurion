@@ -190,6 +190,21 @@ file of yours), that holds only links to your `auth.json` and `auth.lock`, so yo
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
 
+**A known limit: what a command leaves running.** The host ends a Codex call's
+process group (the call and what it started inside the group) with `SIGKILL`
+only when the call reaches its deadline or is cancelled. When the call ends
+by itself, nothing is killed: the terminal's hangup ends the processes still
+in the call's session, but a command that started a process with `nohup`, a
+server, or a process in a session of its own (`setsid`) leaves it running. It
+stays inside the call's profile, so it still writes only the worktree, but it can change a shared worktree while
+a later read-only call reads it, or while the host records the worktree's state.
+Finding such a process is not reliable on macOS: a marker in the call's
+environment is hidden from `ps` for system programs, and a process that left the
+group has no link back to the call. So the host does not look for them. Review a
+call that ran commands (its result lists them) for a background job, and prefer
+an isolated worktree for work that must not change under another call. `codex
+exec` was not run to see whether it puts a command in a group of its own.
+
 **After a Claude Code upgrade.** What a call with commands can reach depends
 on Claude Code's own sandbox and permission rules, which a release can
 change. `make test` runs a companion check with no model call: it fails when
