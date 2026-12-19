@@ -330,7 +330,7 @@ public:
 // home holds the login: a read directory that holds the first or overlaps the second would open them to every call.
 TEST_CASE("a read directory that holds the host's temporary directory or the owner's Codex home is refused",
           "[host][agent][read_dirs]") {
-  auto const f = fixture{};
+  auto const f         = fixture{};
   auto const temporary = f.root() / "holder" / "tmp";
   auto const owner     = f.root() / "owner" / ".codex";
   REQUIRE(std::filesystem::create_directories(temporary));

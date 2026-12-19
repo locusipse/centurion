@@ -757,8 +757,8 @@ auto codex_environment(options const& settings, std::filesystem::path const& tmp
     out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
   }
   out.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
-  // `GIT_CONFIG_GLOBAL` does not cover git's default excludes file, `$XDG_CONFIG_HOME/git/ignore`, which is `~/.config/git/ignore`
-  // otherwise: the profile closes it, and git warns about it on every command.
+  // `GIT_CONFIG_GLOBAL` does not cover git's default excludes file, `$XDG_CONFIG_HOME/git/ignore`, which is
+  // `~/.config/git/ignore` otherwise: the profile closes it, and git warns about it on every command.
   out.emplace_back("XDG_CONFIG_HOME", (tmpdir / "config").string());
   out.emplace_back("xcrun_db", (tmpdir / "xcrun_db").string());
   out.emplace_back("CLANG_MODULE_CACHE_PATH", (tmpdir / "cache" / "clang").string());
@@ -901,7 +901,8 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   }
   if (!read_dirs_usable(call.read_dirs_, *place)) {
     return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
-                                                          "path, apart from the worktrees, the evidence, the state stores, the host's temporary directory and the owner's Codex home"});
+                                                          "path, apart from the worktrees, the evidence, the state stores, the "
+                                                          "host's temporary directory and the owner's Codex home"});
   }
   // Before anything of the call is made: a Codex that does not hold the profile would read what the call may not.
   auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), call.read_dirs_);
@@ -1051,7 +1052,8 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   if (!read_dirs_usable(call.read_dirs_, *place)) {
     return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
-                                                          "path, apart from the worktrees, the evidence, the state stores, the host's temporary directory and the owner's Codex home"});
+                                                          "path, apart from the worktrees, the evidence, the state stores, the "
+                                                          "host's temporary directory and the owner's Codex home"});
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
@@ -1215,10 +1217,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   // The transcript goes on stdin: the argument vector ends at `--` for Claude, which then reads its
   // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
   // list, and no limit on one argument bounds it.
-  auto const profile =
-      codex ? codex_profile_paths(*program, *tmpdir, {}) : agent_contract::codex_paths{};
-  auto argv = codex ? agent_contract::codex_argv(program->string(), call, real(work).value_or(work), schema, profile)
-                    : agent_contract::argv(program->string(), call);
+  auto const profile = codex ? codex_profile_paths(*program, *tmpdir, {}) : agent_contract::codex_paths{};
+  auto       argv    = codex ? agent_contract::codex_argv(program->string(), call, real(work).value_or(work), schema, profile)
+                             : agent_contract::argv(program->string(), call);
   if (argv.size() < 2 || argv.back() != call.prompt_ || argv[argv.size() - 2] != "--") {
     out.result_.outcome_ = outcome::launch_failure;
     return out;
