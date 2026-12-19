@@ -575,14 +575,14 @@ class Parser:
         kind = self.next().value
         decls = []
         while True:
-            pattern = self.binding()
+            pattern = self.binding(array_ok=True)
             init = self.assignment() if self.eat("=") else None
             decls.append((pattern, init))
             if not self.eat(","):
                 break
         return {"k": "var", "kind": kind, "decls": decls, "line": line}
 
-    def binding(self):
+    def binding(self, array_ok=False):
         tok = self.peek()
         if tok.kind == "id":
             self.next()
@@ -617,10 +617,46 @@ class Parser:
             self.expect("}")
             return ("bad",) if bad else ("obj", entries)
         if self.at("["):
+            if array_ok:
+                return self.array_pattern()
             self.skip_group()
             self.problem("array_destructuring", tok.line)
             return ("bad",)
         self.fail("expected a name")
+
+    def array_pattern(self):
+        """`[a, , b]`: plain names and holes, as `("arr", [name or None, ...])`. A rest element, a default and a nested
+        pattern are named and refused; the pattern is then `("bad",)`."""
+        line = self.expect("[").line
+        entries = []
+        bad = False
+        while not self.at("]"):
+            if self.at(","):
+                self.next()
+                entries.append(None)
+                continue
+            if self.at("..."):
+                self.next()
+                self.problem("rest_pattern", line)
+                bad = True
+                self.binding(array_ok=True)
+            elif self.at("[") or self.at("{"):
+                self.problem("nested_destructuring", line)
+                bad = True
+                if self.at("["):
+                    self.skip_group()
+                else:
+                    self.binding()
+            else:
+                entries.append(self.binding()[1])
+            if self.eat("="):
+                self.problem("destructuring_default", line)
+                self.assignment()
+                bad = True
+            if not self.eat(","):
+                break
+        self.expect("]")
+        return ("bad",) if bad else ("arr", entries)
 
     def params(self):
         self.expect("(")
@@ -2039,6 +2075,18 @@ class Translator:
                     target = lua_name(name)
                     self.emit(f"{target} = {temp}[{lua_quote(key)}]" if top
                               else f"local {target} = {temp}[{lua_quote(key)}]")
+            elif pattern[0] == "arr":
+                if init is None:
+                    self.problem("destructuring_without_value", st["line"])
+                    continue
+                self.taint(pattern_names(pattern), init)
+                # One evaluation of the value, then an indexed read per name; a hole reads nothing.
+                temp = self.fresh("_d")
+                self.emit(f"local {temp} = {self.expr(init)}")
+                for index, name in enumerate(pattern[1]):
+                    if name is not None:
+                        target = lua_name(name)
+                        self.emit(f"{target} = {temp}[{index + 1}]" if top else f"local {target} = {temp}[{index + 1}]")
 
     def fundecl(self, st, top):
         name = lua_name(st["name"])
@@ -3582,6 +3630,8 @@ def pattern_names(pattern):
         return [pattern[1]]
     if pattern[0] == "obj":
         return [name for _, name in pattern[1]]
+    if pattern[0] == "arr":
+        return [name for name in pattern[1] if name is not None]
     return []
 
 

@@ -4,6 +4,10 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The translator reads flat array destructuring, `const [a, , b] = await
+  parallel(...)`: plain names and holes, one evaluation of the value and an
+  indexed read per name. A rest element, a default, a nested pattern and a
+  pattern in a parameter stay refused by name.
 - The translator makes a Codex call's literal schema strict
   (`additionalProperties: false`, every property in `required`; the meaning
   change `schema_made_strict`) and refuses what it cannot as

@@ -480,7 +480,7 @@ class ArrayConstructTest(unittest.TestCase):
 
     def test_the_spreads_that_stay_unsupported_are_still_named(self):
         for body, construct in (("const a = [1]\nreturn { n: Math.max(...a) }\n", "spread_argument"),
-                                ("const a = [1]\nconst [x] = a\nreturn { x }\n", "array_destructuring"),
+                                ("const a = [1]\nfunction f([x]) { return x }\nreturn { v: f(a) }\n", "array_destructuring"),
                                 ("const a = [1, , 2]\nreturn { a }\n", "array_hole")):
             result = translate_script(body)
             self.assertFalse(result["ok"], body)
@@ -1637,6 +1637,59 @@ class LuaTestCase(unittest.TestCase):
         return fields
 
 
+class ArrayDestructuringTest(unittest.TestCase):
+    """`const [a, , b] = EXPR`: plain names and holes, one evaluation of EXPR and an indexed read per name."""
+
+    def test_names_and_holes_translate_to_one_evaluation_and_indexed_reads(self):
+        main = main_of("const xs = [10, 20, 30]\nconst [a, , c] = xs\nlet [d] = xs\nreturn { a, c, d }\n")
+        self.assertIn("_d1 = xs", main)
+        self.assertIn("a = _d1[1]", main)
+        self.assertIn("c = _d1[3]", main)
+        self.assertNotIn("_d1[2]", main)
+        self.assertIn("d = _d2[1]", main)
+
+    def test_the_value_is_evaluated_once_and_an_unchecked_answer_is_still_named(self):
+        result = translate_script("const [a, b] = await agent('Pick two.', "
+                                  "{ model: 'haiku', effort: 'low', tools: ['Read'] })\nreturn { a, b }\n")
+        self.assertEqual(result["files"]["main.lua"].count('js_agent("'), 1)
+        self.assertIn("unchecked_agent_result", names_of(result["meaning_changes"]))
+
+    def test_parallel_results_destructure_in_order(self):
+        result = js2lua.translate(fixture("destructure"), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        main = result["files"]["main.lua"]
+        self.assertIn("first = _d1[1]", main)
+        self.assertIn("third = _d1[3]", main)
+
+    def test_a_rest_a_default_and_a_nested_pattern_stay_refused_by_name(self):
+        for pattern, construct in (("[...r]", "rest_pattern"), ("[a = 1]", "destructuring_default"),
+                                   ("[[a]]", "nested_destructuring"), ("[{ a }]", "nested_destructuring"),
+                                   ("[a, ...r]", "rest_pattern")):
+            result = translate_script(f"const xs = [1, 2]\nconst {pattern} = xs\nreturn {{ xs }}\n")
+            self.assertFalse(result["ok"], pattern)
+            self.assertIn(construct, names_of(result["problems"]), pattern)
+
+    def test_a_pattern_in_a_parameter_stays_refused_and_a_pattern_without_a_value_is_named(self):
+        parameter = translate_script("function f([a, b]) { return a }\nreturn { v: f([1, 2]) }\n")
+        self.assertIn("array_destructuring", names_of(parameter["problems"]))
+        bare = translate_script("let [a, b]\nreturn { a }\n")
+        self.assertIn("destructuring_without_value", names_of(bare["problems"]))
+
+    def test_an_agent_answer_in_a_name_is_still_untrusted_for_a_writing_call(self):
+        result = translate_script(
+            "const [plan] = await parallel([() => agent('Plan it.', { model: 'haiku', effort: 'low', tools: ['Read'] })])\n"
+            "const done = await agent(`Do this: ${plan}`, { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
+            "return { done }\n")
+        self.assertIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
+
+
+class ArrayDestructuringRunTest(LuaTestCase):
+    def test_a_list_destructures_with_holes_under_lua(self):
+        fields = self.run_main("const xs = [10, 20, 30]\nconst [a, , c] = xs\nlet [d, e] = [4, 5]\n"
+                               "return { a, c, d, e }\n")
+        self.assertEqual(fields, {"a": "10", "c": "30", "d": "4", "e": "5"})
+
+
 class StringifyHoleTest(LuaTestCase):
     """Every JSON.stringify writes every item of an array, a missing one as null, and never ends in a bare Lua error."""
 
@@ -1988,6 +2041,10 @@ class RunTest(unittest.TestCase):
                 return json.loads(line[len("  result: "):])
         return None
 
+    def check_destructure(self, outcome):
+        """The first and third answers of the parallel, the second skipped; and a list's names."""
+        self.assertEqual(outcome["result"], {"first": "the answer", "third": "the answer", "low": 1, "high": 2})
+
     def test_translated_bundles_complete(self):
         """The fixtures are three common shapes (fan-out and verify, sequential steps, plan, build and fix
         rounds) and the constructs that translate, each run to `completed` against the fake claude."""
@@ -1998,7 +2055,8 @@ class RunTest(unittest.TestCase):
                  ("shapes", "{}", self.check_shapes),
                  ("edges", "{}", self.check_edges),
                  ("holes", "{}", self.check_holes),
-                 ("stringify-holes", '{"present":1}', self.check_stringify_holes)]
+                 ("stringify-holes", '{"present":1}', self.check_stringify_holes),
+                 ("destructure", "{}", self.check_destructure)]
         with TemporaryDirectory() as root:
             root = Path(root)
             repo = (root / "repo")

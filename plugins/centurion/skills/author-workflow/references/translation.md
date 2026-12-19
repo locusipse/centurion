@@ -204,7 +204,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | Script | Bundle |
 |---|---|
 | `export const meta = { name, description }` | the bundle name (`--name` overrides) and a header comment |
-| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`) | `local` declarations |
+| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`), flat array destructuring (`const [a, , b] = await parallel(...)`) | `local` declarations; an array pattern evaluates its value once and reads `value[1]`, `value[3]`, ... for the names, none for a hole |
 | `function f(...)`, `async function`, arrows, function expressions | Lua functions; `await` is dropped (`agent()` is synchronous in a bundle) |
 | `args.x` | the input's field `x` (`args` is the decoded input) |
 | `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `vendor` (a Centurion extension, see [Vendor](#vendor)), `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
@@ -569,7 +569,8 @@ to write the same thing:
 | `json_replacer`, `global_call:JSON.stringify` (no argument, or more than three) | Only `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` translate | write the pieces out |
 | `new_expression` | Only `new Error(msg)` and `new Set(...)` are translated | build the value with the subset |
 | `set_used_as_value`, `set_method:NAME`, `set_of_non_primitive` | A Set is read only through the [shapes above](#json-text-sets-and-sorting) and holds only strings, numbers and booleans | read it through one of them, or keep an array |
-| `array_destructuring`, `array_hole`, `spread_argument` | Not translated | index the array or use `push` |
+| `array_destructuring`, `array_hole`, `spread_argument` | An array pattern in a parameter, a `for...of` or a `catch`; a hole in an array literal; a spread as an argument. A pattern in a `const`, `let` or `var` of plain names and holes translates | index the array or use `push` |
+| `rest_pattern`, `destructuring_default`, `nested_destructuring` | A rest element, a default value or a nested pattern inside `[...]` or `{...}` | bind the whole value and index it |
 | `method:sort` (with a comparator), `method:flat`, `global_call:Object.values` | Not translated | `xs.flatMap(x => x)` flattens one level |
 | `regex_literal`, `method:replace`, `method:test`, `method:replaceAll` | No regular expressions in the bundle | `split`/`includes`/`startsWith` |
 | `unknown_identifier:NAME`, `unknown_function:NAME`, `global_value:NAME` | Not a name the library provides | define it in the script or pass it as `args` |
