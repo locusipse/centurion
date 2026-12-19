@@ -103,7 +103,7 @@ redirection (`cat > file`) where the call's `Edit` rule allows. Neither reaches
 further than the call's `Read` and `Edit` tools. The runner appends a fixed note
 to the system prompt, after your `system` text: it names the prefixes and tells
 Claude to run each command on its own, because a chained command is refused
-whole when any part is refused. A Codex call in the read-only sandbox gets a
+whole when any part is refused. A Codex call whose worktree is read-only gets a
 note too: a command that writes, such as a test run, fails there because of
 the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
@@ -111,14 +111,15 @@ Claude Code matches; `Write` is covered by the `Edit` rule.
 
 **Directories to read beside the repository.** A version 3 grant's `read_dirs`
 (1 to 8 absolute, normalized directories, none inside the repository and none
-holding it) lets every Claude call read them and never write them. Claude Code
+holding it) lets every call read them and never write them. Claude Code
 has no read-only flag for an extra directory, so each is passed as `--add-dir`,
 where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
 `Edit(/DIR/**)` among the disallowed ones (a deny wins over any allow and covers
 every tool that writes a file); a call with commands also has it in the
 sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
 real path and lie apart from the worktrees, or the call is refused
-`agent_input_refused`. A Codex call under such a grant is refused the same way.
+`agent_input_refused`; a Codex call is refused the same way. A Codex call reads
+them through its permission profile, below, as `read` entries.
 A refused write is a `permission_denials` entry, and a call that still ended in
 an answer keeps it in its `blocked` result; with the workflow library's
 `on_refusal = "return"`, the call goes on with that answer.
@@ -139,9 +140,20 @@ exact version; that path is separate from this activity, which runs the
 host's `codex`. Each call runs
 `codex exec --json` with your configuration ignored, the features listed in
 `codex_disabled_features` (`src/host/agent_contract.cppm`) turned off by name, web search disabled, project instruction
-files not loaded, the skill catalog off, and `--ephemeral`, in Codex's
-`read-only` sandbox, or `workspace-write` for a call that may write or run
-commands. Its `CODEX_HOME` is a private directory of the call that holds only
+files not loaded, the skill catalog off, and `--ephemeral`, under a permission
+profile the host writes for the call, in place of `--sandbox`, which in Codex
+0.179.0 lets a call read the whole disk. The profile (`-c
+permissions.centurion.filesystem=...` with `-c default_permissions="centurion"`)
+gives `:minimal` read; the call's worktree write, or read when its tools are
+only `Read`, `Grep` and `Glob` and it has no commands; each `read_dirs` entry
+read; the call's own `TMPDIR` write; the repository's git directory, which a
+git worktree keeps its index in, write for a call that writes and read for one
+that does not; the directory of the Codex install read; and `/tmp` and
+`/private/tmp` denied, because `:minimal` leaves them open. Nothing else on the
+disk is reachable, and the network is off. Codex cannot limit commands to
+prefixes, so a call with commands still needs the grant's `commands.codex`, and
+only the profile bounds them; its result says so with `commands_sandbox_only`.
+Its `CODEX_HOME` is a private directory of the call that holds only
 links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
@@ -276,7 +288,7 @@ worktree is under `$work/worktrees`.
 `centurion.turn@1` is the other way to call a model: one
 turn with no tool of the vendor's own, in an empty private directory, over
 the `turn.call` capability. Claude Code runs as `claude -p` with `--tools ""`
-and a forced reply schema; Codex as `codex exec` in a read-only sandbox with a
+and a forced reply schema; Codex as `codex exec` under a read-only profile with a
 private `CODEX_HOME`, and a turn in which Codex ran a command is
 `vendor_action_used`. The conversation is rendered as one transcript and sent
 on the CLI's stdin, so it never appears in the process list. The turn runs

@@ -261,12 +261,14 @@ The workflow library makes every call through it, so a bundle that uses
   each command on its own, in a note after your `system` text, so your
   prompt need not repeat the grant. Without `commands`, the call has no
   `Bash`, as in version 1.
-- **Codex** runs as `agent.run/codex-exec@1` in Codex's sandbox with the
-  network off: `read-only` when its tools are `Read`, `Grep` and `Glob`
-  and it has no `commands` (it still runs read-only commands to read, and
-  they are recorded; a note after your `system` text tells it that a
-  command that writes, such as a test run, fails there), else `workspace-write`, which needs the grant's
-  `commands.codex`. Codex has no default model, and its `cost_usd` is
+- **Codex** runs as `agent.run/codex-exec@1` under a permission profile with the
+  network off: it reads its worktree and the grant's `read_dirs` and nothing
+  else on the disk. The worktree is read-only when its tools are `Read`, `Grep`
+  and `Glob` and it has no `commands` (it still runs read-only commands to read,
+  and they are recorded; a note after your `system` text tells it that a
+  command that writes, such as a test run, fails there), else writable, which
+  needs the grant's `commands.codex`; its commands are bounded by the profile
+  only, not by prefixes, and the result says so (`commands_sandbox_only`). Codex has no default model, and its `cost_usd` is
   absent; the grant's `max_run_tokens.codex` bounds the tokens of all its
   calls in one root run, checked before each launch.
 - **The result** adds `vendor`, `commands` (at most 64 entries, each

@@ -2002,15 +2002,15 @@ TEST_CASE("the build-then-review example builds on Claude with make test and rev
   CHECK(launches(bench.codex_log_) == 1);
 
   // Claude got the granted tools with Bash, one rule for the prefix, the sandbox settings and the stream; Codex got the
-  // read-only sandbox, its model and effort, and the schema as a file.
+  // permission profile, its model and effort, and the schema as a file.
   auto const claude_args = log_lines(bench.log_, "arg=");
   CHECK(std::ranges::contains(claude_args, "Read,Grep,Glob,Edit,Write,Bash"));
   CHECK(std::ranges::any_of(claude_args, [](std::string const& arg) { return arg.contains("Bash(make test:*)"); }));
   CHECK(std::ranges::contains(claude_args, "stream-json"));
   CHECK(std::ranges::contains(claude_args, "sonnet"));
   auto const codex_args = log_lines(bench.codex_log_, "arg=");
-  CHECK(std::ranges::contains(codex_args, "read-only"));
-  CHECK_FALSE(std::ranges::contains(codex_args, "workspace-write"));
+  CHECK_FALSE(std::ranges::contains(codex_args, "--sandbox"));
+  CHECK(std::ranges::contains(codex_args, R"(default_permissions="centurion")"));
   CHECK(std::ranges::contains(codex_args, "gpt-6.2-astra"));
   CHECK(std::ranges::contains(codex_args, "--output-schema"));
   CHECK(log_lines(bench.codex_log_, "schema=").size() == 1);

@@ -188,6 +188,22 @@ auto alive(int pid) -> bool {
   return ::kill(pid, 0) == 0;
 }
 
+/// The profile paths the runner names for the call the fake logged: the call's TMPDIR (gone by now, so its real parent
+/// and its name), the repository's git directory and the directory of the fake codex.
+auto profile_paths(fixture const& f, std::vector<std::string> const& lines) -> contract::codex_paths {
+  auto tmpdir = std::filesystem::path{};
+  for (auto const& entry : with_prefix(lines, "env=")) {
+    if (entry.starts_with("TMPDIR=")) {
+      tmpdir = entry.substr(7);
+    }
+  }
+  REQUIRE_FALSE(tmpdir.empty());
+  auto error = std::error_code{};
+  return {.tmpdir_      = std::filesystem::canonical(tmpdir.parent_path(), error) / tmpdir.filename(),
+          .git_dir_     = f.repository_ / ".git",
+          .install_dir_ = std::filesystem::canonical(CENTURION_FAKE_CODEX, error).parent_path()};
+}
+
 } // namespace
 
 TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][agent][codex]") {
@@ -297,11 +313,17 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
 
   // The argv is the contract's, with the schema in a file outside the worktree.
   auto const schema_file = f.evidence_ / where.run_id_ / (where.activity_id_ + ".schema.json");
-  auto       expected    = contract::codex_argv(CENTURION_FAKE_CODEX, input, f.worktrees_ / root, schema_file);
+  auto expected = contract::codex_argv(CENTURION_FAKE_CODEX, input, f.worktrees_ / root, schema_file, profile_paths(f, lines));
   expected.erase(expected.begin());
   CHECK(with_prefix(lines, "arg=") == expected);
   auto const args = with_prefix(lines, "arg=");
-  CHECK(std::ranges::find(args, "read-only") != args.end());
+  // The profile bounds the call, in place of a sandbox mode; this one only reads.
+  CHECK(std::ranges::find(args, "--sandbox") == args.end());
+  CHECK(std::ranges::find(args, R"(default_permissions="centurion")") != args.end());
+  CHECK(std::ranges::any_of(args, [&](std::string const& arg) {
+    return arg.starts_with("permissions.centurion.filesystem=") &&
+           arg.contains("\"" + (f.worktrees_ / root).string() + "\"=\"read\"") && arg.contains(R"("/tmp"="none")");
+  }));
   CHECK(std::ranges::any_of(args, [](std::string const& arg) {
     return arg.starts_with("developer_instructions=\"Be brief.\\n\\nCommands run in a read-only sandbox");
   }));
@@ -353,21 +375,44 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
-TEST_CASE("a Codex call that can write, or asked for commands, runs workspace-write", "[host][agent][codex]") {
-  auto const f = fixture{};
+TEST_CASE("a Codex call that can write, or asked for commands, writes its worktree and the git directory",
+          "[host][agent][codex]") {
+  auto const f     = fixture{};
+  auto const roots = std::vector<std::string>{uuid(), uuid()};
+  auto       made  = std::size_t{};
   for (auto const* extra : {R"(,"tools":["Read","Edit"])", R"(,"commands":true)"}) {
     CAPTURE(extra);
-    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text", extra));
+    auto const result = f.run(fixture::scope(roots[made++]), f.call("ok-text", extra));
     CHECK(result.outcome_ == outcome::completed);
   }
   auto const calls = f.calls();
   REQUIRE(calls.size() == 2);
-  for (auto const& lines : calls) {
-    auto const args = with_prefix(lines, "arg=");
-    auto const at   = std::ranges::find(args, "--sandbox");
-    REQUIRE(at != args.end());
-    CHECK(*std::next(at) == "workspace-write");
+  for (auto index = std::size_t{}; index < calls.size(); ++index) {
+    auto const args = with_prefix(calls[index], "arg=");
+    CHECK(std::ranges::find(args, "--sandbox") == args.end());
+    auto const profile =
+        std::ranges::find_if(args, [](std::string const& arg) { return arg.starts_with("permissions.centurion.filesystem="); });
+    REQUIRE(profile != args.end());
+    auto const paths = profile_paths(f, calls[index]);
+    CHECK(profile->contains("\"" + (f.worktrees_ / roots[index]).string() + "\"=\"write\""));
+    CHECK(profile->contains("\"" + paths.git_dir_.string() + "\"=\"write\""));
+    CHECK(profile->contains("\"" + paths.tmpdir_.string() + "\"=\"write\""));
+    CHECK(profile->contains("\"" + paths.install_dir_.string() + "\"=\"read\""));
   }
+}
+
+TEST_CASE("a Codex call with commands records that only the sandbox bounds them", "[host][agent][codex]") {
+  auto const f    = fixture{};
+  auto const with = f.run(fixture::scope(uuid()), f.call("commands", R"(,"commands":true)"));
+  CHECK(with.commands_sandbox_only_);
+  auto const json = contract::to_json(with);
+  REQUIRE(json);
+  CHECK(json->contains(R"("commands_sandbox_only":true)"));
+  auto const without = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  CHECK_FALSE(without.commands_sandbox_only_);
+  auto const plain = contract::to_json(without);
+  REQUIRE(plain);
+  CHECK_FALSE(plain->contains("commands_sandbox_only"));
 }
 
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {

@@ -4,6 +4,13 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Codex calls run under a permission profile the host writes for each call, in
+  place of `--sandbox` (which in Codex 0.179.0 reads the whole disk): a call
+  reads its worktree, the grant's `read_dirs`, its own temporary directory, the
+  repository's git directory and the Codex install, and nothing else; `/tmp` is
+  denied. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
+  limit commands to prefixes, so the result of a Codex call with commands
+  carries `commands_sandbox_only`.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
@@ -14,9 +21,10 @@ What changed in each tagged release of this repository, newest first.
   `blocked` agent result now keeps that answer. The translator sets the option
   on every call (meaning change `refusals_not_fatal`).
 - A version 3 grant's `read_dirs`: directories beside the repository a
-  Claude call may read and never write (`--add-dir`, `Edit(/DIR/**)` denied,
-  `denyWrite` with commands); refused for Codex and for a directory that is
-  missing, not its own real path or overlaps the worktrees. The translator's
+  call may read and never write (Claude: `--add-dir`, `Edit(/DIR/**)` denied,
+  `denyWrite` with commands; Codex: its permission profile); a call is refused
+  for a directory that is missing, not its own real path or overlaps the
+  worktrees. The translator's
   `--read-dir` writes it.
 - The translator gives each call that names none a budget from the run cost
   ceiling (at most 20 USD) and the grant's longest deadline, 25 minutes.

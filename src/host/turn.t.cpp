@@ -384,7 +384,8 @@ TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a
     CHECK(at(result, "/model_calls/0/usage/input_tokens") == "300");
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
-    CHECK(value_after(calls.front(), "--sandbox") == "read-only");
+    CHECK_FALSE(has(calls.front(), "arg=--sandbox"));
+    CHECK(has(calls.front(), R"(arg=default_permissions="centurion")"));
     // The call's directory is not a repository, and Codex refuses one without this flag.
     CHECK(has(calls.front(), "arg=--skip-git-repo-check"));
     CHECK(has(calls.front(), "prompt-from=stdin"));
