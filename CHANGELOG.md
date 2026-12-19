@@ -10,7 +10,9 @@ What changed in each tagged release of this repository, newest first.
   repository's git directory and the Codex install, and nothing else; `/tmp` is
   denied. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
   limit commands to prefixes, so the result of a Codex call with commands
-  carries `commands_sandbox_only`.
+  carries `commands_sandbox_only`. Before its first Codex call a process asks
+  the installed Codex, with `codex sandbox` and no model, whether the profile
+  holds; if not, every Codex call is refused `codex_unbounded` before launch.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).

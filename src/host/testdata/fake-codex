@@ -31,6 +31,11 @@
 #   @turn:turn-shell   one command_execution item (cat /etc/hosts), then the same answer: the vendor used its own shell
 # A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check: it
 # answers {"missed":[...]} from the diff's `diff --git` lines, as the block before the scenarios says.
+# `codex sandbox -c ... -P NAME -C DIR -- /bin/cat FILE` is the host's check that the permission profile holds; it calls
+# no model. FAKE_CODEX_SANDBOX picks what the sandbox does: `bounded` (the default) reads FILE only inside DIR and is
+# denied elsewhere, as a Codex that holds the profile; `leaks` reads any FILE, as a Codex that ignores the profile;
+# `unsupported` fails at once, as a Codex that does not take the profile. When FAKE_CODEX_SANDBOX_LOG names a file, each
+# sandbox call appends its argument vector, one `arg=` line each.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
 # when it got --output-schema, that file's contents.
@@ -38,6 +43,49 @@
 if [ "$1" = "--version" ]; then
   printf 'codex-cli %s\n' "${FAKE_CODEX_VERSION:-0.179.0}"
   exit 0
+fi
+
+if [ "$1" = "sandbox" ]; then
+  if [ -n "$FAKE_CODEX_SANDBOX_LOG" ]; then
+    {
+      printf 'sandbox\n'
+      for arg in "$@"; do
+        printf 'arg=%s\n' "$arg"
+      done
+    } >>"$FAKE_CODEX_SANDBOX_LOG"
+  fi
+  shift
+  dir=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -C)
+      dir=$2
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    esac
+    shift
+  done
+  file=$2
+  case "${FAKE_CODEX_SANDBOX:-bounded}" in
+  unsupported)
+    printf 'error: unknown permission profile\n' >&2
+    exit 2
+    ;;
+  leaks)
+    exec "$@"
+    ;;
+  *)
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
+  esac
 fi
 
 for last in "$@"; do :; done

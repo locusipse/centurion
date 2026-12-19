@@ -153,7 +153,13 @@ that does not; the directory of the Codex install read; and `/tmp` and
 disk is reachable, and the network is off. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
-Its `CODEX_HOME` is a private directory of the call that holds only
+Before the first Codex call of a process the host runs `codex sandbox` under the
+same profile, with no model: a file inside the profile must read and a file
+outside it must not. If either does not hold, because the installed Codex
+ignores the profile or does not take it, every Codex call is a `launch_failure`
+with reason `codex_unbounded` before anything is launched. The finding is kept
+for that Codex installation until the process ends.
+A call's `CODEX_HOME` is a private directory of the call that holds only
 links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.

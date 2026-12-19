@@ -415,6 +415,69 @@ TEST_CASE("a Codex call with commands records that only the sandbox bounds them"
   CHECK_FALSE(plain->contains("commands_sandbox_only"));
 }
 
+TEST_CASE("a Codex that does not hold the profile is refused before the call is made", "[host][agent][codex]") {
+  for (auto const* mode : {"leaks", "unsupported"}) {
+    CAPTURE(mode);
+    auto f = fixture{};
+    f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX", mode);
+    auto const root   = uuid();
+    auto const result = f.run(fixture::scope(root), f.call("ok-text"));
+    CHECK(result.outcome_ == outcome::launch_failure);
+    CHECK(result.reason_ == contract::launch_reason::codex_unbounded);
+    auto const json = contract::to_json(result);
+    REQUIRE(json);
+    CHECK(json->contains(R"("reason":"codex_unbounded")"));
+    // Codex never started, and no worktree was made for the call.
+    CHECK(f.calls().empty());
+    CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root));
+    // Every later call is refused the same way, without asking again.
+    auto const again = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    CHECK(again.reason_ == contract::launch_reason::codex_unbounded);
+    CHECK(f.calls().empty());
+  }
+}
+
+TEST_CASE("the profile check runs once per Codex, reads inside the profile, and leaves nothing behind", "[host][agent][codex]") {
+  auto       f   = fixture{};
+  auto const log = f.root() / "sandbox.log";
+  f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX_LOG", log.string());
+  auto const first  = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  auto const second = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  CHECK(first.outcome_ == outcome::completed);
+  CHECK(second.outcome_ == outcome::completed);
+  CHECK(f.calls().size() == 2);
+
+  // Two probes, both before the first call and none before the second: a file inside the profile, then one outside.
+  auto args   = std::vector<std::vector<std::string>>{};
+  auto stream = std::ifstream(log);
+  auto line   = std::string{};
+  while (std::getline(stream, line)) {
+    if (line == "sandbox") {
+      args.emplace_back();
+    } else if (!args.empty() && line.starts_with("arg=")) {
+      args.back().push_back(line.substr(4));
+    }
+  }
+  REQUIRE(args.size() == 2);
+  for (auto const& probe : args) {
+    CHECK(probe.front() == "sandbox");
+    auto const profile =
+        std::ranges::find_if(probe, [](std::string const& arg) { return arg.starts_with("permissions.centurion.filesystem="); });
+    REQUIRE(profile != probe.end());
+    CHECK(profile->contains(R"({":minimal"="read")"));
+    CHECK(profile->contains(R"("/tmp"="none")"));
+    auto const dash = std::ranges::find(probe, "--");
+    REQUIRE(dash != probe.end());
+    CHECK(*std::next(dash) == "/bin/cat");
+    REQUIRE(std::ranges::find(probe, "-P") != probe.end());
+    CHECK(*std::next(std::ranges::find(probe, "-P")) == "centurion");
+  }
+  CHECK(args[0].back().ends_with("inside.txt"));
+  // The file outside the profile lies in the call's evidence, and the check removes it.
+  CHECK(args[1].back().starts_with(f.evidence_.string()));
+  CHECK_FALSE(std::filesystem::exists(args[1].back()));
+}
+
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {
   struct row {
     std::string_view   prompt_;

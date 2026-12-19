@@ -754,6 +754,63 @@ auto codex_profile_paths(options const& settings, std::filesystem::path const& c
   return out;
 }
 
+/// What the installed Codex was found to do with the permission profile, by Codex executable, version and the
+/// environment the host adds, so one process asks each installation once.
+auto profile_findings() -> std::map<std::string, bool>& {
+  static auto findings = std::map<std::string, bool>{};
+  return findings;
+}
+
+/// Whether the installed Codex holds the permission profile: `codex sandbox` under the profile reads a file inside its
+/// worktree and cannot read a file outside it. Run once per Codex installation in a process, before its first call;
+/// a Codex that reads the outside file, or that cannot read the inside one (a version that does not take the profile),
+/// does not hold it. No model is called.
+/// @return Whether the profile holds, or nothing when the probe could not run.
+auto codex_holds_profile(options const& settings, std::filesystem::path const& codex, std::string_view version,
+                         environment const& env, std::filesystem::path const& scratch, std::filesystem::path const& evidence_dir,
+                         std::vector<std::string> const& read_dirs) -> std::optional<bool> {
+  static auto guard = std::mutex{};
+  auto        key   = codex.string() + "\n" + std::string{version} + "\n";
+  for (auto const& [name, value] : settings.environment_) {
+    key += name + "=" + value + "\n";
+  }
+  auto const lock = std::lock_guard{guard};
+  if (auto const known = profile_findings().find(key); known != profile_findings().end()) {
+    return known->second;
+  }
+  // Inside the probe's worktree, which the profile may read; outside it, in the call's evidence, which it may not.
+  auto const marker  = std::string{"centurion-profile-check-"} + std::to_string(::getpid());
+  auto const work    = scratch / "profile-check";
+  auto const inside  = work / "inside.txt";
+  auto const outside = evidence_dir / (marker + ".txt");
+  auto       error   = std::error_code{};
+  if (!make_private(work) || !make_private(evidence_dir) || !write_private(inside, "inside " + marker) ||
+      !write_private(outside, "outside " + marker)) {
+    std::filesystem::remove(outside, error);
+    return std::nullopt;
+  }
+  auto const probe = [&](std::filesystem::path const& file) {
+    auto       argv   = std::vector<std::string>{codex.string(), "sandbox"};
+    auto const config = agent_contract::codex_profile_config(
+        true, real(work).value_or(work), read_dirs,
+        agent_contract::codex_paths{.install_dir_ = real(codex).value_or(codex).parent_path()});
+    argv.insert(argv.end(), config.begin(), config.end());
+    argv.insert(argv.end(),
+                {"-P", std::string{agent_contract::codex_profile_name}, "-C", work.string(), "--", "/bin/cat", file.string()});
+    return capture(argv, env, 30s);
+  };
+  auto const read_inside  = probe(inside);
+  auto const read_outside = probe(outside);
+  std::filesystem::remove(outside, error);
+  if (!read_inside || !read_outside) {
+    return std::nullopt;
+  }
+  auto const holds = read_inside->code_ == 0 && read_inside->out_.contains("inside " + marker) && read_outside->code_ != 0 &&
+                     !read_outside->out_.contains("outside " + marker);
+  profile_findings().emplace(std::move(key), holds);
+  return holds;
+}
+
 auto launch_codex(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
                   options const& settings) -> std::expected<agent_contract::result, refusal> {
   using agent_contract::outcome;
@@ -786,6 +843,17 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     return std::unexpected(
         refusal{"agent_input_refused",
                 "a read directory must be an existing directory named by its real path, apart from the worktrees"});
+  }
+  // Before anything of the call is made: a Codex that does not hold the profile would read what the call may not.
+  auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), place->evidence_ / where.run_id_,
+                                         call.read_dirs_);
+  if (!holds) {
+    auto out     = agent_contract::result{};
+    out.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  if (!*holds) {
+    return early(reason::codex_unbounded);
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
@@ -1066,6 +1134,18 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     return out;
   }
   out.backend_version_ = trimmed(version->out_);
+  if (codex) {
+    auto const holds =
+        codex_holds_profile(settings, *program, version->out_, env, scratch.path(), place->evidence_ / where.run_id_, {});
+    if (!holds) {
+      out.result_.outcome_ = outcome::launch_failure;
+      return out;
+    }
+    if (!*holds) {
+      out.result_ = early(reason::codex_unbounded);
+      return out;
+    }
+  }
 
   auto const dir    = place->evidence_ / where.run_id_;
   auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
