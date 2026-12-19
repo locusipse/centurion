@@ -200,6 +200,8 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(at("--settings")
             .contains(R"("denyWrite":[")" + (f.temp_root_ / "a-scratchpad").string() + R"(",")" +
                       (f.temp_root_ / "other-session").string() + R"("])"));
+  // Its commands may not read the root runs' state stores, which hold every run's kept work.
+  CHECK(at("--settings").contains(R"("denyRead":[")" + (f.worktrees_.parent_path() / "states").string() + R"("])"));
 
   // The Bash timeouts, and the call's own TMPDIR with the caches under it, gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");
