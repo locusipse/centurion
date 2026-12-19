@@ -498,3 +498,45 @@ TEST_CASE("a resumed run can itself be resumed, and reuses what the first resume
   CHECK(read(tree / "NEW.txt") == "a new file\n");
   CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
 }
+
+TEST_CASE("a run that continues in another process still ends its prefix at the first miss", "[resume]") {
+  auto w     = world{};
+  auto first = run_of(w.start_input("first", R"({"mode":"gated"})"));
+  REQUIRE(w.finish(first) == "completed");
+  REQUIRE(w.vendor_calls() == 3);
+
+  // Call 1's question changes, so it runs live; the run then waits at its gate.
+  auto const held =
+      w.start_input("second", R"({"mode":"gated","first":"Edit the notes again. edit-files"})", {"--resume", first});
+  REQUIRE(string_at(held.out_, "/status") == "waiting_user");
+  auto const second = run_of(held);
+  REQUIRE(w.vendor_calls() == 4);
+
+  // The process that held the run is gone. The one that continues it has decided nothing: calls 2 and 3 are unchanged, and
+  // still run, because call 1 ended the prefix.
+  w.restart();
+  REQUIRE(w.finish(second) == "completed");
+  CHECK(w.vendor_calls() == 6);
+  CHECK(w.reused(second) == 0);
+  CHECK(w.misses(second) == std::vector<std::string>{"input_changed", "after_earlier_miss", "after_earlier_miss"});
+}
+
+TEST_CASE("a run that continues in another process finds the worktree as its last reused call left it", "[resume]") {
+  auto w     = world{};
+  auto first = run_of(w.start_input("first", R"({"mode":"gated"})"));
+  REQUIRE(w.finish(first) == "completed");
+
+  // Call 1 is answered, then the run waits at its gate; call 2's question changed, so it runs live after the other process
+  // has taken over.
+  auto const held = w.start_input("second", R"({"mode":"gated","second":"Summarise lib. ok-text"})", {"--resume", first});
+  REQUIRE(string_at(held.out_, "/status") == "waiting_user");
+  auto const second = run_of(held);
+  REQUIRE(w.vendor_calls() == 3);
+  w.restart();
+  REQUIRE(w.finish(second) == "completed");
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.reused(second) == 1);
+  auto const tree = w.worktree(second);
+  CHECK(read(tree / "NEW.txt") == "a new file\n");
+  CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
+}
