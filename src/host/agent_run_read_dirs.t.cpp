@@ -236,6 +236,25 @@ TEST_CASE("a read directory that is missing, not its real path, or holds the wor
   }
 }
 
+TEST_CASE("a read directory that holds or lies in the evidence or the state stores is refused before launch",
+          "[host][agent][read_dirs]") {
+  auto const f = fixture{};
+  for (auto const* name : {"evidence", "states"}) {
+    REQUIRE(std::filesystem::create_directories(f.root() / "state" / name / "inner"));
+  }
+  for (auto const& dir : {f.root() / "state" / "evidence", f.root() / "state" / "evidence" / "inner",
+                          f.root() / "state" / "states", f.root() / "state" / "states" / "inner"}) {
+    CAPTURE(dir);
+    auto const dirs  = R"([")" + dir.string() + R"("])";
+    auto const where = runner::scope{.root_run_id_ = uuid(), .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
+    auto const call  = contract::validate_input(call_text("ok-text"), f.limits(dirs));
+    REQUIRE(call);
+    auto const done = runner::run(where, *call, f.limits(dirs), f.settings_);
+    REQUIRE_FALSE(done);
+    CHECK(done.error().code_ == "agent_input_refused");
+  }
+}
+
 TEST_CASE("a Codex call reads a read directory through its profile and never writes it", "[host][agent][read_dirs]") {
   auto const f     = fixture{};
   auto const dirs  = R"([")" + f.reference_.string() + R"("])";

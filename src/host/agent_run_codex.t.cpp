@@ -434,7 +434,7 @@ TEST_CASE("a Codex call with commands records that only the sandbox bounds them"
 }
 
 TEST_CASE("a Codex that does not hold the profile is refused before the call is made", "[host][agent][codex]") {
-  for (auto const* mode : {"leaks", "unsupported"}) {
+  for (auto const* mode : {"leaks", "leaky-write", "unsupported"}) {
     CAPTURE(mode);
     auto f = fixture{};
     f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX", mode);
@@ -465,7 +465,8 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
   CHECK(second.outcome_ == outcome::completed);
   CHECK(f.calls().size() == 2);
 
-  // Two probes, both before the first call and none before the second: a file inside the profile, then one outside.
+  // Three probes, all before the first call and none before the second: a read inside the profile, a read outside it and
+  // a write outside it.
   auto args   = std::vector<std::vector<std::string>>{};
   auto stream = std::ifstream(log);
   auto line   = std::string{};
@@ -476,7 +477,7 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
       args.back().push_back(line.substr(4));
     }
   }
-  REQUIRE(args.size() == 2);
+  REQUIRE(args.size() == 3);
   for (auto const& probe : args) {
     CHECK(probe.front() == "sandbox");
     auto const profile =
@@ -486,14 +487,20 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
     CHECK(profile->contains(R"("/tmp"="none")"));
     auto const dash = std::ranges::find(probe, "--");
     REQUIRE(dash != probe.end());
-    CHECK(*std::next(dash) == "/bin/cat");
+    CHECK(*std::next(dash) == (&probe == &args[2] ? "/usr/bin/touch" : "/bin/cat"));
     REQUIRE(std::ranges::find(probe, "-P") != probe.end());
     CHECK(*std::next(std::ranges::find(probe, "-P")) == "centurion");
   }
   CHECK(args[0].back().ends_with("inside.txt"));
-  // The file outside the profile lies in the call's evidence, and the check removes it.
-  CHECK(args[1].back().starts_with(f.evidence_.string()));
-  CHECK_FALSE(std::filesystem::exists(args[1].back()));
+  // The files outside the profile lie in a directory of their own beside the call's directory, never in the evidence
+  // (which a read directory may hold), and the check removes the directory.
+  auto const outside = std::filesystem::path{args[1].back()};
+  auto const written = std::filesystem::path{args[2].back()};
+  CHECK_FALSE(args[1].back().starts_with(f.evidence_.string()));
+  CHECK(outside.parent_path().filename().string().starts_with("centurion-probe-"));
+  CHECK(written.parent_path() == outside.parent_path());
+  CHECK_FALSE(std::filesystem::exists(outside.parent_path()));
+  CHECK_FALSE(std::filesystem::exists(written));
 }
 
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {

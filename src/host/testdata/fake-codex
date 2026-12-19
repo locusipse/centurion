@@ -31,10 +31,12 @@
 #   @turn:turn-shell   one command_execution item (cat /etc/hosts), then the same answer: the vendor used its own shell
 # A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check: it
 # answers {"missed":[...]} from the diff's `diff --git` lines, as the block before the scenarios says.
-# `codex sandbox -c ... -P NAME -C DIR -- /bin/cat FILE` is the host's check that the permission profile holds; it calls
-# no model. FAKE_CODEX_SANDBOX picks what the sandbox does: `bounded` (the default) reads FILE only inside DIR and is
-# denied elsewhere, as a Codex that holds the profile; `leaks` reads any FILE, as a Codex that ignores the profile;
-# `unsupported` fails at once, as a Codex that does not take the profile. When FAKE_CODEX_SANDBOX_LOG names a file, each
+# `codex sandbox -c ... -P NAME -C DIR -- /bin/cat FILE` and `-- /usr/bin/touch FILE` are the host's checks that the
+# permission profile holds, a read and a write; they call no model. FAKE_CODEX_SANDBOX picks what the sandbox does:
+# `bounded` (the default) reads or writes FILE only inside DIR and is denied elsewhere, as a Codex that holds the
+# profile; `leaks` reads and writes any FILE, as a Codex that ignores the profile; `leaky-write` reads as `bounded` does
+# and writes any FILE, as a Codex that keeps the profile's reads and ignores its writes; `unsupported` fails at once, as a
+# Codex that does not take the profile. When FAKE_CODEX_SANDBOX_LOG names a file, each
 # sandbox call appends its argument vector, one `arg=` line each.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
@@ -77,6 +79,16 @@ if [ "$1" = "sandbox" ]; then
     ;;
   leaks)
     exec "$@"
+    ;;
+  leaky-write)
+    case "$1" in
+    */touch) exec "$@" ;;
+    esac
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
     ;;
   *)
     case "$file" in
