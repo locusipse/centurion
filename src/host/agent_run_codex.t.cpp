@@ -803,6 +803,13 @@ auto installed_codex() -> std::optional<std::string> {
   return codex;
 }
 
+/// Whether `codex sandbox` runs a command at all here, under its own default policy and no profile of ours. When it does
+/// not (a host that cannot run it), the sandbox tests have nothing to say and skip; when it does, a profile that then
+/// fails to run a command is a failure of the profile, not a reason to skip.
+auto sandbox_runs_here(std::string const& codex) -> bool {
+  return output(shell_quote(codex) + " sandbox -- /bin/echo sandbox-ran 2>&1").contains("sandbox-ran");
+}
+
 /// A scratch directory removed with the object.
 struct scratch_directory {
   std::filesystem::path path_;
@@ -900,9 +907,10 @@ TEST_CASE("the installed codex holds the generated profile", "[host][agent][code
   };
 
   // The sandbox must run at all: without that the rest says nothing.
-  if (!output(under("cat " + quote((work / "in.txt").string()))).contains("in the worktree")) {
+  if (!sandbox_runs_here(codex)) {
     SKIP("codex sandbox does not run here");
   }
+  REQUIRE(output(under("cat " + quote((work / "in.txt").string()))).contains("in the worktree"));
   CHECK(output(under("cat " + quote((reading / "ref.txt").string()))).contains("in the read directory"));
   CHECK_FALSE(output(under("cat " + quote((outside / "out.txt").string()))).contains("a secret"));
   CHECK(output(under("echo x > " + quote((work / "made.txt").string()) + " && echo wrote")).contains("wrote"));
@@ -993,9 +1001,11 @@ TEST_CASE("a writing call under the installed codex cannot write the repository'
   auto const scenario = git_scenario{*found};
   auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
   auto const sandbox  = scenario.sandbox();
-  if (!scenario.runs(sandbox)) {
+  if (!sandbox_runs_here(*found)) {
     SKIP("codex sandbox does not run here");
   }
+  // With the sandbox running, a profile that cannot read or write its own worktree is a failure.
+  REQUIRE(scenario.runs(sandbox));
   auto const& common = scenario.common_;
   CHECK(sandbox.under("cat " + shell_quote((common / "HEAD").string())).contains("refs/heads/"));
 
@@ -1027,9 +1037,11 @@ TEST_CASE("git, a compiler and make run in a writing call under the installed co
   auto const scenario = git_scenario{*found};
   auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
   auto const sandbox  = scenario.sandbox();
-  if (!scenario.runs(sandbox)) {
+  if (!sandbox_runs_here(*found)) {
     SKIP("codex sandbox does not run here");
   }
+  // With the sandbox running, a profile that cannot read or write its own worktree is a failure.
+  REQUIRE(scenario.runs(sandbox));
   // The standard tool folders that exist on this host are readable.
   for (auto const* folder : {"/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools"}) {
     if (std::filesystem::is_directory(folder)) {
@@ -1065,9 +1077,11 @@ TEST_CASE("a call under the installed codex reads no other run's worktree and no
   auto const scenario = git_scenario{*found};
   auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
   auto const sandbox  = scenario.sandbox();
-  if (!scenario.runs(sandbox)) {
+  if (!sandbox_runs_here(*found)) {
     SKIP("codex sandbox does not run here");
   }
+  // With the sandbox running, a profile that cannot read or write its own worktree is a failure.
+  REQUIRE(scenario.runs(sandbox));
   auto const  root   = scenario.scratch_.path_;
   auto const  other  = root / "worktrees" / "other-run";
   auto const  states = root / "states";
@@ -1113,6 +1127,9 @@ TEST_CASE("a call under the installed codex neither writes nor reads the shared 
   auto const scenario = git_scenario{*found};
   auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
   auto const sandbox  = scenario.sandbox();
+  if (!sandbox_runs_here(*found)) {
+    SKIP("codex sandbox does not run here");
+  }
   REQUIRE(scenario.runs(sandbox));
   for (auto const* directory : {"/var/tmp", "/private/var/tmp"}) {
     CAPTURE(directory);
