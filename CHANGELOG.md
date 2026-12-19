@@ -4,6 +4,30 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Codex calls run under a permission profile the host writes for each call, in
+  place of `--sandbox` (which in Codex 0.179.0 reads the whole disk): a call
+  reads its worktree, the grant's `read_dirs`, its own temporary directory, the
+  repository's git directory (read-only for every call, so a command cannot
+  plant a hook or a config filter that the host's git runs) and the Codex
+  install, and the standard tool folders (`/usr`, `/opt/homebrew`, `/usr/local`
+  and the Command Line Tools, listed in the result's `tool_directories` and
+  shown with the grant before a translated run), and nothing else beyond
+  `:minimal`'s system paths; `/tmp`, `/var/tmp` and Homebrew's data
+  directory `/opt/homebrew/var` are denied. A Codex call's environment sets
+  `GIT_CONFIG_GLOBAL=/dev/null`, points `XDG_CONFIG_HOME` into its own `TMPDIR` (git
+  then does not warn about the owner's closed `~/.config`) and keeps Apple's tool cache and the compiler's
+  module cache in its own `TMPDIR`, so git, a compiler and make run in the
+  sandbox, and its private Codex home sits beside the `TMPDIR`, outside the
+  profile. A grant's `read_dirs` now applies to Codex calls too, and a read directory that
+  holds the host's temporary directory or overlaps the owner's Codex home is refused. Codex cannot
+  limit commands to prefixes, so the result of a Codex call with commands
+  carries `commands_sandbox_only`. Before its first Codex call a process asks
+  the installed Codex, with `codex sandbox` and no model, whether the profile
+  holds (a read inside it works, a read and a write outside it fail, and a write in
+  `/var/tmp` fails); if not,
+  every Codex call is refused `codex_unbounded` before launch. A process a
+  command leaves running (`nohup`, a server, a new session) is not ended when a
+  Codex call ends by itself; the guide records the limit.
 - `centurion delivery start --model VENDOR=MODEL|OLD=MODEL` replaces the
   models of a run's `turn.call` and `agent.run` calls, checked against the
   bundle's grant before any call. `--resume RUN` answers the calls that are
@@ -23,9 +47,10 @@ What changed in each tagged release of this repository, newest first.
   `blocked` agent result now keeps that answer. The translator sets the option
   on every call (meaning change `refusals_not_fatal`).
 - A version 3 grant's `read_dirs`: directories beside the repository a
-  Claude call may read and never write (`--add-dir`, `Edit(/DIR/**)` denied,
-  `denyWrite` with commands); refused for Codex and for a directory that is
-  missing, not its own real path or overlaps the worktrees. The translator's
+  call may read and never write (Claude: `--add-dir`, `Edit(/DIR/**)` denied,
+  `denyWrite` with commands; Codex: its permission profile); a call is refused
+  for a directory that is missing, not its own real path or overlaps the
+  worktrees, the evidence or the state stores. The translator's
   `--read-dir` writes it.
 - The translator gives each call that names none a budget from the run cost
   ceiling (at most 20 USD) and the grant's longest deadline, 25 minutes.
@@ -54,11 +79,18 @@ What changed in each tagged release of this repository, newest first.
   ([why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md)).
 
 - `centurion.agent@3`: version 2 plus `isolation = "worktree"`, which runs a
-  call in a worktree of its own, cut from a commit of the root worktree's
-  current state. An unchanged worktree is removed after the call; a changed
+  call in a worktree of its own, cut at the root worktree's `HEAD` and set to
+  its current state. An unchanged worktree is removed after the call; a changed
   one is kept, its state committed and
-  `refs/centurion/calls/<root run id>/<activity id>` pointed at the commit,
-  and the result's `workspace.kept` says which. The grant's `isolated_worktrees`
+  `refs/centurion/calls/<activity id>` pointed at the commit, both in a bare
+  store of the root run's own (`states/<root run id>.git`, beside the
+  worktrees root), never in the repository: it borrows the repository's
+  objects and adds no ref, object or configuration to it, and a filter the
+  repository's configuration names never runs when Centurion records a state.
+  The result's `workspace.kept` says which call kept its worktree, and
+  `workspace.store` names the store. Taking kept work into the root's worktree
+  is the owner's for now (the commits are not in the repository, so
+  `git merge` does not reach them). The grant's `isolated_worktrees`
   (0 to 64) bounds how many one root run makes. The workflow library sends
   the option, `wf.parallel` runs `centurion-agent-call@3`
   (`library/agent-call-v3`) for an isolated item and returns each item's

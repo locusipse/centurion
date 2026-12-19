@@ -1,100 +1,114 @@
 /// @file
-/// @brief A root run's own store of worktree states: a bare repository beside the run's worktree that keeps the commits
-/// Centurion makes of a worktree's state, so the repository the worktree is cut from holds none of them.
+/// @brief Centurion's own store of worktree states: one bare repository for each root run, outside the repository.
 ///
-/// The store is `states/<root run id>.git` in the parent of the worktrees root, beside `evidence/`. It borrows the
-/// repository's objects through `objects/info/alternates` and writes only its own. Every command runs with `GIT_DIR` set to the
-/// store, `GIT_WORK_TREE` to the worktree, a private `GIT_INDEX_FILE`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`,
-/// so the repository's configuration, hooks and filters are never read by what writes a state. A state is the worktree's tracked
-/// changes and untracked files that are not ignored, as a commit on top of the worktree's `HEAD`.
+/// A call's worktree is committed here, never in the repository's git directory. A call that may read that directory
+/// would otherwise read every run's states, and the repository's configuration (a clean filter, a hook) would run in
+/// the host's git when it records one. The store borrows the repository's objects through `objects/info/alternates`
+/// and writes only its own, so a state commit has its parent in the repository and removing the store leaves the
+/// repository as it was. Every git command here names the store with `GIT_DIR` and the worktree with `GIT_WORK_TREE`,
+/// reads no configuration but its own (an empty global one, no system one) and uses a private index file.
+///
+/// The module runs no process itself: the caller passes the function that runs `git`. The caller holds the root run's
+/// lock around every call.
 export module centurion.host.state_store;
 
 import std;
 
 namespace centurion::host::state_store {
 
-/// One root run's store.
-export struct handle {
-  std::filesystem::path git_dir_; ///< The bare repository: `states/<root run id>.git`.
-  std::filesystem::path program_; ///< The absolute `git` that runs every command.
-  std::filesystem::path objects_; ///< The repository's object directory, which the store borrows.
+/// A process environment: names and values.
+export using environment = std::vector<std::pair<std::string, std::string>>;
+
+/// Runs `git` with @p arguments and exactly @p env, in no particular directory, waiting at most @p timeout.
+/// @return The trimmed standard output when it exits 0, else nothing.
+export using git_runner = std::function<std::optional<std::string>(std::vector<std::string> const& arguments,
+                                                                   environment const& env, std::chrono::milliseconds timeout)>;
+
+/// The path of a root run's store: `<states_root>/<root_run_id>.git`.
+/// @param states_root The directory that holds the stores.
+/// @param root_run_id The root run's id.
+/// @return The path.
+export [[nodiscard]] auto path_of(std::filesystem::path const& states_root, std::string_view root_run_id)
+    -> std::filesystem::path;
+
+/// One root run's store, open for use.
+export class store {
+public:
+  /// @param git Runs git.
+  /// @param base The environment git runs in; the store adds its own variables to it.
+  /// @param path The store's directory, which exists.
+  store(git_runner git, environment base, std::filesystem::path path);
+
+  /// @return The store's directory.
+  [[nodiscard]] auto path() const -> std::filesystem::path const&;
+
+  /// Records the state of @p worktree, its tracked changes and its untracked files that its own `.gitignore` files do not
+  /// ignore, as a commit whose parent is @p parent, with the fixed author `Centurion <centurion@localhost>` and the
+  /// date 2000-01-01, so one state is one commit. The worktree's own index is never touched: the state is read through
+  /// @p index, a private file that is removed again. A state whose tree is @p parent's is @p parent itself.
+  /// @param worktree The worktree to record.
+  /// @param index A private index file's path.
+  /// @param head The commit the worktree was cut from; the tree the worktree's tracked files are compared with.
+  /// @param parent The commit the state follows: @p head, or an earlier state.
+  /// @return The commit, or nothing when git failed.
+  [[nodiscard]] auto record(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
+                            std::string_view parent) const -> std::optional<std::string>;
+
+  /// Sets @p worktree, which holds @p from exactly, to @p state: files that differ are rewritten, files @p state does
+  /// not have are removed and files only it has are created. The worktree's own index is never touched.
+  /// @param worktree The worktree to set.
+  /// @param index A private index file's path.
+  /// @param from The commit or state the worktree holds.
+  /// @param state The commit or state to set it to.
+  /// @return Whether it was set.
+  [[nodiscard]] auto restore(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view from,
+                             std::string_view state) const -> bool;
+
+  /// Points @p ref in the store at @p commit.
+  /// @param ref A full ref name, such as `refs/centurion/calls/<activity>`.
+  /// @param commit A commit of the store.
+  /// @return Whether the ref was written.
+  [[nodiscard]] auto point(std::string_view ref, std::string_view commit) const -> bool;
+
+  /// The commit @p ref names in the store.
+  /// @param ref A full ref name.
+  /// @return The commit, or nothing when the ref does not exist.
+  [[nodiscard]] auto resolve(std::string_view ref) const -> std::optional<std::string>;
+
+  /// Copies the commit that @p source_ref names in another store, with the history this store lacks, and points @p ref here at
+  /// it. The other store is only read. A commit that history shares with the repository is not copied: the repository holds it.
+  /// @param from The other store's directory.
+  /// @param source_ref A full ref name in @p from.
+  /// @param ref The full ref name to point here.
+  /// @return Whether the commit is now in this store under @p ref.
+  [[nodiscard]] auto fetch(std::filesystem::path const& from, std::string_view source_ref, std::string_view ref) const -> bool;
+
+  /// Whether the repository the store borrows from holds @p commit itself, so that a commit only a store has does not count.
+  /// @param commit A commit id.
+  /// @return Whether it is an object of the repository.
+  [[nodiscard]] auto repository_has(std::string_view commit) const -> bool;
+
+private:
+  [[nodiscard]] auto environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const
+      -> environment;
+  [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env,
+                         std::chrono::milliseconds timeout = std::chrono::seconds{30}) const -> std::optional<std::string>;
+
+  git_runner            _git;
+  environment           _base;
+  std::filesystem::path _path;
 };
 
-/// A recorded state.
-export struct recorded {
-  std::string base_commit_;  ///< The commit the worktree stands at.
-  std::string state_commit_; ///< The state: `base_commit_` itself when the worktree holds nothing else.
-  std::string ref_;          ///< The ref in the store that names it.
-};
-
-/// Where the store of a root run is: `states/<root run id>.git` in the parent of the directory that holds the run's worktree.
-/// @param worktree The root run's worktree, `<worktrees root>/<root run id>`.
-/// @return The path of the bare repository; it need not exist.
-export [[nodiscard]] auto path_of(std::filesystem::path const& worktree) -> std::filesystem::path;
-
-/// The ref that names the state recorded after a call.
-/// @param activity_id The calling activity.
-/// @return `refs/centurion/states/<activity id>`.
-export [[nodiscard]] auto state_ref(std::string_view activity_id) -> std::string;
-
-/// Opens a store, making it when it does not exist: a bare repository with mode 0700 and the repository's objects as its
-/// alternates. A store that exists is reused as it is.
-/// @param git_dir Where the store is, from `path_of`.
-/// @param repository The repository the worktree is cut from.
-/// @param git The absolute `git`.
-/// @return The handle, or why the store cannot be had.
-export [[nodiscard]] auto open(std::filesystem::path const& git_dir, std::filesystem::path const& repository,
-                               std::filesystem::path const& git) -> std::expected<handle, std::string>;
-
-/// Opens a store that must already exist, to read from it. The repository is the one the store borrows from, named by its
-/// alternates.
-/// @param git_dir The store.
-/// @param git The absolute `git`.
-/// @return The handle, or why it cannot be opened.
-export [[nodiscard]] auto open_existing(std::filesystem::path const& git_dir, std::filesystem::path const& git)
-    -> std::expected<handle, std::string>;
-
-/// Records the state of @p worktree as a commit on top of its `HEAD`, through a private index so the worktree's own index is
-/// untouched, with a fixed author and date, and points @p ref at it. A worktree that holds nothing beyond `HEAD` has `HEAD`
-/// itself for its state.
-/// @param where The store.
-/// @param worktree The worktree to record.
-/// @param ref The ref to point at the state.
-/// @return The state, or nothing when a command failed.
-export [[nodiscard]] auto record(handle const& where, std::filesystem::path const& worktree, std::string_view ref)
-    -> std::optional<recorded>;
-
-/// Copies the state a ref names from another store into @p into, with its history that @p into lacks, and points the same ref at
-/// it. The source is not changed.
-/// @param into The store that receives it.
-/// @param from The store that has it.
-/// @param ref The ref to copy.
-/// @return Whether the state is now in @p into.
-export [[nodiscard]] auto fetch(handle const& into, std::filesystem::path const& from, std::string_view ref) -> bool;
-
-/// Whether the repository the store borrows from still has a commit.
-/// @param where The store.
-/// @param commit A commit id.
-/// @return Whether the commit is an object of the repository.
-export [[nodiscard]] auto has_commit(handle const& where, std::string_view commit) -> bool;
-
-/// Adds a detached worktree of the repository at a commit, as the agent runner makes a root run's worktree.
-/// @param where The store, which names the `git` to run.
-/// @param repository The repository the worktree is cut from.
-/// @param path Where the worktree goes; it must not exist.
-/// @param base The commit it stands at.
-/// @return Whether the worktree was added.
-export [[nodiscard]] auto add_worktree(handle const& where, std::filesystem::path const& repository,
-                                       std::filesystem::path const& path, std::string_view base) -> bool;
-
-/// Sets @p worktree, which stands at @p base, to the state @p state: the files of the state replace those of the base, through a
-/// private index, as `read-tree -m -u` does, and the worktree's own index is left as it was, so the changes show in `git status`.
-/// @param where The store that holds @p state.
-/// @param worktree A worktree standing at @p base.
-/// @param base The commit the worktree stands at.
-/// @param state A state recorded on top of @p base.
-/// @return Whether the worktree now holds the state.
-export [[nodiscard]] auto restore(handle const& where, std::filesystem::path const& worktree, std::string_view base,
-                                  std::string_view state) -> bool;
+/// Opens a root run's store, making it when it is not there: the states directory and the store mode 0700, a bare
+/// repository with no hook or template, and `objects/info/alternates` naming @p objects. A store that exists must
+/// already name @p objects.
+/// @param git Runs git.
+/// @param base The environment git runs in.
+/// @param states_root The directory that holds the stores.
+/// @param root_run_id The root run's id.
+/// @param objects The repository's object directory, borrowed read-only.
+/// @return The store, or nothing when it could not be made or is not this repository's.
+export [[nodiscard]] auto open(git_runner git, environment base, std::filesystem::path const& states_root,
+                               std::string_view root_run_id, std::filesystem::path const& objects) -> std::optional<store>;
 
 } // namespace centurion::host::state_store

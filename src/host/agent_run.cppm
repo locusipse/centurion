@@ -57,7 +57,9 @@ export struct refusal {
 /// `<worktrees>/<root_run_id>.calls/<activity_id>` (both ids UUIDs), cut under the root's lock from a commit of the
 /// root worktree's current state (tracked changes and untracked files that are not ignored, recorded through a private
 /// index with a fixed author and date); a root that has made the grant's `isolated_worktrees` is refused
-/// `agent_input_refused`, and an existing path is `worktree_failed`. Once the call ends, whatever its outcome, an
+/// `agent_input_refused`, and an existing path is `worktree_failed`. After a call in the root's shared worktree that completed,
+/// the worktree's state is recorded in the root's store under the root's lock and named by `state_commit_` and
+/// `state_store_` of the result's workspace. Once the call ends, whatever its outcome, an
 /// unchanged worktree is removed, and a changed one is kept, its state committed and
 /// `refs/centurion/calls/<root_run_id>/<activity_id>` pointed at the commit. Every other end is a result with an
 /// outcome, never a refusal.
@@ -102,6 +104,61 @@ export [[nodiscard]] auto run_turn(scope const& where, agent_contract::input con
 /// @return The absolute path, or nothing when the id is not a UUID or no absolute root is known.
 export [[nodiscard]] auto worktree_path(std::string_view root_run_id, options const& settings)
     -> std::optional<std::filesystem::path>;
+
+/// A state an earlier run's store keeps, that a resumed run's worktree is to be set to.
+export struct source_state {
+  std::filesystem::path store_;          ///< The earlier run's store, which is only read.
+  std::string           state_ref_{};    ///< The ref in it that names the state; empty when the worktree is not set.
+  std::string           state_commit_{}; ///< The state the ref names.
+  std::string           kept_ref_{}; ///< An isolated call's kept ref in it, to copy into this run's store under the same name.
+};
+
+/// What `advance` made of a resumed run's worktree.
+export struct advanced {
+  std::string           base_commit_;  ///< The commit the worktree stands at.
+  std::string           state_commit_; ///< The state it was set to; empty when none was asked for.
+  std::filesystem::path store_;        ///< The root run's own store.
+  std::filesystem::path worktree_;     ///< The root's worktree.
+};
+
+/// Why a resumed run's worktree could not be advanced.
+export enum class advance_failure {
+  base_missing,   ///< The repository no longer has the commit the earlier run's worktree started from.
+  source_missing, ///< The earlier run's store, or the state or the ref in it, is gone.
+  conflict,       ///< The worktree holds changes the state cannot replace: a call of the run is changing it.
+  failed          ///< Anything else: the lock, the repository, the store or git.
+};
+
+/// A failure of `advance`.
+export struct advance_error {
+  advance_failure kind_{advance_failure::failed}; ///< What failed.
+  std::string     detail_;                        ///< Text for people.
+};
+
+/// Brings the root run's worktree to what a resumed run needs, under the root's lock, as a call that runs there does: the
+/// same checks of the ids and the repository, and the worktrees folder made private. The worktree is made when it is not
+/// there, at @p base, or at the repository's `HEAD` when @p base is empty. When @p source is given, the state and the kept ref
+/// it names are copied from the earlier run's store into the root's own, and the state replaces the files of the worktree:
+/// the worktree's tracked changes and untracked files become the state's, whatever state the worktree was last set to or
+/// recorded in. The repository's own index is never touched and the repository gains no ref. The state is also recorded
+/// under `refs/centurion/states/<activity>` in the root's store, as a call's own state is.
+/// @param where The calling activity of the call that needs the worktree.
+/// @param granted The grant of the call.
+/// @param settings Host settings.
+/// @param base The commit to cut a new worktree from, or empty for `HEAD`.
+/// @param source What to copy and set the worktree to, when a reused call stands for it.
+/// @return What the worktree is, or why it could not be advanced.
+export [[nodiscard]] auto advance(scope const& where, agent_contract::limits const& granted, options const& settings,
+                                  std::string_view base, std::optional<source_state> const& source)
+    -> std::expected<advanced, advance_error>;
+
+/// Whether the repository itself still holds a commit.
+/// @param settings Host settings: the `git` to run.
+/// @param repository The repository's path.
+/// @param commit A commit id.
+/// @return True when `commit` is an object of the repository, which a commit that only a state store holds is not.
+export [[nodiscard]] auto holds_commit(options const& settings, std::filesystem::path const& repository, std::string_view commit)
+    -> bool;
 
 /// Reads the version `codex --version` prints.
 /// @param text Such as "codex-cli 0.175.0".

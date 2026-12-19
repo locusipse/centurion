@@ -233,7 +233,8 @@ TEST_CASE("a resumed run answers the calls that are unchanged and its worktree i
   REQUIRE(w.vendor_calls() == 3);
   REQUIRE(w.call_states(first_run).size() == 3);
   auto const first_states = shell("git -C '" + (w.states() / (first_run + ".git")).string() + "' for-each-ref");
-  CHECK(std::ranges::count(first_states, '\n') == 2);
+  // Three calls' states and the ref that names the state the worktree was last recorded as.
+  CHECK(std::ranges::count(first_states, '\n') == 3);
 
   SECTION("nothing changed: every call is answered, and no model is called") {
     auto const again = w.start("again", "Summarise src.", {"--resume", first_run});

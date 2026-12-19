@@ -186,9 +186,10 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   auto const& lines    = calls.front();
   auto const  call_dir = env_of(lines, "TMPDIR");
   REQUIRE(call_dir);
-  auto expected =
-      contract::argv(CENTURION_FAKE_CLAUDE, input,
-                     contract::claude_sandbox_paths{*call_dir, {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"}});
+  auto expected = contract::argv(CENTURION_FAKE_CLAUDE, input,
+                                 contract::claude_sandbox_paths{*call_dir,
+                                                                {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"},
+                                                                {f.worktrees_.parent_path() / "states"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);
@@ -200,6 +201,8 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(at("--settings")
             .contains(R"("denyWrite":[")" + (f.temp_root_ / "a-scratchpad").string() + R"(",")" +
                       (f.temp_root_ / "other-session").string() + R"("])"));
+  // Its commands may not read the root runs' state stores, which hold every run's kept work.
+  CHECK(at("--settings").contains(R"("denyRead":[")" + (f.worktrees_.parent_path() / "states").string() + R"("])"));
 
   // The Bash timeouts, and the call's own TMPDIR with the caches under it, gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");

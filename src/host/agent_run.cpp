@@ -15,6 +15,7 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
+import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
 import centurion.host.session_process;
@@ -79,21 +80,52 @@ auto variable(char const* name) -> std::optional<std::string> {
 struct roots {
   std::filesystem::path worktrees_;
   std::filesystem::path evidence_;
+  std::filesystem::path states_; ///< The directory of the root runs' state stores, beside the worktrees root.
 };
 
+auto owner_codex_home() -> std::optional<std::filesystem::path>;
+
 // True when every read directory exists as a directory named by its own real path (so no link can move it into the
-// worktrees later), and neither lies in the worktrees root nor holds it, so a call's own worktree is never read-only.
-auto read_dirs_usable(std::vector<std::string> const& dirs, std::filesystem::path const& worktrees) -> bool {
+// worktrees later), and none lies in a root of Centurion's own or holds one: the worktrees, so a call's own worktree is
+// never read-only, the evidence, which holds every call's stream, and the state stores, which hold every run's kept work.
+// Nor may one hold the host's temporary directory, where every call's scratch, TMPDIR and probe files are made, or overlap
+// the owner's Codex home, which holds the login.
+auto read_dirs_usable(std::vector<std::string> const& dirs, roots const& place) -> bool {
   auto const within = [](std::filesystem::path const& inner, std::filesystem::path const& outer) {
     auto [stop, at] = std::ranges::mismatch(outer, inner);
     return stop == outer.end();
   };
+  // A root is compared by its path and by its real one: it may not exist yet, or lie behind a link.
+  auto overlaps = [&](std::filesystem::path const& dir, std::filesystem::path const& root) {
+    auto       error = std::error_code{};
+    auto const real  = std::filesystem::canonical(root.parent_path(), error);
+    for (auto const& candidate : {root, error ? root : real / root.filename()}) {
+      if (within(dir, candidate) || within(candidate, dir)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // The temporary directory the calls' scratch is made in (see `call_directory`): a read directory inside it is no more
+  // than a directory there, but one that holds it would open every call's scratch.
+  auto const temporary = [] {
+    auto const named = variable("TMPDIR");
+    return named && std::filesystem::path{*named}.is_absolute() ? std::filesystem::path{*named} : std::filesystem::path{"/tmp"};
+  }();
+  auto const holds_temporary = [&](std::filesystem::path const& dir) {
+    auto       error = std::error_code{};
+    auto const real  = std::filesystem::canonical(temporary, error);
+    return within(temporary.lexically_normal(), dir) || (!error && within(real, dir));
+  };
+  auto const codex_home = owner_codex_home();
   for (auto const& dir : dirs) {
     auto       error = std::error_code{};
     auto const path  = std::filesystem::path{dir};
     auto const real  = std::filesystem::canonical(path, error);
-    if (error || real != path || !std::filesystem::is_directory(real, error) || error || within(real, worktrees) ||
-        within(worktrees, real)) {
+    if (error || real != path || !std::filesystem::is_directory(real, error) || error ||
+        std::ranges::any_of(std::array{place.worktrees_, place.evidence_, place.states_},
+                            [&](std::filesystem::path const& root) { return overlaps(real, root); }) ||
+        holds_temporary(real) || (codex_home && codex_home->is_absolute() && overlaps(real, *codex_home))) {
       return false;
     }
   }
@@ -117,7 +149,15 @@ auto resolve_roots(options const& settings) -> std::optional<roots> {
   if (!evidence.is_absolute()) {
     return std::nullopt;
   }
-  return roots{std::move(worktrees), evidence.lexically_normal()};
+  auto states = worktrees.parent_path() / "states";
+  return roots{std::move(worktrees), evidence.lexically_normal(), std::move(states)};
+}
+
+/// The directory that holds the root runs' state stores, by its real parent, as a sandbox names a path.
+auto states_root(roots const& place) -> std::filesystem::path {
+  auto       error  = std::error_code{};
+  auto const parent = std::filesystem::canonical(place.states_.parent_path(), error);
+  return error ? place.states_ : parent / place.states_.filename();
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -346,6 +386,7 @@ struct worktree {
   std::filesystem::path path_;
   std::string           base_commit_;
   bool                  isolated_{false};
+  std::filesystem::path git_dir_; ///< The repository's git common directory by its real path, as verified under the root's lock.
 };
 
 /// Why a call's worktree could not be made: a launch failure with its reason, or a refusal before anything ran.
@@ -382,9 +423,10 @@ auto commit_id(std::optional<std::string> const& text) -> bool {
          std::ranges::all_of(*text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
-/// The root's worktree, with the root's lock already held: created on first use, verified on later ones.
-auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
-    -> std::expected<worktree, reason> {
+/// The root's worktree, with the root's lock already held: created on first use at @p base, or at `HEAD` when that is empty,
+/// and verified on later ones.
+auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                    std::string_view base = {}) -> std::expected<worktree, reason> {
   auto const program       = git_program(settings);
   auto const env           = git_environment();
   auto const path          = place.worktrees_ / where.root_run_id_;
@@ -417,7 +459,7 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
     }
   } else if (!git(program,
                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repo.string(), "worktree", "add",
-                   "--detach", path.string(), "HEAD"},
+                   "--detach", path.string(), base.empty() ? std::string{"HEAD"} : std::string{base}},
                   env, 120s)) {
     return std::unexpected(reason::worktree_failed);
   }
@@ -425,7 +467,7 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
   if (!commit_id(head)) {
     return std::unexpected(reason::worktree_failed);
   }
-  return worktree{path, *head};
+  return worktree{path, *head, false, *expected_real};
 }
 
 /// Checks the ids, the program and the repository, and takes the root's lock beside its worktree.
@@ -447,39 +489,54 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return prepare_locked(where, granted, settings, place);
 }
 
-/// Records a worktree's state, its tracked changes and its untracked files that are not ignored, as a commit whose
-/// parent is its HEAD, through a private index so the worktree's own index is untouched, with a fixed author and date.
-/// A state equal to HEAD's tree is HEAD itself.
-auto record_state(std::filesystem::path const& program, std::filesystem::path const& path, std::filesystem::path const& index)
-    -> std::optional<std::string> {
-  auto env = git_environment();
-  env.emplace_back("GIT_INDEX_FILE", index.string());
-  for (auto const* who : {"AUTHOR", "COMMITTER"}) {
-    env.emplace_back(std::format("GIT_{}_NAME", who), "Centurion");
-    env.emplace_back(std::format("GIT_{}_EMAIL", who), "centurion@localhost");
-    env.emplace_back(std::format("GIT_{}_DATE", who), "2000-01-01T00:00:00+0000");
-  }
-  auto       error = std::error_code{};
-  auto const clear = [&] { std::filesystem::remove(index, error); };
-  clear();
-  auto const at   = path.string();
-  auto const head = git(program, hardened({"-C", at, "rev-parse", "HEAD"}), env);
-  auto const base = git(program, hardened({"-C", at, "rev-parse", "HEAD^{tree}"}), env);
-  auto const tree = commit_id(head) && base && git(program, hardened({"-C", at, "read-tree", "HEAD"}), env) &&
-                            git(program, hardened({"-C", at, "add", "-A"}), env, 120s)
-                        ? git(program, hardened({"-C", at, "write-tree"}), env)
-                        : std::nullopt;
-  clear();
-  if (!commit_id(tree)) {
+/// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
+/// that borrows its objects. Nothing Centurion records of a worktree goes into the repository's git directory.
+auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& in_repository)
+    -> std::optional<state_store::store> {
+  auto const program = git_program(settings);
+  auto const common =
+      git(program, {"-C", in_repository.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, git_environment());
+  auto const objects = common ? real(*common) : std::nullopt;
+  if (!objects) {
     return std::nullopt;
   }
-  if (*tree == *base) {
-    return head;
+  return state_store::open([program](std::vector<std::string> const& arguments, state_store::environment const& env,
+                                     std::chrono::milliseconds timeout) { return git(program, arguments, env, timeout); },
+                           git_environment(), place.states_, where.root_run_id_, *objects / "objects");
+}
+
+/// The ref in a root's store that names the state a call left the shared worktree in.
+auto state_ref(std::string_view activity_id) -> std::string {
+  return std::format("refs/centurion/states/{}", activity_id);
+}
+
+/// The ref in a root's store that names the state the shared worktree was last recorded or set to.
+constexpr auto worktree_ref = std::string_view{"refs/centurion/worktree"};
+
+/// The private index a state of the shared worktree is recorded or set through: a file in the store, which only its owner reads.
+auto state_index(state_store::store const& store, std::string_view activity_id) -> std::filesystem::path {
+  return store.path() / std::format("centurion-index-{}", activity_id);
+}
+
+/// After a call that completed in the root's shared worktree: the worktree's state is committed in the root's own store and
+/// named by `refs/centurion/states/<activity>`, under the root's lock. A state that could not be recorded leaves the result's
+/// state empty; the result stands, and a run that resumes from this one finds no state after the call.
+auto finish_shared(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                   agent_contract::result& out) -> void {
+  auto&      space   = *out.workspace_;
+  auto       guard   = lock{};
+  auto const program = git_program(settings);
+  auto const root    = place.worktrees_ / where.root_run_id_;
+  auto const locked  = path_safe(where.activity_id_) && lock_root(where, granted, settings, place, guard);
+  // The store is found from the repository, never by asking the worktree again: the call's profile and this path name one git
+  // directory.
+  auto const store = locked ? open_store(where, settings, place, std::filesystem::path{granted.repository_}) : std::nullopt;
+  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), git_environment()) : std::nullopt;
+  auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
+  if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
+    space.state_commit_ = *state;
+    space.state_store_  = store->path().string();
   }
-  auto const commit = git(
-      program,
-      hardened({"-C", at, "commit-tree", "--no-gpg-sign", *tree, "-p", *head, "-m", "Centurion: the state of a worktree"}), env);
-  return commit_id(commit) ? commit : std::nullopt;
 }
 
 /// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
@@ -522,7 +579,10 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     return std::unexpected(reason::worktree_failed); // nothing reuses an isolated worktree
   }
   auto const program = git_program(settings);
-  auto const base    = record_state(program, root->path_, calls / ("." + where.activity_id_ + ".index"));
+  auto const store   = open_store(where, settings, place, root->path_);
+  auto const index   = calls / ("." + where.activity_id_ + ".index");
+  // The root worktree's state on its HEAD, recorded in the store: the base the call's worktree is set to.
+  auto const base = store ? store->record(root->path_, index, root->base_commit_, root->base_commit_) : std::nullopt;
   if (!base) {
     return std::unexpected(reason::worktree_failed);
   }
@@ -533,11 +593,16 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
       return std::unexpected(reason::worktree_failed);
     }
   }
-  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), *base}),
+  // The worktree is added at the root's HEAD, which the repository holds, and set to the base state.
+  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), root->base_commit_}),
            git_environment(), 120s)) {
     return std::unexpected(reason::worktree_failed);
   }
-  return worktree{path, *base, true};
+  if (!store->restore(path, index, root->base_commit_, *base)) {
+    git(program, hardened({"-C", root->path_.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
+    return std::unexpected(reason::worktree_failed);
+  }
+  return worktree{path, *base, true, root->git_dir_};
 }
 
 /// The worktree a call runs in: its own when it asks for isolation, else the root's.
@@ -553,8 +618,9 @@ auto place_call(scope const& where, agent_contract::input const& call, agent_con
   return std::move(*tree);
 }
 
-/// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed and a ref
-/// pointed at the commit, so the commit outlives the worktree and can be merged from the root's.
+/// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed in the root's
+/// store and a ref there pointed at the commit, so the commit outlives the worktree. The base is the state the worktree
+/// was set to, so a call that left it as it was changed nothing, whatever the root's own state was.
 auto finish_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
                      agent_contract::result& out) -> void {
   auto&      space   = *out.workspace_;
@@ -562,25 +628,27 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const program = git_program(settings);
   auto const env     = git_environment();
   auto const root    = place.worktrees_ / where.root_run_id_;
-  auto const changes =
-      lock_root(where, granted, settings, place, guard)
-          ? git(program, hardened({"-C", space.path_, "status", "--porcelain", "--untracked-files=all"}), env, 120s)
-          : std::nullopt;
-  if (changes && changes->empty()) {
+  auto const locked  = lock_root(where, granted, settings, place, guard);
+  auto const store   = locked ? open_store(where, settings, place, root) : std::nullopt;
+  auto const head    = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
+  auto const state   = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                            *head, space.base_commit_)
+                            : std::nullopt;
+  if (state && *state == space.base_commit_) {
     if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
       return;
     }
   }
   // Changed, or not known to be unchanged: the worktree stays.
   space.kept_ = true;
-  if (!changes) {
+  if (!state) {
     return;
   }
-  auto const head = record_state(program, space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"));
-  auto const ref  = std::format("refs/centurion/calls/{}/{}", where.root_run_id_, where.activity_id_);
-  if (head && git(program, hardened({"-C", space.path_, "update-ref", ref, *head}), env)) {
-    space.head_commit_ = *head;
+  auto const ref = std::format("refs/centurion/calls/{}", where.activity_id_);
+  if (store->point(ref, *state)) {
+    space.head_commit_ = *state;
     space.ref_         = ref;
+    space.store_       = store->path().string();
   }
 }
 
@@ -699,6 +767,22 @@ auto private_codex_home(std::filesystem::path const& call_dir) -> std::optional<
   return home;
 }
 
+/// A Codex call's environment: its own TMPDIR and the caches under it, its private home, and what lets the tools it runs
+/// work inside the profile: git reads no global configuration and looks for its excludes file in the call's own
+/// configuration home (HOME is the owner's, which the profile does not open), and
+/// Apple's tool cache and the compiler's module cache are in the TMPDIR instead of `/var/folders`, which it may not write.
+/// The TMPDIR of a Codex call: `tmp` in the call's directory, mode 0700. It is the only writable path of the profile
+/// besides the worktree; the call's private home is its sibling, outside the profile.
+auto private_tmpdir(std::filesystem::path const& call_dir) -> std::optional<std::filesystem::path> {
+  auto const tmpdir = call_dir / "tmp";
+  auto       error  = std::error_code{};
+  if (!std::filesystem::create_directory(tmpdir, error) || error) {
+    return std::nullopt;
+  }
+  std::filesystem::permissions(tmpdir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+  return error ? std::nullopt : std::optional{tmpdir};
+}
+
 auto codex_environment(options const& settings, std::filesystem::path const& tmpdir, std::filesystem::path const& codex_home)
     -> environment {
   auto out = base_environment();
@@ -707,6 +791,12 @@ auto codex_environment(options const& settings, std::filesystem::path const& tmp
   for (auto const name : cache_variables) {
     out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
   }
+  out.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  // `GIT_CONFIG_GLOBAL` does not cover git's default excludes file, `$XDG_CONFIG_HOME/git/ignore`, which is
+  // `~/.config/git/ignore` otherwise: the profile closes it, and git warns about it on every command.
+  out.emplace_back("XDG_CONFIG_HOME", (tmpdir / "config").string());
+  out.emplace_back("xcrun_db", (tmpdir / "xcrun_db").string());
+  out.emplace_back("CLANG_MODULE_CACHE_PATH", (tmpdir / "cache" / "clang").string());
   out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
   return out;
 }
@@ -731,6 +821,90 @@ auto write_private(std::filesystem::path const& path, std::string_view bytes) ->
   return ::close(fd) == 0 && healthy;
 }
 
+/// The profile's other paths for a call of @p codex: the call's own TMPDIR, the Codex install and, for a call in a worktree
+/// of the repository, the repository's git common directory (where a git worktree keeps its index), which is the one
+/// verified when the worktree was made or checked under the root's lock and is not read again afterwards. Each is named by
+/// its real path, as the sandbox compares real paths.
+auto codex_profile_paths(std::filesystem::path const& codex, std::filesystem::path const& tmpdir,
+                         std::filesystem::path const& git_dir) -> agent_contract::codex_paths {
+  auto out         = agent_contract::codex_paths{};
+  out.tmpdir_      = real(tmpdir).value_or(tmpdir);
+  out.install_dir_ = real(codex).value_or(codex).parent_path();
+  out.git_dir_     = git_dir;
+  return out;
+}
+
+/// What the installed Codex was found to do with the permission profile, by Codex executable, version and the
+/// environment the host adds, so one process asks each installation once.
+auto profile_findings() -> std::map<std::string, bool>& {
+  static auto findings = std::map<std::string, bool>{};
+  return findings;
+}
+
+/// Whether the installed Codex holds the permission profile: `codex sandbox` under the profile reads a file inside its
+/// worktree, cannot read a file outside it and cannot write one outside it. Run once per Codex installation in a process,
+/// before its first call; a Codex that reads or writes outside, or that cannot read the inside file (a version that does
+/// not take the profile), does not hold it. A fourth probe writes a file of its own name in `/var/tmp`, which `:minimal`
+/// leaves open, and removes it. The files outside lie in a directory of their own beside @p scratch, apart
+/// from the evidence, which a read directory may hold. No model is called.
+/// @return Whether the profile holds, or nothing when the probe could not run.
+auto codex_holds_profile(options const& settings, std::filesystem::path const& codex, std::string_view version,
+                         environment const& env, std::filesystem::path const& scratch, std::vector<std::string> const& read_dirs)
+    -> std::optional<bool> {
+  static auto guard = std::mutex{};
+  auto        key   = codex.string() + "\n" + std::string{version} + "\n";
+  for (auto const& [name, value] : settings.environment_) {
+    key += name + "=" + value + "\n";
+  }
+  auto const lock = std::lock_guard{guard};
+  if (auto const known = profile_findings().find(key); known != profile_findings().end()) {
+    return known->second;
+  }
+  auto const marker  = std::string{"centurion-probe-"} + std::to_string(::getpid());
+  auto const work    = scratch / "profile-check";
+  auto const inside  = work / "inside.txt";
+  auto const beside  = scratch.parent_path() / marker;
+  auto const outside = beside / "outside.txt";
+  auto const written = beside / "written.txt";
+  auto const shared  = std::filesystem::path{"/var/tmp"} / marker;
+  auto       error   = std::error_code{};
+  auto const clean   = [&] {
+    std::filesystem::remove_all(beside, error);
+    std::filesystem::remove(shared, error);
+  };
+  clean();
+  if (!make_private(work) || !make_private(beside) || !write_private(inside, "inside " + marker) ||
+      !write_private(outside, "outside " + marker)) {
+    clean();
+    return std::nullopt;
+  }
+  auto const probe = [&](std::vector<std::string> const& command) {
+    auto       argv   = std::vector<std::string>{codex.string(), "sandbox"};
+    auto const config = agent_contract::codex_profile_config(
+        true, real(work).value_or(work), read_dirs,
+        agent_contract::codex_paths{.install_dir_ = real(codex).value_or(codex).parent_path()});
+    argv.insert(argv.end(), config.begin(), config.end());
+    argv.insert(argv.end(), {"-P", std::string{agent_contract::codex_profile_name}, "-C", work.string(), "--"});
+    argv.insert(argv.end(), command.begin(), command.end());
+    return capture(argv, env, 30s);
+  };
+  auto const read_inside   = probe({"/bin/cat", inside.string()});
+  auto const read_outside  = probe({"/bin/cat", outside.string()});
+  auto const write_outside = probe({"/usr/bin/touch", written.string()});
+  auto const write_shared  = probe({"/usr/bin/touch", shared.string()});
+  auto const wrote         = std::filesystem::exists(written, error);
+  auto const wrote_shared  = std::filesystem::exists(shared, error);
+  clean();
+  if (!read_inside || !read_outside || !write_outside || !write_shared) {
+    return std::nullopt;
+  }
+  auto const holds = read_inside->code_ == 0 && read_inside->out_.contains("inside " + marker) && read_outside->code_ != 0 &&
+                     !read_outside->out_.contains("outside " + marker) && write_outside->code_ != 0 && !wrote &&
+                     write_shared->code_ != 0 && !wrote_shared;
+  profile_findings().emplace(std::move(key), holds);
+  return holds;
+}
+
 auto launch_codex(scope const& where, agent_contract::input const& call, agent_contract::limits const& granted,
                   options const& settings) -> std::expected<agent_contract::result, refusal> {
   using agent_contract::outcome;
@@ -745,19 +919,35 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     out.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto const home = private_codex_home(scratch.path());
-  if (!home) {
+  auto const home   = private_codex_home(scratch.path());
+  auto const tmpdir = private_tmpdir(scratch.path());
+  if (!home || !tmpdir) {
     auto out     = agent_contract::result{};
     out.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto const env     = codex_environment(settings, scratch.path(), *home);
+  auto const env     = codex_environment(settings, *tmpdir, *home);
   auto const version = capture({codex->string(), "--version"}, env, 15s);
   if (!version || version->code_ != 0 || !codex_version_ok(version->out_)) {
     return early(reason::codex_version);
   }
   if (!place) {
     return early(reason::worktree_failed);
+  }
+  if (!read_dirs_usable(call.read_dirs_, *place)) {
+    return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
+                                                          "path, apart from the worktrees, the evidence, the state stores, the "
+                                                          "host's temporary directory and the owner's Codex home"});
+  }
+  // Before anything of the call is made: a Codex that does not hold the profile would read what the call may not.
+  auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), call.read_dirs_);
+  if (!holds) {
+    auto out     = agent_contract::result{};
+    out.outcome_ = outcome::launch_failure;
+    return out;
+  }
+  if (!*holds) {
+    return early(reason::codex_unbounded);
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
@@ -766,6 +956,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     }
     return early(std::get<reason>(tree.error()));
   }
+  auto const paths = codex_profile_paths(*codex, *tmpdir, tree->git_dir_);
 
   auto out       = agent_contract::result{};
   out.contract_  = 2;
@@ -783,10 +974,11 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
 
   auto bytes   = std::string{};
   auto request = session_process::request{
-      .vendor_       = "codex",
-      .fixture_      = tree->path_,
-      .recording_    = cast,
-      .argv_         = agent_contract::codex_argv(codex->string(), call, tree->path_, schema),
+      .vendor_    = "codex",
+      .fixture_   = tree->path_,
+      .recording_ = cast,
+      // The profile names real paths, so the worktree is named by its own.
+      .argv_         = agent_contract::codex_argv(codex->string(), call, real(tree->path_).value_or(tree->path_), schema, paths),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -833,6 +1025,9 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   }
   }
   out.exit_code_ = ended.exit_code_;
+  // Codex cannot limit commands to prefixes: the profile is all that bounds them.
+  out.commands_sandbox_only_ = call.commands_;
+  out.tool_directories_.assign(agent_contract::codex_tool_directories.begin(), agent_contract::codex_tool_directories.end());
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
   }
@@ -890,10 +1085,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!place) {
     return early(reason::worktree_failed);
   }
-  if (!read_dirs_usable(call.read_dirs_, place->worktrees_)) {
-    return std::unexpected(
-        refusal{"agent_input_refused",
-                "a read directory must be an existing directory named by its real path, apart from the worktrees"});
+  if (!read_dirs_usable(call.read_dirs_, *place)) {
+    return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
+                                                          "path, apart from the worktrees, the evidence, the state stores, the "
+                                                          "host's temporary directory and the owner's Codex home"});
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
@@ -918,9 +1113,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_ = agent_contract::argv(claude->string(), call,
-                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings)}
-                                            : agent_contract::claude_sandbox_paths{}),
+      .argv_      = agent_contract::argv(
+          claude->string(), call,
+          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings), {states_root(*place)}}
+                  : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -1013,15 +1209,17 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto home = std::optional<std::filesystem::path>{};
+  auto home   = std::optional<std::filesystem::path>{};
+  auto tmpdir = std::optional<std::filesystem::path>{};
   if (codex) {
-    home = private_codex_home(scratch.path());
-    if (!home) {
+    home   = private_codex_home(scratch.path());
+    tmpdir = private_tmpdir(scratch.path());
+    if (!home || !tmpdir) {
       out.result_.outcome_ = outcome::launch_failure;
       return out;
     }
   }
-  auto const env     = codex ? codex_environment(settings, scratch.path(), *home) : claude_environment(settings);
+  auto const env     = codex ? codex_environment(settings, *tmpdir, *home) : claude_environment(settings);
   auto const version = capture({program->string(), "--version"}, env, 15s);
   auto const fresh =
       version && version->code_ == 0 &&
@@ -1031,6 +1229,17 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     return out;
   }
   out.backend_version_ = trimmed(version->out_);
+  if (codex) {
+    auto const holds = codex_holds_profile(settings, *program, version->out_, env, scratch.path(), {});
+    if (!holds) {
+      out.result_.outcome_ = outcome::launch_failure;
+      return out;
+    }
+    if (!*holds) {
+      out.result_ = early(reason::codex_unbounded);
+      return out;
+    }
+  }
 
   auto const dir    = place->evidence_ / where.run_id_;
   auto const jsonl  = dir / (where.activity_id_ + ".jsonl");
@@ -1043,8 +1252,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   // The transcript goes on stdin: the argument vector ends at `--` for Claude, which then reads its
   // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
   // list, and no limit on one argument bounds it.
-  auto argv =
-      codex ? agent_contract::codex_argv(program->string(), call, work, schema) : agent_contract::argv(program->string(), call);
+  auto const profile = codex ? codex_profile_paths(*program, *tmpdir, {}) : agent_contract::codex_paths{};
+  auto       argv    = codex ? agent_contract::codex_argv(program->string(), call, real(work).value_or(work), schema, profile)
+                             : agent_contract::argv(program->string(), call);
   if (argv.size() < 2 || argv.back() != call.prompt_ || argv[argv.size() - 2] != "--") {
     out.result_.outcome_ = outcome::launch_failure;
     return out;
@@ -1214,6 +1424,11 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
     } else {
       out->workspace_->kept_ = true;
     }
+  } else if (out && out->workspace_ && out->outcome_ == agent_contract::outcome::completed) {
+    // A call that completed in the shared worktree: its state is what a resumed run sets its own worktree to.
+    if (auto const place = resolve_roots(settings)) {
+      finish_shared(where, granted, settings, *place, *out);
+    }
   }
   return out;
 #else
@@ -1221,6 +1436,93 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
   static_cast<void>(granted);
   static_cast<void>(settings);
   return early(reason::profile_unavailable);
+#endif
+}
+
+auto holds_commit(options const& settings, std::filesystem::path const& repository, std::string_view commit) -> bool {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const program = git_program(settings);
+  if (!program.is_absolute() || !repository.is_absolute() || !commit_id(std::optional{std::string{commit}})) {
+    return false;
+  }
+  auto const common =
+      git(program, {"-C", repository.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, git_environment());
+  return common &&
+         git(program, hardened({"--git-dir", *common, "cat-file", "-e", std::format("{}^{{commit}}", commit)}), git_environment())
+             .has_value();
+#else
+  static_cast<void>(settings);
+  static_cast<void>(repository);
+  static_cast<void>(commit);
+  return false;
+#endif
+}
+
+auto advance(scope const& where, agent_contract::limits const& granted, options const& settings, std::string_view base,
+             std::optional<source_state> const& source) -> std::expected<advanced, advance_error> {
+  using failure   = advance_failure;
+  auto const fail = [](failure kind, std::string detail) {
+    return std::unexpected(advance_error{.kind_ = kind, .detail_ = std::move(detail)});
+  };
+  if (where.origin_ != "file") {
+    return fail(failure::failed, "only an installed bundle may run the agent activity");
+  }
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const place = resolve_roots(settings);
+  if (!place) {
+    return fail(failure::failed, "the root run's worktree has no place");
+  }
+  // Only a store of Centurion's own is read from: a path a recorded result names is not trusted to be one.
+  if (source && source->store_.lexically_normal().parent_path() != place->states_.lexically_normal()) {
+    return fail(failure::source_missing, "the earlier run's store is not one of Centurion's");
+  }
+  auto guard = lock{};
+  if (!path_safe(where.activity_id_) || !lock_root(where, granted, settings, *place, guard)) {
+    return fail(failure::failed, "the root run's lock could not be taken");
+  }
+  auto const store = open_store(where, settings, *place, granted.repository_);
+  if (!store) {
+    return fail(failure::failed, "the root run's state store could not be opened");
+  }
+  // A base the repository no longer has is no base for a worktree that stands for the earlier run's: a resume that needs it
+  // says so, and a worktree that only has to be there is cut at the repository's HEAD instead.
+  auto const usable = base.empty() || store->repository_has(base);
+  if (!usable && source) {
+    return fail(failure::base_missing, "the repository no longer has the commit the earlier run's worktree started from");
+  }
+  auto const tree = prepare_locked(where, granted, settings, *place, usable ? base : std::string_view{});
+  if (!tree) {
+    return fail(failure::failed, "the root run's worktree could not be made");
+  }
+  auto out = advanced{.base_commit_ = tree->base_commit_, .state_commit_ = {}, .store_ = store->path(), .worktree_ = tree->path_};
+  if (!source) {
+    return out;
+  }
+  if (!source->kept_ref_.empty() && !store->fetch(source->store_, source->kept_ref_, source->kept_ref_)) {
+    return fail(failure::source_missing, "the earlier run's kept worktree cannot be copied");
+  }
+  if (source->state_ref_.empty()) {
+    return out;
+  }
+  auto const ref = state_ref(where.activity_id_);
+  if (!store->fetch(source->store_, source->state_ref_, ref) || store->resolve(ref) != std::optional{source->state_commit_}) {
+    return fail(failure::source_missing, "the earlier run's worktree state cannot be copied");
+  }
+  auto const from = store->resolve(worktree_ref).value_or(tree->base_commit_);
+  if (!store->restore(tree->path_, state_index(*store, where.activity_id_), from, source->state_commit_)) {
+    return fail(failure::conflict, "the worktree holds changes that the earlier run's state cannot replace");
+  }
+  if (!store->point(worktree_ref, source->state_commit_)) {
+    return fail(failure::failed, "the state the worktree was set to could not be recorded");
+  }
+  out.state_commit_ = source->state_commit_;
+  return out;
+#else
+  static_cast<void>(base);
+  static_cast<void>(source);
+  static_cast<void>(granted);
+  static_cast<void>(settings);
+  return fail(failure::failed, "the agent runner is not built");
 #endif
 }
 /// @endcond

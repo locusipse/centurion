@@ -117,15 +117,35 @@ public:
   auto git(std::string const& at, std::string const& words) const -> std::string {
     return output("git -C '" + at + "' " + words);
   }
+
+  auto root() const -> std::filesystem::path const& {
+    return _root;
+  }
+
+  /// The bare store of a root run: `states/<root>.git` beside the worktrees root.
+  auto store(std::string const& root_run_id) const -> std::filesystem::path {
+    return worktrees_.parent_path() / "states" / (root_run_id + ".git");
+  }
+
+  /// git in a store, with no other repository in view.
+  auto in_store(std::filesystem::path const& store, std::string const& words) const -> std::string {
+    return output("GIT_CONFIG_GLOBAL=/dev/null git --git-dir='" + store.string() + "' " + words);
+  }
+
+  /// The repository's refs and the count of its objects, which no state of Centurion's may change.
+  auto repository_state() const -> std::string {
+    return git(repository_.string(), "for-each-ref") + "\n" + git(repository_.string(), "count-objects -v");
+  }
 };
 
 } // namespace
 
 #ifdef CENTURION_IMPULSOR_SESSION
 TEST_CASE("an isolated call that changes nothing runs in its own worktree, which is removed", "[host][agent][isolated]") {
-  auto const f     = fixture{};
-  auto const root  = uuid();
-  auto const where = fixture::scope(root);
+  auto const f      = fixture{};
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const before = f.repository_state();
   // The root's worktree holds a change of an earlier call, tracked and untracked; the isolated call sees both.
   REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
   auto const root_tree = f.worktrees_ / root;
@@ -141,52 +161,91 @@ TEST_CASE("an isolated call that changes nothing runs in its own worktree, which
   CHECK(done->workspace_->isolated_);
   CHECK_FALSE(done->workspace_->kept_);
   CHECK(done->workspace_->ref_.empty());
-  // The base is a commit of the root worktree's state on its HEAD: NEW.txt is in it, the ignored build.log is not.
-  auto const base = done->workspace_->base_commit_;
-  CHECK(f.git(root_tree.string(), "rev-parse " + base + "^") == f.git(root_tree.string(), "rev-parse HEAD"));
-  CHECK(f.git(root_tree.string(), "show " + base + ":NEW.txt") == "a new file");
-  CHECK(f.git(root_tree.string(), "cat-file -e " + base + ":build.log 2>&1; echo $?").ends_with("128"));
+  // The base is a commit of the root worktree's state on its HEAD, made in the run's own store: NEW.txt is in it, the
+  // ignored build.log is not, and the repository holds neither the commit nor a new ref or object.
+  auto const base  = done->workspace_->base_commit_;
+  auto const store = f.store(root);
+  REQUIRE(std::filesystem::is_directory(store));
+  CHECK(f.in_store(store, "rev-parse " + base + "^") == f.git(root_tree.string(), "rev-parse HEAD"));
+  CHECK(f.in_store(store, "show " + base + ":NEW.txt") == "a new file");
+  CHECK(f.in_store(store, "cat-file -e " + base + ":build.log 2>&1; echo $?").ends_with("128"));
+  CHECK(f.git(f.repository_.string(), "cat-file -e " + base + " 2>&1; echo $?").ends_with("1"));
+  CHECK(f.repository_state() == before);
+  // The store is the owner's alone.
+  CHECK((std::filesystem::status(store).permissions() & std::filesystem::perms::others_all) == std::filesystem::perms::none);
+  CHECK((std::filesystem::status(store).permissions() & std::filesystem::perms::group_all) == std::filesystem::perms::none);
   // Removed, and the root's worktree and its own index are untouched.
   CHECK_FALSE(std::filesystem::exists(path));
   CHECK(f.git(f.repository_.string(), "worktree list --porcelain | grep -c '^worktree '") == "2");
   CHECK(f.git(root_tree.string(), "status --porcelain --untracked-files=all") == root_status);
 }
 
-TEST_CASE("an isolated call that changes its worktree keeps it, with a commit and a ref the root can merge",
+TEST_CASE("an isolated call that changes its worktree keeps it, with a commit and a ref in the run's own store",
           "[host][agent][isolated]") {
-  auto const f     = fixture{};
-  auto const root  = uuid();
-  auto const where = fixture::scope(root);
-  auto const done  = runner::run(where, f.call("edit-files"), f.limits(), f.settings_);
+  auto const f      = fixture{};
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const before = f.repository_state();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(where, f.call("edit-files"), f.limits(), f.settings_);
   REQUIRE(done);
   REQUIRE(done->outcome_ == outcome::completed);
   REQUIRE(done->workspace_);
-  auto const path = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  auto const path  = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  auto const store = f.store(root);
   CHECK(done->workspace_->kept_);
   CHECK(std::filesystem::is_directory(path));
-  // The call ran in its worktree, never in the root's.
-  CHECK(slurp(path / "NEW.txt") == "a new file\n");
-  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "NEW.txt"));
-  auto const ref = "refs/centurion/calls/" + root + "/" + where.activity_id_;
+  // The call ran in its worktree, never in the root's, which it saw as the root's earlier call left it.
+  CHECK(slurp(path / "NOTES.md") == "notes\nThe agent added this line.\nThe agent added this line.\n");
+  CHECK(slurp(f.worktrees_ / root / "NOTES.md") == "notes\nThe agent added this line.\n");
+  // The worktree is cut at the root's HEAD and set to the base state, so the repository can name its HEAD.
+  CHECK(f.git(path.string(), "rev-parse HEAD") == f.git(f.repository_.string(), "rev-parse HEAD"));
+  auto const ref = "refs/centurion/calls/" + where.activity_id_;
   CHECK(done->workspace_->ref_ == ref);
   REQUIRE(done->workspace_->head_commit_.size() == 40);
-  CHECK(f.git(f.repository_.string(), "rev-parse " + ref) == done->workspace_->head_commit_);
-  CHECK(f.git(f.repository_.string(), "rev-parse " + ref + "^") == done->workspace_->base_commit_);
-  CHECK(f.git(f.repository_.string(), "show " + ref + ":NEW.txt") == "a new file");
-  // The root's worktree shares the object store, so it can merge the kept commit.
-  CHECK(shell("git -C '" + (f.worktrees_ / root).string() +
-              "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false merge -q --ff-only " + ref) == 0);
-  CHECK(slurp(f.worktrees_ / root / "NEW.txt") == "a new file\n");
+  CHECK(f.in_store(store, "rev-parse " + ref) == done->workspace_->head_commit_);
+  CHECK(f.in_store(store, "rev-parse " + ref + "^") == done->workspace_->base_commit_);
+  CHECK(f.in_store(store, "show " + ref + ":NEW.txt") == "a new file");
+  CHECK(f.in_store(store, "show " + ref + ":NOTES.md") == "notes\nThe agent added this line.\nThe agent added this line.");
+  // None of it is in the repository: no ref, no object, and no commit a `git merge` could name.
+  CHECK(f.repository_state() == before);
+  CHECK(f.git(f.repository_.string(), "cat-file -e " + done->workspace_->head_commit_ + " 2>&1; echo $?").ends_with("1"));
   // The fixed author and date make the commit of one state the same commit every time.
-  CHECK(f.git(f.repository_.string(), "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + ref) ==
+  CHECK(f.in_store(store, "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + ref) ==
         "Centurion centurion@localhost 2000-01-01T00:00:00Z");
 
-  // The result carries it as version 3.
+  // The result carries it as version 3, with the store that holds the commit.
   auto encoded      = *done;
   encoded.contract_ = 3;
   auto const text   = contract::to_json(encoded);
   REQUIRE(text);
   CHECK(text->contains("\"isolated\":true,\"kept\":true,\"head_commit\":\""));
+  CHECK(text->contains("\"store\":\"" + store.string() + "\""));
+  // Removing the store leaves the repository whole.
+  std::filesystem::remove_all(store);
+  CHECK(f.git(f.repository_.string(), "fsck --no-dangling 2>&1; echo $?").ends_with("0"));
+  CHECK(f.repository_state() == before);
+}
+
+TEST_CASE("recording a worktree's state never runs a filter the repository's configuration names", "[host][agent][isolated]") {
+  auto const f      = fixture{};
+  auto const marker = f.root() / "filter-ran";
+  {
+    auto out = std::ofstream(f.repository_ / ".gitattributes");
+    out << "* filter=mark\n";
+  }
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' add -A && git -C '" + f.repository_.string() +
+                "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m attributes") == 0);
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' config filter.mark.clean \"sh -c 'touch " + marker.string() +
+                "; cat'\"") == 0);
+  auto const root = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->workspace_->kept_);
+  CHECK(done->workspace_->head_commit_.size() == 40);
+  CHECK_FALSE(std::filesystem::exists(marker));
 }
 
 TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {

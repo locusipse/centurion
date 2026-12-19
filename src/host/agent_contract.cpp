@@ -21,7 +21,7 @@ constexpr auto limits_schema =
 constexpr auto input_schema_v2 =
     R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"}}})";
 constexpr auto result_schema_v2 =
-    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version","codex_unbounded"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"commands_sandbox_only":{"const":true},"tool_directories":{"type":"array","maxItems":16,"items":{"type":"string"}},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
 constexpr auto limits_schema_v2 =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}}}})";
 
@@ -30,7 +30,7 @@ constexpr auto limits_schema_v2 =
 constexpr auto input_schema_v3 =
     R"({"type":"object","required":["vendor","prompt","model","effort","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex"]},"prompt":{"type":"string","minLength":1,"maxLength":65536},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"schema":{"type":"object"},"system":{"type":"string","minLength":1,"maxLength":16384},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"boolean"},"isolation":{"enum":["worktree"]}}})";
 constexpr auto result_schema_v3 =
-    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"isolated":{"const":true},"kept":{"type":"boolean"},"head_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"ref":{"type":"string","maxLength":256}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
+    R"({"type":"object","required":["outcome","vendor","implementation","permission_denials","commands","commands_truncated"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","blocked","vendor_failed","schema_unmet","invalid_stdout","output_limit","answer_limit","nonzero_exit","timed_out","cancelled","evidence_failure","launch_failure"]},"vendor":{"enum":["claude","codex"]},"implementation":{"enum":["agent.run/claude-headless@2","agent.run/codex-exec@1"]},"workspace":{"type":"object","required":["path","base_commit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"base_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"isolated":{"const":true},"kept":{"type":"boolean"},"head_commit":{"type":"string","pattern":"^[0-9a-f]{40}$"},"ref":{"type":"string","maxLength":256},"store":{"type":"string"}}},"answer":{"type":"string"},"structured":{"type":"object"},"model":{"type":"string"},"session_id":{"type":"string"},"num_turns":{"type":"integer","minimum":0},"duration_ms":{"type":"integer","minimum":0},"usage":{"type":"object","additionalProperties":false,"properties":{"input_tokens":{"type":"integer","minimum":0},"output_tokens":{"type":"integer","minimum":0},"cache_read_tokens":{"type":"integer","minimum":0},"cache_write_tokens":{"type":"integer","minimum":0}}},"cost_usd":{"type":"number","minimum":0},"permission_denials":{"type":"array","maxItems":32,"items":{"type":"object","required":["tool_name"],"additionalProperties":false,"properties":{"tool_name":{"type":"string"},"target":{"type":"string","maxLength":512}}}},"exit_code":{"type":"integer"},"reason":{"enum":["profile_unavailable","claude_not_found","claude_version","worktree_failed","worktree_mismatch","codex_not_found","codex_version","codex_unbounded"]},"recording":{"type":"string"},"recording_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"commands":{"type":"array","maxItems":64,"items":{"type":"object","required":["command","exit_code","status"],"additionalProperties":false,"properties":{"command":{"type":"string","maxLength":512},"exit_code":{"type":["integer","null"]},"status":{"enum":["ran","denied","failed"]}}}},"commands_truncated":{"type":"boolean"},"commands_sandbox_only":{"const":true},"tool_directories":{"type":"array","maxItems":16,"items":{"type":"string"}},"tools":{"type":"array","maxItems":128,"items":{"type":"object","required":["tool","status"],"additionalProperties":false,"properties":{"tool":{"type":"string"},"target":{"type":"string","maxLength":512},"status":{"enum":["ran","denied","failed"]}}}},"tools_truncated":{"type":"boolean"},"stream":{"type":"string"},"stream_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})";
 constexpr auto limits_schema_v3 =
     R"({"type":"object","required":["repository","vendors","models","efforts","tools","max_deadline_ms"],"additionalProperties":false,"properties":{"repository":{"type":"string","maxLength":4096},"vendors":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"enum":["claude","codex"]}},"models":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"codex":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}}}},"efforts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}},"codex":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["low","medium","high","xhigh","max"]}}}},"tools":{"type":"array","minItems":1,"maxItems":5,"uniqueItems":true,"items":{"enum":["Read","Grep","Glob","Edit","Write"]}},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"commands":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{"claude":{"type":"object","required":["prefixes"],"additionalProperties":false,"properties":{"prefixes":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","pattern":"^[A-Za-z0-9._/=:@+-]{1,128}$"}}},"max_command_ms":{"type":"integer","minimum":1000,"maximum":1500000}}},"codex":{"type":"object","required":["any_in_sandbox"],"additionalProperties":false,"properties":{"any_in_sandbox":{"const":true}}}}},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1,"maximum":1000000000}}},"isolated_worktrees":{"type":"integer","minimum":0,"maximum":64},"read_dirs":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","maxLength":4096}}}})";
 
@@ -807,15 +807,9 @@ auto input_v2(json::value root, limits const& granted, std::uint32_t contract) -
   if (!vendor || !among(known_vendors, *vendor) || !contains(granted.vendors_, *vendor)) {
     return fixed("vendor must be claude or codex and granted");
   }
-  call.vendor_     = *vendor;
-  auto const codex = call.vendor_ == "codex";
-  // Codex has no read-only directory of its own that has been checked: a grant that names any refuses its calls.
-  if (codex && !granted.read_dirs_.empty()) {
-    return fixed("read_dirs is not available to codex calls");
-  }
-  if (!codex) {
-    call.read_dirs_ = granted.read_dirs_;
-  }
+  call.vendor_      = *vendor;
+  auto const codex  = call.vendor_ == "codex";
+  call.read_dirs_   = granted.read_dirs_;
   auto const prompt = member<std::string_view>(root, "prompt");
   if (!prompt || !text_valid(*prompt, max_prompt_bytes)) {
     return fixed("prompt must be 1 to 65536 bytes of UTF-8 without NUL");
@@ -1018,7 +1012,15 @@ auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string {
   for (auto const& path : paths.deny_write_) {
     w.value(path.string());
   }
-  w.end_array().end_object();
+  w.end_array();
+  if (!paths.deny_read_.empty()) {
+    w.key("denyRead").begin_array();
+    for (auto const& path : paths.deny_read_) {
+      w.value(path.string());
+    }
+    w.end_array();
+  }
+  w.end_object();
   w.end_object().end_object();
   // Only strings, booleans and containers in a fixed shape: the writer cannot fail here.
   return w.finish().value_or(std::string{});
@@ -1164,43 +1166,79 @@ auto toml_string(std::string_view text) -> std::string {
   return out;
 }
 
+auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree, std::vector<std::string> const& read_dirs,
+                              codex_paths const& paths) -> std::string {
+  enum class access { none, read, write };
+  auto       entries = std::vector<std::pair<std::string, access>>{{":minimal", access::read}};
+  auto const add     = [&entries](std::string_view path, access mode) {
+    if (path.empty()) {
+      return;
+    }
+    // A key named twice is a TOML error: keep the first entry, widened where the second is wider.
+    auto const found = std::ranges::find(entries, path, &std::pair<std::string, access>::first);
+    if (found == entries.end()) {
+      entries.emplace_back(std::string{path}, mode);
+    } else if (mode != access::none && static_cast<int>(mode) > static_cast<int>(found->second)) {
+      found->second = mode;
+    }
+  };
+  add(worktree.string(), writes ? access::write : access::read);
+  for (auto const& dir : read_dirs) {
+    add(dir, access::read);
+  }
+  add(paths.tmpdir_.string(), access::write);
+  // Never writable: a command that planted a hook or a config filter there would have the host's and the owner's git run it.
+  add(paths.git_dir_.string(), access::read);
+  add(paths.install_dir_.string(), access::read);
+  for (auto const directory : codex_tool_directories) {
+    add(directory, access::read);
+  }
+  // Homebrew keeps the data of the databases it runs (postgres, mysql, redis) in `var`: the programs are open, the data is not.
+  add("/opt/homebrew/var", access::none);
+  // `:minimal` leaves the temporary directories open, `/var/tmp` (shared by every process of the user, so two runs' calls
+  // could pass data through it) included; the call's own TMPDIR, named above, stays writable. `/var/tmp` is a link to
+  // `/private/var/tmp`: both are named.
+  add("/tmp", access::none);
+  add("/private/tmp", access::none);
+  add("/var/tmp", access::none);
+  add("/private/var/tmp", access::none);
+  auto out = std::string{"{"};
+  for (auto const& [path, mode] : entries) {
+    out += out.size() > 1 ? ", " : "";
+    out += toml_string(path);
+    out += mode == access::write ? "=\"write\"" : mode == access::read ? "=\"read\"" : "=\"none\"";
+  }
+  out += '}';
+  return out;
+}
+
+auto codex_profile_config(bool writes, std::filesystem::path const& worktree, std::vector<std::string> const& read_dirs,
+                          codex_paths const& paths) -> std::vector<std::string> {
+  return {"-c",
+          std::format("permissions.{}.filesystem={}", codex_profile_name,
+                      codex_filesystem_profile(writes, worktree, read_dirs, paths)),
+          "-c", std::format("default_permissions={}", toml_string(codex_profile_name))};
+}
+
 auto codex_argv(std::string_view executable, input const& call, std::filesystem::path const& worktree,
-                std::filesystem::path const& schema_file) -> std::vector<std::string> {
-  auto args = std::vector<std::string>{std::string{executable},
-                                       "exec",
-                                       "--json",
-                                       "--color",
-                                       "never",
-                                       "--ephemeral",
-                                       "--ignore-user-config",
-                                       "--ignore-rules",
-                                       "--cd",
-                                       worktree.string(),
-                                       "--model",
-                                       call.model_,
-                                       "--sandbox",
-                                       std::string{codex_sandbox(call)},
-                                       "-c",
-                                       R"(approval_policy="never")",
-                                       "-c",
-                                       "model_reasoning_effort=" + toml_string(call.effort_),
-                                       "-c",
-                                       "sandbox_workspace_write.network_access=false",
-                                       "-c",
-                                       "project_doc_max_bytes=0",
-                                       "-c",
-                                       R"(web_search="disabled")",
-                                       "-c",
-                                       "skills.include_instructions=false",
-                                       "-c",
-                                       "skills.bundled.enabled=false"};
+                std::filesystem::path const& schema_file, codex_paths const& paths) -> std::vector<std::string> {
+  auto const writes  = codex_sandbox(call) == "workspace-write";
+  auto const profile = codex_profile_config(writes, worktree, call.read_dirs_, paths);
+  auto       args    = std::vector<std::string>{
+      std::string{executable}, "exec", "--json", "--color", "never", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+      "--cd", worktree.string(), "--model", call.model_,
+      // The permission profile in place of `--sandbox`: all a call reads is its worktree and the
+      // grant's read-only directories.
+      profile[0], profile[1], profile[2], profile[3], "-c", R"(approval_policy="never")", "-c",
+      "model_reasoning_effort=" + toml_string(call.effort_), "-c", "project_doc_max_bytes=0", "-c", R"(web_search="disabled")",
+      "-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false"};
   for (auto const feature : codex_disabled_features) {
     args.emplace_back("--disable");
     args.emplace_back(feature);
   }
-  // The author's system text, then the read-only note for a call in the read-only sandbox.
+  // The author's system text, then the read-only note for a call whose worktree is read-only.
   auto system = call.system_.value_or(std::string{});
-  if (codex_sandbox(call) == "read-only") {
+  if (!writes) {
     system += system.empty() ? "" : "\n\n";
     system += codex_read_only_note();
   }
@@ -1263,6 +1301,8 @@ auto name(launch_reason value) -> std::string_view {
     return "codex_not_found";
   case launch_reason::codex_version:
     return "codex_version";
+  case launch_reason::codex_unbounded:
+    return "codex_unbounded";
   }
   return "worktree_failed";
 }
@@ -1628,6 +1668,9 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
         w.key("isolated").value(true).key("kept").value(value.workspace_->kept_);
         if (value.workspace_->kept_ && !value.workspace_->head_commit_.empty()) {
           w.key("head_commit").value(value.workspace_->head_commit_).key("ref").value(value.workspace_->ref_);
+          if (!value.workspace_->store_.empty()) {
+            w.key("store").value(value.workspace_->store_);
+          }
         }
       }
       w.end_object();
@@ -1701,6 +1744,16 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
         w.key("status").value(entry.status_).end_object();
       }
       w.end_array().key("commands_truncated").value(value.commands_truncated_);
+      if (value.commands_sandbox_only_) {
+        w.key("commands_sandbox_only").value(true);
+      }
+      if (!value.tool_directories_.empty()) {
+        w.key("tool_directories").begin_array();
+        for (auto const& directory : value.tool_directories_) {
+          w.value(directory);
+        }
+        w.end_array();
+      }
       if (value.tools_) {
         w.key("tools").begin_array();
         for (auto const& entry : *value.tools_) {
