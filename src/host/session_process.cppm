@@ -35,6 +35,10 @@ export struct request {
   /// for an incomplete capture, `timed_out`, `cancelled`). The Colours path never sets it, and its receipt never
   /// carries output.
   std::function<void(std::string_view)> stdout_sink_{};
+  /// End the process's whole group when the call ends, whatever the outcome: a command of the call can start a process that
+  /// stays in the group (`nohup`) and would otherwise run on after the call. A process that left the group is not reached
+  /// here.
+  bool end_group_{false};
 };
 
 /// The host reports lifecycle and stdout classification without returning process output.

@@ -15,6 +15,7 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
+import centurion.host.call_processes;
 import centurion.host.git_sandbox;
 import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -525,6 +526,29 @@ auto calls_directory(roots const& place, scope const& where) -> std::filesystem:
   return place.worktrees_ / (where.root_run_id_ + ".calls");
 }
 
+/// The file that names the processes of a root's calls that could not be ended. While one of them is still there, no state
+/// of the root's worktrees is recorded: such a process runs under a call's profile and may still write a worktree.
+auto leftover_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".leftover");
+}
+
+/// Whether a process the root's file names is still there. The file is removed once none is.
+auto leftover_present(std::filesystem::path const& file) -> bool {
+  auto in = std::ifstream{file};
+  if (!in) {
+    return false;
+  }
+  auto present = false;
+  for (auto pid = 0; in >> pid;) {
+    present = present || (pid > 0 && ::kill(pid, 0) == 0);
+  }
+  if (!present) {
+    auto error = std::error_code{};
+    std::filesystem::remove(file, error);
+  }
+  return present;
+}
+
 /// A worktree of the call's own, cut from a commit of the root worktree's current state, under the root's lock. The
 /// root's grant bounds how many one root run makes; a call past it is refused before anything runs.
 auto prepare_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
@@ -536,6 +560,9 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
   auto root = prepare_locked(where, granted, settings, place);
   if (!root) {
     return std::unexpected(root.error());
+  }
+  if (leftover_present(leftover_file(place, where))) {
+    return std::unexpected(reason::worktree_failed);
   }
   auto const calls = calls_directory(place, where);
   auto const path  = calls / where.activity_id_;
@@ -610,11 +637,12 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const env     = git_environment();
   auto const root    = place.worktrees_ / where.root_run_id_;
   auto const locked  = lock_root(where, granted, settings, place, guard);
-  auto const store   = locked ? open_store(where, settings, place, root) : std::nullopt;
-  auto const head    = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
-  auto const state   = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
-                                            *head, space.base_commit_)
-                            : std::nullopt;
+  auto const store =
+      locked && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, root) : std::nullopt;
+  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
+  auto const state = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                          *head, space.base_commit_)
+                          : std::nullopt;
   if (state && *state == space.base_commit_) {
     if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
       return;
@@ -970,7 +998,18 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     bytes.assign(captured_bytes);
     captured = true;
   };
-  auto const ended = session_process::run(request);
+  request.end_group_ = true;
+  auto const ended   = session_process::run(request);
+  // Whatever a command left running ends with the call: the group went with the call, and a process that left it is found by
+  // the profile it still runs under. One that cannot be ended is written down, and no state of the root's worktrees is
+  // recorded while it is there.
+  if (auto const left = call_processes::end({.inside_ = *tmpdir, .outside_ = dir}); !left.empty()) {
+    if (auto file = std::ofstream{leftover_file(*place, where), std::ios::app}) {
+      for (auto const pid : left) {
+        file << pid << '\n';
+      }
+    }
+  }
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1108,7 +1147,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     bytes.assign(captured_bytes);
     captured = true;
   };
-  auto const ended = session_process::run(request);
+  // A command of the call may start a process that stays in its group: it ends with the call.
+  request.end_group_ = true;
+  auto const ended   = session_process::run(request);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {

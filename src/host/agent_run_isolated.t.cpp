@@ -3,8 +3,10 @@
 // ref, the grant's bound, and a path that already exists. No model is called.
 #include <catch2/catch_test_macros.hpp>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 import std;
 import centurion.engine.crypto;
@@ -284,6 +286,50 @@ TEST_CASE("the host's git reads only the worktree and the repository's objects w
   CHECK(done->workspace_->head_commit_.size() == 40);
   // What the git of the host's recording could read outside what it was given never reached anywhere.
   CHECK_FALSE(std::filesystem::exists(leak));
+}
+
+// A process of an earlier call that could not be ended may still write the root's worktrees, so nothing of them is recorded
+// while it is there: the call is refused, and once the process is gone the root works again.
+TEST_CASE("no state of a root's worktrees is recorded while a process of its calls could not be ended",
+          "[host][agent][isolated]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const file = f.worktrees_ / (root + ".leftover");
+  {
+    auto out = std::ofstream(file);
+    out << ::getpid() << '\n';
+  }
+  auto const refused = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(refused);
+  CHECK(refused->outcome_ == outcome::launch_failure);
+  CHECK(refused->reason_ == contract::launch_reason::worktree_failed);
+  CHECK(std::filesystem::exists(file));
+  // The process is gone: the file is removed and the call runs.
+  auto const gone = std::stol(output("/bin/sh -c 'echo $$'"));
+  {
+    auto out = std::ofstream(file);
+    out << gone << '\n';
+  }
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(done);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(done->workspace_->kept_);
+  CHECK_FALSE(std::filesystem::exists(file));
+}
+
+TEST_CASE("a process a Claude call left running in its group ends with the call", "[host][agent][isolated]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const result = runner::run(fixture::scope(uuid()), f.call("leave-in-group", false), f.limits(), f.settings_);
+  REQUIRE(result);
+  CHECK(result->outcome_ == outcome::completed);
+  auto const left = std::stol(slurp(f.root() / "pids"));
+  for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+  }
+  CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+  ::kill(static_cast<pid_t>(left), SIGKILL);
 }
 
 TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {
