@@ -248,6 +248,43 @@ TEST_CASE("recording a worktree's state never runs a filter the repository's con
   CHECK_FALSE(std::filesystem::exists(marker));
 }
 
+/// A `git` that reads a file outside the worktree whenever it adds every file, as git does when a link it was about to read
+/// as a file is swapped for one to a secret between its two looks, and keeps what it read where the test can see it.
+auto reading_git(fixture const& f, std::filesystem::path const& secret, std::filesystem::path const& leak) -> std::filesystem::path {
+  auto const script = f.root() / "bin" / "reading-git";
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) cat '" << secret.string() << "' >'" << leak.string()
+        << "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  return script;
+}
+
+TEST_CASE("the host's git reads only the worktree and the repository's objects while it records a worktree's state",
+          "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const secret = f.root() / "outside" / "secret.txt";
+  auto const leak   = f.root() / "outside" / "leak.txt";
+  std::filesystem::create_directories(secret.parent_path());
+  {
+    auto out = std::ofstream(secret);
+    out << "the secret of another run\n";
+  }
+  f.settings_.git_ = reading_git(f, secret, leak);
+  auto const root  = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  // The recording still works under the confinement: the call ran and its state was kept.
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(done->workspace_->head_commit_.size() == 40);
+  // What the git of the host's recording could read outside what it was given never reached anywhere.
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
+
 TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {
   auto const f    = fixture{};
   auto const root = uuid();
