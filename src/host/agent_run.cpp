@@ -369,6 +369,7 @@ struct worktree {
   std::filesystem::path path_;
   std::string           base_commit_;
   bool                  isolated_{false};
+  std::filesystem::path git_dir_; ///< The repository's git common directory by its real path, as verified under the root's lock.
 };
 
 /// Why a call's worktree could not be made: a launch failure with its reason, or a refusal before anything ran.
@@ -448,7 +449,7 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
   if (!commit_id(head)) {
     return std::unexpected(reason::worktree_failed);
   }
-  return worktree{path, *head};
+  return worktree{path, *head, false, *expected_real};
 }
 
 /// Checks the ids, the program and the repository, and takes the root's lock beside its worktree.
@@ -549,7 +550,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     git(program, hardened({"-C", root->path_.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
     return std::unexpected(reason::worktree_failed);
   }
-  return worktree{path, *base, true};
+  return worktree{path, *base, true, root->git_dir_};
 }
 
 /// The worktree a call runs in: its own when it asks for isolation, else the root's.
@@ -768,26 +769,16 @@ auto write_private(std::filesystem::path const& path, std::string_view bytes) ->
   return ::close(fd) == 0 && healthy;
 }
 
-/// The profile's other paths for a call of @p codex that runs in @p worktree: the call's own TMPDIR, the Codex install,
-/// and, for a worktree of the repository, the repository's git common directory (where a git worktree keeps its index).
-/// Each is named by its real path, as the sandbox compares real paths.
-/// @return The paths, or nothing when the worktree's git directory cannot be read.
-auto codex_profile_paths(options const& settings, std::filesystem::path const& codex, std::filesystem::path const& tmpdir,
-                         std::filesystem::path const& worktree, bool in_repository)
-    -> std::optional<agent_contract::codex_paths> {
+/// The profile's other paths for a call of @p codex: the call's own TMPDIR, the Codex install and, for a call in a worktree
+/// of the repository, the repository's git common directory (where a git worktree keeps its index), which is the one
+/// verified when the worktree was made or checked under the root's lock and is not read again afterwards. Each is named by
+/// its real path, as the sandbox compares real paths.
+auto codex_profile_paths(std::filesystem::path const& codex, std::filesystem::path const& tmpdir,
+                         std::filesystem::path const& git_dir) -> agent_contract::codex_paths {
   auto out         = agent_contract::codex_paths{};
   out.tmpdir_      = real(tmpdir).value_or(tmpdir);
   out.install_dir_ = real(codex).value_or(codex).parent_path();
-  if (in_repository) {
-    auto const common =
-        git(git_program(settings), {"-C", worktree.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"},
-            git_environment());
-    auto const resolved = common ? real(*common) : std::nullopt;
-    if (!resolved) {
-      return std::nullopt;
-    }
-    out.git_dir_ = *resolved;
-  }
+  out.git_dir_     = git_dir;
   return out;
 }
 
@@ -912,10 +903,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     }
     return early(std::get<reason>(tree.error()));
   }
-  auto const paths = codex_profile_paths(settings, *codex, *tmpdir, tree->path_, true);
-  if (!paths) {
-    return early(reason::worktree_failed);
-  }
+  auto const paths = codex_profile_paths(*codex, *tmpdir, tree->git_dir_);
 
   auto out       = agent_contract::result{};
   out.contract_  = 2;
@@ -937,7 +925,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
       .fixture_   = tree->path_,
       .recording_ = cast,
       // The profile names real paths, so the worktree is named by its own.
-      .argv_         = agent_contract::codex_argv(codex->string(), call, real(tree->path_).value_or(tree->path_), schema, *paths),
+      .argv_         = agent_contract::codex_argv(codex->string(), call, real(tree->path_).value_or(tree->path_), schema, paths),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -1211,7 +1199,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
   // list, and no limit on one argument bounds it.
   auto const profile =
-      codex ? codex_profile_paths(settings, *program, *tmpdir, work, false).value_or({}) : agent_contract::codex_paths{};
+      codex ? codex_profile_paths(*program, *tmpdir, {}) : agent_contract::codex_paths{};
   auto argv = codex ? agent_contract::codex_argv(program->string(), call, real(work).value_or(work), schema, profile)
                     : agent_contract::argv(program->string(), call);
   if (argv.size() < 2 || argv.back() != call.prompt_ || argv[argv.size() - 2] != "--") {
