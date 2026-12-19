@@ -1,0 +1,581 @@
+/// @file
+/// @brief Resuming a run from an earlier run's calls.
+module centurion.host.resume;
+
+import std;
+import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.json;
+import centurion.engine.log;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.host.agent_contract;
+import centurion.host.agent_run;
+import centurion.host.model_override;
+import centurion.host.recording;
+import centurion.host.start_choices;
+import centurion.host.state_store;
+import centurion.host.turn_contract;
+import centurion.store;
+
+namespace centurion::host::resume {
+namespace {
+
+namespace cap  = engine::capability;
+namespace json = engine::json;
+namespace st   = engine::store;
+
+constexpr engine::log::logger resume_log{"centurion.resume"};
+
+/// One step of a call's place in its run tree: a group's command key and the child's item key, or, last, the calling activity's
+/// command key and the call's place in its attempt.
+struct segment {
+  std::string key_;
+  std::string item_;
+  bool        group_{false};
+  auto        operator==(segment const&) const -> bool = default;
+};
+using position = std::vector<segment>;
+
+/// Why a call was not answered from the earlier run, and in words.
+struct miss {
+  std::string reason_;
+  std::string detail_;
+};
+
+/// A call of the earlier run that answers one of this run's.
+struct hit {
+  std::string                          source_run_;
+  std::string                          source_activity_;
+  std::string                          output_;
+  std::optional<store::call_state_row> state_{};
+};
+
+auto refuse(std::string code, std::string message) -> cap::call_outcome {
+  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
+}
+
+auto string_at(json::value root, std::string_view key) -> std::optional<std::string> {
+  auto found = root.at_key(key).and_then([](json::value const& each) { return each.get<std::string>(); });
+  return found ? std::optional<std::string>{std::move(*found)} : std::nullopt;
+}
+
+/// A connection to the engine database with the repositories this wrapper reads.
+struct view {
+  st::database            database_;
+  st::workflow_repository workflows_;
+  st::activity_repository activities_;
+  st::effect_repository   effects_;
+  st::bundle_repository   bundles_;
+
+  explicit view(st::database opened)
+      : database_(std::move(opened)), workflows_(database_), activities_(database_), effects_(database_), bundles_(database_) {
+  }
+  view(view const&)                    = delete;
+  auto operator=(view const&) -> view& = delete;
+};
+
+auto open_view(std::filesystem::path const& database) -> std::expected<std::unique_ptr<view>, std::string> {
+  auto opened = st::database::open(st::options{.path_ = database, .create_ = false});
+  if (!opened) {
+    return std::unexpected(std::string{opened.error().message()});
+  }
+  return std::make_unique<view>(std::move(*opened));
+}
+
+template <typename T> auto text_of(std::expected<T, st::error> const& result) -> std::string {
+  return std::string{result.error().message()};
+}
+
+/// The place of a call in its run tree: each group of an ancestor run with the item the child came from, then the activity's
+/// command key and the call's place in its attempt.
+auto position_of(view& v, cap::capability_context const& context) -> std::expected<position, std::string> {
+  auto const activity = v.activities_.find(context.activity_id_);
+  if (!activity) {
+    return std::unexpected(text_of(activity));
+  }
+  if (!*activity) {
+    return std::unexpected("the calling activity is not recorded");
+  }
+  auto out = position{{(*activity)->command_key_, std::to_string(context.position_), false}};
+  auto run = context.run_id_;
+  while (true) {
+    auto const found = v.workflows_.run(run);
+    if (!found) {
+      return std::unexpected(text_of(found));
+    }
+    if (!*found) {
+      return std::unexpected("a run of the call's tree is not recorded");
+    }
+    auto const& parent = (*found)->parent_run_id_;
+    auto const& group  = (*found)->parent_command_key_;
+    if (!parent || !group) {
+      break;
+    }
+    auto const items = v.workflows_.child_items(*parent, *group);
+    if (!items) {
+      return std::unexpected(text_of(items));
+    }
+    auto const item = std::ranges::find_if(*items, [&](st::child_item const& each) { return each.child_run_id_ == run; });
+    if (item == items->end()) {
+      return std::unexpected("a child run is in none of its parent's groups");
+    }
+    out.insert(out.begin(), segment{*group, item->item_key_, true});
+    run = *parent;
+  }
+  return out;
+}
+
+/// The run of the earlier run's tree that stands where the call's run does: walking down the groups of @p where.
+auto source_run_of(view& v, std::string source_root, position const& where)
+    -> std::expected<std::optional<std::string>, std::string> {
+  auto run = std::move(source_root);
+  for (std::size_t index = 0; index + 1 < where.size(); ++index) {
+    auto const items = v.workflows_.child_items(run, where[index].key_);
+    if (!items) {
+      return std::unexpected(text_of(items));
+    }
+    auto const item =
+        std::ranges::find_if(*items, [&](st::child_item const& each) { return each.item_key_ == where[index].item_; });
+    if (item == items->end() || !item->child_run_id_) {
+      return std::optional<std::string>{};
+    }
+    run = *item->child_run_id_;
+  }
+  return std::optional{std::move(run)};
+}
+
+/// Whether a miss at @p missed leaves the call at @p later free to be answered: only another item of the group the miss is in.
+auto exempt(position const& missed, position const& later) -> bool {
+  for (std::size_t index = 0; index < std::min(missed.size(), later.size()); ++index) {
+    if (missed[index] == later[index]) {
+      continue;
+    }
+    return missed[index].group_ && later[index].group_ && missed[index].key_ == later[index].key_;
+  }
+  return false;
+}
+
+auto ended(st::run_status status) -> bool {
+  using enum st::run_status;
+  return status == completed || status == failed || status == cancelled || status == nondeterministic;
+}
+
+/// What the calls of one run of the earlier tree are, by position within the run.
+using run_calls = std::map<std::pair<std::string, std::uint64_t>, st::capability_call>;
+
+/// Everything one resumed run needs of its earlier run, found once.
+struct plan {
+  std::mutex                                    mutex_;
+  std::string                                   source_root_;
+  std::optional<miss>                           refused_;
+  store::start_models                           models_;
+  store::start_models                           source_models_;
+  std::vector<store::call_state_row>            states_;
+  std::vector<position>                         misses_;
+  std::optional<store::call_state_row>          best_;
+  bool                                          restored_{false};
+  std::map<std::string, run_calls, std::less<>> calls_;
+};
+
+auto owner_and_bundle(view& v, std::string const& root) -> std::expected<std::pair<std::string, std::string>, std::string> {
+  auto const admission = v.bundles_.admission(root);
+  if (!admission) {
+    return std::unexpected(text_of(admission));
+  }
+  if (!*admission) {
+    return std::pair<std::string, std::string>{};
+  }
+  auto const bundle = v.bundles_.find_by_id((*admission)->bundle_id_);
+  if (!bundle) {
+    return std::unexpected(text_of(bundle));
+  }
+  return std::pair{(*admission)->principal_, *bundle ? (*bundle)->identity_.name_ : std::string{}};
+}
+
+class resuming final : public cap::capability {
+  std::shared_ptr<cap::capability>                          _inner;
+  std::shared_ptr<start_choices::reader>                    _choices;
+  configuration                                             _settings;
+  std::mutex                                                _mutex;
+  std::map<std::string, std::shared_ptr<plan>, std::less<>> _plans;
+
+  [[nodiscard]] auto name() const -> std::string const& {
+    return _inner->descriptor().name_;
+  }
+
+  auto writer() const -> std::optional<store::database> {
+    if (!_settings.store_file_) {
+      return std::nullopt;
+    }
+    auto opened = store::open_writer(*_settings.store_file_, _settings.identity_);
+    if (!opened) {
+      resume_log.warn("the store could not be opened to record a resumed call",
+                      {{"reason", std::string{opened.error().message()}}});
+      return std::nullopt;
+    }
+    return std::move(*opened);
+  }
+
+  void note(cap::capability_context const& context, std::string_view kind, std::string_view reason,
+            std::string_view detail) const {
+    if (auto out = writer()) {
+      auto written = store::put_resume_note(*out, store::resume_note_row{.root_run_id_ = context.root_run_id_,
+                                                                         .run_id_      = context.run_id_,
+                                                                         .activity_id_ = context.activity_id_,
+                                                                         .kind_        = std::string{kind},
+                                                                         .reason_      = std::string{reason},
+                                                                         .detail_      = std::string{detail}});
+      if (!written) {
+        resume_log.warn("a resume note could not be recorded", {{"reason", std::string{written.error().message()}}});
+      }
+    }
+  }
+
+  /// The plan for the call's root run: made on its first call.
+  auto plan_of(view& v, cap::capability_context const& context, store::start_choices_row const& chosen)
+      -> std::expected<std::shared_ptr<plan>, std::string> {
+    {
+      auto const lock = std::scoped_lock{_mutex};
+      if (auto const found = _plans.find(context.root_run_id_); found != _plans.end()) {
+        return found->second;
+      }
+    }
+    auto made          = std::make_shared<plan>();
+    made->source_root_ = *chosen.resume_run_id_;
+    made->models_      = chosen.models_;
+    made->refused_     = refusal_of(v, context, *made);
+    if (!made->refused_) {
+      if (auto source = _choices->of_run(made->source_root_); source && *source) {
+        made->source_models_ = (*source)->models_;
+      }
+      if (_settings.store_file_) {
+        if (auto opened = store::open_reader(*_settings.store_file_, _settings.identity_); opened && *opened) {
+          if (auto rows = store::call_states((*opened)->connection_, made->source_root_)) {
+            made->states_ = std::move(*rows);
+          }
+        }
+      }
+    }
+    auto const lock = std::scoped_lock{_mutex};
+    return _plans.emplace(context.root_run_id_, std::move(made)).first->second;
+  }
+
+  /// Why the earlier run cannot answer any call, or nothing when it can.
+  static auto refusal_of(view& v, cap::capability_context const& context, plan const& made) -> std::optional<miss> {
+    auto const source = v.workflows_.run(made.source_root_);
+    if (!source) {
+      return miss{"source_unreadable", text_of(source)};
+    }
+    if (!*source || (*source)->parent_run_id_) {
+      return miss{"source_not_found", "the run to resume from is not a root run of this database"};
+    }
+    if (!ended((*source)->status_)) {
+      return miss{"source_active", "the run to resume from has not ended"};
+    }
+    auto const mine   = owner_and_bundle(v, context.root_run_id_);
+    auto const theirs = owner_and_bundle(v, made.source_root_);
+    if (!mine || !theirs) {
+      return miss{"source_unreadable", mine ? theirs.error() : mine.error()};
+    }
+    if (theirs->first != mine->first) {
+      return miss{"source_other_owner", "the run to resume from was started by another principal"};
+    }
+    if (theirs->second.empty() || theirs->second != mine->second) {
+      return miss{"source_other_bundle", "the run to resume from is a run of another bundle"};
+    }
+    return std::nullopt;
+  }
+
+  /// The calls of one run of the earlier tree, by position.
+  static auto calls_of(view& v, plan& made, std::string const& run) -> std::expected<run_calls const*, std::string> {
+    if (auto const found = made.calls_.find(run); found != made.calls_.end()) {
+      return &found->second;
+    }
+    auto const rows = v.effects_.calls(run);
+    if (!rows) {
+      return std::unexpected(text_of(rows));
+    }
+    auto out     = run_calls{};
+    auto command = std::map<std::string, std::string, std::less<>>{};
+    for (auto const& row : *rows) {
+      if ((row.capability_ != "agent.run" && row.capability_ != "turn.call") || row.state_ == st::call_state::memoized) {
+        continue;
+      }
+      auto key = command.find(row.activity_id_);
+      if (key == command.end()) {
+        auto const activity = v.activities_.find(row.activity_id_);
+        if (!activity) {
+          return std::unexpected(text_of(activity));
+        }
+        if (!*activity) {
+          continue;
+        }
+        key = command.emplace(row.activity_id_, (*activity)->command_key_).first;
+      }
+      out.insert_or_assign({key->second, row.position_}, row);
+    }
+    return &made.calls_.emplace(run, std::move(out)).first->second;
+  }
+
+  /// Whether the call at @p where can be answered from the earlier run, and with what; else why not.
+  auto decide(view& v, plan& made, cap::capability_context const& context, position const& where, std::string const& digest,
+              bool needs_state) -> std::variant<hit, miss> {
+    if (made.refused_) {
+      return *made.refused_;
+    }
+    if (std::ranges::any_of(made.misses_, [&](position const& missed) { return !exempt(missed, where); })) {
+      return miss{"after_earlier_miss", "an earlier call of this run was not answered, so every later one runs"};
+    }
+    auto const run = source_run_of(v, made.source_root_, where);
+    if (!run) {
+      return miss{"source_unreadable", run.error()};
+    }
+    if (!*run) {
+      return miss{"no_source_call", "the earlier run has no run at this place in its tree"};
+    }
+    auto const calls = calls_of(v, made, **run);
+    if (!calls) {
+      return miss{"source_unreadable", calls.error()};
+    }
+    auto const found = (*calls)->find({where.back().key_, context.position_});
+    if (found == (*calls)->end()) {
+      return miss{"no_source_call", "the earlier run made no call at this position"};
+    }
+    auto const& row = found->second;
+    if (row.capability_ != name() || row.capability_version_ != _inner->descriptor().version_) {
+      return miss{"no_source_call", "the earlier run's call at this position is another capability"};
+    }
+    if (row.state_ != st::call_state::finished) {
+      return miss{"source_failed", "the earlier run's call at this position did not finish"};
+    }
+    if (row.capture_ != st::payload_capture::full || !row.input_json_ || !row.output_json_) {
+      return miss{"source_payload_missing", "the earlier run's call at this position kept no full input and result"};
+    }
+    if (!row.output_is_value_) {
+      return miss{"source_output_not_reusable", "the earlier run's result at this position is not the value its activity got"};
+    }
+    auto const output = json::document::parse(*row.output_json_);
+    if (!output || string_at(output->root(), "outcome") != std::optional<std::string>{"completed"}) {
+      return miss{"source_not_completed", "the earlier run's call at this position did not complete"};
+    }
+    auto const source_input = json::document::parse(*row.input_json_);
+    if (!source_input) {
+      return miss{"input_changed", "the earlier run's input at this position cannot be read"};
+    }
+    auto const rewritten = model_override::apply(made.source_models_, source_input->root());
+    auto const text      = json::minify(rewritten ? rewritten->root() : source_input->root());
+    auto const earlier   = text ? recording::input_digest(*text) : std::unexpected(std::string{"unreadable"});
+    if (!earlier || *earlier != digest) {
+      return miss{"input_changed", "the call's input, model or schema differs from the earlier run's"};
+    }
+    auto reused = hit{.source_run_ = **run, .source_activity_ = row.activity_id_, .output_ = *row.output_json_};
+    if (needs_state) {
+      auto const state = std::ranges::find_if(made.states_, [&](store::call_state_row const& each) {
+        return each.run_id_ == reused.source_run_ && each.activity_id_ == reused.source_activity_;
+      });
+      if (state == made.states_.end()) {
+        return miss{"worktree_state_missing", "the earlier run recorded no worktree state after this call"};
+      }
+      auto const git   = _settings.agent_.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : _settings.agent_.git_;
+      auto const store = state_store::open_existing(state->store_path_, git);
+      if (!store) {
+        return miss{"worktree_state_missing", "the earlier run's state store is gone"};
+      }
+      if (!state_store::has_commit(*store, state->base_commit_)) {
+        return miss{"resume_base_missing", "the repository no longer has the commit the earlier run's worktree started from"};
+      }
+      reused.state_ = *state;
+    }
+    return reused;
+  }
+
+  /// Makes the resumed root's worktree: at the earlier run's base commit, with the files of the state after its last reused call.
+  auto prepare_worktree(plan& made, cap::capability_context const& context, std::string const& repository)
+      -> std::expected<void, std::string> {
+    auto const lock = std::scoped_lock{made.mutex_};
+    if (made.restored_ || !made.best_ || made.refused_) {
+      return {};
+    }
+    auto const worktree = agent_run::worktree_path(context.root_run_id_, _settings.agent_);
+    if (!worktree) {
+      return std::unexpected("the root run's worktree has no place");
+    }
+    auto error = std::error_code{};
+    if (std::filesystem::exists(*worktree, error)) {
+      made.restored_ = true;
+      return {};
+    }
+    auto const git    = _settings.agent_.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : _settings.agent_.git_;
+    auto const opened = state_store::open(state_store::path_of(*worktree), repository, git);
+    if (!opened) {
+      return std::unexpected(opened.error());
+    }
+    auto const& base = made.best_->base_commit_;
+    if (!state_store::has_commit(*opened, base)) {
+      return std::unexpected("the repository no longer has the commit the earlier run's worktree started from");
+    }
+    if (!state_store::fetch(*opened, made.best_->store_path_, state_store::state_ref(made.best_->activity_id_))) {
+      return std::unexpected("the earlier run's worktree state cannot be fetched");
+    }
+    if (!state_store::add_worktree(*opened, repository, *worktree, base)) {
+      return std::unexpected("the resumed run's worktree cannot be made");
+    }
+    if (made.best_->state_commit_ != base && !state_store::restore(*opened, *worktree, base, made.best_->state_commit_)) {
+      return std::unexpected("the earlier run's worktree state cannot be restored");
+    }
+    made.restored_ = true;
+    return {};
+  }
+
+  void record_reuse(cap::capability_context const& context, std::string_view input_text, hit const& reused) const {
+    auto out = writer();
+    if (!out) {
+      return;
+    }
+    auto const input  = json::document::parse(input_text);
+    auto const output = json::document::parse(reused.output_);
+    auto const text   = [](auto const& doc, std::string_view key) {
+      return doc ? string_at(doc->root(), key) : std::optional<std::string>{};
+    };
+    auto row                = store::model_call_row{};
+    row.run_id_             = context.root_run_id_;
+    row.caller_run_id_      = context.run_id_;
+    row.activity_id_        = context.activity_id_;
+    row.attempt_id_         = context.attempt_id_;
+    row.kind_               = name() == "agent.run" ? "agent" : "model";
+    row.vendor_             = text(input, "vendor").value_or("claude");
+    row.model_              = text(output, "model").value_or(text(input, "model").value_or("unknown"));
+    row.outcome_            = "completed";
+    row.cost_usd_           = 0.0;
+    row.implementation_     = "reuse";
+    row.source_run_id_      = reused.source_run_;
+    row.source_activity_id_ = reused.source_activity_;
+    if (auto put = store::put_model_call(*out, row); !put) {
+      resume_log.warn("a reused call could not be recorded", {{"reason", std::string{put.error().message()}}});
+    }
+  }
+
+public:
+  resuming(std::shared_ptr<cap::capability> inner, std::shared_ptr<start_choices::reader> choices, configuration settings)
+      : _inner(std::move(inner)), _choices(std::move(choices)), _settings(std::move(settings)) {
+  }
+
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _inner->descriptor();
+  }
+
+  auto call(cap::capability_context context, json::value input, json::value limits)
+      -> engine::async::task<cap::call_outcome> override {
+    if (context.caller_.origin_ != st::workflow_origin::file) {
+      co_return co_await _inner->call(std::move(context), input, limits);
+    }
+    auto const chosen = _choices->of_run(context.root_run_id_);
+    if (!chosen) {
+      co_return refuse("start_choices_unavailable", "the choices of the run's start could not be read: " + chosen.error());
+    }
+    if (!*chosen || !(*chosen)->resume_run_id_) {
+      co_return co_await _inner->call(std::move(context), input, limits);
+    }
+    // The call as it will be made: with the start's models, and checked against the grant first. A call the grant refuses is
+    // the capability's to refuse, never answered from another run.
+    auto const rewritten   = model_override::apply((*chosen)->models_, input);
+    auto const effective   = json::minify(rewritten ? rewritten->root() : input);
+    auto const limits_text = json::minify(limits);
+    auto const agent       = name() == "agent.run";
+    auto       repository  = std::string{};
+    auto       isolated    = false;
+    auto       valid       = false;
+    if (effective && limits_text) {
+      if (agent) {
+        if (auto const granted = agent_contract::validate_limits(*limits_text)) {
+          if (auto const call_input = agent_contract::validate_input(*effective, *granted)) {
+            valid      = true;
+            repository = granted->repository_;
+            isolated   = call_input->isolation_;
+          }
+        }
+      } else if (auto const granted = turn_contract::validate_limits(*limits_text)) {
+        valid = turn_contract::validate_input(*effective, *granted).has_value();
+      }
+    }
+    if (!valid) {
+      co_return co_await _inner->call(std::move(context), input, limits);
+    }
+    auto const digest  = recording::input_digest(*effective);
+    auto const engine  = open_view(_settings.engine_database_);
+    auto const where   = engine && digest ? position_of(**engine, context) : std::unexpected(std::string{"unreadable"});
+    auto       decided = std::variant<hit, miss>{miss{"source_unreadable", engine ? where ? "" : where.error() : engine.error()}};
+    auto       made    = std::shared_ptr<plan>{};
+    if (engine && digest && where) {
+      auto prepared = plan_of(**engine, context, **chosen);
+      if (prepared) {
+        made            = *prepared;
+        auto const lock = std::scoped_lock{made->mutex_};
+        decided         = decide(**engine, *made, context, *where, *digest, agent && !isolated);
+        if (auto const* missed = std::get_if<miss>(&decided);
+            missed && !made->refused_ && missed->reason_ != "after_earlier_miss") {
+          made->misses_.push_back(*where);
+        }
+      }
+    }
+    if (auto const* reused = std::get_if<hit>(&decided)) {
+      {
+        auto const lock = std::scoped_lock{made->mutex_};
+        if (reused->state_ && (!made->best_ || reused->state_->recorded_at_ms_ > made->best_->recorded_at_ms_)) {
+          made->best_ = *reused->state_;
+        }
+      }
+      auto const grouped = std::ranges::any_of(*where, [](segment const& each) { return each.group_; });
+      if (grouped && reused->state_) {
+        note(context, "mixed_state", "parallel_group",
+             "the worktree state recorded after this call may hold the edits a sibling in the same parallel group made at the "
+             "same time");
+      }
+      record_reuse(context, *effective, *reused);
+      auto value    = json::document::parse(reused->output_);
+      auto recorded = json::document::parse(reused->output_);
+      if (value && recorded) {
+        co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
+      }
+      co_return refuse("resume_result_unreadable", "the earlier run's recorded result could not be read");
+    }
+    auto const& why = std::get<miss>(decided);
+    note(context, "miss", why.reason_, why.detail_);
+    if (agent && made) {
+      if (auto prepared = prepare_worktree(*made, context, repository); !prepared) {
+        co_return refuse("resume_restore_failed", prepared.error());
+      }
+    }
+    co_return co_await _inner->call(std::move(context), input, limits);
+  }
+};
+
+} // namespace
+
+void install(engine::runtime::runtime_options& options, configuration settings) {
+  auto const source = start_choices::where{
+      .engine_database_ = settings.engine_database_, .store_file_ = settings.store_file_, .identity_ = settings.identity_};
+  auto const choices = std::make_shared<start_choices::reader>(source);
+  for (auto& each : options.capabilities_) {
+    auto const& name = each->descriptor().name_;
+    if (name != "agent.run" && name != "turn.call") {
+      continue;
+    }
+    auto models = model_override::wrap_chosen(
+        std::move(each),
+        [choices](cap::capability_context const& context) -> std::expected<std::optional<store::start_models>, std::string> {
+          auto const found = choices->of_run(context.root_run_id_);
+          if (!found) {
+            return std::unexpected(found.error());
+          }
+          if (!*found || (*found)->models_.empty()) {
+            return std::optional<store::start_models>{};
+          }
+          return std::optional{(*found)->models_};
+        });
+    each = std::make_shared<resuming>(std::move(models), choices, settings);
+  }
+}
+
+} // namespace centurion::host::resume

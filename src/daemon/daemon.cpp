@@ -29,9 +29,11 @@ import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
 import centurion.host.model_override;
 import centurion.host.recording;
+import centurion.host.resume;
 import centurion.host.store_capability;
 import centurion.host.telemetry;
 import centurion.process.install;
+import centurion.store;
 
 namespace centurion::daemon {
 
@@ -580,6 +582,11 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
   auto const agent = host::agent_run::options{};
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
+    // The models a start chose, and the run it resumes from, apply to every call of a run's tree.
+    auto const where = store::environment_location(database);
+    host::resume::install(
+        composed.options_,
+        {.engine_database_ = database, .store_file_ = where, .identity_ = store::identity_of(database), .agent_ = agent});
   } else {
     // An eval's store is its own file, never the one `CENTURION_STORE` names.
     auto store      = host::store_capability::options{};
