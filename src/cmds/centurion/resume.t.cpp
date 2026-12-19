@@ -380,7 +380,11 @@ TEST_CASE("a resumed run answers the calls that are unchanged and its worktree i
     INFO(again.out_ << again.err_);
     REQUIRE(again.code_ == 0);
     CHECK(string_at(again.out_, "/status") == "completed");
-    CHECK(string_at(again.out_, "/result") == string_at(first.out_, "/result"));
+    for (auto const* answer : {"/result/answers/0/answer", "/result/answers/1/answer", "/result/answers/2/answer"}) {
+      CHECK(string_at(again.out_, answer) == string_at(first.out_, answer));
+    }
+    // A reused call names the resumed run's worktree, not the earlier run's.
+    CHECK(string_at(again.out_, "/result/answers/0/workspace/path") == w.worktree(string_at(again.out_, "/id")).string());
     CHECK(w.vendor_calls() == 3);
     auto const rows = w.model_calls(string_at(again.out_, "/id"));
     REQUIRE(rows.size() == 3);
@@ -587,6 +591,15 @@ TEST_CASE("an edited call ends the prefix, also where a later call is unchanged"
   // Call 3 asks what it asked before, and is made again.
   CHECK(w.vendor_calls() == 5);
   CHECK(w.misses(run) == std::vector<std::string>{"input_changed", "after_earlier_miss"});
+  // `run metrics` says why, call by call, in text and as JSON.
+  auto const text = w.cli({"run", "metrics", run});
+  CHECK(text.out_.contains("Resume notes"));
+  CHECK(text.out_.contains("miss input_changed"));
+  CHECK(text.out_.contains("miss after_earlier_miss"));
+  auto const shown = w.cli({"--json", "run", "metrics", run});
+  CHECK(string_at(shown.out_, "/resume_notes/0/kind") == "miss");
+  CHECK(string_at(shown.out_, "/resume_notes/0/reason") == "input_changed");
+  CHECK(json::document::parse(shown.out_)->root().at_pointer("/resume_notes")->get_array()->size() == 2);
 }
 
 TEST_CASE("a call's budget and deadline alone do not change it, its model, schema and tools do", "[resume]") {
@@ -720,6 +733,8 @@ TEST_CASE("a reused call still has to pass the new bundle's grant", "[resume]") 
   CHECK(string_at(again.out_, "/status") == "failed");
   CHECK(again.out_.contains("agent_input_refused"));
   CHECK(w.reused(run_of(again)) == 0);
+  // The refused call ends the prefix like any other miss, so a script that goes on past it has nothing answered.
+  CHECK(w.misses(run_of(again)) == std::vector<std::string>{"input_refused"});
   CHECK(w.vendor_calls() == 3);
 }
 

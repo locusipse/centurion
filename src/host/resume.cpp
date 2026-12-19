@@ -290,7 +290,13 @@ class resuming final : public cap::capability {
     made->models_      = chosen.models_;
     made->refused_     = refusal_of(v, context, *made);
     if (!made->refused_) {
-      if (auto source = _choices->of_run(made->source_root_); source && *source) {
+      auto const source = _choices->of_run(made->source_root_);
+      if (!source) {
+        // The earlier run's own models are applied to its input before the digests are compared: without them a changed model
+        // could look unchanged.
+        made->refused_ =
+            miss{"source_unreadable", "the start choices of the run to resume from cannot be read: " + source.error()};
+      } else if (*source) {
         made->source_models_ = (*source)->models_;
       }
     }
@@ -514,6 +520,43 @@ class resuming final : public cap::capability {
     }
   }
 
+  /// The recorded result of a reused call with the worktree it names replaced by this run's: a shared call's `workspace.path` is
+  /// the resumed root's worktree, and a kept isolated call's `workspace.store` is the resumed root's own store, which holds a
+  /// copy.
+  static auto rewritten_output(std::string_view output, std::optional<std::filesystem::path> const& worktree,
+                               std::optional<std::filesystem::path> const& kept_store) -> std::string {
+    auto const parsed = json::document::parse(output);
+    if (!parsed || (!worktree && !kept_store)) {
+      return std::string{output};
+    }
+    auto const root = parsed->root().get_object();
+    if (!root) {
+      return std::string{output};
+    }
+    auto out = json::writer{};
+    out.begin_object();
+    for (auto const member : *root) {
+      auto const space = member.key_ == "workspace" ? member.value_.get_object() : std::expected<json::object, json::error>{};
+      if (member.key_ != "workspace" || !space) {
+        out.key(member.key_).value(member.value_);
+        continue;
+      }
+      out.key(member.key_).begin_object();
+      for (auto const inner : *space) {
+        if (inner.key_ == "path" && worktree) {
+          out.key("path").value(worktree->string());
+        } else if (inner.key_ == "store" && kept_store) {
+          out.key("store").value(kept_store->string());
+        } else {
+          out.key(inner.key_).value(inner.value_);
+        }
+      }
+      out.end_object();
+    }
+    out.end_object();
+    return out.finish().value_or(std::string{output});
+  }
+
 public:
   resuming(std::shared_ptr<cap::capability> inner, std::shared_ptr<start_choices::reader> choices, configuration settings)
       : _inner(std::move(inner)), _choices(std::move(choices)), _settings(std::move(settings)) {
@@ -557,10 +600,7 @@ public:
         valid = turn_contract::validate_input(*effective, *granted).has_value();
       }
     }
-    if (!valid) {
-      co_return co_await _inner->call(std::move(context), input, limits);
-    }
-    auto const digest  = recording::input_digest(*effective);
+    auto const digest  = valid ? recording::input_digest(*effective) : std::unexpected(std::string{"invalid"});
     auto const engine  = open_view(_settings.engine_database_);
     auto const where   = engine ? position_of(**engine, context) : std::unexpected(engine.error());
     auto       decided = std::variant<hit, miss>{miss{"source_unreadable", where ? "" : where.error()}};
@@ -569,7 +609,11 @@ public:
       if (auto prepared = plan_of(**engine, context, **chosen)) {
         made            = *prepared;
         auto const lock = std::scoped_lock{made->mutex_};
-        if (digest) {
+        if (!valid) {
+          // The capability refuses this call; a script that catches the refusal and goes on must not have the calls after it
+          // answered as if nothing had happened.
+          decided = miss{"input_refused", "the call is refused by its grant or its input, so no earlier call answers it"};
+        } else if (digest) {
           decided =
               decide(**engine, *made, context, *where, *digest, agent && !isolated, grant ? grant->repository_ : std::string{});
         }
@@ -635,7 +679,7 @@ public:
       }
       if (!failure) {
         record_reuse(context, *effective, *reused);
-        auto const text     = reused->output_;
+        auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);
         auto       recorded = json::document::parse(text);
         if (value && recorded) {

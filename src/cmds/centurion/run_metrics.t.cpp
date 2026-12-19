@@ -157,6 +157,7 @@ TEST_CASE("run metrics reports no call when no store exists, and creates nothing
   CHECK(at(doc, "/format") == "centurion.run_metrics.v1");
   CHECK(at(doc, "/root_run_id") == "root-1");
   CHECK(at(doc, "/models") == "[]");
+  CHECK(at(doc, "/resume_notes") == "[]");
   CHECK(at(doc, "/total/calls") == "0");
   CHECK(at(doc, "/total/latency_ms") == R"({"p50":null,"p95":null})");
   CHECK_FALSE(fs::exists(space.store_path()));
