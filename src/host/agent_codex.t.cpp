@@ -134,10 +134,10 @@ TEST_CASE("A Codex call's permission profile names only what the call may reach"
         filesystem(false, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
         R"({":minimal"="read", "/state/worktrees/w1"="read", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/tmp"="none", "/private/tmp"="none"})");
   }
-  SECTION("a writing call writes its worktree and the git directory") {
+  SECTION("a writing call writes its worktree and never the git directory") {
     CHECK(
         filesystem(true, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="write", "/state/tmp/c1"="write", "/repo/.git"="write", "/opt/codex/bin"="read", "/tmp"="none", "/private/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/tmp"="none", "/private/tmp"="none"})");
   }
   SECTION("each read directory is read, between the worktree and the call's own paths") {
     CHECK(

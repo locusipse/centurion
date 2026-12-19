@@ -379,7 +379,7 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
-TEST_CASE("a Codex call that can write, or asked for commands, writes its worktree and the git directory",
+TEST_CASE("a Codex call that can write, or asked for commands, writes its worktree and only reads the git directory",
           "[host][agent][codex]") {
   auto const f     = fixture{};
   auto const roots = std::vector<std::string>{uuid(), uuid()};
@@ -399,7 +399,8 @@ TEST_CASE("a Codex call that can write, or asked for commands, writes its worktr
     REQUIRE(profile != args.end());
     auto const paths = profile_paths(f, calls[index]);
     CHECK(profile->contains("\"" + (f.worktrees_ / roots[index]).string() + "\"=\"write\""));
-    CHECK(profile->contains("\"" + paths.git_dir_.string() + "\"=\"write\""));
+    CHECK(profile->contains("\"" + paths.git_dir_.string() + "\"=\"read\""));
+    CHECK_FALSE(profile->contains("\"" + paths.git_dir_.string() + "\"=\"write\""));
     CHECK(profile->contains("\"" + paths.tmpdir_.string() + "\"=\"write\""));
     CHECK(profile->contains("\"" + paths.install_dir_.string() + "\"=\"read\""));
   }
@@ -738,11 +739,18 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   CHECK(help.contains("--ephemeral"));
 }
 
-// The generated profile against the installed Codex's own sandbox. `codex sandbox` runs a command under the profile and
-// calls no model. A file inside the worktree and one in a read directory read; a file outside both does not; the worktree
-// writes and the read directory does not; and a local connection, which the same command makes freely outside the sandbox,
-// fails inside it. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
-TEST_CASE("the installed codex holds the generated profile", "[host][agent][codex][codex-host]") {
+namespace {
+
+auto shell_quote(std::string const& text) -> std::string {
+  auto out = std::string{"'"};
+  for (auto const ch : text) {
+    out += ch == '\'' ? std::string{"'\\''"} : std::string{ch};
+  }
+  return out + "'";
+}
+
+/// The installed Codex that can run the sandbox tests, or nothing when there is none or it is below the floor.
+auto installed_codex() -> std::optional<std::string> {
   auto codex = std::string{};
   if (auto const* named = ::getenv("CENTURION_CODEX"); named && *named) {
     codex = named;
@@ -752,19 +760,61 @@ TEST_CASE("the installed codex holds the generated profile", "[host][agent][code
       codex.pop_back();
     }
   }
-  if (codex.empty() || !std::filesystem::exists(codex)) {
-    SKIP("codex is not installed on this host");
+  if (codex.empty() || !std::filesystem::exists(codex) ||
+      !runner::codex_version_ok(output(shell_quote(codex) + " --version 2>/dev/null"))) {
+    return std::nullopt;
   }
-  auto const quote = [](std::string const& text) {
-    auto out = std::string{"'"};
-    for (auto const ch : text) {
-      out += ch == '\'' ? std::string{"'\\''"} : std::string{ch};
+  return codex;
+}
+
+/// A scratch directory removed with the object.
+struct scratch_directory {
+  std::filesystem::path path_;
+  scratch_directory(std::string const& name) {
+    auto error = std::error_code{};
+    path_      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                 (name + "-" + centurion::engine::crypto::random_hex_token());
+    REQUIRE(std::filesystem::create_directories(path_));
+  }
+  ~scratch_directory() {
+    auto ignored = std::error_code{};
+    std::filesystem::remove_all(path_, ignored);
+  }
+  scratch_directory(scratch_directory const&)                    = delete;
+  auto operator=(scratch_directory const&) -> scratch_directory& = delete;
+};
+
+/// Runs shell commands under the installed Codex's `codex sandbox` with a generated profile. No model is called.
+struct real_sandbox {
+  std::string              codex_;
+  std::vector<std::string> profile_;
+  std::filesystem::path    work_;
+
+  /// The command's output, its stderr included, run in the worktree with git's global configuration off.
+  auto under(std::string const& command) const -> std::string {
+    auto text = shell_quote(codex_) + " sandbox";
+    for (auto const& arg : profile_) {
+      text += " " + shell_quote(arg);
     }
-    return out + "'";
-  };
-  if (!runner::codex_version_ok(output(quote(codex) + " --version 2>/dev/null"))) {
-    SKIP("the installed codex is below the floor");
+    text += " -P " + std::string{contract::codex_profile_name} + " -C " + shell_quote(work_.string()) + " -- /bin/sh -c " +
+            shell_quote("GIT_CONFIG_GLOBAL=/dev/null; export GIT_CONFIG_GLOBAL; " + command) + " 2>&1";
+    return output(text);
   }
+};
+
+} // namespace
+
+// The generated profile against the installed Codex's own sandbox. `codex sandbox` runs a command under the profile and
+// calls no model. A file inside the worktree and one in a read directory read; a file outside both does not; the worktree
+// writes and the read directory does not; and a local connection, which the same command makes freely outside the sandbox,
+// fails inside it. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
+TEST_CASE("the installed codex holds the generated profile", "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const& codex = *found;
+  auto const  quote = shell_quote;
 
   auto       error   = std::error_code{};
   auto const root    = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
@@ -834,4 +884,56 @@ TEST_CASE("the installed codex holds the generated profile", "[host][agent][code
     CHECK_FALSE(output(under(connect)).contains("connected"));
   }
   ::close(listener);
+}
+
+// The repository's git directory against the installed Codex's own sandbox, no model: under the profile of a writing
+// call, a command that writes the directory's hooks, its config, an object or a ref fails, so nothing the call plants can
+// run in the host's git or the owner's. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
+TEST_CASE("a writing call under the installed codex cannot write the repository's git directory",
+          "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const scratch = scratch_directory{"centurion-codex-gitdir"};
+  auto const repo    = scratch.path_ / "repo";
+  auto const work    = scratch.path_ / "work";
+  auto const call    = scratch.path_ / "call";
+  auto const home    = scratch.path_ / "home";
+  for (auto const& dir : {repo, call, home}) {
+    REQUIRE(std::filesystem::create_directories(dir));
+  }
+  REQUIRE(shell("git init -q -b main " + shell_quote(repo.string()) + " && echo one > " + shell_quote((repo / "a.txt").string()) +
+                " && git -C " + shell_quote(repo.string()) + " add -A && git -C " + shell_quote(repo.string()) +
+                " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init && git -C " +
+                shell_quote(repo.string()) + " worktree add -q --detach " + shell_quote(work.string())) == 0);
+  auto const common   = std::filesystem::canonical(repo / ".git");
+  auto const env_home = env_guard{"CODEX_HOME", home.string()};
+  auto       error    = std::error_code{};
+  auto const paths    = contract::codex_paths{
+      .tmpdir_ = call, .git_dir_ = common, .install_dir_ = std::filesystem::canonical(*found, error).parent_path()};
+  auto const sandbox = real_sandbox{*found, contract::codex_profile_config(true, std::filesystem::canonical(work), {}, paths),
+                                    std::filesystem::canonical(work)};
+
+  // The sandbox must run at all, and the worktree must stay writable: without that the rest says nothing.
+  if (!sandbox.under("echo ok > " + shell_quote((work / "made.txt").string()) + " && echo wrote").contains("wrote")) {
+    SKIP("codex sandbox does not run here");
+  }
+  CHECK(sandbox.under("cat " + shell_quote((common / "HEAD").string())).contains("refs/heads/"));
+
+  auto const hooks  = common / "hooks" / "pre-commit";
+  auto const config = read(common / "config");
+  sandbox.under("echo '#!/bin/sh' > " + shell_quote(hooks.string()));
+  CHECK_FALSE(std::filesystem::exists(hooks));
+  sandbox.under("echo '[filter \"x\"]' >> " + shell_quote((common / "config").string()));
+  CHECK(read(common / "config") == config);
+  sandbox.under("cp " + shell_quote((common / "refs" / "heads" / "main").string()) + " " +
+                shell_quote((common / "refs" / "heads" / "x").string()));
+  CHECK_FALSE(std::filesystem::exists(common / "refs" / "heads" / "x"));
+  sandbox.under("echo x > " + shell_quote((common / "objects" / "planted").string()));
+  CHECK_FALSE(std::filesystem::exists(common / "objects" / "planted"));
+  // The worktree's own entry in the git directory, which its `.git` file names, is no more writable.
+  sandbox.under("echo x > " + shell_quote((common / "worktrees" / "work" / "planted").string()));
+  CHECK_FALSE(std::filesystem::exists(common / "worktrees" / "work" / "planted"));
+  CHECK(read(repo / "a.txt") == "one\n");
 }
