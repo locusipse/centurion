@@ -1507,6 +1507,50 @@ class RefusalTest(unittest.TestCase):
         self.assertNotIn("refusals_not_fatal", names_of(result["meaning_changes"]))
 
 
+class InstallWalkTest(unittest.TestCase):
+    """The walk to a free version prints what it installed only for the version it accepts."""
+
+    def walk(self, taken):
+        """`install_bundles` against a stand-in centurion that holds `taken`, the (name, version) pairs installed with
+        other text; returns the version, the output and the (name, version) pairs it installed."""
+        installed = []
+
+        def centurion(*words):
+            folder = Path(words[2])
+            manifest = json.loads((folder / "bundle.json").read_text(encoding="utf-8"))
+            key = (manifest["name"], manifest["version"])
+            if key in taken:
+                return subprocess.CompletedProcess(words, 1, "", "error: bundle redefined\n")
+            installed.append(key)
+            return subprocess.CompletedProcess(words, 0, f"installed {key[0]}@{key[1]} (abc)\n", "")
+
+        def translated(version):
+            return js2lua.translate(fixture("pipeline"), None, version, "/abs/repo")
+
+        children = list(translated(1)["children"])
+        self.assertTrue(children)
+        args = type("Args", (), {"version": None})()
+        out = io.StringIO()
+        with TemporaryDirectory() as root, contextlib.redirect_stdout(out):
+            version = js2lua.install_bundles(args, translated, centurion, Path(root) / "bundle")
+        return version, out.getvalue(), installed, children
+
+    def test_a_version_the_walk_gives_up_is_not_announced(self):
+        version, text, installed, children = self.walk({("pipeline-js", 1)})
+        self.assertEqual(version, 2)
+        for child in children:
+            self.assertNotIn(f"installed {child}@1", text)
+            self.assertIn(f"installed {child}@2", text)
+        self.assertIn("installed pipeline-js@2", text)
+        self.assertNotIn("installed pipeline-js@1", text)
+        self.assertIn("bundle: pipeline-js@2", text)
+
+    def test_the_child_bundles_the_walk_left_behind_are_named(self):
+        version, text, installed, children = self.walk({("pipeline-js", 1)})
+        self.assertTrue(any(f"{child}@1" in line and "left" in line for child in children for line in text.splitlines()),
+                        text)
+
+
 class ReadDirTest(unittest.TestCase):
     """`--read-dir`: directories the calls may read and never write, in the grant's `read_dirs`."""
 
@@ -1524,10 +1568,16 @@ class ReadDirTest(unittest.TestCase):
         without = js2lua.translate(fixture("read-dir"), None, 1, "/abs/repo")
         self.assertNotIn("read_dirs", json.loads(without["files"]["bundle.json"])["grants"][0]["limits"])
 
-    def test_a_codex_call_cannot_have_them(self):
+    def test_a_codex_call_can_have_them(self):
+        """The host bounds a Codex call by a permission profile that lists the directories, so the grant carries them
+        for Codex as for Claude."""
         result = translate_script("const a = await agent('x', { vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', "
                                   "tools: ['Read'] })\nreturn a\n", read_dirs=["/abs/reference"])
-        self.assertIn("read_dirs_codex", names_of(result["problems"]))
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("read_dirs_codex", names_of(result["problems"]))
+        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        self.assertEqual(limits["vendors"], ["codex"])
+        self.assertEqual(limits["read_dirs"], ["/abs/reference"])
 
     def test_the_command_line_checks_each_directory(self):
         script = str(HERE / "fixtures" / "read-dir.js")
@@ -1681,6 +1731,27 @@ class ArrayDestructuringTest(unittest.TestCase):
             "const done = await agent(`Do this: ${plan}`, { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
             "return { done }\n")
         self.assertIn("untrusted_input_with_write", names_of(result["meaning_changes"]))
+
+
+class ArrayPatternValueTest(unittest.TestCase):
+    """An array pattern reads positions of a list. JavaScript also destructures a string into its characters and a Set
+    into its elements; there the bundle reads nothing, so a value that is not known to be a list is named."""
+
+    def test_a_string_or_a_set_is_named_because_the_pattern_reads_nothing_from_it(self):
+        for value in ("'hi'", "new Set(['a', 'b'])", "args.pair"):
+            result = translate_script(f"const [a, b] = {value}\nreturn {{ a, b }}\n")
+            self.assertTrue(result["ok"], result)
+            self.assertIn("array_pattern_on_list", names_of(result["meaning_changes"]), value)
+
+    def test_a_value_known_to_be_a_list_is_not_named(self):
+        for text in ("const [a, b] = [1, 2]\nreturn { a, b }\n",
+                     "const xs = [1, 2]\nconst [a, b] = xs\nreturn { a, b }\n",
+                     "const [a, b] = await parallel([() => agent('One.', { model: 'haiku', effort: 'low', tools: ['Read'] }), "
+                     "() => agent('Two.', { model: 'haiku', effort: 'low', tools: ['Read'] })])\nreturn { a, b }\n",
+                     "const [a, b] = 'a b'.split(' ')\nreturn { a, b }\n"):
+            result = translate_script(text)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("array_pattern_on_list", names_of(result["meaning_changes"]), text)
 
 
 class ArrayDestructuringRunTest(LuaTestCase):
@@ -1889,6 +1960,27 @@ def schema_call(schema, vendor=CODEX, head=""):
     """A one-call script whose call has `schema`, given as JavaScript text, after the `head` statements."""
     source = call_source(f"{{ {vendor}, schema: {schema} }}")
     return source.replace("\nconst note", "\n" + head + "\nconst note", 1) if head else source
+
+
+class SchemaLiteralTest(unittest.TestCase):
+    """Which literals a schema may hold and how an unreadable vendor is treated."""
+
+    def test_a_hexadecimal_number_in_a_schema_reads_like_any_number(self):
+        result = js2lua.translate(schema_call("{ type: 'object', properties: { a: { type: 'integer', enum: [0x10, 1_000] } } }"),
+                                  None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("schema_made_strict", names_of(result["meaning_changes"]))
+        self.assertNotIn("schema_unchecked", names_of(result["meaning_changes"]))
+        self.assertIn("16", result["files"]["main.lua"])
+
+    def test_a_vendor_that_is_not_a_literal_is_unknown_and_its_schema_unchecked(self):
+        translator = js2lua.Translator([], "/abs/repo", None, None, None, None)
+        self.assertIsNone(translator.variant_vendor({"vendor": {"k": "id", "name": "v", "line": 1}}))
+        self.assertEqual(translator.variant_vendor({"vendor": {"k": "str", "value": "codex", "line": 1}}), "codex")
+        self.assertEqual(translator.variant_vendor({}), "claude")
+        schema = {"k": "object", "props": [("prop", "type", {"k": "str", "value": "string", "line": 1}, 1)], "line": 1}
+        translator.check_schemas([{"vendor": {"k": "id", "name": "v", "line": 1}, "schema": schema}], 1)
+        self.assertIn("schema_unchecked", names_of(translator.meaning))
 
 
 class StrictSchemaTest(unittest.TestCase):
