@@ -83,9 +83,13 @@ struct roots {
   std::filesystem::path states_; ///< The directory of the root runs' state stores, beside the worktrees root.
 };
 
+auto owner_codex_home() -> std::optional<std::filesystem::path>;
+
 // True when every read directory exists as a directory named by its own real path (so no link can move it into the
 // worktrees later), and none lies in a root of Centurion's own or holds one: the worktrees, so a call's own worktree is
 // never read-only, the evidence, which holds every call's stream, and the state stores, which hold every run's kept work.
+// Nor may one hold the host's temporary directory, where every call's scratch, TMPDIR and probe files are made, or overlap
+// the owner's Codex home, which holds the login.
 auto read_dirs_usable(std::vector<std::string> const& dirs, roots const& place) -> bool {
   auto const within = [](std::filesystem::path const& inner, std::filesystem::path const& outer) {
     auto [stop, at] = std::ranges::mismatch(outer, inner);
@@ -102,13 +106,26 @@ auto read_dirs_usable(std::vector<std::string> const& dirs, roots const& place) 
     }
     return false;
   };
+  // The temporary directory the calls' scratch is made in (see `call_directory`): a read directory inside it is no more
+  // than a directory there, but one that holds it would open every call's scratch.
+  auto const temporary = [] {
+    auto const named = variable("TMPDIR");
+    return named && std::filesystem::path{*named}.is_absolute() ? std::filesystem::path{*named} : std::filesystem::path{"/tmp"};
+  }();
+  auto const holds_temporary = [&](std::filesystem::path const& dir) {
+    auto       error = std::error_code{};
+    auto const real  = std::filesystem::canonical(temporary, error);
+    return within(temporary.lexically_normal(), dir) || (!error && within(real, dir));
+  };
+  auto const codex_home = owner_codex_home();
   for (auto const& dir : dirs) {
     auto       error = std::error_code{};
     auto const path  = std::filesystem::path{dir};
     auto const real  = std::filesystem::canonical(path, error);
     if (error || real != path || !std::filesystem::is_directory(real, error) || error ||
         std::ranges::any_of(std::array{place.worktrees_, place.evidence_, place.states_},
-                            [&](std::filesystem::path const& root) { return overlaps(real, root); })) {
+                            [&](std::filesystem::path const& root) { return overlaps(real, root); }) ||
+        holds_temporary(real) || (codex_home && codex_home->is_absolute() && overlaps(real, *codex_home))) {
       return false;
     }
   }
@@ -884,7 +901,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   }
   if (!read_dirs_usable(call.read_dirs_, *place)) {
     return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
-                                                          "path, apart from the worktrees, the evidence and the state stores"});
+                                                          "path, apart from the worktrees, the evidence, the state stores, the host's temporary directory and the owner's Codex home"});
   }
   // Before anything of the call is made: a Codex that does not hold the profile would read what the call may not.
   auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), call.read_dirs_);
@@ -1034,7 +1051,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   if (!read_dirs_usable(call.read_dirs_, *place)) {
     return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
-                                                          "path, apart from the worktrees, the evidence and the state stores"});
+                                                          "path, apart from the worktrees, the evidence, the state stores, the host's temporary directory and the owner's Codex home"});
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {

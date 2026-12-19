@@ -232,7 +232,8 @@ TEST_CASE("a read directory that is missing, not its real path, or holds the wor
     REQUIRE_FALSE(done);
     CHECK(done.error().code_ == "agent_input_refused");
     CHECK(done.error().reason_ == "a read directory must be an existing directory named by its real path, apart from the "
-                                  "worktrees, the evidence and the state stores");
+                                  "worktrees, the evidence, the state stores, the host's temporary directory and the owner's "
+                                  "Codex home");
   }
 }
 
@@ -293,6 +294,13 @@ TEST_CASE("a read directory that is missing is refused before a Codex launch too
 
 namespace {
 
+/// A call of the vendor that only reads, as the neighbouring Codex tests make it.
+auto codex_call_text(std::string const& vendor) -> std::string {
+  return vendor == "codex"
+             ? R"({"contract":3,"vendor":"codex","prompt":"ok-text","model":"gpt-6.2-astra","effort":"high","tools":["Read","Grep"],"deadline_ms":600000})"
+             : call_text("ok-text");
+}
+
 /// Sets an environment variable for one scope.
 class variable_guard {
   std::string                _name;
@@ -337,7 +345,7 @@ TEST_CASE("a read directory that holds the host's temporary directory or the own
     for (auto const* vendor : {"claude", "codex"}) {
       CAPTURE(vendor);
       auto const where = runner::scope{.root_run_id_ = uuid(), .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
-      auto const call  = contract::validate_input(call_text("ok-text", vendor), *limit);
+      auto const call  = contract::validate_input(codex_call_text(vendor), *limit);
       REQUIRE(call);
       auto const done = runner::run(where, *call, *limit, f.settings_);
       REQUIRE_FALSE(done);
@@ -349,7 +357,7 @@ TEST_CASE("a read directory that holds the host's temporary directory or the own
   auto const limit = contract::validate_limits(grant(f.repository_.string(), dirs, R"(["claude","codex"])"));
   REQUIRE(limit);
   auto const where = runner::scope{.root_run_id_ = uuid(), .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
-  auto const call  = contract::validate_input(call_text("ok-text", "codex"), *limit);
+  auto const call  = contract::validate_input(codex_call_text("codex"), *limit);
   REQUIRE(call);
   CHECK(runner::run(where, *call, *limit, f.settings_));
 }

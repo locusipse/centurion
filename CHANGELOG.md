@@ -18,7 +18,8 @@ What changed in each tagged release of this repository, newest first.
   then does not warn about the owner's closed `~/.config`) and keeps Apple's tool cache and the compiler's
   module cache in its own `TMPDIR`, so git, a compiler and make run in the
   sandbox, and its private Codex home sits beside the `TMPDIR`, outside the
-  profile. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
+  profile. A grant's `read_dirs` now applies to Codex calls too, and a read directory that
+  holds the host's temporary directory or overlaps the owner's Codex home is refused. Codex cannot
   limit commands to prefixes, so the result of a Codex call with commands
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile

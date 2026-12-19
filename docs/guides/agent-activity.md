@@ -121,7 +121,9 @@ where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
 every tool that writes a file); a call with commands also has it in the
 sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
 real path and lie apart from the worktrees, the evidence and the state stores
-(each holds what other calls and runs wrote), or the call is refused
+(each holds what other calls and runs wrote), must not hold the host's
+temporary directory (every call's scratch and probe files) and must not overlap
+your Codex home (your login), or the call is refused
 `agent_input_refused`; a Codex call is refused the same way. A Codex call reads
 them through its permission profile, below, as `read` entries.
 A refused write is a `permission_denials` entry, and a call that still ended in
