@@ -12,7 +12,8 @@ What changed in each tagged release of this repository, newest first.
   install, and the standard tool folders (`/usr`, `/opt/homebrew`, `/usr/local`
   and the Command Line Tools, listed in the result's `tool_directories` and
   shown with the grant before a translated run), and nothing else beyond
-  `:minimal`'s system paths; `/tmp` and `/var/tmp` are denied. A Codex call's environment sets
+  `:minimal`'s system paths; `/tmp`, `/var/tmp` and Homebrew's data
+  directory `/opt/homebrew/var` are denied. A Codex call's environment sets
   `GIT_CONFIG_GLOBAL=/dev/null` and keeps Apple's tool cache and the compiler's
   module cache in its own `TMPDIR`, so git, a compiler and make run in the
   sandbox, and its private Codex home sits beside the `TMPDIR`, outside the

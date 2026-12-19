@@ -1193,6 +1193,8 @@ auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree
   for (auto const directory : codex_tool_directories) {
     add(directory, access::read);
   }
+  // Homebrew keeps the data of the databases it runs (postgres, mysql, redis) in `var`: the programs are open, the data is not.
+  add("/opt/homebrew/var", access::none);
   // `:minimal` leaves the temporary directories open, `/var/tmp` (shared by every process of the user, so two runs' calls
   // could pass data through it) included; the call's own TMPDIR, named above, stays writable. `/var/tmp` is a link to
   // `/private/var/tmp`: both are named.

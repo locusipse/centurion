@@ -157,8 +157,9 @@ config filter planted there would run in the host's own git and in yours); the
 directory of the Codex install read; the standard tool folders read (`/usr`,
 `/opt/homebrew`, `/usr/local` and `/Library/Developer/CommandLineTools`, the
 host's fixed list `codex_tool_directories`, named in the result's
-`tool_directories` and shown with the grant before a translated run); and
-`/tmp`, `/private/tmp`, `/var/tmp` and `/private/var/tmp` denied, because
+`tool_directories` and shown with the grant before a translated run), except
+`/opt/homebrew/var`, where Homebrew keeps the data of its databases, which is
+denied; and `/tmp`, `/private/tmp`, `/var/tmp` and `/private/var/tmp` denied, because
 `:minimal` leaves them open (`/var/tmp` is shared by every process of yours, so
 two runs' calls could pass data through it). Nothing
 else on the disk is reachable beyond `:minimal`'s system paths, and the network

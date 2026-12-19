@@ -68,7 +68,7 @@ TEST_CASE("A Codex call's argv has its fixed order", "[host][agent_contract][cod
       "--model",
       "gpt-6.2-astra",
       "-c",
-      R"(permissions.centurion.filesystem={":minimal"="read", "/state/worktrees/w1"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})",
+      R"(permissions.centurion.filesystem={":minimal"="read", "/state/worktrees/w1"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})",
       "-c",
       R"(default_permissions="centurion")",
       "-c",
@@ -132,25 +132,25 @@ TEST_CASE("A Codex call's permission profile names only what the call may reach"
   SECTION("a read-only call reads its worktree and the git directory, and nothing is writable") {
     CHECK(
         filesystem(false, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="read", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="read", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
   }
   SECTION("a writing call writes its worktree and never the git directory") {
     CHECK(
         filesystem(true, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="write", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
   }
   SECTION("each read directory is read, between the worktree and the call's own paths") {
     CHECK(
         filesystem(true, {"/work/reference", "/opt/docs"}, {.tmpdir_ = "/state/tmp/c1"}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="write", "/work/reference"="read", "/opt/docs"="read", "/state/tmp/c1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/work/reference"="read", "/opt/docs"="read", "/state/tmp/c1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
   }
   SECTION("a path named twice is one key, with its widest access") {
     CHECK(
         filesystem(false, {"/state/worktrees/w1", "/opt/codex/bin"}, {.install_dir_ = "/opt/codex/bin"}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
     CHECK(
         filesystem(true, {"/state/worktrees/w1"}, {}) ==
-        R"({":minimal"="read", "/state/worktrees/w1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
   }
   SECTION("a path with a quote or a backslash is a TOML string, not table syntax") {
     CHECK(filesystem(false, {R"(/odd "dir"\x)"}, {}).contains(R"("/odd \"dir\"\\x"="read")"));
