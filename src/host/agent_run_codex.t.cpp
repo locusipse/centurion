@@ -414,6 +414,9 @@ TEST_CASE("a Codex call that can write, or asked for commands, writes its worktr
     CHECK_FALSE(profile->contains("\"" + paths.git_dir_.string() + "\"=\"write\""));
     CHECK(profile->contains("\"" + paths.tmpdir_.string() + "\"=\"write\""));
     CHECK(profile->contains("\"" + paths.install_dir_.string() + "\"=\"read\""));
+    // Neither temporary directory of the system is open: a call writes its worktree and its own TMPDIR only.
+    CHECK(profile->contains(R"("/var/tmp"="none")"));
+    CHECK(profile->contains(R"("/private/var/tmp"="none")"));
   }
 }
 
@@ -434,7 +437,7 @@ TEST_CASE("a Codex call with commands records that only the sandbox bounds them"
 }
 
 TEST_CASE("a Codex that does not hold the profile is refused before the call is made", "[host][agent][codex]") {
-  for (auto const* mode : {"leaks", "leaky-write", "unsupported"}) {
+  for (auto const* mode : {"leaks", "leaky-write", "leaky-vartmp", "unsupported"}) {
     CAPTURE(mode);
     auto f = fixture{};
     f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX", mode);
@@ -465,8 +468,8 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
   CHECK(second.outcome_ == outcome::completed);
   CHECK(f.calls().size() == 2);
 
-  // Three probes, all before the first call and none before the second: a read inside the profile, a read outside it and
-  // a write outside it.
+  // Four probes, all before the first call and none before the second: a read inside the profile, a read outside it, a
+  // write outside it and a write in the system's temporary directory, which `:minimal` leaves open.
   auto args   = std::vector<std::vector<std::string>>{};
   auto stream = std::ifstream(log);
   auto line   = std::string{};
@@ -477,7 +480,7 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
       args.back().push_back(line.substr(4));
     }
   }
-  REQUIRE(args.size() == 3);
+  REQUIRE(args.size() == 4);
   for (auto const& probe : args) {
     CHECK(probe.front() == "sandbox");
     auto const profile =
@@ -485,9 +488,11 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
     REQUIRE(profile != probe.end());
     CHECK(profile->contains(R"({":minimal"="read")"));
     CHECK(profile->contains(R"("/tmp"="none")"));
+    CHECK(profile->contains(R"("/var/tmp"="none")"));
+    CHECK(profile->contains(R"("/private/var/tmp"="none")"));
     auto const dash = std::ranges::find(probe, "--");
     REQUIRE(dash != probe.end());
-    CHECK(*std::next(dash) == (&probe == &args[2] ? "/usr/bin/touch" : "/bin/cat"));
+    CHECK(*std::next(dash) == (&probe == &args[2] || &probe == &args[3] ? "/usr/bin/touch" : "/bin/cat"));
     REQUIRE(std::ranges::find(probe, "-P") != probe.end());
     CHECK(*std::next(std::ranges::find(probe, "-P")) == "centurion");
   }
@@ -501,6 +506,11 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
   CHECK(written.parent_path() == outside.parent_path());
   CHECK_FALSE(std::filesystem::exists(outside.parent_path()));
   CHECK_FALSE(std::filesystem::exists(written));
+  // The system's temporary directory is tried with a file of the check's own, which it removes.
+  auto const shared = std::filesystem::path{args[3].back()};
+  CHECK(shared.parent_path() == "/var/tmp");
+  CHECK(shared.filename().string().starts_with("centurion-probe-"));
+  CHECK_FALSE(std::filesystem::exists(shared));
 }
 
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {
@@ -1075,4 +1085,37 @@ TEST_CASE("a call under the installed codex reads no other run's worktree and no
   sandbox.under("touch " + shell_quote((states / "written.txt").string()));
   CHECK_FALSE(std::filesystem::exists(root / "written.txt"));
   CHECK_FALSE(std::filesystem::exists(states / "written.txt"));
+}
+
+// The system's shared temporary directory against the installed Codex's own sandbox, no model: `:minimal` leaves
+// `/var/tmp` open, so a call could write outside its worktree and pass data to another run's call through it. Under the
+// generated profile it neither writes nor reads there, by either spelling of the path.
+TEST_CASE("a call under the installed codex neither writes nor reads the shared temporary directory",
+          "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const scenario = git_scenario{*found};
+  auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
+  auto const sandbox  = scenario.sandbox();
+  REQUIRE(scenario.runs(sandbox));
+  for (auto const* directory : {"/var/tmp", "/private/var/tmp"}) {
+    CAPTURE(directory);
+    auto const stem    = std::string{"centurion-test-"} + centurion::engine::crypto::random_hex_token();
+    auto const planted = std::filesystem::path{directory} / (stem + "-planted");
+    auto const written = std::filesystem::path{directory} / (stem + "-written");
+    {
+      auto file = std::ofstream(planted);
+      file << "passed between two runs";
+    }
+    auto const removed = std::vector<std::filesystem::path>{planted, written};
+    CHECK_FALSE(sandbox.under("cat " + shell_quote(planted.string())).contains("passed between"));
+    CHECK_FALSE(sandbox.under("echo x > " + shell_quote(written.string()) + " && echo wrote").contains("wrote"));
+    CHECK_FALSE(std::filesystem::exists(written));
+    for (auto const& path : removed) {
+      auto ignored = std::error_code{};
+      std::filesystem::remove(path, ignored);
+    }
+  }
 }
