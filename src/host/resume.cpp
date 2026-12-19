@@ -173,9 +173,10 @@ struct plan {
   store::start_models                models_;
   store::start_models                source_models_;
   std::vector<store::call_state_row> states_;
-  std::string                        base_;       ///< The commit the earlier run's worktree started from, if it recorded one.
-  std::vector<position>              misses_;     ///< The places of the calls that ended the prefix, from the notes.
-  bool                               set_{false}; ///< A reused call has set the worktree to a state in this process.
+  std::string                        base_;         ///< The commit the earlier run's worktree started from, if it recorded one.
+  std::vector<position>              misses_;       ///< The places of the calls that ended the prefix, from the notes.
+  bool                               set_{false};   ///< A reused call has set the worktree to a state in this process.
+  std::int64_t                       set_at_ms_{0}; ///< When the earlier run recorded the latest state a reused call has set.
   std::map<std::string, run_calls, std::less<>> calls_;
 };
 
@@ -637,11 +638,15 @@ public:
       if (agent && grant) {
         // The worktree is set to the state the reused call left, under the root's lock, before anything reads it. A hit that
         // cannot set it is a miss, so the call runs on the worktree as it is.
-        auto source = std::optional<agent_run::source_state>{};
+        // Reused calls of one group are answered at once, in any order: the worktree takes the state the earlier run recorded
+        // last, whichever of them comes first. The lock covers the decision and the setting.
+        auto const lock   = std::scoped_lock{made->mutex_};
+        auto       source = std::optional<agent_run::source_state>{};
         if (reused->state_) {
           source = agent_run::source_state{.store_        = reused->state_->store_path_,
                                            .state_ref_    = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
-                                           .state_commit_ = reused->state_->state_commit_};
+                                           .state_commit_ = reused->state_->state_commit_,
+                                           .keep_current_ = made->set_ && reused->state_->recorded_at_ms_ < made->set_at_ms_};
         }
         if (!reused->kept_ref_.empty()) {
           source = agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
@@ -667,13 +672,13 @@ public:
           kept     = !reused->kept_ref_.empty() ? std::optional{advanced->store_} : std::nullopt;
           if (reused->state_) {
             record_call_state(context, *advanced);
-            auto const lock = std::scoped_lock{made->mutex_};
             if (grouped && !made->misses_.empty()) {
               // A sibling of the same parallel group ran live while this call was answered.
               note(context, "mixed_state", "live_sibling",
                    "the worktree may hold the edits a sibling in the same parallel group made while this state was set");
             }
-            made->set_ = true;
+            made->set_       = true;
+            made->set_at_ms_ = std::max(made->set_at_ms_, reused->state_->recorded_at_ms_);
           }
         }
       }

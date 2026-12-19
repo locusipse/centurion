@@ -1498,6 +1498,14 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   if (!source) {
     return out;
   }
+  if (source->keep_current_ && !source->state_ref_.empty()) {
+    // A sibling of the same parallel group that the earlier run finished later has set the worktree already; going back to this
+    // call's state would remove that sibling's edits. The call's state is the worktree's.
+    if (auto const current = store->resolve(worktree_ref); current && store->point(state_ref(where.activity_id_), *current)) {
+      out.state_commit_ = *current;
+      return out;
+    }
+  }
   if (!source->kept_ref_.empty() && !store->fetch(source->store_, source->kept_ref_, source->kept_ref_)) {
     return fail(failure::source_missing, "the earlier run's kept worktree cannot be copied");
   }

@@ -567,16 +567,20 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
     auto const first = w.start_input("first", R"({"mode":"parallel","changes":true})");
     REQUIRE(string_at(first.out_, "/status") == "completed");
     REQUIRE(w.vendor_calls() == 4);
-    auto const again = w.start_input("again", R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
-                                     {"--resume", run_of(first)});
-    INFO(again.out_ << again.err_);
-    REQUIRE(string_at(again.out_, "/status") == "completed");
-    auto const run = run_of(again);
-    CHECK(w.reused(run) == 2);
-    CHECK(w.vendor_calls() == 6);
-    CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
-    CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
-    CHECK(w.has_note(run, "mixed_state"));
+    // The reused items finish in any order, and the worktree takes the later state of the earlier run whichever comes first:
+    // the same earlier run is resumed several times.
+    for (auto round = 0; round < 4; ++round) {
+      auto const again =
+          w.start_input(std::format("again-{}", round), R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
+                        {"--resume", run_of(first)});
+      INFO("round " << round << ": " << again.out_ << again.err_);
+      REQUIRE(string_at(again.out_, "/status") == "completed");
+      auto const run = run_of(again);
+      CHECK(w.reused(run) == 2);
+      CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
+      CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+      CHECK(w.has_note(run, "mixed_state"));
+    }
   }
 }
 

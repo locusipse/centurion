@@ -111,6 +111,8 @@ export struct source_state {
   std::string           state_ref_{};    ///< The ref in it that names the state; empty when the worktree is not set.
   std::string           state_commit_{}; ///< The state the ref names.
   std::string           kept_ref_{}; ///< An isolated call's kept ref in it, to copy into this run's store under the same name.
+  bool                  keep_current_{
+      false}; ///< The worktree already holds a later state: it is left as it is, and this call's state ref names it.
 };
 
 /// What `advance` made of a resumed run's worktree.
