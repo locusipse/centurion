@@ -4,6 +4,11 @@
 /// The command is `run start` with one difference: the run's budget is the delivery profile, set per start. In-process the
 /// profile goes in `bundle_start::budget_`; through a daemon it goes in the `budget` argument of `run.start_bundle`. No
 /// runtime default changes, so every other run keeps the compiled budget.
+///
+/// `--model` and `--resume` are what the run's calls need to know and the run's own input does not carry. The command checks the
+/// models against the bundle's grants, then writes them and the run to resume from to Centurion's store under the start's
+/// principal and request key, before the run starts; the run's admission names the same key, so the host finds the row from
+/// the root run alone. The key is made once, before the row, and the same one starts the run, in-process or through a daemon.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -12,7 +17,11 @@ import centurion.engine.commands.handlers.shared;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.engine.wire;
 import centurion.daemon;
+import centurion.host.start_choices;
+import centurion.store;
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -44,6 +53,60 @@ auto budget_json() -> std::string {
   out.key("effect_log_bytes").value(*budget.effect_log_bytes_);
   out.end_object();
   return out.finish().value_or("{}");
+}
+
+// The bundle's grants, read from the database without opening a runtime: those of the named version, else of the published one.
+// Empty when the database or the bundle cannot be read; the start itself then fails with its own error.
+auto grants_of(std::filesystem::path const& database, std::string const& name, std::optional<std::uint64_t> version)
+    -> std::optional<std::vector<engine::store::capability_grant>> {
+  auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
+  if (!opened) {
+    return std::nullopt;
+  }
+  auto const bundles = engine::store::bundle_repository{*opened};
+  auto       found   = version ? bundles.find(name, *version) : bundles.published(name);
+  if (!found || !*found) {
+    return std::nullopt;
+  }
+  return (*found)->identity_.grants_;
+}
+
+// What the start asks for beyond its bundle: parsed, checked against the grants, and written to the store under the start's
+// principal and key. An exit code when it cannot be done, none when there is nothing to record or it is recorded.
+auto record_choices(engine::commands::context& invocation, delivery_start_arguments const& args,
+                    std::pair<std::string, std::optional<std::uint64_t>> const& selector, std::string_view principal,
+                    std::string_view key) -> std::optional<exit_code> {
+  auto choices = store::start_choices_row{.principal_ = std::string{principal}, .request_key_ = std::string{key}};
+  for (auto const models : args.models_) {
+    if (auto added = host::start_choices::add_model_choice(choices.models_, models); !added) {
+      invocation.err_ << "error: " << added.error() << '\n';
+      return exit_code::usage;
+    }
+  }
+  if (args.resume_) {
+    choices.resume_run_id_ = std::string{*args.resume_};
+  }
+  if (choices.models_.empty() && !choices.resume_run_id_) {
+    return std::nullopt;
+  }
+  if (!choices.models_.empty()) {
+    if (auto const grants = grants_of(invocation.options_.database_.path_, selector.first, selector.second)) {
+      if (auto granted = host::start_choices::check_models_granted(choices.models_, *grants); !granted) {
+        invocation.err_ << "error: " << granted.error() << '\n';
+        return exit_code::usage;
+      }
+    }
+  }
+  auto writer = open_store_writer(invocation.options_.database_.path_);
+  if (!writer) {
+    invocation.err_ << "error: " << display(writer.error().message()) << '\n';
+    return store_exit_code(writer.error());
+  }
+  if (auto put = store::put_start_choices(*writer, choices); !put) {
+    invocation.err_ << "error: " << display(put.error().message()) << '\n';
+    return put.error().code() == store::error_code::invalid_input ? exit_code::usage : exit_code::failure;
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -81,7 +144,16 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   if (auto refused = handlers::refuse_local(invocation, args.local_)) {
     return *refused;
   }
-  if (handlers::through_daemon(invocation, args.local_)) {
+  // The request key is made once, here, so the row of the start's choices and the run it starts name the same one.
+  auto const by_daemon = handlers::through_daemon(invocation, args.local_);
+  auto const key       = args.key_ ? std::string{*args.key_} : engine::crypto::random_hex_token();
+  // Through a daemon the run's principal is the scope the connection names, which is `default` for a principal that is not one.
+  auto const principal =
+      by_daemon && !engine::wire::valid_scope(invocation.principal_) ? std::string{"default"} : invocation.principal_;
+  if (auto failed = record_choices(invocation, args, *selector, principal, key)) {
+    return *failed;
+  }
+  if (by_daemon) {
     // Client mode: the daemon starts the run with the profile in the request, and evaluates it. A daemon that retires
     // before it answers leaves the start to go ahead in-process, as the engine's `run start` does.
     auto request = engine::json::writer{};
@@ -96,7 +168,7 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
     auto const budget = engine::json::document::parse(budget_json());
     request.key("budget").value(budget->root());
     request.key("input").value(input->root());
-    request.key("request_key").value(args.key_ ? std::string{*args.key_} : engine::crypto::random_hex_token());
+    request.key("request_key").value(std::string_view{key});
     request.end_object();
     if (auto through = handlers::start_through_daemon(invocation, "run.start_bundle", request.finish().value_or("{}"), args.wait_,
                                                       handlers::wait_timeout(args.timeout_seconds_))) {
@@ -117,14 +189,13 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   if (!host) {
     return handlers::fail(invocation, host.error());
   }
-  auto run = engine::runtime::start_bundle_run(
-      *host, engine::runtime::bundle_start{.name_        = selector->first,
-                                           .version_     = selector->second,
-                                           .input_json_  = std::string{input_text},
-                                           .principal_   = invocation.principal_,
-                                           .request_key_ = args.key_ ? std::string{*args.key_} : host->new_identifier(),
-                                           .budget_      = delivery_budget(),
-                                           .effects_     = *effects});
+  auto run = engine::runtime::start_bundle_run(*host, engine::runtime::bundle_start{.name_        = selector->first,
+                                                                                    .version_     = selector->second,
+                                                                                    .input_json_  = std::string{input_text},
+                                                                                    .principal_   = invocation.principal_,
+                                                                                    .request_key_ = key,
+                                                                                    .budget_      = delivery_budget(),
+                                                                                    .effects_     = *effects});
   if (!run) {
     return handlers::fail(invocation, run.error());
   }

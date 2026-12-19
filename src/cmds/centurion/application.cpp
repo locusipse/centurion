@@ -299,7 +299,9 @@ auto tool_entries(cmd::session& host) {
                                             .wait_            = cmd::field<"--wait">(call),
                                             .timeout_seconds_ = cmd::field<"--timeout">(call),
                                             .local_           = cmd::field<"--local">(call),
-                                            .effects_ = some(cmd::given<"--effects">(call), cmd::field<"--effects">(call))};
+                                            .effects_ = some(cmd::given<"--effects">(call), cmd::field<"--effects">(call)),
+                                            .models_  = all(cmd::field<"--model">(call)),
+                                            .resume_  = some(cmd::given<"--resume">(call), cmd::field<"--resume">(call))};
           })),
       etcli::on<"eval">(cmd::handle(
           host, &eval,

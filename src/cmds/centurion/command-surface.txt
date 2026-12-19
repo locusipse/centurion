@@ -143,6 +143,8 @@ option delivery start --effects
 option delivery start --input
 option delivery start --key
 option delivery start --local
+option delivery start --model
+option delivery start --resume
 option delivery start --timeout
 option delivery start --wait
 option eval --concurrency

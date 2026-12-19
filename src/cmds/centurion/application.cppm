@@ -133,6 +133,8 @@ struct delivery_start_arguments {
   std::uint64_t                   timeout_seconds_{}; ///< `--timeout`.
   bool                            local_{};           ///< `--local`.
   std::optional<std::string_view> effects_;           ///< `--effects`.
+  std::vector<std::string_view>   models_;            ///< Each `--model`.
+  std::optional<std::string_view> resume_;            ///< `--resume`.
 };
 
 /// `delivery install`.
@@ -447,8 +449,10 @@ export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
 
 /// Starts a bundle run with the delivery budget, in-process or through the daemon that serves the database.
 /// @param invocation The database, principal and output streams.
-/// @param args The bundle, `--input`, `--key`, `--effects`, `--wait`, `--timeout` and `--local`.
-/// @return The exit code, as `run start` gives it.
+/// @param args The bundle, `--input`, `--key`, `--effects`, `--wait`, `--timeout`, `--local`, `--model` and `--resume`. The
+///        models are checked against the bundle's grants and, with the run to resume from, written to Centurion's store under
+///        the start's principal and request key before the run starts.
+/// @return The exit code, as `run start` gives it; 2 for a model that is not granted or a malformed `--model`.
 auto delivery_start(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code;
 
 /// What `centurion delivery install` writes into the delivery bundles' manifests.

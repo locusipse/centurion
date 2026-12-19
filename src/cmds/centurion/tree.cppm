@@ -322,7 +322,12 @@ consteval auto delivery() -> subtree {
           key(), flag("--wait", "wait until the run settles or reaches a gate"),
           number("--timeout", "seconds to wait with --wait", "600"),
           flag("--local", "start and evaluate in this process; refused while a daemon serves the database"),
-          text("--effects", "what the run's effect log records, as JSON (as run start)")));
+          text("--effects", "what the run's effect log records, as JSON (as run start)"),
+          texts("--model",
+                "use MODEL for every call of VENDOR (VENDOR=MODEL) or that names the model OLD (OLD=MODEL); repeatable; "
+                "MODEL must already be in the bundle's grant"),
+          text("--resume", "answer the calls of this run that are unchanged, from its first call to the first one that is new, "
+                           "edited or failed, from that run's recorded results")));
 }
 
 } // namespace detail
