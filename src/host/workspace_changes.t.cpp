@@ -293,6 +293,28 @@ TEST_CASE("a hook in the repository is not run and a symlink in the worktree is 
   CHECK(has(listed(doc), "? pointer"));
 }
 
+#ifdef __APPLE__
+TEST_CASE("the git that adds a worktree's files for a snapshot reads nothing outside the worktree and the git directory",
+          "[host][workspace]") {
+  auto const tree   = bench{};
+  auto const secret = tree.root() / "outside" / "secret.txt";
+  auto const leak   = tree.root() / "outside" / "leak.txt";
+  write(secret, "SECRET OF ANOTHER RUN\n");
+  // A git that, whenever it adds every file, also reads the secret as it would after a link swapped in between its looks.
+  auto const wrapper = tree.root() / "bin" / "reading-git";
+  write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) cat '" + secret.string() + "' >'" + leak.string() +
+                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  write(tree.worktree_ / "NOTES.md", "changed\n");
+  auto request = tree.request();
+  request.git_ = wrapper;
+  auto const doc = parse(snap::snapshot(request));
+  // The snapshot still reads the change, and what the confined git could not read was never kept.
+  CHECK(has(listed(doc), "M NOTES.md"));
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
+#endif
+
 TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign worktree is git_failed", "[host][workspace]") {
   auto const tree = bench{};
   SECTION("no worktree") {
