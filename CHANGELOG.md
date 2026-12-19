@@ -25,9 +25,19 @@ What changed in each tagged release of this repository, newest first.
   the installed Codex, with `codex sandbox` and no model, whether the profile
   holds (a read inside it works, a read and a write outside it fail, and a write in
   `/var/tmp` fails); if not,
-  every Codex call is refused `codex_unbounded` before launch. A process a
-  command leaves running (`nohup`, a server, a new session) is not ended when a
-  Codex call ends by itself; the guide records the limit.
+  every Codex call is refused `codex_unbounded` before launch. The git the
+  host runs over a worktree that a process may still be writing (the state
+  store's recording and restore, and the workspace snapshot) runs under a
+  Seatbelt profile (`sandbox-exec`) that reads the worktree and the
+  repository's objects and writes only the store and its index, so a link
+  swapped in between git's two looks at a path cannot make it store a file
+  outside the worktree. A call's process group is ended when the call ends,
+  whatever the outcome, and a process of a Codex call that left the group is
+  found by the profile it runs under and ended; one that cannot be ended stops
+  the recording of its root's worktrees until it is gone. A Claude call's commands may not read
+  another run's worktrees, as well as the state stores. The guide records the
+  limits: the repository's `config` is readable to a call, Darwin
+  notifications cross profiles, and a Claude command's escaped process is not found.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
