@@ -12,6 +12,7 @@ import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.host;
 import centurion.host.agent_run;
 import centurion.host.resume;
@@ -23,6 +24,7 @@ namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace json   = centurion::engine::json;
+namespace st     = centurion::engine::store;
 
 auto write(fs::path const& path, std::string_view text) -> void {
   fs::create_directories(path.parent_path());
@@ -78,6 +80,14 @@ class world {
   engine::runtime::runtime_options             _options;
   centurion::host::agent_run::options          _agent;
 
+  void compose() {
+    _options = centurion::host::runtime_options(database(), _registry, _agent);
+    centurion::host::resume::install(_options, {.engine_database_ = database(),
+                                                .store_file_      = centurion::store::environment_location(database()),
+                                                .identity_        = centurion::store::identity_of(database()),
+                                                .agent_           = _agent});
+  }
+
 public:
   world() {
     auto pattern = (fs::temp_directory_path() / "centurion-resume-XXXXXX").string();
@@ -85,6 +95,7 @@ public:
     _root = fs::canonical(pattern);
     write(repository() / "README.md", "Teal is the colour.\n");
     write(repository() / "NOTES.md", "notes\n");
+    write(repository() / ".gitignore", "build.log\n");
     auto const git = "git -C '" + repository().string() + "' ";
     REQUIRE(std::system(("git init -q -b main '" + repository().string() + "' && " + git + "add -A && " + git +
                          "-c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init")
@@ -94,23 +105,28 @@ public:
     _registry = std::move(*made);
     REQUIRE(centurion::host::add_turn_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_agent_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_workspace_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
     _agent.claude_         = CENTURION_FAKE_CLAUDE;
     _agent.codex_          = CENTURION_FAKE_CODEX;
     _agent.worktrees_root_ = _root / "state/worktrees";
     _agent.evidence_root_  = _root / "state/evidence";
     _agent.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}, {"FAKE_CODEX_LOG", (_root / "codex.log").string()}};
-    _options               = centurion::host::runtime_options(database(), _registry, _agent);
-    centurion::host::resume::install(_options, {.engine_database_ = database(),
-                                                .store_file_      = centurion::store::environment_location(database()),
-                                                .identity_        = centurion::store::identity_of(database()),
-                                                .agent_           = _agent});
-    install_bundle();
+    compose();
+    install_child();
+    install_flow("flow", 1, R"(["haiku","sonnet"])");
   }
   world(world const&)                    = delete;
   auto operator=(world const&) -> world& = delete;
   ~world() {
     auto error = std::error_code{};
     fs::remove_all(_root, error);
+  }
+
+  /// A new process: the same database and store, and capabilities that remember nothing of what an earlier process decided.
+  void restart() {
+    compose();
   }
 
   [[nodiscard]] auto repository() const -> fs::path {
@@ -128,6 +144,14 @@ public:
   [[nodiscard]] auto worktree(std::string const& root_run) const -> fs::path {
     return *centurion::host::agent_run::worktree_path(root_run, _agent);
   }
+  [[nodiscard]] auto store_of(std::string const& root_run) const -> fs::path {
+    return states() / (root_run + ".git");
+  }
+  /// The refs and the object count of the repository.
+  [[nodiscard]] auto repository_state() const -> std::string {
+    return shell("git -C '" + repository().string() + "' for-each-ref") + "\n" +
+           shell("git -C '" + repository().string() + "' count-objects -v");
+  }
   /// The calls the fake claude has logged.
   [[nodiscard]] auto vendor_calls() const -> std::size_t {
     auto file  = std::ifstream{log()};
@@ -135,6 +159,16 @@ public:
     auto count = std::size_t{};
     while (std::getline(file, line)) {
       count += line == "call" ? 1 : 0;
+    }
+    return count;
+  }
+  /// How often the fake claude was asked for @p model.
+  [[nodiscard]] auto launches_with(std::string const& model) const -> std::size_t {
+    auto file  = std::ifstream{log()};
+    auto line  = std::string{};
+    auto count = std::size_t{};
+    while (std::getline(file, line)) {
+      count += line == "arg=" + model ? 1 : 0;
     }
     return count;
   }
@@ -153,13 +187,45 @@ public:
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
   }
 
-  /// Starts the chain with @p third as the question of its last call, and waits for it to end.
-  [[nodiscard]] auto start(std::string const& key, std::string const& third, std::vector<std::string> more = {}) const
-      -> outcome {
-    auto words = std::vector<std::string>{"--json", "delivery",  "start", "chain",   "--input", R"({"third":")" + third + R"("})",
+  /// Starts bundle @p name with @p input as its JSON input and waits until the run ends or waits for a gate.
+  [[nodiscard]] auto start_input(std::string const& key, std::string const& input, std::vector<std::string> more = {},
+                                 std::string const& name = "flow") const -> outcome {
+    auto words = std::vector<std::string>{"--json", "delivery",  "start", name,      "--input", input,
                                           "--wait", "--timeout", "120",   "--local", "--key",   key};
     words.insert(words.end(), more.begin(), more.end());
     return cli(std::move(words));
+  }
+
+  /// Starts the chain with @p third as the question of its last call.
+  [[nodiscard]] auto start(std::string const& key, std::string const& third, std::vector<std::string> more = {}) const
+      -> outcome {
+    return start_input(key, R"({"third":")" + third + R"("})", std::move(more));
+  }
+
+  /// Approves the one gate of @p run and runs it on, as the process that serves it would, until it ends. Returns its status.
+  [[nodiscard]] auto finish(std::string const& run) const -> std::string {
+    auto const approved = cli({"gate", "approve", run, "--key", "approve-" + run});
+    INFO(approved.out_ << approved.err_);
+    REQUIRE(approved.code_ == 0);
+    auto host = engine::runtime::runtime::open(_options);
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    for (auto tries = 0; tries < 600; ++tries) {
+      REQUIRE(host->drain([] { return engine::runtime::utc_now(); }).has_value());
+      auto const read = host->workflows().run(run);
+      REQUIRE(read.has_value());
+      REQUIRE(read->has_value());
+      auto const status = (**read).status_;
+      if (status == st::run_status::completed) {
+        return "completed";
+      }
+      if (status == st::run_status::failed) {
+        return "failed";
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    FAIL("the run did not end");
+    return {};
   }
 
   [[nodiscard]] auto reader() const {
@@ -175,11 +241,29 @@ public:
     REQUIRE(rows.has_value());
     return std::move(*rows);
   }
+  [[nodiscard]] auto reused(std::string const& root) const -> std::size_t {
+    auto const rows = model_calls(root);
+    return static_cast<std::size_t>(std::ranges::count_if(rows, [](auto const& row) { return row.implementation_ == "reuse"; }));
+  }
   [[nodiscard]] auto notes(std::string const& root) const -> std::vector<centurion::store::resume_note_row> {
     auto read = reader();
     auto rows = centurion::store::resume_notes(read->connection_, root);
     REQUIRE(rows.has_value());
     return std::move(*rows);
+  }
+  /// The reasons of the `miss` notes of @p root, in the order they were written.
+  [[nodiscard]] auto misses(std::string const& root) const -> std::vector<std::string> {
+    auto out = std::vector<std::string>{};
+    for (auto const& note : notes(root)) {
+      if (note.kind_ == "miss") {
+        out.push_back(note.reason_);
+      }
+    }
+    return out;
+  }
+  [[nodiscard]] auto has_note(std::string const& root, std::string_view kind) const -> bool {
+    auto const all = notes(root);
+    return std::ranges::any_of(all, [&](auto const& note) { return note.kind_ == kind; });
   }
   [[nodiscard]] auto call_states(std::string const& root) const -> std::vector<centurion::store::call_state_row> {
     auto read = reader();
@@ -188,44 +272,99 @@ public:
     return std::move(*rows);
   }
 
-private:
-  /// Three agent calls in a row: the first edits files, the second answers, the third asks the start's question.
-  void install_bundle() const {
-    auto const bundle = _root / "chain";
-    write(
-        bundle / "bundle.json",
-        std::format(R"({{"schema_version":1,"name":"chain","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                    R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
-                    R"("required":{{"third":"string"}}}},"authorized_principals":["local"],"grants":[)"
-                    R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
-                    R"("models":{{"claude":["haiku","sonnet"]}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
-                    R"("max_budget_usd":1,"max_deadline_ms":120000}}}}]}})",
-                    repository().string()));
+  /// Installs the bundle `flow` or another of the same script under @p name at @p version, granting claude the models in
+  /// @p models, a JSON array. The script's mode is its input's `mode`: `chain` (three calls in a row: the first edits files, the
+  /// second answers, the third asks the input's `third`), `gated` (a gate between the first and the second call) or
+  /// `parallel` (three items as a parallel group, whose questions are the input's `p1`, `p2` and `p3`, the third by default a
+  /// writer, then the call that asks `third`).
+  /// Other input keys change what a call asks: `model`, `budget`, `deadline`, `tools` (`read`) and `schema` (a property name).
+  /// With `changes` set, the run ends by reading the shared worktree's changes.
+  void install_flow(std::string const& name, int version, std::string const& models) const {
+    auto const bundle = _root / (name + "-" + std::to_string(version));
+    write(bundle / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"{}","version":{},"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[)"
+                      R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
+                      R"("models":{{"claude":{}}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
+                      R"("max_budget_usd":1,"max_deadline_ms":120000}}}},)"
+                      R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}},)"
+                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+                      name, version, repository().string(), models, repository().string()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
-local options = { vendor = "claude", model = "haiku", effort = "low", tools = { "Read", "Edit", "Write" },
-                  max_budget_usd = 0.5, deadline_ms = 60000 }
-local out = {}
-local _, one = wf.agent("Edit the notes. edit-files", options)
-out[1] = one
-local _, two = wf.agent("Summarise README.md. ok-text", options)
-out[2] = two
-local _, three = wf.agent(input.third .. " ok-text", options)
-out[3] = three
+local mode = input.mode or "chain"
+
+local function options(with_schema)
+  local tools = { "Read", "Edit", "Write" }
+  if input.tools == "read" then tools = { "Read" } end
+  local out = { vendor = "claude", model = input.model or "haiku", effort = "low", tools = tools,
+                max_budget_usd = input.budget or 0.5, deadline_ms = input.deadline or 60000 }
+  if with_schema and input.schema then
+    out.schema = { type = "object", properties = { [input.schema] = { type = "string" } } }
+  end
+  return out
+end
+
+local first = input.first or "Edit the notes. edit-files"
+local second = input.second or "Summarise README.md. ok-text"
+local third = (input.third or "Summarise src.") .. (input.schema and " ok-schema" or " ok-text")
+local answers = {}
+
+if mode == "parallel" then
+  local results = wf.parallel({
+    function() return input.p1 or "Summarise README.md. ok-text", options() end,
+    function() return input.p2 or "Summarise NOTES.md. ok-text", options() end,
+    function() return input.p3 or "Edit the notes. edit-files", options() end,
+  })
+  answers[1] = results[1]
+  answers[2] = results[2]
+  answers[3] = results[3]
+else
+  local _, one = wf.agent(first, options())
+  answers[1] = one
+  if mode == "gated" then wf.gate("hold", "wait here") end
+  local _, two = wf.agent(second, options())
+  answers[2] = two
+end
+local _, three = wf.agent(third, options(true))
+answers[mode == "parallel" and 4 or 3] = three
+local out = { answers = answers }
+if input.changes then out.changes = wf.changes("end") end
 return workflow.complete(json.encode(out))
 )lua");
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
   }
+
+private:
+  /// The library's child bundle, which a parallel group runs once per item.
+  void install_child() const {
+    auto const child = _root / "agent-call";
+    fs::create_directories(child);
+    for (auto const* file : {"bundle.json", "main.lua"}) {
+      fs::copy_file(fs::path{CENTURION_AGENT_CALL} / file, child / file);
+    }
+    auto const installed = cli({"bundle", "install", child.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
 };
+
+auto run_of(outcome const& ran) -> std::string {
+  INFO(ran.out_ << ran.err_);
+  return string_at(ran.out_, "/id");
+}
 
 } // namespace
 
 TEST_CASE("a resumed run answers the calls that are unchanged and its worktree is as the last of them left it", "[resume]") {
-  auto const w     = world{};
-  auto const first = w.start("first", "Summarise src.");
+  auto const w       = world{};
+  auto const objects = w.repository_state();
+  auto const first   = w.start("first", "Summarise src.");
   INFO(first.out_ << first.err_);
   REQUIRE(first.code_ == 0);
   auto const first_run = string_at(first.out_, "/id");
@@ -288,6 +427,7 @@ TEST_CASE("a resumed run answers the calls that are unchanged and its worktree i
     CHECK(shell("git -C '" + kept.string() + "' fsck 2>&1 | grep -c -i 'error\\|missing' || true") == "0");
     // The repository gained nothing: no ref of Centurion's in it.
     CHECK(shell("git -C '" + w.repository().string() + "' for-each-ref refs/centurion | wc -l | tr -d ' '") == "0");
+    CHECK(w.repository_state() == objects);
   }
 
   SECTION("a model of the start changes every call, so none is answered, and each says why") {
@@ -333,4 +473,28 @@ TEST_CASE("a resumed run answers the calls that are unchanged and its worktree i
     CHECK(notes.front().reason_ == "resume_base_missing");
     CHECK(w.vendor_calls() >= 4);
   }
+}
+
+TEST_CASE("a resumed run can itself be resumed, and reuses what the first resume reused", "[resume]") {
+  auto const w      = world{};
+  auto const first  = run_of(w.start("first", "Summarise src."));
+  auto const second = w.start("second", "Summarise lib.", {"--resume", first});
+  REQUIRE(string_at(second.out_, "/status") == "completed");
+  auto const second_run = run_of(second);
+  REQUIRE(w.vendor_calls() == 4);
+  REQUIRE(w.reused(second_run) == 2);
+  // The reused calls left a state for the resumed run too: its own store names them.
+  CHECK(w.call_states(second_run).size() == 3);
+
+  auto const third = w.start("third", "Summarise doc.", {"--resume", second_run});
+  INFO(third.out_ << third.err_);
+  REQUIRE(string_at(third.out_, "/status") == "completed");
+  auto const third_run = run_of(third);
+  // Calls 1 and 2 are answered again from the run that was itself resumed; only the changed call 3 is made.
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.reused(third_run) == 2);
+  CHECK(w.misses(third_run) == std::vector<std::string>{"input_changed"});
+  auto const tree = w.worktree(third_run);
+  CHECK(read(tree / "NEW.txt") == "a new file\n");
+  CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
 }
