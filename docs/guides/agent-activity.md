@@ -120,7 +120,8 @@ where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
 `Edit(/DIR/**)` among the disallowed ones (a deny wins over any allow and covers
 every tool that writes a file); a call with commands also has it in the
 sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
-real path and lie apart from the worktrees, or the call is refused
+real path and lie apart from the worktrees, the evidence and the state stores
+(each holds what other calls and runs wrote), or the call is refused
 `agent_input_refused`; a Codex call is refused the same way. A Codex call reads
 them through its permission profile, below, as `read` entries.
 A refused write is a `permission_denials` entry, and a call that still ended in
@@ -169,9 +170,11 @@ profile. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
 Before the first Codex call of a process the host runs `codex sandbox` under the
-same profile, with no model: a file inside the profile must read and a file
-outside it must not. If either does not hold, because the installed Codex
-ignores the profile or does not take it, every Codex call is a `launch_failure`
+same profile, with no model, three times: a file inside the profile must read,
+a file outside it must not, and a write outside it (`touch`) must fail. The
+files outside lie in a directory of their own beside the call's directory, which
+the host removes. If any of the three does not hold, because the installed Codex
+ignores the profile, ignores only its writes or does not take it, every Codex call is a `launch_failure`
 with reason `codex_unbounded` before anything is launched. The finding is kept
 for that Codex installation until the process ends.
 A call's `CODEX_HOME` is a private directory of the call, beside its `TMPDIR` and

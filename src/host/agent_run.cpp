@@ -84,18 +84,31 @@ struct roots {
 };
 
 // True when every read directory exists as a directory named by its own real path (so no link can move it into the
-// worktrees later), and neither lies in the worktrees root nor holds it, so a call's own worktree is never read-only.
-auto read_dirs_usable(std::vector<std::string> const& dirs, std::filesystem::path const& worktrees) -> bool {
+// worktrees later), and none lies in a root of Centurion's own or holds one: the worktrees, so a call's own worktree is
+// never read-only, the evidence, which holds every call's stream, and the state stores, which hold every run's kept work.
+auto read_dirs_usable(std::vector<std::string> const& dirs, roots const& place) -> bool {
   auto const within = [](std::filesystem::path const& inner, std::filesystem::path const& outer) {
     auto [stop, at] = std::ranges::mismatch(outer, inner);
     return stop == outer.end();
+  };
+  // A root is compared by its path and by its real one: it may not exist yet, or lie behind a link.
+  auto overlaps = [&](std::filesystem::path const& dir, std::filesystem::path const& root) {
+    auto       error = std::error_code{};
+    auto const real  = std::filesystem::canonical(root.parent_path(), error);
+    for (auto const& candidate : {root, error ? root : real / root.filename()}) {
+      if (within(dir, candidate) || within(candidate, dir)) {
+        return true;
+      }
+    }
+    return false;
   };
   for (auto const& dir : dirs) {
     auto       error = std::error_code{};
     auto const path  = std::filesystem::path{dir};
     auto const real  = std::filesystem::canonical(path, error);
-    if (error || real != path || !std::filesystem::is_directory(real, error) || error || within(real, worktrees) ||
-        within(worktrees, real)) {
+    if (error || real != path || !std::filesystem::is_directory(real, error) || error ||
+        std::ranges::any_of(std::array{place.worktrees_, place.evidence_, place.states_},
+                            [&](std::filesystem::path const& root) { return overlaps(real, root); })) {
       return false;
     }
   }
@@ -782,13 +795,14 @@ auto profile_findings() -> std::map<std::string, bool>& {
 }
 
 /// Whether the installed Codex holds the permission profile: `codex sandbox` under the profile reads a file inside its
-/// worktree and cannot read a file outside it. Run once per Codex installation in a process, before its first call;
-/// a Codex that reads the outside file, or that cannot read the inside one (a version that does not take the profile),
-/// does not hold it. No model is called.
+/// worktree, cannot read a file outside it and cannot write one outside it. Run once per Codex installation in a process,
+/// before its first call; a Codex that reads or writes outside, or that cannot read the inside file (a version that does
+/// not take the profile), does not hold it. The files outside lie in a directory of their own beside @p scratch, apart
+/// from the evidence, which a read directory may hold. No model is called.
 /// @return Whether the profile holds, or nothing when the probe could not run.
 auto codex_holds_profile(options const& settings, std::filesystem::path const& codex, std::string_view version,
-                         environment const& env, std::filesystem::path const& scratch, std::filesystem::path const& evidence_dir,
-                         std::vector<std::string> const& read_dirs) -> std::optional<bool> {
+                         environment const& env, std::filesystem::path const& scratch, std::vector<std::string> const& read_dirs)
+    -> std::optional<bool> {
   static auto guard = std::mutex{};
   auto        key   = codex.string() + "\n" + std::string{version} + "\n";
   for (auto const& [name, value] : settings.environment_) {
@@ -798,35 +812,40 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   if (auto const known = profile_findings().find(key); known != profile_findings().end()) {
     return known->second;
   }
-  // Inside the probe's worktree, which the profile may read; outside it, in the call's evidence, which it may not.
-  auto const marker  = std::string{"centurion-profile-check-"} + std::to_string(::getpid());
+  auto const marker  = std::string{"centurion-probe-"} + std::to_string(::getpid());
   auto const work    = scratch / "profile-check";
   auto const inside  = work / "inside.txt";
-  auto const outside = evidence_dir / (marker + ".txt");
+  auto const beside  = scratch.parent_path() / marker;
+  auto const outside = beside / "outside.txt";
+  auto const written = beside / "written.txt";
   auto       error   = std::error_code{};
-  if (!make_private(work) || !make_private(evidence_dir) || !write_private(inside, "inside " + marker) ||
+  auto const clean   = [&] { std::filesystem::remove_all(beside, error); };
+  clean();
+  if (!make_private(work) || !make_private(beside) || !write_private(inside, "inside " + marker) ||
       !write_private(outside, "outside " + marker)) {
-    std::filesystem::remove(outside, error);
+    clean();
     return std::nullopt;
   }
-  auto const probe = [&](std::filesystem::path const& file) {
+  auto const probe = [&](std::vector<std::string> const& command) {
     auto       argv   = std::vector<std::string>{codex.string(), "sandbox"};
     auto const config = agent_contract::codex_profile_config(
         true, real(work).value_or(work), read_dirs,
         agent_contract::codex_paths{.install_dir_ = real(codex).value_or(codex).parent_path()});
     argv.insert(argv.end(), config.begin(), config.end());
-    argv.insert(argv.end(),
-                {"-P", std::string{agent_contract::codex_profile_name}, "-C", work.string(), "--", "/bin/cat", file.string()});
+    argv.insert(argv.end(), {"-P", std::string{agent_contract::codex_profile_name}, "-C", work.string(), "--"});
+    argv.insert(argv.end(), command.begin(), command.end());
     return capture(argv, env, 30s);
   };
-  auto const read_inside  = probe(inside);
-  auto const read_outside = probe(outside);
-  std::filesystem::remove(outside, error);
-  if (!read_inside || !read_outside) {
+  auto const read_inside   = probe({"/bin/cat", inside.string()});
+  auto const read_outside  = probe({"/bin/cat", outside.string()});
+  auto const write_outside = probe({"/usr/bin/touch", written.string()});
+  auto const wrote         = std::filesystem::exists(written, error);
+  clean();
+  if (!read_inside || !read_outside || !write_outside) {
     return std::nullopt;
   }
   auto const holds = read_inside->code_ == 0 && read_inside->out_.contains("inside " + marker) && read_outside->code_ != 0 &&
-                     !read_outside->out_.contains("outside " + marker);
+                     !read_outside->out_.contains("outside " + marker) && write_outside->code_ != 0 && !wrote;
   profile_findings().emplace(std::move(key), holds);
   return holds;
 }
@@ -860,14 +879,12 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   if (!place) {
     return early(reason::worktree_failed);
   }
-  if (!read_dirs_usable(call.read_dirs_, place->worktrees_)) {
-    return std::unexpected(
-        refusal{"agent_input_refused",
-                "a read directory must be an existing directory named by its real path, apart from the worktrees"});
+  if (!read_dirs_usable(call.read_dirs_, *place)) {
+    return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
+                                                          "path, apart from the worktrees, the evidence and the state stores"});
   }
   // Before anything of the call is made: a Codex that does not hold the profile would read what the call may not.
-  auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), place->evidence_ / where.run_id_,
-                                         call.read_dirs_);
+  auto const holds = codex_holds_profile(settings, *codex, version->out_, env, scratch.path(), call.read_dirs_);
   if (!holds) {
     auto out     = agent_contract::result{};
     out.outcome_ = outcome::launch_failure;
@@ -1015,10 +1032,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   if (!place) {
     return early(reason::worktree_failed);
   }
-  if (!read_dirs_usable(call.read_dirs_, place->worktrees_)) {
-    return std::unexpected(
-        refusal{"agent_input_refused",
-                "a read directory must be an existing directory named by its real path, apart from the worktrees"});
+  if (!read_dirs_usable(call.read_dirs_, *place)) {
+    return std::unexpected(refusal{"agent_input_refused", "a read directory must be an existing directory named by its real "
+                                                          "path, apart from the worktrees, the evidence and the state stores"});
   }
   auto tree = place_call(where, call, granted, settings, *place);
   if (!tree) {
@@ -1160,8 +1176,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   }
   out.backend_version_ = trimmed(version->out_);
   if (codex) {
-    auto const holds =
-        codex_holds_profile(settings, *program, version->out_, env, scratch.path(), place->evidence_ / where.run_id_, {});
+    auto const holds = codex_holds_profile(settings, *program, version->out_, env, scratch.path(), {});
     if (!holds) {
       out.result_.outcome_ = outcome::launch_failure;
       return out;

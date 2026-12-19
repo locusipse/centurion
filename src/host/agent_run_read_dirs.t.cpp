@@ -231,8 +231,8 @@ TEST_CASE("a read directory that is missing, not its real path, or holds the wor
     auto const done = runner::run(where, *call, f.limits(dirs), f.settings_);
     REQUIRE_FALSE(done);
     CHECK(done.error().code_ == "agent_input_refused");
-    CHECK(done.error().reason_ ==
-          "a read directory must be an existing directory named by its real path, apart from the worktrees");
+    CHECK(done.error().reason_ == "a read directory must be an existing directory named by its real path, apart from the "
+                                  "worktrees, the evidence and the state stores");
   }
 }
 

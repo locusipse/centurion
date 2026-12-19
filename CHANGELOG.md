@@ -20,7 +20,8 @@ What changed in each tagged release of this repository, newest first.
   limit commands to prefixes, so the result of a Codex call with commands
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile
-  holds; if not, every Codex call is refused `codex_unbounded` before launch.
+  holds (a read inside it works, a read and a write outside it fail); if not,
+  every Codex call is refused `codex_unbounded` before launch.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
@@ -34,7 +35,7 @@ What changed in each tagged release of this repository, newest first.
   call may read and never write (Claude: `--add-dir`, `Edit(/DIR/**)` denied,
   `denyWrite` with commands; Codex: its permission profile); a call is refused
   for a directory that is missing, not its own real path or overlaps the
-  worktrees. The translator's
+  worktrees, the evidence or the state stores. The translator's
   `--read-dir` writes it.
 - The translator gives each call that names none a budget from the run cost
   ceiling (at most 20 USD) and the grant's longest deadline, 25 minutes.

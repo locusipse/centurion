@@ -118,7 +118,7 @@ directory, so a call gets each one as a working directory (`--add-dir PATH`), wh
 without a prompt, plus a deny rule `Edit(//PATH/**)` (`--disallowedTools`), which covers every tool that writes a file
 and wins over any allow rule. A call with commands also has each directory in its sandbox's `denyWrite`, and runs no
 command there beyond the granted prefixes. Before the call starts, the host checks that each directory exists, is
-named by its own real path and lies apart from the worktrees; a call outside that is refused `agent_input_refused`.
+named by its own real path and lies apart from the worktrees, the evidence and the state stores; a call outside that is refused `agent_input_refused`.
 A Codex call under such a grant is refused: the translator reports `read_dirs_codex`, as Codex's equivalent has not
 been checked. A write there is refused like any other, and with the meaning change `refusals_not_fatal` the call goes
 on with its answer and the refusal is listed in the run's result.
