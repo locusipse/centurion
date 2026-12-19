@@ -417,6 +417,9 @@ TEST_CASE("a Codex call that can write, or asked for commands, writes its worktr
     // Neither temporary directory of the system is open: a call writes its worktree and its own TMPDIR only.
     CHECK(profile->contains(R"("/var/tmp"="none")"));
     CHECK(profile->contains(R"("/private/var/tmp"="none")"));
+    // Homebrew's program folder is readable, its data (databases' data directories) is not.
+    CHECK(profile->contains(R"("/opt/homebrew"="read")"));
+    CHECK(profile->contains(R"("/opt/homebrew/var"="none")"));
   }
 }
 
@@ -1029,6 +1032,10 @@ TEST_CASE("git, a compiler and make run in a writing call under the installed co
       CAPTURE(folder);
       CHECK(sandbox.under(std::string{"ls "} + folder + " > /dev/null && echo listed").contains("listed"));
     }
+  }
+  // Homebrew keeps the data of the databases it runs in `var`: that stays closed while the programs are open.
+  if (std::filesystem::is_directory("/opt/homebrew/var")) {
+    CHECK_FALSE(sandbox.under("ls /opt/homebrew/var && echo listed").contains("listed"));
   }
   sandbox.under("echo two > a.txt");
   CHECK(sandbox.under("git status --short").contains("M a.txt"));
