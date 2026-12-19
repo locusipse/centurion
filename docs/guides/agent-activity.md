@@ -287,3 +287,22 @@ runs when the model asks. Use the workflow library's `wf.model` and
 [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools)
 says, and the
 [read-and-answer example](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua).
+
+## Worktree states and resuming
+
+After a call in the run's shared worktree finishes `completed`, the runner
+commits the worktree's state (tracked and untracked files that git does not
+ignore) to a bare repository of the root run's own, at
+`<worktrees root's parent>/states/<root run id>.git`, and names it in the
+store's `call_states`. The repository's own git directory gains no ref and no
+file: the store borrows its objects through `objects/info/alternates`, uses a
+private index, and runs git with `GIT_CONFIG_GLOBAL=/dev/null` and
+`GIT_CONFIG_NOSYSTEM=1`. A call that runs in a worktree of its own keeps its
+state as its own result says, not here.
+
+A run started with `delivery start --resume RUN` fetches the state it needs
+from `RUN`'s store into a store of its own, so removing `RUN`'s worktrees and
+store leaves the new run whole. It needs the commit the earlier worktree
+started from: if the repository no longer has it, nothing is reused
+(`resume_base_missing`). `centurion run metrics` counts a reused call apart from
+a real one, with no tokens, cost or latency.

@@ -45,3 +45,12 @@ back from the run's history. A reader that finds no store, or one from before
 the table, exits 0 with that message. A replayed turn writes the same
 row with implementation `replay`: the recorded usage and cost are kept, and the sums
 count it under `replayed_calls` only.
+
+A `delivery start` that chooses models or an earlier run to resume from writes a
+`start_choices` row before the run starts, under the start's principal and request
+key; the run's admission names the same key. `call_states` names, for each shared
+agent call that completed, the commit that holds its worktree's state and the
+store that keeps it. `resume_notes` says per call why nothing answered it, and
+marks a state a parallel sibling may have touched (`mixed_state`). A reused call
+is a `model_calls` row with implementation `reuse`, cost 0 and the run and
+activity it was taken from.
