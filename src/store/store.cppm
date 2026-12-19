@@ -759,12 +759,15 @@ export [[nodiscard]] auto call_states(database& source, std::string_view root_ru
 
 /// What a resumed run says about one call.
 export struct resume_note_row {
-  std::string  root_run_id_; ///< The root run of the tree.
-  std::string  run_id_;      ///< The run that made the call.
-  std::string  activity_id_; ///< The calling activity.
-  std::string  kind_; ///< `miss`: why no earlier call answered it. `mixed_state`: its worktree state may hold a sibling's edits.
-  std::string  reason_;           ///< One fixed word, 1 to 64 bytes.
-  std::string  detail_;           ///< Text for people, at most 512 bytes.
+  std::string root_run_id_; ///< The root run of the tree.
+  std::string run_id_;      ///< The run that made the call.
+  std::string activity_id_; ///< The calling activity.
+  std::string kind_;   ///< `miss`: why no earlier call answered it. `mixed_state`: its worktree state may hold a sibling's edits.
+  std::string reason_; ///< One fixed word, 1 to 64 bytes.
+  std::string detail_; ///< Text for people, at most 512 bytes.
+  /// Where a `miss` call stands in its run tree, as the host encodes it, at most 16384 bytes; empty when the note has none. It is
+  /// what a run that continues in another process reads to rebuild which calls the first miss ended.
+  std::string  position_{};
   std::int64_t recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
 };
 

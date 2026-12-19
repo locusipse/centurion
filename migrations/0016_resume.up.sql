@@ -39,7 +39,10 @@ create table call_states (
 -- (reason is one fixed word, detail the text for people), and kind `mixed_state` says that
 -- the call's recorded worktree state may hold the concurrent edits of a sibling in the same
 -- parallel group. run_id is the run that made the call and activity_id the calling
--- activity; a call that is reused or live writes at most one note of each kind.
+-- activity; a call that is reused or live writes at most one note of each kind. position is
+-- where a missed call stands in the run tree, as the text the host reads back (null for a
+-- note that is not a miss): a run that continues in another process rebuilds from it which
+-- calls the first miss ended.
 create table resume_notes (
     root_run_id text not null check (length(root_run_id) between 1 and 128),
     run_id text not null check (length(run_id) between 1 and 128),
@@ -47,6 +50,7 @@ create table resume_notes (
     kind text not null check (kind in ('miss', 'mixed_state')),
     reason text not null check (length(reason) between 1 and 64),
     detail text not null check (length(cast(detail as blob)) <= 512),
+    position text check (position is null or length(cast(position as blob)) <= 16384),
     recorded_at_ms integer not null,
     primary key (root_run_id, run_id, activity_id, kind)
 ) without rowid;

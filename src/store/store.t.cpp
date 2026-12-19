@@ -3913,6 +3913,38 @@ TEST_CASE("a resumed run's notes are kept for each call and kind, the last one s
   CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
 }
 
+TEST_CASE("a miss note keeps where the call stands, and no other note may", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto note = store::resume_note_row{.root_run_id_ = "root-1",
+                                     .run_id_      = "run-1",
+                                     .activity_id_ = "act-1",
+                                     .kind_        = "miss",
+                                     .reason_      = "input_changed",
+                                     .detail_      = "the prompt changed",
+                                     .position_    = R"([["phase-1.parallel-1","item-2",true],["phase-1.agent-1","0",false]])"};
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.activity_id_ = "act-2";
+  note.reason_      = "after_earlier_miss";
+  note.position_.clear();
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+
+  auto rows = store::resume_notes(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).position_ == R"([["phase-1.parallel-1","item-2",true],["phase-1.agent-1","0",false]])");
+  CHECK(rows->at(1).position_.empty());
+
+  note.kind_     = "mixed_state";
+  note.position_ = "[]";
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+  note.kind_     = "miss";
+  note.position_ = std::string(16385, 'x');
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+}
+
 TEST_CASE("a store from before migration 0016 has no start choices, call states or notes", "[store][resume]") {
   directory const dir;
   {

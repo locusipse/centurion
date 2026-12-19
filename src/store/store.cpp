@@ -5657,6 +5657,9 @@ auto put_resume_note(database& target, resume_note_row const& row) -> std::expec
   if (row.detail_.size() > max_eval_note_bytes || !sqlite::valid_utf8(row.detail_)) {
     return invalid("detail must be at most 512 bytes of UTF-8");
   }
+  if (row.position_.size() > 16384 || !sqlite::valid_utf8(row.position_) || (!row.position_.empty() && row.kind_ != "miss")) {
+    return invalid("position must be at most 16384 bytes of UTF-8, and only a miss has one");
+  }
   auto const connection = handle_of(target);
   if (!connection) {
     return std::unexpected(connection.error());
@@ -5665,13 +5668,14 @@ auto put_resume_note(database& target, resume_note_row const& row) -> std::expec
   if (auto begun = begin_write(transaction, "record a resume note"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
-  if (auto written = execute(*connection,
-                             "insert or replace into resume_notes (root_run_id, run_id, activity_id, kind, reason, detail, "
-                             "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                             {std::string_view{row.root_run_id_}, std::string_view{row.run_id_},
-                              std::string_view{row.activity_id_}, std::string_view{row.kind_}, std::string_view{row.reason_},
-                              std::string_view{row.detail_}, row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
-                             "record a resume note");
+  if (auto written =
+          execute(*connection,
+                  "insert or replace into resume_notes (root_run_id, run_id, activity_id, kind, reason, detail, "
+                  "position, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, nullif(?7, ''), ?8)",
+                  {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
+                   std::string_view{row.kind_}, std::string_view{row.reason_}, std::string_view{row.detail_},
+                   std::string_view{row.position_}, row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
+                  "record a resume note");
       !written) {
     return std::unexpected(storage(written.error()));
   }
@@ -5688,7 +5692,8 @@ auto resume_notes(database& source, std::string_view root_run_id) -> std::expect
   }
   return query_rows_in<resume_note_row>(
       *connection, "resume_notes",
-      "select root_run_id, run_id, activity_id, kind, reason, detail, recorded_at_ms from resume_notes where root_run_id = ?1 "
+      "select root_run_id, run_id, activity_id, kind, reason, detail, coalesce(position, ''), recorded_at_ms from resume_notes "
+      "where root_run_id = ?1 "
       "order by recorded_at_ms, run_id, activity_id, kind",
       {root_run_id}, "read the resume notes of a run", [](sqlite3_stmt* row) -> std::expected<resume_note_row, error> {
         return resume_note_row{.root_run_id_    = column_text(row, 0),
@@ -5697,7 +5702,8 @@ auto resume_notes(database& source, std::string_view root_run_id) -> std::expect
                                .kind_           = column_text(row, 3),
                                .reason_         = column_text(row, 4),
                                .detail_         = column_text(row, 5),
-                               .recorded_at_ms_ = sqlite3_column_int64(row, 6)};
+                               .position_       = column_text(row, 6),
+                               .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
       });
 }
 

@@ -179,6 +179,48 @@ struct plan {
   std::map<std::string, run_calls, std::less<>> calls_;
 };
 
+/// A place in the run tree as the text a miss note keeps: an array of `[key, item, group]`.
+auto encode(position const& where) -> std::string {
+  auto out = json::writer{};
+  out.begin_array();
+  for (auto const& each : where) {
+    out.begin_array().value(std::string_view{each.key_}).value(std::string_view{each.item_}).value(each.group_).end_array();
+  }
+  out.end_array();
+  return out.finish().value_or("");
+}
+
+auto decode(std::string_view text) -> std::optional<position> {
+  auto const parsed = json::document::parse(text);
+  if (!parsed) {
+    return std::nullopt;
+  }
+  auto const items = parsed->root().get_array();
+  if (!items) {
+    return std::nullopt;
+  }
+  auto out = position{};
+  for (auto const each : *items) {
+    auto const fields = each.get_array();
+    if (!fields || fields->size() != 3) {
+      return std::nullopt;
+    }
+    auto at = std::array<json::value, 3>{};
+    auto n  = std::size_t{};
+    for (auto const field : *fields) {
+      at[n++] = field;
+    }
+    auto const key   = at[0].get<std::string>();
+    auto const item  = at[1].get<std::string>();
+    auto const group = at[2].get<bool>();
+    if (!key || !item || !group) {
+      return std::nullopt;
+    }
+    out.push_back(segment{*key, *item, *group});
+  }
+  return out.empty() ? std::nullopt : std::optional{std::move(out)};
+}
+
 auto owner_and_bundle(view& v, std::string const& root) -> std::expected<std::pair<std::string, std::string>, std::string> {
   auto const admission = v.bundles_.admission(root);
   if (!admission) {
@@ -218,15 +260,16 @@ class resuming final : public cap::capability {
     return std::move(*opened);
   }
 
-  void note(cap::capability_context const& context, std::string_view kind, std::string_view reason,
-            std::string_view detail) const {
+  void note(cap::capability_context const& context, std::string_view kind, std::string_view reason, std::string_view detail,
+            std::string position = {}) const {
     if (auto out = writer()) {
       auto written = store::put_resume_note(*out, store::resume_note_row{.root_run_id_ = context.root_run_id_,
                                                                          .run_id_      = context.run_id_,
                                                                          .activity_id_ = context.activity_id_,
                                                                          .kind_        = std::string{kind},
                                                                          .reason_      = std::string{reason},
-                                                                         .detail_      = std::string{detail}});
+                                                                         .detail_      = std::string{detail},
+                                                                         .position_    = std::move(position)});
       if (!written) {
         resume_log.warn("a resume note could not be recorded", {{"reason", std::string{written.error().message()}}});
       }
@@ -257,6 +300,17 @@ class resuming final : public cap::capability {
           made->states_ = std::move(*rows);
           if (!made->states_.empty()) {
             made->base_ = made->states_.front().base_commit_;
+          }
+        }
+        // A process that continues this run has none of the earlier decisions in memory: the misses it recorded say where the
+        // first one was.
+        if (auto notes = store::resume_notes((*opened)->connection_, context.root_run_id_)) {
+          for (auto const& each : *notes) {
+            if (each.kind_ == "miss" && each.reason_ != "after_earlier_miss") {
+              if (auto where = decode(each.position_)) {
+                made->misses_.push_back(std::move(*where));
+              }
+            }
           }
         }
       }
@@ -527,7 +581,8 @@ public:
         auto const lock = std::scoped_lock{made->mutex_};
         made->misses_.push_back(*where);
       }
-      note(context, "miss", why.reason_, why.detail_);
+      note(context, "miss", why.reason_, why.detail_,
+           where && why.reason_ != "after_earlier_miss" && made && !made->refused_ ? encode(*where) : std::string{});
     };
 
     auto const grouped = where && std::ranges::any_of(*where, [](segment const& each) { return each.group_; });

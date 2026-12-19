@@ -281,3 +281,42 @@ TEST_CASE("a worktree is set to a recorded state, changes, deletions and new fil
         output("git -C " + quoted(f.worktree_.string()) + " status --porcelain --untracked-files=all"));
   CHECK(store->record(other, f.index(), f.head_, f.head_) == state);
 }
+
+TEST_CASE("a state is copied from another store with its history, and the repository's commits are told from the store's",
+          "[host][state_store]") {
+  auto const f      = fixture{};
+  auto const first  = f.open("root-1");
+  auto const second = f.open("root-2");
+  REQUIRE(first);
+  REQUIRE(second);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = first->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(first->point("refs/centurion/states/a", *state));
+  CHECK(first->resolve("refs/centurion/states/a") == state);
+  CHECK_FALSE(first->resolve("refs/centurion/states/missing"));
+  CHECK_FALSE(first->resolve("HEAD"));
+
+  auto const repository = f.repository_state();
+  CHECK_FALSE(second->resolve("refs/centurion/states/b"));
+  CHECK(second->fetch(first->path(), "refs/centurion/states/a", "refs/centurion/states/b"));
+  CHECK(second->resolve("refs/centurion/states/b") == state);
+  CHECK(f.in_store(*second, "cat-file -p " + *state + ":edit.txt") == "after");
+  // The other store is only read, and the repository gains nothing.
+  CHECK(f.in_store(*first, "for-each-ref") == f.in_store(*first, "for-each-ref refs/centurion/states/a"));
+  CHECK(f.repository_state() == repository);
+  // The copy outlives its source.
+  std::filesystem::remove_all(first->path());
+  CHECK(f.in_store(*second, "fsck 2>&1 | grep -c -i 'error\\\\|missing' || true") == "0");
+  CHECK(f.in_store(*second, "cat-file -t " + *state) == "commit");
+
+  CHECK_FALSE(second->fetch(f.root() / "no-such-store", "refs/centurion/states/a", "refs/centurion/states/c"));
+  CHECK_FALSE(second->fetch(first->path(), "heads/a", "refs/centurion/states/c"));
+  CHECK_FALSE(second->fetch("relative", "refs/centurion/states/a", "refs/centurion/states/c"));
+
+  // The repository holds its own commits; a state only a store holds is not the repository's.
+  CHECK(second->repository_has(f.head_));
+  CHECK_FALSE(second->repository_has(*state));
+  CHECK_FALSE(second->repository_has(std::string(40, 'a')));
+  CHECK_FALSE(second->repository_has("HEAD"));
+}
