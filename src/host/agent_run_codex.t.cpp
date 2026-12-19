@@ -203,7 +203,9 @@ auto profile_paths(fixture const& f, std::vector<std::string> const& lines) -> c
   }
   REQUIRE_FALSE(tmpdir.empty());
   auto error = std::error_code{};
-  return {.tmpdir_      = std::filesystem::canonical(tmpdir.parent_path(), error) / tmpdir.filename(),
+  // The call's directory is gone by now: its real parent, then its name, then the TMPDIR's.
+  auto const call = tmpdir.parent_path();
+  return {.tmpdir_      = std::filesystem::canonical(call.parent_path(), error) / call.filename() / tmpdir.filename(),
           .git_dir_     = f.repository_ / ".git",
           .install_dir_ = std::filesystem::canonical(CENTURION_FAKE_CODEX, error).parent_path()};
 }
@@ -262,7 +264,10 @@ TEST_CASE("a Codex call runs with a private home that holds only links to the ow
     }();
     REQUIRE_FALSE(private_home.empty());
     CHECK(private_home != host.string());
-    CHECK(private_home.starts_with(tmpdir + "/"));
+    // The home sits beside the call's TMPDIR, outside the profile's writable paths, not in it: a command could swap a link there.
+    CHECK(std::filesystem::path{private_home}.parent_path() == std::filesystem::path{tmpdir}.parent_path());
+    CHECK(std::filesystem::path{private_home}.filename() == "codex-home");
+    CHECK_FALSE(private_home.starts_with(tmpdir + "/"));
     CHECK(with_prefix(calls.front(), "home=") == std::vector<std::string>{"auth.json -> " + (host / "auth.json").string(),
                                                                           "auth.lock -> " + (host / "auth.lock").string()});
     CHECK_FALSE(std::filesystem::exists(private_home));
@@ -357,7 +362,9 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
   CHECK(get("PATH") == "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin");
   auto const tmpdir = get("TMPDIR");
   REQUIRE(tmpdir);
-  CHECK(std::filesystem::path{*tmpdir}.filename().string().starts_with("centurion-call-"));
+  // The call's directory holds its TMPDIR (`tmp`, the profile's writable path) and its private home beside it.
+  CHECK(std::filesystem::path{*tmpdir}.filename() == "tmp");
+  CHECK(std::filesystem::path{*tmpdir}.parent_path().filename().string().starts_with("centurion-call-"));
   for (auto const* name : {"XDG_CACHE_HOME", "ZIG_GLOBAL_CACHE_DIR", "ZIG_LOCAL_CACHE_DIR", "CCACHE_DIR", "GOCACHE",
                            "npm_config_cache", "PIP_CACHE_DIR"}) {
     CAPTURE(name);
@@ -365,8 +372,12 @@ TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and 
     REQUIRE(value);
     CHECK(value->starts_with(*tmpdir + "/"));
   }
+  // Git reads no global configuration, and the compiler's and Apple's tool caches are in the call's TMPDIR too.
+  CHECK(get("GIT_CONFIG_GLOBAL") == "/dev/null");
+  CHECK(get("xcrun_db") == *tmpdir + "/xcrun_db");
+  CHECK(get("CLANG_MODULE_CACHE_PATH") == *tmpdir + "/cache/clang");
   // The call's directory is gone once the call ended.
-  CHECK_FALSE(std::filesystem::exists(*tmpdir));
+  CHECK_FALSE(std::filesystem::exists(std::filesystem::path{*tmpdir}.parent_path()));
 
   // The stream is kept as evidence beside the cast, mode 0600, and the result names it with its digest.
   auto const jsonl = f.evidence_ / where.run_id_ / (where.activity_id_ + ".jsonl");
@@ -413,6 +424,8 @@ TEST_CASE("a Codex call with commands records that only the sandbox bounds them"
   auto const json = contract::to_json(with);
   REQUIRE(json);
   CHECK(json->contains(R"("commands_sandbox_only":true)"));
+  // The result also says which tool folders the call could read.
+  CHECK(json->contains(R"("tool_directories":["/usr","/opt/homebrew","/usr/local","/Library/Developer/CommandLineTools"])"));
   auto const without = f.run(fixture::scope(uuid()), f.call("ok-text"));
   CHECK_FALSE(without.commands_sandbox_only_);
   auto const plain = contract::to_json(without);
@@ -789,15 +802,21 @@ struct real_sandbox {
   std::string              codex_;
   std::vector<std::string> profile_;
   std::filesystem::path    work_;
+  /// Variables a call's environment sets: git's global configuration off, and the tools' caches in the call's TMPDIR.
+  std::vector<std::pair<std::string, std::string>> environment_{{"GIT_CONFIG_GLOBAL", "/dev/null"}};
 
-  /// The command's output, its stderr included, run in the worktree with git's global configuration off.
+  /// The command's output, its stderr included, run in the worktree.
   auto under(std::string const& command) const -> std::string {
+    auto exports = std::string{};
+    for (auto const& [name, value] : environment_) {
+      exports += name + "=" + shell_quote(value) + "; export " + name + "; ";
+    }
     auto text = shell_quote(codex_) + " sandbox";
     for (auto const& arg : profile_) {
       text += " " + shell_quote(arg);
     }
     text += " -P " + std::string{contract::codex_profile_name} + " -C " + shell_quote(work_.string()) + " -- /bin/sh -c " +
-            shell_quote("GIT_CONFIG_GLOBAL=/dev/null; export GIT_CONFIG_GLOBAL; " + command) + " 2>&1";
+            shell_quote(exports + command) + " 2>&1";
     return output(text);
   }
 };
@@ -886,6 +905,58 @@ TEST_CASE("the installed codex holds the generated profile", "[host][agent][code
   ::close(listener);
 }
 
+namespace {
+
+/// A scratch repository with a worktree, the call's own directories and the sandbox that runs a writing call's profile.
+struct git_scenario {
+  scratch_directory     scratch_{"centurion-codex-scenario"};
+  std::filesystem::path repo_;
+  std::filesystem::path work_;
+  std::filesystem::path call_;
+  std::filesystem::path home_;
+  std::filesystem::path common_;
+  std::string           codex_;
+
+  explicit git_scenario(std::string codex) : codex_(std::move(codex)) {
+    repo_ = scratch_.path_ / "repo";
+    work_ = scratch_.path_ / "work";
+    call_ = scratch_.path_ / "call";
+    home_ = scratch_.path_ / "home";
+    for (auto const& dir : {repo_, call_, home_}) {
+      REQUIRE(std::filesystem::create_directories(dir));
+    }
+    auto const at = shell_quote(repo_.string());
+    REQUIRE(shell("git init -q -b main " + at + " && echo one > " + shell_quote((repo_ / "a.txt").string()) + " && git -C " + at +
+                  " add -A && git -C " + at +
+                  " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init && git -C " + at +
+                  " worktree add -q --detach " + shell_quote(work_.string())) == 0);
+    common_ = std::filesystem::canonical(repo_ / ".git");
+    work_   = std::filesystem::canonical(work_);
+    call_   = std::filesystem::canonical(call_);
+  }
+
+  /// The sandbox of a call that writes, with the profile the host would write for it and the environment it would give.
+  auto sandbox() const -> real_sandbox {
+    auto       error = std::error_code{};
+    auto const paths = contract::codex_paths{
+        .tmpdir_ = call_, .git_dir_ = common_, .install_dir_ = std::filesystem::canonical(codex_, error).parent_path()};
+    return {codex_,
+            contract::codex_profile_config(true, work_, {}, paths),
+            work_,
+            {{"GIT_CONFIG_GLOBAL", "/dev/null"},
+             {"TMPDIR", call_.string()},
+             {"xcrun_db", (call_ / "xcrun_db").string()},
+             {"CLANG_MODULE_CACHE_PATH", (call_ / "cache" / "clang").string()}}};
+  }
+
+  /// Whether the sandbox runs at all and the worktree is writable in it: without that nothing else says anything.
+  auto runs(real_sandbox const& sandbox) const -> bool {
+    return sandbox.under("echo ok > " + shell_quote((work_ / "made.txt").string()) + " && echo wrote").contains("wrote");
+  }
+};
+
+} // namespace
+
 // The repository's git directory against the installed Codex's own sandbox, no model: under the profile of a writing
 // call, a command that writes the directory's hooks, its config, an object or a ref fails, so nothing the call plants can
 // run in the host's git or the owner's. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
@@ -895,30 +966,13 @@ TEST_CASE("a writing call under the installed codex cannot write the repository'
   if (!found) {
     SKIP("codex is not installed on this host or is below the floor");
   }
-  auto const scratch = scratch_directory{"centurion-codex-gitdir"};
-  auto const repo    = scratch.path_ / "repo";
-  auto const work    = scratch.path_ / "work";
-  auto const call    = scratch.path_ / "call";
-  auto const home    = scratch.path_ / "home";
-  for (auto const& dir : {repo, call, home}) {
-    REQUIRE(std::filesystem::create_directories(dir));
-  }
-  REQUIRE(shell("git init -q -b main " + shell_quote(repo.string()) + " && echo one > " + shell_quote((repo / "a.txt").string()) +
-                " && git -C " + shell_quote(repo.string()) + " add -A && git -C " + shell_quote(repo.string()) +
-                " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init && git -C " +
-                shell_quote(repo.string()) + " worktree add -q --detach " + shell_quote(work.string())) == 0);
-  auto const common   = std::filesystem::canonical(repo / ".git");
-  auto const env_home = env_guard{"CODEX_HOME", home.string()};
-  auto       error    = std::error_code{};
-  auto const paths    = contract::codex_paths{
-      .tmpdir_ = call, .git_dir_ = common, .install_dir_ = std::filesystem::canonical(*found, error).parent_path()};
-  auto const sandbox = real_sandbox{*found, contract::codex_profile_config(true, std::filesystem::canonical(work), {}, paths),
-                                    std::filesystem::canonical(work)};
-
-  // The sandbox must run at all, and the worktree must stay writable: without that the rest says nothing.
-  if (!sandbox.under("echo ok > " + shell_quote((work / "made.txt").string()) + " && echo wrote").contains("wrote")) {
+  auto const scenario = git_scenario{*found};
+  auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
+  auto const sandbox  = scenario.sandbox();
+  if (!scenario.runs(sandbox)) {
     SKIP("codex sandbox does not run here");
   }
+  auto const& common = scenario.common_;
   CHECK(sandbox.under("cat " + shell_quote((common / "HEAD").string())).contains("refs/heads/"));
 
   auto const hooks  = common / "hooks" / "pre-commit";
@@ -935,5 +989,35 @@ TEST_CASE("a writing call under the installed codex cannot write the repository'
   // The worktree's own entry in the git directory, which its `.git` file names, is no more writable.
   sandbox.under("echo x > " + shell_quote((common / "worktrees" / "work" / "planted").string()));
   CHECK_FALSE(std::filesystem::exists(common / "worktrees" / "work" / "planted"));
-  CHECK(read(repo / "a.txt") == "one\n");
+  CHECK(read(scenario.repo_ / "a.txt") == "one\n");
+}
+
+// What a call with commands needs to build and test, against the installed Codex's sandbox, no model: git reads the
+// worktree's history (with git's global configuration off), and a C compiler and make run, with the tools' caches in
+// the call's own directory.
+TEST_CASE("git, a compiler and make run in a writing call under the installed codex", "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const scenario = git_scenario{*found};
+  auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
+  auto const sandbox  = scenario.sandbox();
+  if (!scenario.runs(sandbox)) {
+    SKIP("codex sandbox does not run here");
+  }
+  // The standard tool folders that exist on this host are readable.
+  for (auto const* folder : {"/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools"}) {
+    if (std::filesystem::is_directory(folder)) {
+      CAPTURE(folder);
+      CHECK(sandbox.under(std::string{"ls "} + folder + " > /dev/null && echo listed").contains("listed"));
+    }
+  }
+  sandbox.under("echo two > a.txt");
+  CHECK(sandbox.under("git status --short").contains("M a.txt"));
+  CHECK(sandbox.under("git diff").contains("+two"));
+  CHECK(sandbox.under("git log --oneline").contains("init"));
+  CHECK(sandbox.under("printf 'int main(void){return 0;}' > t.c && cc t.c -o t.out && ./t.out && echo compiled")
+            .contains("compiled"));
+  CHECK(sandbox.under("make -v | head -1").contains("GNU Make"));
 }
