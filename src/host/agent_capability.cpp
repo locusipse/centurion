@@ -12,6 +12,7 @@ import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.model_call_record;
+import centurion.host.state_store;
 import centurion.host.store_capability;
 import centurion.store;
 
@@ -78,6 +79,42 @@ public:
       return std::unexpected(std::string{opened.error().message()});
     }
     return std::optional<centurion::store::database>{std::move(*opened)};
+  }
+
+  /// Records the state of the root run's shared worktree after a call that completed in it, in the root run's own state store
+  /// and in Centurion's store, so a run that resumes from this one can set its worktree to it. A failure is logged and never
+  /// fails the call: its result stands, and a resume finds no state after this call.
+  void record_state(cap::capability_context const& context, agent_contract::result const& ran,
+                    policy::limits const& granted) const {
+    auto const worktree = std::filesystem::path{ran.workspace_->path_};
+    auto const git      = _settings.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : _settings.git_;
+    auto const fail     = [&](std::string_view why) {
+      agent_log.warn("worktree state not recorded", {{"run_id", context.run_id_}, {"reason", std::string{why}}});
+    };
+    auto const kept = state_store::open(state_store::path_of(worktree), granted.repository_, git);
+    if (!kept) {
+      return fail(kept.error());
+    }
+    auto const state = state_store::record(*kept, worktree, state_store::state_ref(context.activity_id_));
+    if (!state) {
+      return fail("the state could not be committed");
+    }
+    if (!_store.file_ || _store.identity_.empty()) {
+      return;
+    }
+    auto writer = centurion::store::open_writer(*_store.file_, _store.identity_);
+    if (!writer) {
+      return fail(writer.error().message());
+    }
+    auto const put = centurion::store::put_call_state(*writer, {.root_run_id_  = context.root_run_id_,
+                                                                .run_id_       = context.run_id_,
+                                                                .activity_id_  = context.activity_id_,
+                                                                .base_commit_  = state->base_commit_,
+                                                                .state_commit_ = state->state_commit_,
+                                                                .store_path_   = kept->git_dir_.string()});
+    if (!put) {
+      fail(put.error().message());
+    }
   }
 
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
@@ -160,6 +197,9 @@ public:
     }
     ran->contract_ = call_input->contract_;
     ran->vendor_   = call_input->vendor_;
+    if (ran->outcome_ == agent_contract::outcome::completed && ran->workspace_ && !call_input->isolation_) {
+      record_state(context, *ran, *granted);
+    }
     // The finished call's metrics row: one per attempt, whatever the outcome.
     model_call_record::record(_store, model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began)));
     auto text = policy::to_json(std::move(*ran));
