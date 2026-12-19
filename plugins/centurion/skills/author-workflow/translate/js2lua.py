@@ -1436,6 +1436,8 @@ SCRIPT_CHECK_HELPERS = ("js_spread", "js_flatMap", "js_set_new", "js_set_add", "
 # The calls whose side effects a child run must not repeat, and the calls that fan out.
 EFFECT_CALLS = ("agent", "parallel", "pipeline", "phase", "log")
 FAN_OUT_CALLS = ("parallel", "pipeline")
+# Array methods whose answer is always a list.
+LIST_METHODS = ("map", "filter", "slice", "split", "concat", "flat", "flatMap", "sort", "reverse")
 # The bundle a library `parallel` runs each item through: a child bundle may not take its name.
 AGENT_CALL_BUNDLE = "centurion-agent-call"
 
@@ -2080,6 +2082,8 @@ class Translator:
                     self.problem("destructuring_without_value", st["line"])
                     continue
                 self.taint(pattern_names(pattern), init)
+                if not self.is_list_value(init, set()):
+                    self.meaning_change("array_pattern_on_list", st["line"])
                 # One evaluation of the value, then an indexed read per name; a hole reads nothing.
                 temp = self.fresh("_d")
                 self.emit(f"local {temp} = {self.expr(init)}")
@@ -2087,6 +2091,28 @@ class Translator:
                     if name is not None:
                         target = lua_name(name)
                         self.emit(f"{target} = {temp}[{index + 1}]" if top else f"local {target} = {temp}[{index + 1}]")
+
+    def is_list_value(self, node, active):
+        """Whether `node` is known to be an array: a literal, the answer of `parallel` or `pipeline`, a method that
+        returns one, or a `const` bound to one. JavaScript's array pattern also reads a string's characters and a Set's
+        elements; the bundle reads positions of a list only."""
+        node = unwrap_await(node)
+        k = node["k"]
+        if k == "array":
+            return True
+        if k == "call":
+            callee = node["callee"]
+            if callee["k"] == "id":
+                return callee["name"] in FAN_OUT_CALLS and not self.lookup(callee["name"])
+            if callee["k"] == "member":
+                return callee["name"] in LIST_METHODS or (
+                    callee["name"] in ("keys", "entries") and callee["obj"]["k"] == "id" and callee["obj"]["name"] == "Object")
+            return False
+        if k == "id" and self.script is not None and node["name"] not in active:
+            places = self.script_bindings().get(node["name"], [])
+            if len(places) == 1 and places[0][0] == "var" and places[0][1] == "const" and places[0][2] is not None:
+                return self.is_list_value(places[0][2], active | {node["name"]})
+        return False
 
     def fundecl(self, st, top):
         name = lua_name(st["name"])
@@ -3025,11 +3051,15 @@ class Translator:
             if node is None:
                 continue
             vline = node.get("line", line)
-            codex = self.variant_vendor(values) == "codex"
+            vendor = self.variant_vendor(values)
+            codex = vendor == "codex"
             ok, value = self.schema_literal(node)
             if not ok:
-                unchecked = unchecked or codex
+                unchecked = unchecked or codex or vendor is None
                 continue
+            if vendor is None:
+                # The vendor is unknown, so whether the schema must be strict is too: the host's check at the call stands.
+                unchecked = True
             changed = False
             if codex:
                 value, changed = make_strict(value)
@@ -3051,11 +3081,12 @@ class Translator:
         return None
 
     def variant_vendor(self, values):
-        """The vendor of a call with these options: its literal `vendor`, else `--default-vendor`, else Claude."""
+        """The vendor of a call with these options: its literal `vendor`, else `--default-vendor`, else Claude; None when
+        `vendor` is not a literal, which the call's other checks refuse and a schema check must not guess."""
         node = values.get("vendor")
         if node is None:
             return self.default_vendor or "claude"
-        return node["value"] if node["k"] == "str" else "claude"
+        return node["value"] if node["k"] == "str" else None
 
     def schema_literal(self, node):
         """(True, the JSON value) when `node` is a literal the translator can read at translate time: strings, numbers,
@@ -3074,6 +3105,8 @@ class Translator:
             text = node["text"].replace("_", "")
             if re.fullmatch(r"\d+", text):
                 return True, int(text)
+            if re.fullmatch(r"0[xX][0-9a-fA-F]+", text):
+                return True, int(text, 16)
             try:
                 return (True, float(text)) if re.fullmatch(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", text) else (False, None)
             except ValueError:
@@ -4149,9 +4182,6 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
         problems.append(("invalid_bundle_name", 0))
-    if read_dirs and "codex" in translator.vendors:
-        # Codex has no read-only directory of its own that has been checked: the host refuses its calls under one.
-        problems.append(("read_dirs_codex", 0))
     if translator.agent_calls or translator.parallel_calls:
         # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
         translator.meaning_change("run_cost_ceiling", 0)
@@ -4656,8 +4686,10 @@ def install_bundles(args, translated, centurion, out):
     With `--version N` that version is installed, and a bundle already installed with other text is an error. Without
     it the walk tries version 1, 2, ... and stops at the first whose bundles are all `installed` (new) or `unchanged`
     (the same text): an unchanged script reuses its version, a changed one gets the next free one, and a script
-    changed back reuses the older one. A bundle installed with other text moves the walk to the next version. Prints
-    the error and returns None when an install fails for another reason."""
+    changed back reuses the older one. A bundle installed with other text moves the walk to the next version. The
+    answers of a version are printed only when it is accepted; a child bundle installed at a version the walk then gave
+    up stays installed and is named in a note. Prints the error and returns None when an install fails for another
+    reason."""
     for folder in [AGENT_CALL_LIBRARY, AGENT_CALL_LIBRARY_V3]:
         status, text = install_one(centurion, folder)
         if status != "ok":
@@ -4665,19 +4697,30 @@ def install_bundles(args, translated, centurion, out):
             return None
         print(text)
     pinned = args.version is not None
+    left = []  # (version, name) of child bundles this walk installed at a version it then gave up
     for version in ([args.version] if pinned else range(1, MAX_VERSION_TRIES + 1)):
         result = translated(version)
+        answers = []  # printed only for the version that is accepted
+        names = []
         for folder in write_bundle(result, out) + [out]:
             status, text = install_one(centurion, folder)
             if status != "ok":
                 break
-            print(text)
+            answers.append(text)
+            if folder != out and text.startswith("installed "):
+                names.append(folder.name)
         else:
+            for text in answers:
+                print(text)
+            for given_up, name in left:
+                print(f"note: child bundle {name}@{given_up} was installed before the walk found the bundle's version "
+                      f"{given_up} taken; nothing uses it and it is left installed")
             print(f"bundle: {result['name']}@{version}")
             for name in result["children"]:
                 print(f"child bundle: {name}@{version} (holds the bundle's grant)")
             return version
         if status == "conflict" and not pinned:
+            left.extend((version, name) for name in names)
             continue
         print(f"error: bundle install {folder.name} failed: {text}")
         if status == "conflict":

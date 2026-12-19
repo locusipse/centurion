@@ -1734,11 +1734,15 @@ class ArrayDestructuringTest(unittest.TestCase):
 
 
 class ArrayPatternValueTest(unittest.TestCase):
-    """An array pattern reads positions of a list. JavaScript also destructures a string into its characters and a Set
-    into its elements; there the bundle reads nothing, so a value that is not known to be a list is named."""
+    """An array pattern reads positions of a list. JavaScript also destructures a string into its characters; there the
+    bundle reads nothing, so a value that is not known to be a list is named. A Set is refused wherever it is a value."""
 
-    def test_a_string_or_a_set_is_named_because_the_pattern_reads_nothing_from_it(self):
-        for value in ("'hi'", "new Set(['a', 'b'])", "args.pair"):
+    def test_a_set_is_refused_before_it_can_be_destructured(self):
+        result = translate_script("const [a, b] = new Set(['a', 'b'])\nreturn { a, b }\n")
+        self.assertIn("set_used_as_value", names_of(result["problems"]))
+
+    def test_a_string_or_an_unknown_value_is_named_because_the_pattern_reads_nothing_from_a_string(self):
+        for value in ("'hi'", "args.pair"):
             result = translate_script(f"const [a, b] = {value}\nreturn {{ a, b }}\n")
             self.assertTrue(result["ok"], result)
             self.assertIn("array_pattern_on_list", names_of(result["meaning_changes"]), value)

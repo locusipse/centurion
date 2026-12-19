@@ -42,7 +42,7 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
 - `--max-run-usd USD` is the bundle's [run cost ceiling](#the-run-cost-ceiling), more than 0 and at most 10000;
   the default is 5.
-- `--read-dir PATH`, repeatable up to 8 times, names a directory beside the repository that every Claude call may
+- `--read-dir PATH`, repeatable up to 8 times, names a directory beside the repository that every call may
   read and never write (see [Read directories](#read-directories)). Each must be an absolute path to an existing
   directory, neither inside the repository nor holding it; anything else exits 1.
 - `--isolated-worktrees N` is the grant's `isolated_worktrees`, 1 to 64, default 16: how many worktrees of their own
@@ -95,7 +95,9 @@ name and version installed with other text is not reinstalled: pass the next `--
 Without `--version`, `--run` installs the bundle and its child bundles at version 1, 2, ... and stops at the first
 version where every install answers `installed` (new) or `unchanged` (the same text); an install refused because the
 version holds other text moves on to the next. So the same script, translated with the same options, reuses its
-installed version; an edited script gets the next free one; and an edit reverted reuses the older one. The walk is
+installed version; an edited script gets the next free one; and an edit reverted reuses the older one. A child bundle is installed before the bundle itself, so when the bundle's
+version turns out to hold other text, the child bundles already installed at that version stay installed, unused;
+`--run` names each in a note and prints the answers only of the version it accepts. The walk is
 part of `--run`: a translation written with `--out` is version 1 unless `--version` says otherwise. At most 1000
 versions are tried.
 
@@ -132,7 +134,7 @@ Codex call gets the deadline and no budget, as Codex has none.
 
 ### Read directories
 
-`--read-dir PATH` gives every Claude call a directory to read beside the repository: a reference checkout, a
+`--read-dir PATH` gives every call a directory to read beside the repository: a reference checkout, a
 specification, another project's sources. The grant gains `read_dirs`, the real paths in the order given, and `--run`
 prints it with the rest of the grant before anything is installed. Claude Code has no read-only flag for an extra
 directory, so a call gets each one as a working directory (`--add-dir PATH`), where `Read`, `Grep` and `Glob` read
@@ -140,9 +142,10 @@ without a prompt, plus a deny rule `Edit(//PATH/**)` (`--disallowedTools`), whic
 and wins over any allow rule. A call with commands also has each directory in its sandbox's `denyWrite`, and runs no
 command there beyond the granted prefixes. Before the call starts, the host checks that each directory exists, is
 named by its own real path and lies apart from the worktrees; a call outside that is refused `agent_input_refused`.
-A Codex call under such a grant is refused: the translator reports `read_dirs_codex`, as Codex's equivalent has not
-been checked. A write there is refused like any other, and with the meaning change `refusals_not_fatal` the call goes
-on with its answer and the refusal is listed in the run's result.
+A Codex call gets the same directories as read entries of the permission profile the host writes for it, and the host
+makes the same checks of each directory; this needs a host that bounds Codex calls by that profile. A write there is
+refused like any other, and with the meaning change `refusals_not_fatal` the call goes on with its answer and the
+refusal is listed in the run's result.
 
 ### The live comparison check
 
@@ -209,7 +212,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | Script | Bundle |
 |---|---|
 | `export const meta = { name, description }` | the bundle name (`--name` overrides) and a header comment |
-| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`), flat array destructuring (`const [a, , b] = await parallel(...)`) | `local` declarations; an array pattern evaluates its value once and reads `value[1]`, `value[3]`, ... for the names, none for a hole |
+| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`), flat array destructuring (`const [a, , b] = await parallel(...)`) | `local` declarations; an array pattern evaluates its value once and reads `value[1]`, `value[3]`, ... for the names, none for a hole. Only a list is destructured: a string gives nil where JavaScript gives its characters, so a value not known to be a list (see `array_pattern_on_list`) is named |
 | `function f(...)`, `async function`, arrows, function expressions | Lua functions; `await` is dropped (`agent()` is synchronous in a bundle) |
 | `args.x` | the input's field `x` (`args` is the decoded input) |
 | `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `vendor` (a Centurion extension, see [Vendor](#vendor)), `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
@@ -450,7 +453,10 @@ checks a Codex call's schema when it translates, for a literal object or a top-l
   reason, with the JSON pointer of the first place (such as `schema_not_strict:/properties/a/minLength`). Take the
   keyword out, or keep the call on Claude, whose schema is passed on unchanged.
 - A schema the translator cannot read as a literal (built from `args`, a function's result, a spread) on a Codex call is
-  the meaning change `schema_unchecked`: the host's check at the call stands.
+  the meaning change `schema_unchecked`: the host's check at the call stands. So is a schema chosen at run time, even
+  between two constants that are strict or not: `schema: args.deep ? DEEP : SHALLOW` stays as written, and a constant
+  that is not strict fails at the call; choose the schema in a `const` that holds one literal, or make each constant
+  strict yourself. The same holds when the call's `vendor` is not a literal (which the call refuses anyway).
 - A literal schema of more than 16384 bytes as compact JSON is `schema_too_large`, for both vendors; a Codex schema is
   measured after it is made strict.
 
@@ -539,6 +545,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
 | `schema_made_strict` | A Codex call's literal schema got `additionalProperties: false` and every property in `required`; a property that was optional is now required (see [Schemas](#schemas)) |
 | `schema_unchecked` | A Codex call's schema is not a literal the translator can read, so the host's strict check at the call stands (see [Schemas](#schemas)) |
+| `array_pattern_on_list` | An array pattern's value is not known to be a list (a literal, the answer of `parallel` or `pipeline`, a list method, or a `const` bound to one is known): a string would be read by its characters in JavaScript and gives nil here |
 | `refusals_not_fatal` | A refused tool use does not end the call or the run: the call returns its answer and the refusals are listed in the run's result (see [Results](#results)) |
 | `run_cost_ceiling` | The bundle stops calling agents once their recorded cost reaches `--max-run-usd` (see [The run cost ceiling](#the-run-cost-ceiling)); Claude Code has no such bound |
 | `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
@@ -565,7 +572,6 @@ to write the same thing:
 | `unsupported_option:agentType` | The library cannot honour it | remove the option; the call runs the default agent |
 | `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
 | `schema_not_strict:POINTER`, `schema_too_large` | A Codex call's schema has a keyword outside the strict subset at that JSON pointer, or a schema is over 16384 bytes (see [Schemas](#schemas)) | remove the keyword, or run the call on Claude; shorten the schema |
-| `read_dirs_codex` | `--read-dir` with a call on Codex, whose read-only equivalent has not been checked | run those calls on Claude, or drop `--read-dir` |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
 | `dynamic_option:model` (and `vendor`, `effort`, `tools`, `system`, `max_budget_usd`, `deadline_ms`, `isolation`) | The grant must be closed and known at install (see [Options built in a variable](#options-built-in-a-variable)) | write the literal value, in the call or in a `const` object |

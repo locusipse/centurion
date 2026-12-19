@@ -4,6 +4,15 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `js2lua.py --read-dir` now allows a Codex call, as the host bounds Codex calls
+  by a permission profile that lists the directories (the problem
+  `read_dirs_codex` is gone).
+- `js2lua.py --run` prints the install answers of the accepted version only and
+  names the child bundles it left installed at a version it gave up. An array
+  pattern whose value is not known to be a list is the meaning change
+  `array_pattern_on_list` (a string gives nil, not its characters). A schema
+  with a hexadecimal number is read like any number, and a call whose `vendor`
+  is not a literal leaves its schema unchecked.
 - `js2lua.py --allow-model VENDOR=MODEL` (repeatable) adds a model to the
   grant for a vendor the script calls, shown with the grant before `--run`
   installs.
