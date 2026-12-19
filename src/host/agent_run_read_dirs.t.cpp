@@ -290,4 +290,67 @@ TEST_CASE("a read directory that is missing is refused before a Codex launch too
   CHECK(done.error().code_ == "agent_input_refused");
   CHECK_FALSE(std::filesystem::exists(f.root() / "codex.log"));
 }
+
+namespace {
+
+/// Sets an environment variable for one scope.
+class variable_guard {
+  std::string                _name;
+  std::optional<std::string> _old;
+
+public:
+  variable_guard(std::string name, std::string const& value) : _name(std::move(name)) {
+    if (auto const* old = ::getenv(_name.c_str())) {
+      _old = old;
+    }
+    ::setenv(_name.c_str(), value.c_str(), 1);
+  }
+  ~variable_guard() {
+    if (_old) {
+      ::setenv(_name.c_str(), _old->c_str(), 1);
+    } else {
+      ::unsetenv(_name.c_str());
+    }
+  }
+  variable_guard(variable_guard const&)                    = delete;
+  auto operator=(variable_guard const&) -> variable_guard& = delete;
+};
+
+} // namespace
+
+// Each call's scratch, its TMPDIR and the host's probe files lie in the host's temporary directory, and the owner's Codex
+// home holds the login: a read directory that holds the first or overlaps the second would open them to every call.
+TEST_CASE("a read directory that holds the host's temporary directory or the owner's Codex home is refused",
+          "[host][agent][read_dirs]") {
+  auto const f = fixture{};
+  auto const temporary = f.root() / "holder" / "tmp";
+  auto const owner     = f.root() / "owner" / ".codex";
+  REQUIRE(std::filesystem::create_directories(temporary));
+  REQUIRE(std::filesystem::create_directories(owner / "sessions"));
+  auto const tmpdir = variable_guard{"TMPDIR", temporary.string()};
+  auto const home   = variable_guard{"CODEX_HOME", owner.string()};
+  for (auto const& dir : {f.root() / "holder", temporary, owner, owner / "sessions"}) {
+    CAPTURE(dir);
+    auto const dirs  = R"([")" + dir.string() + R"("])";
+    auto const limit = contract::validate_limits(grant(f.repository_.string(), dirs, R"(["claude","codex"])"));
+    REQUIRE(limit);
+    for (auto const* vendor : {"claude", "codex"}) {
+      CAPTURE(vendor);
+      auto const where = runner::scope{.root_run_id_ = uuid(), .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
+      auto const call  = contract::validate_input(call_text("ok-text", vendor), *limit);
+      REQUIRE(call);
+      auto const done = runner::run(where, *call, *limit, f.settings_);
+      REQUIRE_FALSE(done);
+      CHECK(done.error().code_ == "agent_input_refused");
+    }
+  }
+  // A directory beside them, which holds neither, is still read.
+  auto const dirs  = R"([")" + f.reference_.string() + R"("])";
+  auto const limit = contract::validate_limits(grant(f.repository_.string(), dirs, R"(["claude","codex"])"));
+  REQUIRE(limit);
+  auto const where = runner::scope{.root_run_id_ = uuid(), .run_id_ = uuid(), .activity_id_ = uuid(), .origin_ = "file"};
+  auto const call  = contract::validate_input(call_text("ok-text", "codex"), *limit);
+  REQUIRE(call);
+  CHECK(runner::run(where, *call, *limit, f.settings_));
+}
 #endif
