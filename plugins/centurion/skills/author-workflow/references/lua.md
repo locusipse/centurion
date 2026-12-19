@@ -359,13 +359,14 @@ other key with `invalid_options`.
 
 A call with `isolation = "worktree"` goes to `centurion.agent@3`, every other
 call to `centurion.agent@2` as before. The call works in a worktree of its
-own, cut from a commit of the root's worktree as it stands, so it sees the
-run's earlier work. `reply.workspace` (the second value of `wf.agent`) holds
+own, set to the root's worktree as it stands, so it sees the run's earlier
+work. `reply.workspace` (the second value of `wf.agent`) holds
 `path`, `base_commit`, `isolated` and `kept`; a call that changed its worktree
-keeps it, with `head_commit` and `ref`
-(`refs/centurion/calls/<root run id>/<activity id>`), and one that did not is
-removed. Merging is the workflow's: a later call in the root's worktree with
-`git merge` or `git cherry-pick` under its command prefixes. A `wf.parallel`
+keeps it, with `head_commit`, `ref` (`refs/centurion/calls/<activity id>`) and
+`store`, the root run's own bare repository of states (`states/<root run id>.git`,
+beside the worktrees root): the commit is there and not in the repository, so
+a later call cannot `git merge` it, and the owner takes kept work by hand. A
+call that did not change its worktree has it removed. A `wf.parallel`
 with an isolated item runs every item through `centurion-agent-call@3`
 (`library/agent-call-v3`, installed beside `library/agent-call`), and its
 fourth return value, `workspaces`, holds each isolated item's `reply.workspace`. The

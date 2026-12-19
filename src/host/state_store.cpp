@@ -1,0 +1,167 @@
+/// @file
+/// @brief Centurion's own store of worktree states.
+module centurion.host.state_store;
+
+import std;
+
+namespace centurion::host::state_store {
+namespace {
+
+using namespace std::chrono_literals;
+
+/// The ids git is given for every state, so one state is the same commit every time.
+constexpr auto identity_date = std::string_view{"2000-01-01T00:00:00+0000"};
+
+/// git's refusal to run hooks or a file-system monitor, whatever the configuration says.
+auto hardened(std::vector<std::string> arguments) -> std::vector<std::string> {
+  arguments.insert(arguments.begin(),
+                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null"});
+  return arguments;
+}
+
+auto commit_id(std::string_view text) -> bool {
+  return text.size() == 40 && std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto commit_id(std::optional<std::string> const& text) -> bool {
+  return text && commit_id(std::string_view{*text});
+}
+
+/// No variable of git's own, and no configuration but the store's.
+auto closed(environment base) -> environment {
+  std::erase_if(base, [](auto const& entry) { return entry.first.starts_with("GIT_"); });
+  base.emplace_back("GIT_TERMINAL_PROMPT", "0");
+  base.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  base.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
+  return base;
+}
+
+/// Makes @p path a directory only its owner reaches, or finds it so already.
+auto private_directory(std::filesystem::path const& path) -> bool {
+  auto error = std::error_code{};
+  std::filesystem::create_directories(path, error);
+  if (error || !std::filesystem::is_directory(path, error)) {
+    return false;
+  }
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+  return !error;
+}
+
+} // namespace
+
+auto path_of(std::filesystem::path const& states_root, std::string_view root_run_id) -> std::filesystem::path {
+  return states_root / (std::string{root_run_id} + ".git");
+}
+
+store::store(git_runner git, environment base, std::filesystem::path path)
+    : _git(std::move(git)), _base(std::move(base)), _path(std::move(path)) {
+}
+
+auto store::path() const -> std::filesystem::path const& {
+  return _path;
+}
+
+auto store::environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const -> environment {
+  auto out = closed(_base);
+  out.emplace_back("GIT_DIR", _path.string());
+  out.emplace_back("GIT_WORK_TREE", worktree.string());
+  out.emplace_back("GIT_INDEX_FILE", index.string());
+  for (auto const* who : {"AUTHOR", "COMMITTER"}) {
+    out.emplace_back(std::format("GIT_{}_NAME", who), "Centurion");
+    out.emplace_back(std::format("GIT_{}_EMAIL", who), "centurion@localhost");
+    out.emplace_back(std::format("GIT_{}_DATE", who), std::string{identity_date});
+  }
+  return out;
+}
+
+auto store::run(std::vector<std::string> arguments, environment const& env, std::chrono::milliseconds timeout) const
+    -> std::optional<std::string> {
+  return _git(hardened(std::move(arguments)), env, timeout);
+}
+
+auto store::record(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
+                   std::string_view parent) const -> std::optional<std::string> {
+  auto const env   = environment_for(worktree, index);
+  auto const at    = worktree.string();
+  auto       error = std::error_code{};
+  auto const clear = [&] { std::filesystem::remove(index, error); };
+  clear();
+  // The index starts as the HEAD's tree, so `add -A` also stages what the call deleted.
+  auto const tree = commit_id(head) && commit_id(parent) && run({"-C", at, "read-tree", std::string{head}}, env) &&
+                            run({"-C", at, "add", "-A"}, env, 120s)
+                        ? run({"-C", at, "write-tree"}, env)
+                        : std::nullopt;
+  clear();
+  if (!commit_id(tree)) {
+    return std::nullopt;
+  }
+  auto const base = run({"-C", at, "rev-parse", std::string{parent} + "^{tree}"}, env);
+  if (!commit_id(base)) {
+    return std::nullopt;
+  }
+  if (*tree == *base) {
+    return std::string{parent};
+  }
+  auto const commit = run(
+      {"-C", at, "commit-tree", "--no-gpg-sign", *tree, "-p", std::string{parent}, "-m", "Centurion: the state of a worktree"},
+      env);
+  return commit_id(commit) ? commit : std::nullopt;
+}
+
+auto store::restore(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view from,
+                    std::string_view state) const -> bool {
+  if (from == state) {
+    return true;
+  }
+  auto const env   = environment_for(worktree, index);
+  auto const at    = worktree.string();
+  auto       error = std::error_code{};
+  std::filesystem::remove(index, error);
+  // The refresh gives each file of the worktree its stat data, so the merge sees them as unchanged from FROM.
+  auto const done = run({"-C", at, "read-tree", std::string{from}}, env) &&
+                    run({"-C", at, "update-index", "-q", "--refresh"}, env) &&
+                    run({"-C", at, "read-tree", "-m", "-u", std::string{from}, std::string{state}}, env, 120s);
+  std::filesystem::remove(index, error);
+  return done;
+}
+
+auto store::point(std::string_view ref, std::string_view commit) const -> bool {
+  auto env = closed(_base);
+  env.emplace_back("GIT_DIR", _path.string());
+  return commit_id(commit) && ref.starts_with("refs/") && run({"update-ref", std::string{ref}, std::string{commit}}, env);
+}
+
+auto open(git_runner git, environment base, std::filesystem::path const& states_root, std::string_view root_run_id,
+          std::filesystem::path const& objects) -> std::optional<store> {
+  auto const path       = path_of(states_root, root_run_id);
+  auto const wanted     = objects.string() + "\n";
+  auto const alternates = path / "objects" / "info" / "alternates";
+  auto       error      = std::error_code{};
+  if (!objects.is_absolute() || !private_directory(states_root)) {
+    return std::nullopt;
+  }
+  if (!std::filesystem::exists(path, error)) {
+    auto const env = closed(base);
+    if (!git({"init", "--bare", "--quiet", "--template=", path.string()}, env, 30s)) {
+      return std::nullopt;
+    }
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+    std::filesystem::create_directories(alternates.parent_path(), error);
+    auto out = std::ofstream{alternates};
+    out << wanted;
+    if (!out.flush() || error) {
+      return std::nullopt;
+    }
+  }
+  // An existing store must already borrow this repository's objects and nothing else.
+  auto text = std::string{};
+  if (auto in = std::ifstream{alternates}) {
+    text.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  if (text != wanted) {
+    return std::nullopt;
+  }
+  return store{std::move(git), std::move(base), path};
+}
+
+} // namespace centurion::host::state_store

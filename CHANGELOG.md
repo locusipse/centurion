@@ -56,11 +56,18 @@ What changed in each tagged release of this repository, newest first.
   ([why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md)).
 
 - `centurion.agent@3`: version 2 plus `isolation = "worktree"`, which runs a
-  call in a worktree of its own, cut from a commit of the root worktree's
-  current state. An unchanged worktree is removed after the call; a changed
+  call in a worktree of its own, cut at the root worktree's `HEAD` and set to
+  its current state. An unchanged worktree is removed after the call; a changed
   one is kept, its state committed and
-  `refs/centurion/calls/<root run id>/<activity id>` pointed at the commit,
-  and the result's `workspace.kept` says which. The grant's `isolated_worktrees`
+  `refs/centurion/calls/<activity id>` pointed at the commit, both in a bare
+  store of the root run's own (`states/<root run id>.git`, beside the
+  worktrees root), never in the repository: it borrows the repository's
+  objects and adds no ref, object or configuration to it, and a filter the
+  repository's configuration names never runs when Centurion records a state.
+  The result's `workspace.kept` says which call kept its worktree, and
+  `workspace.store` names the store. Taking kept work into the root's worktree
+  is the owner's for now (the commits are not in the repository, so
+  `git merge` does not reach them). The grant's `isolated_worktrees`
   (0 to 64) bounds how many one root run makes. The workflow library sends
   the option, `wf.parallel` runs `centurion-agent-call@3`
   (`library/agent-call-v3`) for an isolated item and returns each item's

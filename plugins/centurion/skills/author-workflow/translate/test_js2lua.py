@@ -2158,9 +2158,15 @@ class RunTest(unittest.TestCase):
             outcome = self.result_of(run)
             self.assertEqual(outcome["result"], {"one": "edited", "pair": ["the answer", "edited"],
                                                  "helped": ["edited", "edited"]})
-            refs = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(refname)", "refs/centurion/calls"],
-                                  capture_output=True, text=True, check=True).stdout.split()
-            self.assertEqual(len(refs), 4)  # the four calls that wrote; the one that only read left nothing
+            # The four calls that wrote left a ref in the root run's own store, the one that only read left nothing, and
+            # the repository holds none of them.
+            stores = list((Path(root) / "states").glob("*.git"))
+            self.assertEqual(len(stores), 1)
+            refs = subprocess.run(["git", "--git-dir", str(stores[0]), "for-each-ref", "--format=%(refname)",
+                                   "refs/centurion/calls"], capture_output=True, text=True, check=True).stdout.split()
+            self.assertEqual(len(refs), 4)
+            self.assertEqual(subprocess.run(["git", "-C", str(repo), "for-each-ref", "refs/centurion"],
+                                            capture_output=True, text=True, check=True).stdout, "")
             worktrees = Path(root) / "worktrees"
             calls = [path for path in worktrees.glob("*.calls/*") if path.is_dir()]
             self.assertEqual(len(calls), 4)

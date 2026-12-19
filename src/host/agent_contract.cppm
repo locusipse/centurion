@@ -434,11 +434,12 @@ export struct usage_counts {
 /// The worktree a call ran in.
 export struct workspace_info {
   std::string path_;            ///< The worktree directory.
-  std::string base_commit_;     ///< The 40-hex commit it was cut from.
+  std::string base_commit_;     ///< The 40-hex commit it was cut from; an isolated call's, the base state in the store.
   bool        isolated_{false}; ///< Version 3: a worktree of the call's own.
   bool        kept_{false};     ///< Version 3: it changed, so it was kept and its state committed.
   std::string head_commit_{};   ///< Version 3, when kept: the commit of its state.
-  std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<root_run_id>/<activity_id>`.
+  std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<activity_id>`, a ref of the store.
+  std::string store_{};         ///< Version 3, when kept: the root run's own store, a bare repository that holds the commit.
 };
 
 /// The bytes a denial's target keeps, cut on a character boundary.

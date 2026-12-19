@@ -222,22 +222,34 @@ with `isolated_worktrees`, from 1 to 64: how many such worktrees one root run
 may make. A call past that number, or one under a grant without the key, is
 refused `agent_input_refused` before anything runs. Under the root's lock the
 runner makes the root's worktree if it is not there yet, records its current
-state (tracked changes and untracked files that are not ignored) as a commit
-on its `HEAD` through a private index, with the author `Centurion
-<centurion@localhost>` and the date 2000-01-01, and adds a detached worktree
-at that commit, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`. The
+state (tracked changes and untracked files that its own `.gitignore` files do
+not ignore) as a commit on its `HEAD`, with the author `Centurion
+<centurion@localhost>` and the date 2000-01-01, adds a detached worktree at
+the root's `HEAD`, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`,
+and sets it to that state. The commit is not in the repository: it is in the
+root run's own store, `states/<root run id>.git` in the parent of the worktrees
+root (beside `evidence/`), a bare repository that borrows the repository's
+objects as a read-only alternate and writes only its own. Centurion commits a
+worktree there with `GIT_DIR` set to the store, a private index file, no global
+or system git configuration and no hooks, so the repository's configuration (a
+clean filter, a hook) never runs when a state is recorded, and the repository
+gains no ref and no object. Only its owner can enter the store. The
 call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
 sandbox and Codex's `--cd` are that worktree. A path that already exists is
 `launch_failure` with reason `worktree_failed`. When the call ends, whatever its
-outcome, the runner checks the worktree with `git status --porcelain
---untracked-files=all`: unchanged, it is removed; changed, it is kept, its
-state is committed the same way and
-`refs/centurion/calls/<root run id>/<activity id>` points at the commit. The
+outcome, the runner records the worktree's state in the store: equal to the
+base, the worktree is removed; otherwise it is kept, with its state commit
+(whose parent is the base state) and `refs/centurion/calls/<activity id>` in the
+store pointing at it. The
 result's workspace object adds `workspace.isolated` (true), `workspace.kept`
-and, when kept, `workspace.head_commit` and `workspace.ref`; `workspace.path`
-is the call's worktree and `workspace.base_commit` the commit it was cut from. Merging a kept commit into the root's worktree is the
-workflow's: the commit is in the repository's object store, so a later call
-with `git merge` or `git cherry-pick` under its command prefixes can take it.
+and, when kept, `workspace.head_commit`, `workspace.ref` and `workspace.store`
+(the store's path); `workspace.path` is the call's worktree and
+`workspace.base_commit` the base state, a commit of the store (the root's own
+`HEAD` when its worktree had no change). A later call cannot `git merge` a kept
+commit: the repository does not hold it, and a Codex call cannot write the
+repository's git directory. You take kept work by hand, for example with
+`git --git-dir=STORE diff BASE HEAD_COMMIT`, or by copying files from the kept
+worktree; the workflow cannot merge it yet.
 Replay reads the recorded result and never makes, checks or removes a
 worktree. The workspace snapshot and `process.exec` still read the root's
 worktree only. A workflow-library call passes `isolation = "worktree"`
@@ -259,14 +271,14 @@ rm -r "$(dirname "$root")/evidence/RUN_ID"
 ```
 
 A root whose calls asked for isolation also has `ROOT_RUN_ID.calls/`: remove
-each kept worktree in it, then the directory, and the refs once the work is
-merged or no longer needed:
+each kept worktree in it, then the directory, and then the root's state store,
+which holds the kept commits (the repository holds none of them, so nothing
+else of the run is left in it):
 
 ```sh
 for path in "$root/ROOT_RUN_ID.calls"/*/; do git -C /absolute/repository worktree remove --force "$path"; done
 rm -r "$root/ROOT_RUN_ID.calls"
-git -C /absolute/repository for-each-ref --format='%(refname)' refs/centurion/calls/ROOT_RUN_ID \
-  | xargs -n 1 git -C /absolute/repository update-ref -d
+rm -r "$(dirname "$root")/states/ROOT_RUN_ID.git"
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points

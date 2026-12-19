@@ -15,6 +15,7 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
+import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
 import centurion.host.session_process;
@@ -79,6 +80,7 @@ auto variable(char const* name) -> std::optional<std::string> {
 struct roots {
   std::filesystem::path worktrees_;
   std::filesystem::path evidence_;
+  std::filesystem::path states_; ///< The directory of the root runs' state stores, beside the worktrees root.
 };
 
 // True when every read directory exists as a directory named by its own real path (so no link can move it into the
@@ -117,7 +119,8 @@ auto resolve_roots(options const& settings) -> std::optional<roots> {
   if (!evidence.is_absolute()) {
     return std::nullopt;
   }
-  return roots{std::move(worktrees), evidence.lexically_normal()};
+  auto states = worktrees.parent_path() / "states";
+  return roots{std::move(worktrees), evidence.lexically_normal(), std::move(states)};
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -447,39 +450,20 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return prepare_locked(where, granted, settings, place);
 }
 
-/// Records a worktree's state, its tracked changes and its untracked files that are not ignored, as a commit whose
-/// parent is its HEAD, through a private index so the worktree's own index is untouched, with a fixed author and date.
-/// A state equal to HEAD's tree is HEAD itself.
-auto record_state(std::filesystem::path const& program, std::filesystem::path const& path, std::filesystem::path const& index)
-    -> std::optional<std::string> {
-  auto env = git_environment();
-  env.emplace_back("GIT_INDEX_FILE", index.string());
-  for (auto const* who : {"AUTHOR", "COMMITTER"}) {
-    env.emplace_back(std::format("GIT_{}_NAME", who), "Centurion");
-    env.emplace_back(std::format("GIT_{}_EMAIL", who), "centurion@localhost");
-    env.emplace_back(std::format("GIT_{}_DATE", who), "2000-01-01T00:00:00+0000");
-  }
-  auto       error = std::error_code{};
-  auto const clear = [&] { std::filesystem::remove(index, error); };
-  clear();
-  auto const at   = path.string();
-  auto const head = git(program, hardened({"-C", at, "rev-parse", "HEAD"}), env);
-  auto const base = git(program, hardened({"-C", at, "rev-parse", "HEAD^{tree}"}), env);
-  auto const tree = commit_id(head) && base && git(program, hardened({"-C", at, "read-tree", "HEAD"}), env) &&
-                            git(program, hardened({"-C", at, "add", "-A"}), env, 120s)
-                        ? git(program, hardened({"-C", at, "write-tree"}), env)
-                        : std::nullopt;
-  clear();
-  if (!commit_id(tree)) {
+/// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
+/// that borrows its objects. Nothing Centurion records of a worktree goes into the repository's git directory.
+auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& worktree)
+    -> std::optional<state_store::store> {
+  auto const program = git_program(settings);
+  auto const common =
+      git(program, {"-C", worktree.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, git_environment());
+  auto const objects = common ? real(*common) : std::nullopt;
+  if (!objects) {
     return std::nullopt;
   }
-  if (*tree == *base) {
-    return head;
-  }
-  auto const commit = git(
-      program,
-      hardened({"-C", at, "commit-tree", "--no-gpg-sign", *tree, "-p", *head, "-m", "Centurion: the state of a worktree"}), env);
-  return commit_id(commit) ? commit : std::nullopt;
+  return state_store::open([program](std::vector<std::string> const& arguments, state_store::environment const& env,
+                                     std::chrono::milliseconds timeout) { return git(program, arguments, env, timeout); },
+                           git_environment(), place.states_, where.root_run_id_, *objects / "objects");
 }
 
 /// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
@@ -522,7 +506,10 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     return std::unexpected(reason::worktree_failed); // nothing reuses an isolated worktree
   }
   auto const program = git_program(settings);
-  auto const base    = record_state(program, root->path_, calls / ("." + where.activity_id_ + ".index"));
+  auto const store   = open_store(where, settings, place, root->path_);
+  auto const index   = calls / ("." + where.activity_id_ + ".index");
+  // The root worktree's state on its HEAD, recorded in the store: the base the call's worktree is set to.
+  auto const base = store ? store->record(root->path_, index, root->base_commit_, root->base_commit_) : std::nullopt;
   if (!base) {
     return std::unexpected(reason::worktree_failed);
   }
@@ -533,8 +520,13 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
       return std::unexpected(reason::worktree_failed);
     }
   }
-  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), *base}),
+  // The worktree is added at the root's HEAD, which the repository holds, and set to the base state.
+  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), root->base_commit_}),
            git_environment(), 120s)) {
+    return std::unexpected(reason::worktree_failed);
+  }
+  if (!store->restore(path, index, root->base_commit_, *base)) {
+    git(program, hardened({"-C", root->path_.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
     return std::unexpected(reason::worktree_failed);
   }
   return worktree{path, *base, true};
@@ -553,8 +545,9 @@ auto place_call(scope const& where, agent_contract::input const& call, agent_con
   return std::move(*tree);
 }
 
-/// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed and a ref
-/// pointed at the commit, so the commit outlives the worktree and can be merged from the root's.
+/// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed in the root's
+/// store and a ref there pointed at the commit, so the commit outlives the worktree. The base is the state the worktree
+/// was set to, so a call that left it as it was changed nothing, whatever the root's own state was.
 auto finish_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
                      agent_contract::result& out) -> void {
   auto&      space   = *out.workspace_;
@@ -562,25 +555,27 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const program = git_program(settings);
   auto const env     = git_environment();
   auto const root    = place.worktrees_ / where.root_run_id_;
-  auto const changes =
-      lock_root(where, granted, settings, place, guard)
-          ? git(program, hardened({"-C", space.path_, "status", "--porcelain", "--untracked-files=all"}), env, 120s)
-          : std::nullopt;
-  if (changes && changes->empty()) {
+  auto const locked  = lock_root(where, granted, settings, place, guard);
+  auto const store   = locked ? open_store(where, settings, place, root) : std::nullopt;
+  auto const head    = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
+  auto const state   = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                            *head, space.base_commit_)
+                            : std::nullopt;
+  if (state && *state == space.base_commit_) {
     if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
       return;
     }
   }
   // Changed, or not known to be unchanged: the worktree stays.
   space.kept_ = true;
-  if (!changes) {
+  if (!state) {
     return;
   }
-  auto const head = record_state(program, space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"));
-  auto const ref  = std::format("refs/centurion/calls/{}/{}", where.root_run_id_, where.activity_id_);
-  if (head && git(program, hardened({"-C", space.path_, "update-ref", ref, *head}), env)) {
-    space.head_commit_ = *head;
+  auto const ref = std::format("refs/centurion/calls/{}", where.activity_id_);
+  if (store->point(ref, *state)) {
+    space.head_commit_ = *state;
     space.ref_         = ref;
+    space.store_       = store->path().string();
   }
 }
 
