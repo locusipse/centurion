@@ -14,7 +14,8 @@ What changed in each tagged release of this repository, newest first.
   shown with the grant before a translated run), and nothing else beyond
   `:minimal`'s system paths; `/tmp`, `/var/tmp` and Homebrew's data
   directory `/opt/homebrew/var` are denied. A Codex call's environment sets
-  `GIT_CONFIG_GLOBAL=/dev/null` and keeps Apple's tool cache and the compiler's
+  `GIT_CONFIG_GLOBAL=/dev/null`, points `XDG_CONFIG_HOME` into its own `TMPDIR` (git
+  then does not warn about the owner's closed `~/.config`) and keeps Apple's tool cache and the compiler's
   module cache in its own `TMPDIR`, so git, a compiler and make run in the
   sandbox, and its private Codex home sits beside the `TMPDIR`, outside the
   profile. A grant's `read_dirs` now applies to Codex calls too. Codex cannot

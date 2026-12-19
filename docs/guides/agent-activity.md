@@ -165,7 +165,8 @@ two runs' calls could pass data through it). Nothing
 else on the disk is reachable beyond `:minimal`'s system paths, and the network
 is off. So that git and a compiler run inside it, the call's environment sets
 `GIT_CONFIG_GLOBAL=/dev/null` (your `HOME` is not readable, and your global git
-configuration is not wanted), `xcrun_db` and `CLANG_MODULE_CACHE_PATH` in its
+configuration is not wanted), `XDG_CONFIG_HOME` in its `TMPDIR` (so git does not
+warn on every command that it cannot read your `~/.config/git/ignore`), `xcrun_db` and `CLANG_MODULE_CACHE_PATH` in its
 `TMPDIR`; the first `git`, `cc` or `make` of a call builds Apple's tool cache
 there and takes about a second longer. The call's directory holds its `tmp`
 (the `TMPDIR`, writable) and its private `codex-home` beside it, outside the

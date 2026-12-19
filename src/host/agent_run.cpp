@@ -715,7 +715,8 @@ auto private_codex_home(std::filesystem::path const& call_dir) -> std::optional<
 }
 
 /// A Codex call's environment: its own TMPDIR and the caches under it, its private home, and what lets the tools it runs
-/// work inside the profile: git reads no global configuration (HOME is the owner's, which the profile does not open), and
+/// work inside the profile: git reads no global configuration and looks for its excludes file in the call's own
+/// configuration home (HOME is the owner's, which the profile does not open), and
 /// Apple's tool cache and the compiler's module cache are in the TMPDIR instead of `/var/folders`, which it may not write.
 /// The TMPDIR of a Codex call: `tmp` in the call's directory, mode 0700. It is the only writable path of the profile
 /// besides the worktree; the call's private home is its sibling, outside the profile.
@@ -738,6 +739,9 @@ auto codex_environment(options const& settings, std::filesystem::path const& tmp
     out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
   }
   out.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  // `GIT_CONFIG_GLOBAL` does not cover git's default excludes file, `$XDG_CONFIG_HOME/git/ignore`, which is `~/.config/git/ignore`
+  // otherwise: the profile closes it, and git warns about it on every command.
+  out.emplace_back("XDG_CONFIG_HOME", (tmpdir / "config").string());
   out.emplace_back("xcrun_db", (tmpdir / "xcrun_db").string());
   out.emplace_back("CLANG_MODULE_CACHE_PATH", (tmpdir / "cache" / "clang").string());
   out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
