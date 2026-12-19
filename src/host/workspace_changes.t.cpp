@@ -306,8 +306,8 @@ TEST_CASE("the git that adds a worktree's files for a snapshot reads nothing out
                      "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
   std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
   write(tree.worktree_ / "NOTES.md", "changed\n");
-  auto request = tree.request();
-  request.git_ = wrapper;
+  auto request   = tree.request();
+  request.git_   = wrapper;
   auto const doc = parse(snap::snapshot(request));
   // The snapshot still reads the change, and what the confined git could not read was never kept.
   CHECK(has(listed(doc), "M NOTES.md"));

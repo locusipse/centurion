@@ -4,11 +4,14 @@
 // worktree's own index is untouched. No model is called.
 #include <catch2/catch_test_macros.hpp>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 import std;
 import centurion.engine.crypto;
+import centurion.host.git_sandbox;
 import centurion.host.state_store;
 
 namespace {
@@ -39,8 +42,8 @@ auto output(std::string const& command) -> std::string {
 }
 
 /// The git the store is given: the real one, with exactly the environment the store names.
-auto real_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds)
-    -> std::optional<std::string> {
+auto real_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
+              states::confinement const&) -> std::optional<std::string> {
   auto command = std::string{"env -i"};
   for (auto const& [name, value] : env) {
     command += " " + quoted(name + "=" + value);
@@ -281,3 +284,154 @@ TEST_CASE("a worktree is set to a recorded state, changes, deletions and new fil
         output("git -C " + quoted(f.worktree_.string()) + " status --porcelain --untracked-files=all"));
   CHECK(store->record(other, f.index(), f.head_, f.head_) == state);
 }
+
+namespace {
+
+/// The real git, as `real_git` runs it, but through the confinement the store names: what the host runs.
+auto confined_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
+                  states::confinement const& allowed) -> std::optional<std::string> {
+  auto argv = std::vector<std::string>{"/usr/bin/git"};
+  argv.insert(argv.end(), arguments.begin(), arguments.end());
+  auto const wrapped = centurion::host::git_sandbox::command(std::move(argv), allowed);
+  if (!wrapped) {
+    return std::nullopt;
+  }
+  auto command = std::string{"env -i"};
+  for (auto const& [name, value] : env) {
+    command += " " + quoted(name + "=" + value);
+  }
+  for (auto const& argument : *wrapped) {
+    command += " " + quoted(argument);
+  }
+  auto text = std::string{};
+  auto pipe = ::popen((command + " 2>/dev/null").c_str(), "r");
+  if (pipe == nullptr) {
+    return std::nullopt;
+  }
+  char buffer[512];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  if (::pclose(pipe) != 0) {
+    return std::nullopt;
+  }
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+/// A runner that remembers the confinement of every command and runs the real git unconfined.
+struct watching_git {
+  std::vector<std::pair<std::vector<std::string>, states::confinement>> seen_;
+
+  auto runner() {
+    return [this](std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds timeout,
+                  states::confinement const& allowed) {
+      seen_.emplace_back(arguments, allowed);
+      return real_git(arguments, env, timeout, allowed);
+    };
+  }
+};
+
+auto holds(std::vector<std::filesystem::path> const& paths, std::filesystem::path const& wanted) -> bool {
+  return std::ranges::find(paths, wanted) != paths.end();
+}
+
+} // namespace
+
+TEST_CASE("every git command of the store is given the confinement it needs and no more", "[host][state_store]") {
+  auto const f       = fixture{};
+  auto       watched = watching_git{};
+  auto const store = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(store);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(store->point("refs/centurion/calls/a", *state));
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  REQUIRE(store->restore(other, f.index(), f.head_, *state));
+
+  auto const objects = f.repository_ / ".git" / "objects";
+  auto       adds    = 0;
+  auto       merges  = 0;
+  REQUIRE_FALSE(watched.seen_.empty());
+  for (auto const& [arguments, allowed] : watched.seen_) {
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    CAPTURE(text);
+    // The store is written by every command that writes anything; nothing else is, but the index and, for the merge that
+    // rewrites the other worktree, that worktree.
+    CHECK(allowed.write_.size() >= 1);
+    CHECK(allowed.write_.front() == store->path());
+    CHECK(allowed.files_.size() <= 1);
+    CHECK(std::ranges::none_of(allowed.write_, [&](auto const& path) { return path == f.repository_ || path == f.states_; }));
+    if (text.contains(" add -A")) {
+      ++adds;
+      // Recording reads the worktree it records and the objects the store borrows, and writes the store and the index.
+      CHECK(holds(allowed.read_, f.worktree_));
+      CHECK(holds(allowed.read_, objects));
+      CHECK(allowed.write_ == std::vector{store->path()});
+      CHECK(allowed.files_ == std::vector{f.index()});
+    }
+    if (text.contains(" read-tree -m -u")) {
+      ++merges;
+      CHECK(holds(allowed.write_, other));
+    }
+  }
+  CHECK(adds == 1);
+  CHECK(merges == 1);
+}
+
+#ifdef __APPLE__
+TEST_CASE("a worktree that is being swapped between a file and a link to a secret never gives its secret to the store",
+          "[host][state_store][confinement]") {
+  auto const f      = fixture{};
+  auto const secret = f.root() / "outside" / "secret.txt";
+  auto const spare  = f.root() / "spare";
+  auto const stop   = f.root() / "stop";
+  write(secret, std::string(80, 's') + "\nTHE-SECRET-OF-ANOTHER-RUN\n");
+  std::filesystem::create_directories(spare);
+  auto const store = states::open(confined_git, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(store);
+
+  // Two writers swap their files as fast as they can while the host records the worktree again and again.
+  auto pids = std::vector<pid_t>{};
+  for (auto writer = 0; writer < 2; ++writer) {
+    auto const command = std::string{"python3 "} + CENTURION_LINK_SWAPPER + " " + quoted(f.worktree_.string()) + " " +
+                         quoted(secret.string()) + " 200 " + quoted(stop.string()) + " 120 " + quoted(spare.string()) +
+                         " >/dev/null 2>&1 & echo $!";
+    pids.push_back(static_cast<pid_t>(std::stol(output(command))));
+  }
+  auto const blob  = output("git hash-object " + quoted(secret.string()));
+  auto       kept  = 0;
+  auto       lost  = 0;
+  auto const until = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+  for (auto round = 0; round < 60 && std::chrono::steady_clock::now() < until; ++round) {
+    auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+    if (!state) {
+      // A read of the secret is refused, so the record fails rather than keeps the file.
+      ++lost;
+      continue;
+    }
+    ++kept;
+    CHECK(f.in_store(*store, "ls-tree -r " + *state).contains(blob) == false);
+  }
+  write(stop, "");
+  for (auto const pid : pids) {
+    for (auto wait = 0; wait < 100 && ::kill(pid, 0) == 0; ++wait) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    ::kill(pid, SIGKILL);
+  }
+  INFO("recorded " << kept << " states, " << lost << " refused");
+  // No object of the store holds the secret's bytes.
+  CHECK(output("git --git-dir=" + quoted(store->path().string()) + " cat-file --batch-all-objects --batch | grep -a -c " +
+               "THE-SECRET-OF-ANOTHER-RUN; true") == "0");
+  CHECK(kept + lost > 0);
+}
+#endif

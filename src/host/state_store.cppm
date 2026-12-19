@@ -8,21 +8,32 @@
 /// repository as it was. Every git command here names the store with `GIT_DIR` and the worktree with `GIT_WORK_TREE`,
 /// reads no configuration but its own (an empty global one, no system one) and uses a private index file.
 ///
-/// The module runs no process itself: the caller passes the function that runs `git`. The caller holds the root run's
-/// lock around every call.
+/// Every git command here is given the confinement it needs and nothing more: it reads the worktree and the repository's
+/// objects and writes the store and the private index, so a worktree that a process is still writing cannot make git store
+/// a file outside the worktree.
+///
+/// The module runs no process itself: the caller passes the function that runs `git`, which runs it confined as told. The
+/// caller holds the root run's lock around every call.
 export module centurion.host.state_store;
 
 import std;
+import centurion.host.git_sandbox;
 
 namespace centurion::host::state_store {
 
 /// A process environment: names and values.
 export using environment = std::vector<std::pair<std::string, std::string>>;
 
-/// Runs `git` with @p arguments and exactly @p env, in no particular directory, waiting at most @p timeout.
+/// What a git command of the store may touch: the worktree and the objects to read, the store and the private index to
+/// write.
+export using confinement = git_sandbox::confinement;
+
+/// Runs `git` with @p arguments and exactly @p env, in no particular directory, waiting at most @p timeout, and
+/// confined to @p allowed: it must not read or write anything else.
 /// @return The trimmed standard output when it exits 0, else nothing.
-export using git_runner = std::function<std::optional<std::string>(std::vector<std::string> const& arguments,
-                                                                   environment const& env, std::chrono::milliseconds timeout)>;
+export using git_runner =
+    std::function<std::optional<std::string>(std::vector<std::string> const& arguments, environment const& env,
+                                             std::chrono::milliseconds timeout, confinement const& allowed)>;
 
 /// The path of a root run's store: `<states_root>/<root_run_id>.git`.
 /// @param states_root The directory that holds the stores.
@@ -73,8 +84,10 @@ public:
 private:
   [[nodiscard]] auto environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const
       -> environment;
-  [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env,
+  [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
                          std::chrono::milliseconds timeout = std::chrono::seconds{30}) const -> std::optional<std::string>;
+  /// The objects the store borrows, from its `objects/info/alternates`.
+  [[nodiscard]] auto borrowed() const -> std::vector<std::filesystem::path>;
 
   git_runner            _git;
   environment           _base;

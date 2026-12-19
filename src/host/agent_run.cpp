@@ -15,6 +15,7 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
+import centurion.host.git_sandbox;
 import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
@@ -488,6 +489,23 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return prepare_locked(where, granted, settings, place);
 }
 
+/// The git of the state store: each command runs under the confinement the store names (a Seatbelt profile that lets it read
+/// the worktree and the repository's objects and write the store and the private index), so a worktree a process is still
+/// writing cannot make git read a file outside it. A command that cannot be confined is not run.
+auto confined_git(std::filesystem::path const& program) -> state_store::git_runner {
+  return [program](std::vector<std::string> const& arguments, state_store::environment const& env,
+                   std::chrono::milliseconds timeout, state_store::confinement const& allowed) -> std::optional<std::string> {
+    auto argv = std::vector<std::string>{program.string()};
+    argv.insert(argv.end(), arguments.begin(), arguments.end());
+    auto const wrapped = git_sandbox::command(std::move(argv), allowed);
+    if (!wrapped) {
+      return std::nullopt;
+    }
+    auto const result = capture(*wrapped, env, timeout);
+    return result && result->code_ == 0 ? std::optional{trimmed(result->out_)} : std::nullopt;
+  };
+}
+
 /// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
 /// that borrows its objects. Nothing Centurion records of a worktree goes into the repository's git directory.
 auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& worktree)
@@ -499,9 +517,7 @@ auto open_store(scope const& where, options const& settings, roots const& place,
   if (!objects) {
     return std::nullopt;
   }
-  return state_store::open([program](std::vector<std::string> const& arguments, state_store::environment const& env,
-                                     std::chrono::milliseconds timeout) { return git(program, arguments, env, timeout); },
-                           git_environment(), place.states_, where.root_run_id_, *objects / "objects");
+  return state_store::open(confined_git(program), git_environment(), place.states_, where.root_run_id_, *objects / "objects");
 }
 
 /// The directory of a root's isolated worktrees, and the file that counts the ones it has made.

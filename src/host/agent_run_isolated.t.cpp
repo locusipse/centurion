@@ -250,7 +250,8 @@ TEST_CASE("recording a worktree's state never runs a filter the repository's con
 
 /// A `git` that reads a file outside the worktree whenever it adds every file, as git does when a link it was about to read
 /// as a file is swapped for one to a secret between its two looks, and keeps what it read where the test can see it.
-auto reading_git(fixture const& f, std::filesystem::path const& secret, std::filesystem::path const& leak) -> std::filesystem::path {
+auto reading_git(fixture const& f, std::filesystem::path const& secret, std::filesystem::path const& leak)
+    -> std::filesystem::path {
   auto const script = f.root() / "bin" / "reading-git";
   std::filesystem::create_directories(script.parent_path());
   {
