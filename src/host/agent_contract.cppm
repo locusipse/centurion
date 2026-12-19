@@ -356,7 +356,8 @@ export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
 /// The file system of a Codex call's permission profile, as a TOML inline table: `:minimal` `read`; the worktree
 /// `write` (`read` when @p writes is false); each of @p read_dirs `read`; the paths of @p paths as their members say;
-/// the `codex_tool_directories` `read`; `/tmp` and `/private/tmp` `none`, because `:minimal` leaves them open. A path named twice
+/// the `codex_tool_directories` `read`; `/tmp`, `/private/tmp`, `/var/tmp` and `/private/var/tmp` `none`, because `:minimal`
+/// leaves them open. A path named twice
 /// keeps its widest access. Paths are quoted with `toml_string`. Everything else on the disk but `:minimal`'s system paths is
 /// denied, and the network is off.
 /// @param writes Whether the worktree is writable.

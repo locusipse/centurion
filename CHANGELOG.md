@@ -12,7 +12,7 @@ What changed in each tagged release of this repository, newest first.
   install, and the standard tool folders (`/usr`, `/opt/homebrew`, `/usr/local`
   and the Command Line Tools, listed in the result's `tool_directories` and
   shown with the grant before a translated run), and nothing else beyond
-  `:minimal`'s system paths; `/tmp` is denied. A Codex call's environment sets
+  `:minimal`'s system paths; `/tmp` and `/var/tmp` are denied. A Codex call's environment sets
   `GIT_CONFIG_GLOBAL=/dev/null` and keeps Apple's tool cache and the compiler's
   module cache in its own `TMPDIR`, so git, a compiler and make run in the
   sandbox, and its private Codex home sits beside the `TMPDIR`, outside the
@@ -20,7 +20,8 @@ What changed in each tagged release of this repository, newest first.
   limit commands to prefixes, so the result of a Codex call with commands
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile
-  holds (a read inside it works, a read and a write outside it fail); if not,
+  holds (a read inside it works, a read and a write outside it fail, and a write in
+  `/var/tmp` fails); if not,
   every Codex call is refused `codex_unbounded` before launch.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is

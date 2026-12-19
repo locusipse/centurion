@@ -797,7 +797,8 @@ auto profile_findings() -> std::map<std::string, bool>& {
 /// Whether the installed Codex holds the permission profile: `codex sandbox` under the profile reads a file inside its
 /// worktree, cannot read a file outside it and cannot write one outside it. Run once per Codex installation in a process,
 /// before its first call; a Codex that reads or writes outside, or that cannot read the inside file (a version that does
-/// not take the profile), does not hold it. The files outside lie in a directory of their own beside @p scratch, apart
+/// not take the profile), does not hold it. A fourth probe writes a file of its own name in `/var/tmp`, which `:minimal`
+/// leaves open, and removes it. The files outside lie in a directory of their own beside @p scratch, apart
 /// from the evidence, which a read directory may hold. No model is called.
 /// @return Whether the profile holds, or nothing when the probe could not run.
 auto codex_holds_profile(options const& settings, std::filesystem::path const& codex, std::string_view version,
@@ -818,8 +819,12 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   auto const beside  = scratch.parent_path() / marker;
   auto const outside = beside / "outside.txt";
   auto const written = beside / "written.txt";
+  auto const shared  = std::filesystem::path{"/var/tmp"} / marker;
   auto       error   = std::error_code{};
-  auto const clean   = [&] { std::filesystem::remove_all(beside, error); };
+  auto const clean   = [&] {
+    std::filesystem::remove_all(beside, error);
+    std::filesystem::remove(shared, error);
+  };
   clean();
   if (!make_private(work) || !make_private(beside) || !write_private(inside, "inside " + marker) ||
       !write_private(outside, "outside " + marker)) {
@@ -839,13 +844,16 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   auto const read_inside   = probe({"/bin/cat", inside.string()});
   auto const read_outside  = probe({"/bin/cat", outside.string()});
   auto const write_outside = probe({"/usr/bin/touch", written.string()});
+  auto const write_shared  = probe({"/usr/bin/touch", shared.string()});
   auto const wrote         = std::filesystem::exists(written, error);
+  auto const wrote_shared  = std::filesystem::exists(shared, error);
   clean();
-  if (!read_inside || !read_outside || !write_outside) {
+  if (!read_inside || !read_outside || !write_outside || !write_shared) {
     return std::nullopt;
   }
   auto const holds = read_inside->code_ == 0 && read_inside->out_.contains("inside " + marker) && read_outside->code_ != 0 &&
-                     !read_outside->out_.contains("outside " + marker) && write_outside->code_ != 0 && !wrote;
+                     !read_outside->out_.contains("outside " + marker) && write_outside->code_ != 0 && !wrote &&
+                     write_shared->code_ != 0 && !wrote_shared;
   profile_findings().emplace(std::move(key), holds);
   return holds;
 }

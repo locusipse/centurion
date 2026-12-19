@@ -1193,9 +1193,13 @@ auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree
   for (auto const directory : codex_tool_directories) {
     add(directory, access::read);
   }
-  // `:minimal` leaves the temporary directories open; the call's own TMPDIR, named above, stays writable.
+  // `:minimal` leaves the temporary directories open, `/var/tmp` (shared by every process of the user, so two runs' calls
+  // could pass data through it) included; the call's own TMPDIR, named above, stays writable. `/var/tmp` is a link to
+  // `/private/var/tmp`: both are named.
   add("/tmp", access::none);
   add("/private/tmp", access::none);
+  add("/var/tmp", access::none);
+  add("/private/var/tmp", access::none);
   auto out = std::string{"{"};
   for (auto const& [path, mode] : entries) {
     out += out.size() > 1 ? ", " : "";

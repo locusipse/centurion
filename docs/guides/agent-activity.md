@@ -158,7 +158,9 @@ directory of the Codex install read; the standard tool folders read (`/usr`,
 `/opt/homebrew`, `/usr/local` and `/Library/Developer/CommandLineTools`, the
 host's fixed list `codex_tool_directories`, named in the result's
 `tool_directories` and shown with the grant before a translated run); and
-`/tmp` and `/private/tmp` denied, because `:minimal` leaves them open. Nothing
+`/tmp`, `/private/tmp`, `/var/tmp` and `/private/var/tmp` denied, because
+`:minimal` leaves them open (`/var/tmp` is shared by every process of yours, so
+two runs' calls could pass data through it). Nothing
 else on the disk is reachable beyond `:minimal`'s system paths, and the network
 is off. So that git and a compiler run inside it, the call's environment sets
 `GIT_CONFIG_GLOBAL=/dev/null` (your `HOME` is not readable, and your global git
@@ -170,10 +172,11 @@ profile. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
 Before the first Codex call of a process the host runs `codex sandbox` under the
-same profile, with no model, three times: a file inside the profile must read,
-a file outside it must not, and a write outside it (`touch`) must fail. The
-files outside lie in a directory of their own beside the call's directory, which
-the host removes. If any of the three does not hold, because the installed Codex
+same profile, with no model, four times: a file inside the profile must read,
+a file outside it must not, a write outside it (`touch`) must fail, and so must
+a write in `/var/tmp`. The files outside lie in a directory of their own beside
+the call's directory, which the host removes, and the host removes its file in
+`/var/tmp`. If any of the four does not hold, because the installed Codex
 ignores the profile, ignores only its writes or does not take it, every Codex call is a `launch_failure`
 with reason `codex_unbounded` before anything is launched. The finding is kept
 for that Codex installation until the process ends.
