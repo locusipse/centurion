@@ -287,7 +287,8 @@ export [[nodiscard]] auto validate_input(std::string_view input_json, limits con
 export struct claude_sandbox_paths {
   std::filesystem::path              write_{};      ///< The call's directory, where its TMPDIR and caches point.
   std::vector<std::filesystem::path> deny_write_{}; ///< Each directory under Claude Code's temporary tree at the start.
-  std::vector<std::filesystem::path> deny_read_{};  ///< Directories the call's commands may not read: the state stores' root.
+  std::vector<std::filesystem::path>
+      deny_read_{}; ///< What the call's commands may not read: the state stores' root and the other runs' worktrees.
 };
 
 /// The `--settings` a Claude call with commands passes: the sandbox on, no

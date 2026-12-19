@@ -716,6 +716,26 @@ auto claude_environment(options const& settings, std::filesystem::path const& ca
   return out;
 }
 
+/// What a Claude call's commands may not read: the state stores' root, and what the worktrees directory holds of any other run
+/// (its root worktree, the worktrees of its isolated calls and its lock), listed when the call starts. What belongs to the
+/// call's own run, whose names begin with its root run's id, is its own.
+auto claude_deny_read(roots const& place, scope const& where) -> std::vector<std::filesystem::path> {
+  auto       out   = std::vector<std::filesystem::path>{};
+  auto       error = std::error_code{};
+  auto const base  = std::filesystem::canonical(place.worktrees_, error);
+  if (!error) {
+    for (auto it = std::filesystem::directory_iterator{base, error}; !error && it != std::filesystem::directory_iterator{};
+         it.increment(error)) {
+      if (!it->path().filename().string().starts_with(where.root_run_id_)) {
+        out.push_back(it->path().lexically_normal());
+      }
+    }
+  }
+  std::ranges::sort(out);
+  out.push_back(states_root(place));
+  return out;
+}
+
 /// The directories directly under Claude Code's temporary trees when the call starts, sorted, for the sandbox's
 /// `denyWrite`. The trees' roots stay writable: Claude Code points a command's TMPDIR there.
 auto claude_deny_write(options const& settings) -> std::vector<std::filesystem::path> {
@@ -1133,10 +1153,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_      = agent_contract::argv(
-          claude->string(), call,
-          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings), {states_root(*place)}}
-                  : agent_contract::claude_sandbox_paths{}),
+      .argv_ = agent_contract::argv(claude->string(), call,
+                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings),
+                                                                                   claude_deny_read(*place, where)}
+                                            : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
