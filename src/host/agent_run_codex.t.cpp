@@ -426,6 +426,49 @@ TEST_CASE("a Codex call that can write, or asked for commands, writes its worktr
   }
 }
 
+// The git directory of the profile is the one the call's worktree was verified against under the root's lock. Asking the
+// worktree again afterwards would follow whatever its `.git` file names by then, which nothing holds fixed: git is
+// asked for the common directory of the call's worktree only while the lock is held, never to write the profile.
+TEST_CASE("a Codex call's profile names the git directory verified under the lock, not one read after it",
+          "[host][agent][codex]") {
+  auto f         = fixture{};
+  auto const git = f.root() / "git-log";
+  auto const wrapper = f.root() / "logging-git";
+  {
+    auto out = std::ofstream(wrapper);
+    out << "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" << git.string() << "'\nexec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  f.settings_.git_ = wrapper;
+
+  auto const root = uuid();
+  for (auto const* label : {"first call of the root", "second call of the root"}) {
+    CAPTURE(label);
+    auto const before = read(git);
+    auto const result = f.run(fixture::scope(root), f.call("ok-text"));
+    REQUIRE(result.outcome_ == outcome::completed);
+    // What git was asked of the root's worktree during this call, line by line.
+    auto asked  = std::istringstream{read(git).substr(before.size())};
+    auto count  = std::size_t{};
+    auto in     = std::string{};
+    auto const path = (f.worktrees_ / root).string();
+    auto last_for_common = std::size_t{};
+    auto lines  = std::size_t{};
+    while (std::getline(asked, in)) {
+      ++lines;
+      if (in.contains("-C " + path + " ") && in.contains("--git-common-dir")) {
+        ++count;
+        last_for_common = lines;
+      }
+    }
+    // The first call makes the worktree and asks it nothing about its git directory; a later call verifies it once, with
+    // its top, under the lock. Either way, nothing asks it again after the lock for the profile.
+    CHECK(count == (std::string{label}.starts_with("first") ? 0U : 1U));
+    // And the call's last question to git is not about the common directory.
+    CHECK(last_for_common < lines);
+  }
+}
+
 TEST_CASE("a Codex call with commands records that only the sandbox bounds them", "[host][agent][codex]") {
   auto const f    = fixture{};
   auto const with = f.run(fixture::scope(uuid()), f.call("commands", R"(,"commands":true)"));
