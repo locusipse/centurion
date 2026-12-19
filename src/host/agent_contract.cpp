@@ -1179,7 +1179,8 @@ auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree
     add(dir, access::read);
   }
   add(paths.tmpdir_.string(), access::write);
-  add(paths.git_dir_.string(), writes ? access::write : access::read);
+  // Never writable: a command that planted a hook or a config filter there would have the host's and the owner's git run it.
+  add(paths.git_dir_.string(), access::read);
   add(paths.install_dir_.string(), access::read);
   // `:minimal` leaves the temporary directories open; the call's own TMPDIR, named above, stays writable.
   add("/tmp", access::none);

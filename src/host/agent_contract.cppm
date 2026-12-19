@@ -336,7 +336,7 @@ export inline constexpr std::string_view codex_profile_name = "centurion";
 /// An empty path is left out.
 export struct codex_paths {
   std::filesystem::path tmpdir_{};      ///< The call's own TMPDIR, `write`.
-  std::filesystem::path git_dir_{};     ///< The repository's git common directory: `write` for a call that writes, else `read`.
+  std::filesystem::path git_dir_{};     ///< The repository's git common directory, `read` for every call.
   std::filesystem::path install_dir_{}; ///< The directory of the Codex executable, `read`.
 };
 
@@ -349,7 +349,8 @@ export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 /// The file system of a Codex call's permission profile, as a TOML inline table: `:minimal` `read`; the worktree
 /// `write` (`read` when @p writes is false); each of @p read_dirs `read`; the paths of @p paths as their members say;
 /// `/tmp` and `/private/tmp` `none`, because `:minimal` leaves them open. A path named twice keeps its widest access.
-/// Paths are quoted with `toml_string`. Everything else on the disk is denied, and the network is off.
+/// Paths are quoted with `toml_string`. Everything else on the disk but `:minimal`'s system paths is denied, and the
+/// network is off.
 /// @param writes Whether the worktree is writable.
 /// @param worktree The call's worktree.
 /// @param read_dirs The grant's read-only directories.

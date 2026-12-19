@@ -146,11 +146,13 @@ profile the host writes for the call, in place of `--sandbox`, which in Codex
 permissions.centurion.filesystem=...` with `-c default_permissions="centurion"`)
 gives `:minimal` read; the call's worktree write, or read when its tools are
 only `Read`, `Grep` and `Glob` and it has no commands; each `read_dirs` entry
-read; the call's own `TMPDIR` write; the repository's git directory, which a
-git worktree keeps its index in, write for a call that writes and read for one
-that does not; the directory of the Codex install read; and `/tmp` and
-`/private/tmp` denied, because `:minimal` leaves them open. Nothing else on the
-disk is reachable, and the network is off. Codex cannot limit commands to
+read; the call's own `TMPDIR` write; the repository's git directory read for
+every call, so `git status`, `git diff` and `git log` work and nothing a call
+runs can write a hook, the configuration, a ref or an object there (a hook or a
+config filter planted there would run in the host's own git and in yours); the
+directory of the Codex install read; and `/tmp` and `/private/tmp` denied,
+because `:minimal` leaves them open. Nothing else on the disk is reachable
+beyond `:minimal`'s system paths, and the network is off. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
 Before the first Codex call of a process the host runs `codex sandbox` under the

@@ -262,8 +262,9 @@ The workflow library makes every call through it, so a bundle that uses
   prompt need not repeat the grant. Without `commands`, the call has no
   `Bash`, as in version 1.
 - **Codex** runs as `agent.run/codex-exec@1` under a permission profile with the
-  network off: it reads its worktree and the grant's `read_dirs` and nothing
-  else on the disk. The worktree is read-only when its tools are `Read`, `Grep`
+  network off: it reads its worktree, the grant's `read_dirs` and the
+  repository's git directory (read-only for every call) and nothing else on the
+  disk beyond `:minimal`'s system paths. The worktree is read-only when its tools are `Read`, `Grep`
   and `Glob` and it has no `commands` (it still runs read-only commands to read,
   and they are recorded; a note after your `system` text tells it that a
   command that writes, such as a test run, fails there), else writable, which

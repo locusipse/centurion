@@ -7,8 +7,9 @@ What changed in each tagged release of this repository, newest first.
 - Codex calls run under a permission profile the host writes for each call, in
   place of `--sandbox` (which in Codex 0.179.0 reads the whole disk): a call
   reads its worktree, the grant's `read_dirs`, its own temporary directory, the
-  repository's git directory and the Codex install, and nothing else; `/tmp` is
-  denied. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
+  repository's git directory (read-only for every call, so a command cannot
+  plant a hook or a config filter that the host's git runs) and the Codex
+  install, and nothing else beyond `:minimal`'s system paths; `/tmp` is denied. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
   limit commands to prefixes, so the result of a Codex call with commands
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile
