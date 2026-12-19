@@ -575,3 +575,182 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
     CHECK(w.has_note(run, "mixed_state"));
   }
 }
+
+TEST_CASE("an edited call ends the prefix, also where a later call is unchanged", "[resume]") {
+  auto const w     = world{};
+  auto const first = run_of(w.start("first", "Summarise src."));
+  auto const again = w.start_input("again", R"({"second":"Summarise NOTES.md. ok-text"})", {"--resume", first});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 1);
+  // Call 3 asks what it asked before, and is made again.
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.misses(run) == std::vector<std::string>{"input_changed", "after_earlier_miss"});
+}
+
+TEST_CASE("a call's budget and deadline alone do not change it, its model, schema and tools do", "[resume]") {
+  auto const w = world{};
+
+  SECTION("a changed budget or deadline is still reused") {
+    auto const first = run_of(w.start_input("first", R"({"budget":0.5,"deadline":60000})"));
+    auto const again = w.start_input("again", R"({"budget":0.25,"deadline":50000})", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 3);
+    CHECK(w.vendor_calls() == 3);
+    CHECK(w.notes(run_of(again)).empty());
+  }
+  SECTION("a changed model is a miss") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    auto const again = w.start_input("again", R"({"model":"sonnet"})", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.misses(run_of(again)).front() == "input_changed");
+  }
+  SECTION("a changed tool set is a miss") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    auto const again = w.start_input("again", R"({"tools":"read"})", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.misses(run_of(again)).front() == "input_changed");
+  }
+  SECTION("a changed schema is a miss for the call that has it") {
+    auto const first = run_of(w.start_input("first", R"({"schema":"colour"})"));
+    auto const again = w.start_input("again", R"({"schema":"shade"})", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 2);
+    CHECK(w.misses(run_of(again)) == std::vector<std::string>{"input_changed"});
+  }
+}
+
+TEST_CASE("in a parallel group where item 2 changed, items 1 and 3 are reused and every call after the group runs live",
+          "[resume]") {
+  auto const w     = world{};
+  auto const first = run_of(w.start_input("first", R"({"mode":"parallel"})"));
+  REQUIRE(w.vendor_calls() == 4);
+  auto const again = w.start_input("again", R"({"mode":"parallel","p2":"Summarise doc. ok-text"})", {"--resume", first});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 2);
+  // Item 2 and the call after the group are made.
+  CHECK(w.vendor_calls() == 6);
+  auto const missed = w.misses(run);
+  CHECK(std::ranges::count(missed, "input_changed") == 1);
+  CHECK(std::ranges::count(missed, "after_earlier_miss") == 1);
+  CHECK(missed.size() == 2);
+}
+
+TEST_CASE("a resumed run's worktree holds what a reused writer made, not what a failed call began", "[resume]") {
+  auto const w      = world{};
+  auto const before = w.repository_state();
+  // The third call edits a file and a new one, then fails.
+  auto const first     = w.start("first", "edit-then-error");
+  auto const first_run = run_of(first);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  REQUIRE(fs::exists(w.worktree(first_run) / "PARTIAL.txt"));
+  auto const earlier_status = shell("git -C '" + w.worktree(first_run).string() + "' status --porcelain");
+  auto const earlier_refs   = shell("git -C '" + w.store_of(first_run).string() + "' for-each-ref");
+  // Only the two calls that completed have a state.
+  CHECK(w.call_states(first_run).size() == 2);
+
+  auto const again = w.start("again", "Summarise src.", {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run  = run_of(again);
+  auto const tree = w.worktree(run);
+  CHECK(w.reused(run) == 2);
+  CHECK(read(tree / "NEW.txt") == "a new file\n");
+  CHECK_FALSE(fs::exists(tree / "PARTIAL.txt"));
+  CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
+  CHECK(shell("git -C '" + tree.string() + "' rev-parse HEAD") ==
+        shell("git -C '" + w.worktree(first_run).string() + "' rev-parse HEAD"));
+  // The earlier run's worktree and store are as they were, and the repository holds nothing of either run's states.
+  CHECK(shell("git -C '" + w.worktree(first_run).string() + "' status --porcelain") == earlier_status);
+  CHECK(shell("git -C '" + w.store_of(first_run).string() + "' for-each-ref") == earlier_refs);
+  CHECK(w.repository_state() == before);
+}
+
+TEST_CASE("a run that cannot answer says why, call by call", "[resume]") {
+  auto w = world{};
+
+  SECTION("a run of another bundle") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    w.install_flow("other", 1, R"(["haiku","sonnet"])");
+    auto const again = w.start_input("again", "{}", {"--resume", first}, "other");
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.vendor_calls() == 6);
+    CHECK(w.misses(run_of(again)) == std::vector<std::string>(3, "source_other_bundle"));
+  }
+  SECTION("a run of another owner") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    auto const again = w.start_input("again", "{}", {"--resume", first, "--principal", "mallory"});
+    INFO(again.out_ << again.err_);
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.misses(run_of(again)) == std::vector<std::string>(3, "source_other_owner"));
+  }
+  SECTION("a run that has not ended") {
+    auto const held  = run_of(w.start_input("first", R"({"mode":"gated"})"));
+    auto const again = w.start_input("again", "{}", {"--resume", held});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.misses(run_of(again)) == std::vector<std::string>(3, "source_active"));
+  }
+  SECTION("a run whose calls kept no full payload") {
+    auto const first = run_of(w.start_input("first", "{}", {"--effects", R"({"capture":"metadata"})"}));
+    auto const again = w.start_input("again", "{}", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(w.reused(run_of(again)) == 0);
+    CHECK(w.misses(run_of(again)) ==
+          std::vector<std::string>{"source_payload_missing", "after_earlier_miss", "after_earlier_miss"});
+  }
+}
+
+TEST_CASE("a reused call still has to pass the new bundle's grant", "[resume]") {
+  auto const w     = world{};
+  auto const first = w.start_input("first", R"({"model":"sonnet"})");
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  REQUIRE(w.vendor_calls() == 3);
+  // Version 2 of the bundle grants haiku only; the earlier run's calls asked for sonnet.
+  w.install_flow("flow", 2, R"(["haiku"])");
+  auto const again = w.start_input("again", R"({"model":"sonnet"})", {"--resume", run_of(first)});
+  INFO(again.out_ << again.err_);
+  CHECK(string_at(again.out_, "/status") == "failed");
+  CHECK(again.out_.contains("agent_input_refused"));
+  CHECK(w.reused(run_of(again)) == 0);
+  CHECK(w.vendor_calls() == 3);
+}
+
+TEST_CASE("a model chosen at start reaches every call of the tree, the calls of a group's children too", "[resume]") {
+  auto const w     = world{};
+  auto const first = run_of(w.start_input("first", R"({"mode":"parallel"})"));
+  REQUIRE(w.launches_with("haiku") == 4);
+  auto const again = w.start_input("again", R"({"mode":"parallel"})", {"--resume", first, "--model", "claude=sonnet"});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  // Three children and the call after the group were made again, each with the start's model; none was reused.
+  CHECK(w.launches_with("sonnet") == 4);
+  CHECK(w.reused(run_of(again)) == 0);
+}
+
+TEST_CASE("a state is recorded without the repository's configuration, and nothing of it is left in the repository", "[resume]") {
+  auto const w      = world{};
+  auto const marker = w.repository().parent_path() / "filter-ran";
+  // A clean filter in the repository's own configuration: it would run if git read that configuration to record a state.
+  write(w.repository() / ".gitattributes", "*.txt filter=mark\n");
+  auto const git = "git -C '" + w.repository().string() + "' ";
+  shell(git + "config filter.mark.clean 'touch " + marker.string() + " && cat'");
+  shell(git + "add -A && " + git + "-c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m filter");
+  auto const before = w.repository_state();
+  auto const first  = run_of(w.start("first", "Summarise src."));
+  REQUIRE(w.call_states(first).size() == 3);
+  auto const again = run_of(w.start("again", "Summarise lib.", {"--resume", first}));
+  CHECK_FALSE(fs::exists(marker));
+  CHECK(w.repository_state() == before);
+  // Removing every store leaves the repository intact.
+  fs::remove_all(w.states());
+  CHECK(shell(git + "fsck 2>&1 | grep -c -i 'error\\|missing' || true") == "0");
+  static_cast<void>(again);
+}
