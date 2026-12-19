@@ -51,7 +51,7 @@ is listed with its line), and 1 when the file is not readable JavaScript or an o
 whole answer: the translator never drops a construct silently.
 
 Text from the script never becomes code in the bundle. A construct name in the report is limited to
-`[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`); the `main.lua` header carries only the
+`[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`; a `schema_not_strict` name's pointer may also hold `/`, `~` and `$`); the `main.lua` header carries only the
 description as one line of printable ASCII and the meaning-change names; a string literal escapes every byte
 outside printable ASCII; and no path appears in `main.lua` (the grant's `repository` is in `bundle.json`).
 
@@ -431,6 +431,27 @@ names `max_budget_usd` is `invalid_option_value:max_budget_usd`, and the grant's
 A Codex call that can `Edit` or `Write` runs in Codex's `workspace-write` sandbox, so the grant gets
 `commands.codex` (`{"any_in_sandbox": true}`): in that sandbox Codex can run any command that writes in the worktree.
 
+### Schemas
+
+Codex accepts only a strict subset of JSON Schema, and the host refuses a Codex call outside it with
+`schema_not_strict:<pointer>` when the call starts, after the calls before it have been paid for. The translator
+checks a Codex call's schema when it translates, for a literal object or a top-level `const` that holds one:
+
+- It sets `additionalProperties: false` on each object schema and lists every property in `required`. The strict form
+  only narrows the schema, so every answer still satisfies the script's own; a property that was optional becomes
+  required. A change is the meaning change `schema_made_strict`; a schema already strict changes nothing.
+- A keyword outside the subset (`minLength`, `pattern`, `oneOf`, `minimum`, ...), a root that is not an object, or an
+  `additionalProperties` that is a schema is the unsupported construct `schema_not_strict:<pointer>`, the host's own
+  reason, with the JSON pointer of the first place (such as `schema_not_strict:/properties/a/minLength`). Take the
+  keyword out, or keep the call on Claude, whose schema is passed on unchanged.
+- A schema the translator cannot read as a literal (built from `args`, a function's result, a spread) on a Codex call is
+  the meaning change `schema_unchecked`: the host's check at the call stands.
+- A literal schema of more than 16384 bytes as compact JSON is `schema_too_large`, for both vendors; a Codex schema is
+  measured after it is made strict.
+
+The translator's rule and the host's follow the same vectors, `src/host/testdata/strict-schema-vectors.json`, which the
+tests of both read.
+
 ### Tools
 
 A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` under `--command-prefix`. Any
@@ -511,6 +532,8 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
+| `schema_made_strict` | A Codex call's literal schema got `additionalProperties: false` and every property in `required`; a property that was optional is now required (see [Schemas](#schemas)) |
+| `schema_unchecked` | A Codex call's schema is not a literal the translator can read, so the host's strict check at the call stands (see [Schemas](#schemas)) |
 | `refusals_not_fatal` | A refused tool use does not end the call or the run: the call returns its answer and the refusals are listed in the run's result (see [Results](#results)) |
 | `run_cost_ceiling` | The bundle stops calling agents once their recorded cost reaches `--max-run-usd` (see [The run cost ceiling](#the-run-cost-ceiling)); Claude Code has no such bound |
 | `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
@@ -536,6 +559,7 @@ to write the same thing:
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be a function of no parameters; a list the translator cannot see (a spread, a variable) is not one | write the thunks in the `parallel` call |
 | `unsupported_option:agentType` | The library cannot honour it | remove the option; the call runs the default agent |
 | `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
+| `schema_not_strict:POINTER`, `schema_too_large` | A Codex call's schema has a keyword outside the strict subset at that JSON pointer, or a schema is over 16384 bytes (see [Schemas](#schemas)) | remove the keyword, or run the call on Claude; shorten the schema |
 | `read_dirs_codex` | `--read-dir` with a call on Codex, whose read-only equivalent has not been checked | run those calls on Claude, or drop `--read-dir` |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |

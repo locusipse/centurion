@@ -4,6 +4,13 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The translator makes a Codex call's literal schema strict
+  (`additionalProperties: false`, every property in `required`; the meaning
+  change `schema_made_strict`) and refuses what it cannot as
+  `schema_not_strict:<pointer>`, the host's reason, when it translates
+  instead of at the call. A literal schema over 16384 bytes is refused for
+  both vendors (`schema_too_large`). The translator's and the host's rules
+  follow the same test vectors, `src/host/testdata/strict-schema-vectors.json`.
 - `js2lua.py --run` without `--version` installs the bundle at the first
   version that is new or unchanged (1, 2, ...), so an unchanged script reuses
   its bundle and an edited one gets the next free version; `--version N` still

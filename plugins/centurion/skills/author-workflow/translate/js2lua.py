@@ -56,6 +56,11 @@ class ParseError(Exception):
 # The version of this translator's output form, written in each main.lua header beside the script's SHA-256: a bundle
 # says which script, read by which translator, made it. Raise it when the text a script translates to changes.
 TRANSLATOR_VERSION = 1
+# A schema's greatest size once minified: the host refuses a larger one for either vendor.
+MAX_SCHEMA_BYTES = 16384
+# The keywords of the strict subset of JSON Schema that Codex accepts, as the host's `strict_schema_violation` has them.
+STRICT_KEYWORDS = ("type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf",
+                   "description", "$defs", "$ref")
 # The most versions the install walk of `--run` tries before it gives up.
 MAX_VERSION_TRIES = 1000
 
@@ -117,6 +122,8 @@ MAX_COMMAND_TOKENS = 8
 MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 BUNDLE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-]")
+# A `schema_not_strict` name ends in a JSON pointer, which also uses `/`, `~` and the `$` of `$defs`.
+POINTER_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-/~$]")
 NAME_LIMIT = 80
 HEADER_LIMIT = 120
 # Operator names in the report: words, so that the safe character set of a name keeps them readable.
@@ -144,8 +151,11 @@ PARENT_RE = re.compile(r"(?<![\w.])\.\./")
 
 def safe_name(text) -> str:
     """A construct name that is safe in the report, in --json and in a comment: only `[A-Za-z0-9_:.-]`, at most 80
-    characters. Every other character, control characters and non-ASCII text included, becomes `_`."""
-    return UNSAFE_NAME_CHARS.sub("_", str(text))[:NAME_LIMIT]
+    characters. Every other character, control characters and non-ASCII text included, becomes `_`. The pointer of a
+    `schema_not_strict:` name may also hold `/`, `~` and `$`."""
+    text = str(text)
+    chars = POINTER_NAME_CHARS if text.startswith("schema_not_strict:") else UNSAFE_NAME_CHARS
+    return chars.sub("_", text)[:NAME_LIMIT]
 
 
 def header_text(text: str) -> str:
@@ -2883,6 +2893,7 @@ class Translator:
             self.problem("dynamic_option:tools", line)
         info["tools"], info["commands"], info["implicit"] = outcomes[0]
         info["system"] = next((values["system"] for values in variants if "system" in values), None)
+        schema = self.check_schemas(variants, line)
         # One call reports each problem and meaning change once, however many option sets it can see.
         self.problems[problems_before:] = list(dict.fromkeys(self.problems[problems_before:]))
         self.meaning[meaning_before:] = list(dict.fromkeys(self.meaning[meaning_before:]))
@@ -2892,6 +2903,14 @@ class Translator:
             props = list(emit["props"])
         else:
             props = [("spread", emit)]
+        if schema is not None:
+            # The strict form of the Codex call's schema, written last: it is the one the call gets.
+            index = max((i for i, prop in enumerate(props) if prop[0] == "prop" and prop[1] == "schema"), default=None)
+            prop = ("prop", "schema", schema, line)
+            if index is None:
+                props.append(prop)
+            else:
+                props[index] = prop
         if info["implicit"]:
             # The default is written into the call, so the library's own default never stands in for it.
             items = [{"k": "str", "value": tool, "line": line} for tool in info["tools"]]
@@ -2942,6 +2961,104 @@ class Translator:
         # goes on after one. Written last, so the script cannot turn it off.
         props.append(("prop", "on_refusal", {"k": "str", "value": "return", "line": line}, line))
         return self.expr({"k": "object", "props": props, "line": line}), info
+
+    def check_schemas(self, variants, line):
+        """Checks the literal schemas of one call's option sets and returns the node to write as the call's schema, or
+        None when the call keeps the script's own.
+
+        A schema over 16384 bytes is refused for either vendor, as the host refuses it. On a Codex call a literal schema
+        is made strict (`schema_made_strict`) or, when a keyword outside the strict subset remains, refused as
+        `schema_not_strict:<pointer>`, the host's own reason. A Codex schema the translator cannot read as a literal
+        (`schema_unchecked`), or that differs between the option sets, is left to the host's check."""
+        replaced = []
+        unchecked = False
+        for values in variants:
+            node = values.get("schema")
+            if node is None:
+                continue
+            vline = node.get("line", line)
+            codex = self.variant_vendor(values) == "codex"
+            ok, value = self.schema_literal(node)
+            if not ok:
+                unchecked = unchecked or codex
+                continue
+            changed = False
+            if codex:
+                value, changed = make_strict(value)
+                pointer = strict_violation(value)
+                if pointer is not None:
+                    self.problem("schema_not_strict:" + pointer, vline)
+                    continue
+            if minified_size(value) > MAX_SCHEMA_BYTES:
+                self.problem("schema_too_large", vline)
+            elif codex and changed:
+                replaced.append((value, vline))
+        every = all("schema" in values and self.variant_vendor(values) == "codex" for values in variants)
+        if replaced and (len(variants) == 1 or (every and len(replaced) == len(variants)
+                                                and all(value == replaced[0][0] for value, _ in replaced))):
+            self.meaning_change("schema_made_strict", replaced[0][1])
+            return json_node(replaced[0][0], replaced[0][1])
+        if unchecked or replaced:
+            self.meaning_change("schema_unchecked", line)
+        return None
+
+    def variant_vendor(self, values):
+        """The vendor of a call with these options: its literal `vendor`, else `--default-vendor`, else Claude."""
+        node = values.get("vendor")
+        if node is None:
+            return self.default_vendor or "claude"
+        return node["value"] if node["k"] == "str" else "claude"
+
+    def schema_literal(self, node):
+        """(True, the JSON value) when `node` is a literal the translator can read at translate time: strings, numbers,
+        booleans, null, arrays and objects of them, or a top-level `const` that holds one; else (False, None)."""
+        return self.json_literal(node, set())
+
+    def json_literal(self, node, active):
+        k = node["k"]
+        if k == "str":
+            return True, node["value"]
+        if k == "bool":
+            return True, node["value"]
+        if k == "null":
+            return True, None
+        if k == "num":
+            text = node["text"].replace("_", "")
+            if re.fullmatch(r"\d+", text):
+                return True, int(text)
+            try:
+                return (True, float(text)) if re.fullmatch(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", text) else (False, None)
+            except ValueError:
+                return False, None
+        if k == "unary" and node["op"] == "-" and node["e"]["k"] == "num":
+            ok, value = self.json_literal(node["e"], active)
+            return (True, -value) if ok else (False, None)
+        if k == "array":
+            items = []
+            for item in node["items"]:
+                if item["k"] == "spread":
+                    return False, None
+                ok, value = self.json_literal(item, active)
+                if not ok:
+                    return False, None
+                items.append(value)
+            return True, items
+        if k == "object":
+            fields = {}
+            for prop in node["props"]:
+                if prop[0] != "prop":
+                    return False, None
+                ok, value = self.json_literal(prop[2], active)
+                if not ok:
+                    return False, None
+                fields[str(prop[1])] = value
+            return True, fields
+        if k == "id" and self.script is not None and node["name"] not in active:
+            places = self.script_bindings().get(node["name"], [])
+            if len(places) == 1 and places[0][0] == "var" and places[0][1] == "const" and places[0][2] is not None \
+                    and node["name"] not in mutated_names(self.script):
+                return self.json_literal(places[0][2], active | {node["name"]})
+        return False, None
 
     # options built in a variable
     def resolve_options(self, node, line):
@@ -3684,6 +3801,146 @@ def number_text(text, line, problem):
     except ValueError:
         problem("number:" + text, line)
         return "nil"
+
+
+# --- Codex schemas ------------------------------------------------------------------------------------------------------
+# The host refuses a Codex call whose schema is outside the strict subset (`strict_schema_violation` in
+# src/host/agent_contract.cpp). `strict_violation` is the same rule; the two are kept in step by the vectors in
+# src/host/testdata/strict-schema-vectors.json, which the tests of both read.
+
+def pointer_step(base, token):
+    """`base` with one more JSON pointer token (RFC 6901: `~` is `~0`, `/` is `~1`)."""
+    return base + "/" + str(token).replace("~", "~0").replace("/", "~1")
+
+
+def names_object(node):
+    """Whether a schema node describes an object: its `type` is or lists `object`, or it has no `type` and has `properties`."""
+    kind = node.get("type")
+    if "type" not in node:
+        return "properties" in node
+    if kind == "object":
+        return True
+    return isinstance(kind, list) and "object" in kind
+
+
+def strict_violation(node, at="", root=True):
+    """The JSON pointer of the first place under `node` (at pointer `at`) that is outside the strict subset, or None."""
+    if not isinstance(node, dict):
+        return at
+    for key in node:
+        if key not in STRICT_KEYWORDS:
+            return pointer_step(at, key)
+    if "const" in node and "type" not in node:
+        return pointer_step(at, "type")
+    is_object = names_object(node)
+    if root and (not is_object or node.get("type") != "object"):
+        return pointer_step(at, "type")
+    if is_object:
+        fields = node.get("properties")
+        if "properties" in node and not isinstance(fields, dict):
+            return pointer_step(at, "properties")
+        if node.get("additionalProperties", None) is not False:
+            return pointer_step(at, "additionalProperties")
+        listed = []
+        if "required" in node:
+            required = node["required"]
+            if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+                return pointer_step(at, "required")
+            listed = required
+        if fields:
+            if any(name not in listed for name in fields):
+                return pointer_step(at, "required")
+            base = pointer_step(at, "properties")
+            for name, child in fields.items():
+                found = strict_violation(child, pointer_step(base, name), False)
+                if found is not None:
+                    return found
+    if "items" in node:
+        found = strict_violation(node["items"], pointer_step(at, "items"), False)
+        if found is not None:
+            return found
+    if "anyOf" in node:
+        branches = node["anyOf"]
+        if not isinstance(branches, list) or not branches:
+            return pointer_step(at, "anyOf")
+        base = pointer_step(at, "anyOf")
+        for index, branch in enumerate(branches):
+            found = strict_violation(branch, pointer_step(base, index), False)
+            if found is not None:
+                return found
+    if "$defs" in node:
+        entries = node["$defs"]
+        if not isinstance(entries, dict):
+            return pointer_step(at, "$defs")
+        base = pointer_step(at, "$defs")
+        for name, child in entries.items():
+            found = strict_violation(child, pointer_step(base, name), False)
+            if found is not None:
+                return found
+    return None
+
+
+def make_strict(node):
+    """`node` with `additionalProperties: false` and every property in `required` on each object schema, and whether
+    anything changed. The strict form only narrows the schema. Only the places `strict_violation` walks are changed,
+    and a value it would refuse anyway (a `required` that is not a list of names, an `additionalProperties` that is a
+    schema) is left as it is."""
+    if not isinstance(node, dict):
+        return node, False
+    out = dict(node)
+    changed = False
+    if names_object(out):
+        if "additionalProperties" not in out or out["additionalProperties"] is True:
+            out["additionalProperties"] = False
+            changed = True
+        fields = out.get("properties")
+        required = out.get("required", [])
+        if isinstance(fields, dict) and fields and isinstance(required, list) \
+                and all(isinstance(name, str) for name in required):
+            missing = [name for name in fields if name not in required]
+            if missing:
+                out["required"] = list(required) + missing
+                changed = True
+        if isinstance(fields, dict):
+            made = {}
+            for name, child in fields.items():
+                made[name], was = make_strict(child)
+                changed = changed or was
+            out["properties"] = made
+    if "items" in out:
+        out["items"], was = make_strict(out["items"])
+        changed = changed or was
+    if isinstance(out.get("anyOf"), list):
+        branches = [make_strict(branch) for branch in out["anyOf"]]
+        out["anyOf"] = [branch for branch, _ in branches]
+        changed = changed or any(was for _, was in branches)
+    if isinstance(out.get("$defs"), dict):
+        entries = {name: make_strict(child) for name, child in out["$defs"].items()}
+        out["$defs"] = {name: child for name, (child, _) in entries.items()}
+        changed = changed or any(was for _, was in entries.values())
+    return out, changed
+
+
+def minified_size(value):
+    """The bytes of `value` as compact JSON, which is how the host measures a schema."""
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def json_node(value, line):
+    """A syntax node for the JSON value `value`, as the parser would have made it."""
+    if value is None:
+        return {"k": "null", "line": line}
+    if isinstance(value, bool):
+        return {"k": "bool", "value": value, "line": line}
+    if isinstance(value, (int, float)):
+        node = {"k": "num", "text": repr(abs(value)) if isinstance(value, float) else str(abs(value)), "line": line}
+        return {"k": "unary", "op": "-", "e": node, "line": line} if value < 0 else node
+    if isinstance(value, str):
+        return {"k": "str", "value": value, "line": line}
+    if isinstance(value, list):
+        return {"k": "array", "items": [json_node(item, line) for item in value], "line": line}
+    return {"k": "object", "props": [("prop", key, json_node(item, line), line) for key, item in value.items()],
+            "line": line}
 
 
 # --- Assembly -----------------------------------------------------------------------------------------------------------

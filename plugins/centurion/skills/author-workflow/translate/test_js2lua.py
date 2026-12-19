@@ -1827,6 +1827,138 @@ def translate_script_text(source):
     return js2lua.translate(source, "flow", 1, "/abs/repo")["files"]["main.lua"]
 
 
+VECTORS = REPO / "src" / "host" / "testdata" / "strict-schema-vectors.json"
+CODEX = "vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', tools: ['Read']"
+CLAUDE = "vendor: 'claude', model: 'haiku', effort: 'low', tools: ['Read']"
+
+
+def schema_call(schema, vendor=CODEX, head=""):
+    """A one-call script whose call has `schema`, given as JavaScript text, after the `head` statements."""
+    source = call_source(f"{{ {vendor}, schema: {schema} }}")
+    return source.replace("\nconst note", "\n" + head + "\nconst note", 1) if head else source
+
+
+class StrictSchemaTest(unittest.TestCase):
+    """A Codex call's literal schema is made strict, or refused as the host would refuse it, when translating."""
+
+    def test_the_translator_and_the_host_agree_on_every_shared_vector(self):
+        vectors = json.loads(VECTORS.read_text(encoding="utf-8"))["vectors"]
+        self.assertGreaterEqual(len(vectors), 20)
+        for vector in vectors:
+            self.assertEqual(js2lua.strict_violation(vector["schema"]), vector["pointer"], vector["name"])
+
+    def test_a_schema_that_is_not_strict_is_made_strict_and_the_change_is_named(self):
+        result = js2lua.translate(schema_call("{ type: 'object', properties: { a: { type: 'string' } } }"), None, 1,
+                                  "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("schema_made_strict", names_of(result["meaning_changes"]))
+        main = result["files"]["main.lua"]
+        self.assertIn('additionalProperties = false', main)
+        self.assertIn('required = {"a"}', main)
+        self.assertIn("schema_made_strict", main.split("\n\n")[0])  # the header names it
+
+    def test_every_object_node_and_every_property_is_made_strict(self):
+        schema = ("{ type: 'object', properties: { list: { type: 'array', items: { type: 'object', properties: "
+                  "{ x: { type: 'integer' }, y: { type: 'string' } }, required: ['y'] } }, "
+                  "maybe: { anyOf: [{ type: 'object', properties: { z: { type: 'boolean' } } }, { type: 'null' }] } }, "
+                  "required: ['list'], additionalProperties: true }")
+        made, changed = js2lua.make_strict(json.loads(json.dumps(eval_js(schema))))
+        self.assertTrue(changed)
+        self.assertIsNone(js2lua.strict_violation(made))
+        self.assertEqual(made["required"], ["list", "maybe"])
+        self.assertEqual(made["properties"]["list"]["items"]["required"], ["y", "x"])
+        self.assertIs(made["properties"]["list"]["items"]["additionalProperties"], False)
+        self.assertEqual(made["properties"]["maybe"]["anyOf"][0]["required"], ["z"])
+        again, changed = js2lua.make_strict(made)
+        self.assertFalse(changed)
+        self.assertEqual(again, made)
+
+    def test_a_schema_already_strict_is_unchanged_and_names_nothing(self):
+        strict = "{ type: 'object', properties: { a: { type: 'string' } }, required: ['a'], additionalProperties: false }"
+        result = js2lua.translate(schema_call(strict), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("schema_made_strict", names_of(result["meaning_changes"]))
+        self.assertNotIn("schema_unchecked", names_of(result["meaning_changes"]))
+
+    def test_a_keyword_outside_the_strict_subset_is_refused_with_the_hosts_pointer(self):
+        result = js2lua.translate(schema_call("{ type: 'object', properties: { a: { type: 'string', minLength: 1 } } }"),
+                                  None, 1, "/abs/repo")
+        self.assertFalse(result["ok"])
+        self.assertIn("schema_not_strict:/properties/a/minLength", names_of(result["problems"]))
+        self.assertRegex("schema_not_strict:/properties/a/minLength", r"^[A-Za-z0-9_:.\-/~$]{1,80}$")
+        root = js2lua.translate(schema_call("{ type: 'string' }"), None, 1, "/abs/repo")
+        self.assertIn("schema_not_strict:/type", names_of(root["problems"]))
+
+    def test_the_pointer_in_the_name_keeps_to_safe_characters(self):
+        hostile = "a b\"\n\u00e9/~"
+        result = js2lua.translate(schema_call("{ type: 'object', properties: { " + json.dumps(hostile) +
+                                              ": { type: 'string', pattern: 'x' } } }"), None, 1, "/abs/repo")
+        names = [name for name in names_of(result["problems"]) if name.startswith("schema_not_strict:")]
+        self.assertEqual(len(names), 1, result["problems"])
+        self.assertRegex(names[0], r"^[A-Za-z0-9_:.\-/~$]{1,80}$")
+
+    def test_a_claude_call_keeps_its_schema_whatever_it_holds(self):
+        schema = "{ type: 'object', properties: { a: { type: 'string', minLength: 1 } } }"
+        result = js2lua.translate(schema_call(schema, CLAUDE), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("schema_made_strict", names_of(result["meaning_changes"]))
+        self.assertNotIn("additionalProperties", result["files"]["main.lua"])
+
+    def test_a_schema_in_a_constant_is_made_strict_for_codex_and_left_alone_for_claude(self):
+        head = "const shape = { type: 'object', properties: { a: { type: 'string' } } }"
+        codex = js2lua.translate(schema_call("shape", CODEX, head), None, 1, "/abs/repo")
+        self.assertTrue(codex["ok"], codex)
+        self.assertIn("schema_made_strict", names_of(codex["meaning_changes"]))
+        self.assertIn('additionalProperties = false', codex["files"]["main.lua"])
+        claude = js2lua.translate(schema_call("shape", CLAUDE, head), None, 1, "/abs/repo")
+        self.assertNotIn("schema_made_strict", names_of(claude["meaning_changes"]))
+        self.assertNotIn("additionalProperties", claude["files"]["main.lua"].split("local shape")[-1])
+
+    def test_a_default_vendor_of_codex_makes_the_schema_strict(self):
+        source = call_source("{ model: 'gpt-6.2-astra', effort: 'high', tools: ['Read'], "
+                             "schema: { type: 'object', properties: { a: { type: 'string' } } } }")
+        result = js2lua.translate(source, None, 1, "/abs/repo", default_vendor="codex")
+        self.assertIn("schema_made_strict", names_of(result["meaning_changes"]))
+
+    def test_a_schema_the_translator_cannot_read_is_reported_and_left_to_the_host(self):
+        head = "const shape = (name) => ({ type: 'object', properties: { [name]: { type: 'string' } } })"
+        result = js2lua.translate(schema_call("args.schema", CODEX), None, 1, "/abs/repo")
+        self.assertTrue(result["ok"], result)
+        self.assertIn("schema_unchecked", names_of(result["meaning_changes"]))
+        self.assertNotIn("schema_unchecked", names_of(js2lua.translate(schema_call("args.schema", CLAUDE), None, 1,
+                                                                       "/abs/repo")["meaning_changes"]))
+
+    def test_a_schema_over_16384_bytes_is_refused_for_both_vendors(self):
+        fields = ", ".join(f"f{i}: {{ type: 'string' }}" for i in range(700))
+        for vendor in (CODEX, CLAUDE):
+            result = js2lua.translate(schema_call("{ type: 'object', properties: { " + fields + " } }", vendor), None, 1,
+                                      "/abs/repo")
+            self.assertFalse(result["ok"], vendor)
+            self.assertIn("schema_too_large", names_of(result["problems"]), vendor)
+        small = ", ".join(f"f{i}: {{ type: 'string' }}" for i in range(20))
+        self.assertTrue(js2lua.translate(schema_call("{ type: 'object', properties: { " + small + " } }", CLAUDE), None, 1,
+                                         "/abs/repo")["ok"])
+
+    def test_the_size_of_a_codex_schema_is_measured_after_it_is_made_strict(self):
+        # 400 fields: under the limit as written, over it once every field is `required` and the object closed.
+        fields = ", ".join(f"f{i}: {{ type: 'string' }}" for i in range(400))
+        source = "{ type: 'object', properties: { " + fields + " } }"
+        size = js2lua.minified_size(eval_js(source))
+        self.assertLess(size, 16384)
+        grown = js2lua.make_strict(eval_js(source))[0]
+        self.assertGreater(js2lua.minified_size(grown), size)
+
+
+def eval_js(text):
+    """A JavaScript object literal of strings, arrays and objects as a Python value, through the translator's parser."""
+    problems = []
+    program = js2lua.parse("export const meta = { name: 'x' }\nconst v = " + text + "\n", problems)
+    ok, value = js2lua.Translator(problems, None, None, None, None, None).json_literal(
+        next(st for st in program if st["k"] == "var" and st["decls"][0][0] == ("id", "v"))["decls"][0][1], set())
+    assert ok and not problems, problems
+    return value
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude.
 
@@ -2337,6 +2469,27 @@ class RunTest(unittest.TestCase):
             pinned = self.paste_and_run(root, repo, database, env, path, "--version", "1")
             self.assertEqual(pinned.returncode, 1, pinned.stdout)
             self.assertIn("pass --version 2", pinned.stdout)
+
+    def test_a_codex_schema_that_was_not_strict_runs_once_made_strict(self):
+        """The host refuses a Codex schema outside the strict subset, so a script whose schema is not strict used to fail
+        at its call. Translated, the schema is strict and the codex the host launches receives it so."""
+        with TemporaryDirectory() as root:
+            log = Path(root) / "schema.json"
+            wrapper = Path(root) / "codex"
+            wrapper.write_text('#!/bin/sh\nprevious=\nfor arg in "$@"; do\n'
+                               f'  [ "$previous" = "--output-schema" ] && cat "$arg" > "{log}"\n'
+                               '  previous=$arg\ndone\n'
+                               f'exec "{FAKE_CODEX}" "$@"\n')
+            wrapper.chmod(0o755)
+            repo, database, env = self.run_env(root, CENTURION_CODEX=str(wrapper))
+            self.install_translation(database, env, "codex-schema.js", Path(root) / "bundle", repo)
+            run = self.centurion(database, "run", "start", "codex-schema-js@1", "--input", "{}", "--wait", "--timeout",
+                                 "60", "--local", **env)
+            self.assertIn("completed", run.stdout, run.stdout + run.stderr)
+            self.assertEqual(self.result_of(run)["result"]["review"], {"verdict": "clean", "findings": []})
+            schema = json.loads(log.read_text())
+            self.assertIsNone(js2lua.strict_violation(schema))
+            self.assertEqual(schema["required"], ["verdict", "findings"])
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:

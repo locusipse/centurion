@@ -1,0 +1,382 @@
+{
+ "vectors": [
+  {
+   "name": "a strict schema with nested objects, anyOf and $defs",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "findings": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "file": {
+         "type": "string",
+         "description": "path"
+        },
+        "severity": {
+         "enum": [
+          "low",
+          "high"
+         ]
+        },
+        "note": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "file",
+        "severity",
+        "note"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "verdict": {
+      "$ref": "#/$defs/verdict"
+     }
+    },
+    "required": [
+     "findings",
+     "verdict"
+    ],
+    "additionalProperties": false,
+    "$defs": {
+     "verdict": {
+      "type": "string",
+      "enum": [
+       "pass",
+       "fail"
+      ]
+     }
+    }
+   },
+   "pointer": null
+  },
+  {
+   "name": "a property missing from required",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "string"
+     },
+     "b": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "a"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/required"
+  },
+  {
+   "name": "additionalProperties missing",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "a"
+    ]
+   },
+   "pointer": "/additionalProperties"
+  },
+  {
+   "name": "additionalProperties true",
+   "schema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": true
+   },
+   "pointer": "/additionalProperties"
+  },
+  {
+   "name": "an unknown keyword at the root",
+   "schema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false,
+    "minProperties": 1
+   },
+   "pointer": "/minProperties"
+  },
+  {
+   "name": "an unknown keyword nested",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "string",
+      "pattern": "^x"
+     }
+    },
+    "required": [
+     "a"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/a/pattern"
+  },
+  {
+   "name": "a pointer token with a slash",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a/b": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "type": "string"
+       }
+      },
+      "required": [],
+      "additionalProperties": false
+     }
+    },
+    "required": [
+     "a/b"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/a~1b/required"
+  },
+  {
+   "name": "a pointer token with a tilde",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "y~": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "required": [
+        "y~"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "x"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/x/items/properties/y~0/minimum"
+  },
+  {
+   "name": "a keyword inside anyOf",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "v": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "oneOf": []
+       }
+      ]
+     }
+    },
+    "required": [
+     "v"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/v/anyOf/1/oneOf"
+  },
+  {
+   "name": "a definition that is not strict",
+   "schema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false,
+    "$defs": {
+     "d": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   },
+   "pointer": "/$defs/d/additionalProperties"
+  },
+  {
+   "name": "a const without a type",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "mode": {
+      "const": "fast"
+     }
+    },
+    "required": [
+     "mode"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/mode/type"
+  },
+  {
+   "name": "a const without a type inside anyOf",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "v": {
+      "anyOf": [
+       {
+        "type": "string",
+        "const": "a"
+       },
+       {
+        "const": "b"
+       }
+      ]
+     }
+    },
+    "required": [
+     "v"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/v/anyOf/1/type"
+  },
+  {
+   "name": "a root that is not an object",
+   "schema": {
+    "type": "string"
+   },
+   "pointer": "/type"
+  },
+  {
+   "name": "a root without a type",
+   "schema": {
+    "properties": {},
+    "additionalProperties": false
+   },
+   "pointer": "/type"
+  },
+  {
+   "name": "an empty object",
+   "schema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "pointer": null
+  },
+  {
+   "name": "an object with no properties key",
+   "schema": {
+    "type": "object",
+    "additionalProperties": false
+   },
+   "pointer": null
+  },
+  {
+   "name": "a required that is not a list",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "string"
+     }
+    },
+    "required": "a",
+    "additionalProperties": false
+   },
+   "pointer": "/required"
+  },
+  {
+   "name": "properties that is not an object",
+   "schema": {
+    "type": "object",
+    "properties": [],
+    "additionalProperties": false
+   },
+   "pointer": "/properties"
+  },
+  {
+   "name": "an items that is not a schema",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "type": "array",
+      "items": true
+     }
+    },
+    "required": [
+     "x"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/x/items"
+  },
+  {
+   "name": "an empty anyOf",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "x": {
+      "anyOf": []
+     }
+    },
+    "required": [
+     "x"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/x/anyOf"
+  },
+  {
+   "name": "minLength on a string",
+   "schema": {
+    "type": "object",
+    "properties": {
+     "a": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "required": [
+     "a"
+    ],
+    "additionalProperties": false
+   },
+   "pointer": "/properties/a/minLength"
+  },
+  {
+   "name": "a list type at the root",
+   "schema": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "properties": {},
+    "additionalProperties": false
+   },
+   "pointer": "/type"
+  }
+ ]
+}
