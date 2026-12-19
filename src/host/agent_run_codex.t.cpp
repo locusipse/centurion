@@ -647,6 +647,26 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
   CHECK_FALSE(alive(kid));
 }
 
+// A command of a call can start a process that outlives it: `nohup` keeps it in the call's process group, `setsid` takes it
+// out of it. When the call ends, neither stays: the group is ended with the call, and a process that left it is found by
+// the profile it still runs under and ended too.
+TEST_CASE("a process a Codex call left running ends with the call", "[host][agent][codex]") {
+  auto const f = fixture{};
+  for (auto const* mode : {"leave-in-group", "leave-profiled"}) {
+    CAPTURE(mode);
+    auto const result = f.run(fixture::scope(uuid()), f.call(mode, R"(,"commands":true)"));
+    CHECK(result.outcome_ == outcome::completed);
+    auto pids = std::istringstream{read(f.root() / "pids")};
+    auto left = 0;
+    REQUIRE(pids >> left);
+    for (auto wait = 0; wait < 60 && alive(left); ++wait) {
+      std::this_thread::sleep_for(50ms);
+    }
+    CHECK_FALSE(alive(left));
+    ::kill(left, SIGKILL);
+  }
+}
+
 TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {
   SECTION("codex_not_found") {
     auto f             = fixture{};
