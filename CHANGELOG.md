@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `js2lua.py --allow-model VENDOR=MODEL` (repeatable) adds a model to the
+  grant for a vendor the script calls, shown with the grant before `--run`
+  installs.
 - The translator reads flat array destructuring, `const [a, , b] = await
   parallel(...)`: plain names and holes, one evaluation of the value and an
   indexed read per name. A rest element, a default, a nested pattern and a

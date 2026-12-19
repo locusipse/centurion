@@ -3,7 +3,7 @@
 
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
                 [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
-                [--command-prefix "make test" ...] [--strict]
+                [--allow-model VENDOR=MODEL ...] [--command-prefix "make test" ...] [--strict]
     js2lua.py --catalogue DIR [--default-model MODEL] [--default-effort EFFORT] [--repository PATH] [--json] ...
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
@@ -4119,13 +4119,15 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
               command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD,
               isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES, read_dirs: list | None = None,
-              script_sha256: str | None = None):
+              script_sha256: str | None = None, allow_models: list | None = None):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
     prefixes, turns a call's `Bash` tool into commands under the grant; `read_dirs`, absolute real paths checked by
     `read_dir_error`, are directories every Claude call may read and never write (the grant's `read_dirs`).
-    `script_sha256` is the hash of the script's bytes, written in the header; without it, the hash of `src`."""
+    `script_sha256` is the hash of the script's bytes, written in the header; without it, the hash of `src`.
+    `allow_models` is a list of (vendor, model) the grant allows besides the models the script names, for a start that
+    chooses another model; the vendor must be one the script calls."""
     if script_sha256 is None:
         script_sha256 = hashlib.sha256(src.encode("utf-8")).hexdigest()
     problems: list = []
@@ -4176,6 +4178,12 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         # agent.run's version 2 limits: each vendor used, with its models and efforts, and a
         # budget only when Claude is used.
         vendors = [vendor for vendor in VENDORS if vendor in translator.vendors]
+        for vendor, model in allow_models or []:
+            if vendor not in vendors:
+                return {"ok": False, "error": f"--allow-model {vendor}={model}: the script has no call on {vendor}; "
+                                              "choose the vendor with --default-vendor or a call's vendor option",
+                        "problems": [], "meaning_changes": meaning}
+            translator.models[vendor].add(model)
         limits = {
             "repository": repository,
             "vendors": vendors,
@@ -4250,6 +4258,9 @@ def option_error(args) -> str | None:
         return "--default-effort must be one of " + ", ".join(EFFORTS)
     if args.default_vendor is not None and args.default_vendor not in VENDORS:
         return "--default-vendor must be one of " + ", ".join(VENDORS)
+    if allow_models(args.allow_model) is None:
+        return ("--allow-model must be VENDOR=MODEL: a vendor of " + ", ".join(VENDORS) + " and a model of 1 to 64 "
+                "characters of A-Z, a-z, 0-9, '.', '_' and '-'")
     prefixes = command_prefixes(args.command_prefix)
     if prefixes is None:
         return (f"--command-prefix must be 1 to {MAX_COMMAND_PREFIXES} prefixes of 1 to {MAX_COMMAND_TOKENS} words, "
@@ -4277,6 +4288,19 @@ def option_error(args) -> str | None:
         except ValueError:
             return "--input must be a JSON object"
     return None
+
+
+def allow_models(values):
+    """The `--allow-model` values as (vendor, model) pairs, without repeats and in their order, or None when one is not
+    VENDOR=MODEL with a vendor the grant knows and a model the host accepts."""
+    pairs = []
+    for value in values or []:
+        vendor, separator, model = value.partition("=")
+        if not separator or vendor not in VENDORS or not MODEL_RE.match(model):
+            return None
+        if (vendor, model) not in pairs:
+            pairs.append((vendor, model))
+    return pairs
 
 
 def read_dir_error(value, repository):
@@ -4450,6 +4474,9 @@ def main(argv=None):
     parser.add_argument("--default-effort", help="the effort for a call that names none (recorded as default_effort:E)")
     parser.add_argument("--default-vendor", help="the vendor for a call that names none, claude (the default) or codex "
                                                  "(each Codex call is recorded as vendor:codex)")
+    parser.add_argument("--allow-model", action="append", metavar="VENDOR=MODEL",
+                        help="a model the grant allows besides the ones the script names, for a vendor the script "
+                             "calls (claude or codex); repeatable. The grant is shown before --run installs anything")
     parser.add_argument("--command-prefix", action="append", metavar="PREFIX",
                         help="a command a call with the Bash tool may run, as words (\"make test\"); repeatable. "
                              "Bash becomes commands under the grant (recorded as commands_prefixes)")
@@ -4497,7 +4524,7 @@ def main(argv=None):
         return 1
     result = translate(src, args.name, args.version or 1, args.repository, args.default_model, args.default_effort,
                        args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                       args.isolated_worktrees, read_dirs(args.read_dir), sha256)
+                       args.isolated_worktrees, read_dirs(args.read_dir), sha256, allow_models(args.allow_model))
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
@@ -4568,7 +4595,7 @@ def main_run(args):
     def translated(version):
         return translate(src, args.name, version, args.repository, args.default_model, args.default_effort,
                          False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                         args.isolated_worktrees, read_dirs(args.read_dir), sha256)
+                         args.isolated_worktrees, read_dirs(args.read_dir), sha256, allow_models(args.allow_model))
 
     result = translated(args.version or 1)
     if not result["ok"]:

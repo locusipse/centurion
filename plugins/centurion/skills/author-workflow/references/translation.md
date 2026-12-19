@@ -16,7 +16,7 @@ translating needs `python3` and nothing else.
 ```sh
 python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
-  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
+  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] [--allow-model VENDOR=MODEL ...] \
   [--command-prefix "make test" ...] [--max-run-usd USD] [--read-dir /abs/dir ...] [--strict] [--json]
 ```
 
@@ -32,6 +32,11 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   characters of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. An invalid value exits 1.
 - `--default-vendor V` gives a call that names no `vendor` the vendor `V`, `claude` or `codex`; without it the
   vendor is `claude` (see [Vendor](#vendor)). Any other value exits 1.
+- `--allow-model VENDOR=MODEL`, repeatable, adds `MODEL` to the grant's models for `VENDOR` (`claude` or `codex`)
+  besides the ones the script names, so a later start can run the workflow on that model. The calls keep the
+  script's models; `--run` prints the grant before it installs anything. The script must call that vendor (a
+  vendor the grant does not list is refused: choose it with `--default-vendor` or a call's `vendor` option). An invalid
+  value exits 1.
 - `--command-prefix "make test"`, repeatable, lets a call whose `tools` hold `Bash` run commands under the grant
   (see [Commands](#commands)). Each value is 1 to 8 words, each 1 to 128 characters of `A-Z`, `a-z`, `0-9` and
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.

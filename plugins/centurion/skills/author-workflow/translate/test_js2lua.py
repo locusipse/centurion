@@ -2012,6 +2012,41 @@ def eval_js(text):
     return value
 
 
+class AllowModelTest(unittest.TestCase):
+    """`--allow-model VENDOR=MODEL` widens the grant's models, for a start that chooses another model."""
+
+    def limits(self, result):
+        self.assertTrue(result["ok"], result)
+        return json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+
+    def test_an_allowed_model_joins_the_grant_of_its_vendor_only(self):
+        result = js2lua.translate(fixture("vendors"), None, 1, "/abs/repo", command_prefixes=[["make", "test"]],
+                                  allow_models=[("codex", "gpt-6.3-terra"), ("claude", "sonnet"),
+                                                ("codex", "gpt-6.3-terra")])
+        limits = self.limits(result)
+        self.assertEqual(limits["models"], {"claude": ["haiku", "sonnet"], "codex": ["gpt-6.2-astra", "gpt-6.3-terra"]})
+        self.assertEqual(limits["efforts"], {"claude": ["low"], "codex": ["high"]})
+        # The calls themselves still name the script's models.
+        main = result["files"]["main.lua"]
+        self.assertNotIn("gpt-6.3-terra", main)
+        self.assertNotIn("sonnet", main)
+
+    def test_a_vendor_the_script_does_not_call_is_refused_not_added(self):
+        source = call_source("{ model: 'haiku', effort: 'low', tools: ['Read'] }")
+        result = js2lua.translate(source, None, 1, "/abs/repo", allow_models=[("codex", "gpt-6.3-terra")])
+        self.assertFalse(result["ok"])
+        self.assertIn("--allow-model codex=gpt-6.3-terra: the script has no call on codex", result["error"])
+
+    def test_the_command_line_checks_each_value(self):
+        script = str(HERE / "fixtures" / "vendors.js")
+        for value in ("codex", "gemini=x", "codex=", "codex=a b", "=x", "codex=" + "m" * 65):
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(js2lua.main([script, "--repository", "/abs/repo", "--allow-model", value]), 1, value)
+            self.assertIn("--allow-model must be VENDOR=MODEL", printed.getvalue(), value)
+        self.assertEqual(js2lua.allow_models(["claude=sonnet", "codex=gpt-6.3-terra", "claude=sonnet"]),
+                         [("claude", "sonnet"), ("codex", "gpt-6.3-terra")])
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude.
 
@@ -2548,6 +2583,21 @@ class RunTest(unittest.TestCase):
             schema = json.loads(log.read_text())
             self.assertIsNone(js2lua.strict_violation(schema))
             self.assertEqual(schema["required"], ["verdict", "findings"])
+
+    def test_an_allowed_model_is_in_the_grant_that_run_prints_before_it_installs(self):
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root, CENTURION_CODEX=str(FAKE_CODEX))
+            run = self.paste_and_run(root, repo, database, env, HERE / "fixtures" / "codex-schema.js",
+                                     "--allow-model", "codex=gpt-6.3-terra")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = run.stdout.splitlines()
+            granted = next(i for i, line in enumerate(lines) if "gpt-6.3-terra" in line)
+            self.assertTrue(lines[granted].startswith("  agent.run: "), lines[granted])
+            self.assertIn('"gpt-6.2-astra"', lines[granted])
+            installed = next(i for i, line in enumerate(lines) if line.startswith("installed "))
+            self.assertLess(granted, installed)
+            # The run itself still uses the model the script names.
+            self.assertIn("completed", run.stdout)
 
     def test_isolated_calls_past_the_grant_end_the_run_refused(self):
         with TemporaryDirectory() as root:
