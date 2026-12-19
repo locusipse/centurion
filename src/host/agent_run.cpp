@@ -701,6 +701,21 @@ auto private_codex_home(std::filesystem::path const& call_dir) -> std::optional<
   return home;
 }
 
+/// A Codex call's environment: its own TMPDIR and the caches under it, its private home, and what lets the tools it runs
+/// work inside the profile: git reads no global configuration (HOME is the owner's, which the profile does not open), and
+/// Apple's tool cache and the compiler's module cache are in the TMPDIR instead of `/var/folders`, which it may not write.
+/// The TMPDIR of a Codex call: `tmp` in the call's directory, mode 0700. It is the only writable path of the profile
+/// besides the worktree; the call's private home is its sibling, outside the profile.
+auto private_tmpdir(std::filesystem::path const& call_dir) -> std::optional<std::filesystem::path> {
+  auto const tmpdir = call_dir / "tmp";
+  auto       error  = std::error_code{};
+  if (!std::filesystem::create_directory(tmpdir, error) || error) {
+    return std::nullopt;
+  }
+  std::filesystem::permissions(tmpdir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+  return error ? std::nullopt : std::optional{tmpdir};
+}
+
 auto codex_environment(options const& settings, std::filesystem::path const& tmpdir, std::filesystem::path const& codex_home)
     -> environment {
   auto out = base_environment();
@@ -709,6 +724,9 @@ auto codex_environment(options const& settings, std::filesystem::path const& tmp
   for (auto const name : cache_variables) {
     out.emplace_back(std::string{name}, (tmpdir / "cache" / name).string());
   }
+  out.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  out.emplace_back("xcrun_db", (tmpdir / "xcrun_db").string());
+  out.emplace_back("CLANG_MODULE_CACHE_PATH", (tmpdir / "cache" / "clang").string());
   out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
   return out;
 }
@@ -827,13 +845,14 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     out.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto const home = private_codex_home(scratch.path());
-  if (!home) {
+  auto const home   = private_codex_home(scratch.path());
+  auto const tmpdir = private_tmpdir(scratch.path());
+  if (!home || !tmpdir) {
     auto out     = agent_contract::result{};
     out.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto const env     = codex_environment(settings, scratch.path(), *home);
+  auto const env     = codex_environment(settings, *tmpdir, *home);
   auto const version = capture({codex->string(), "--version"}, env, 15s);
   if (!version || version->code_ != 0 || !codex_version_ok(version->out_)) {
     return early(reason::codex_version);
@@ -864,7 +883,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     }
     return early(std::get<reason>(tree.error()));
   }
-  auto const paths = codex_profile_paths(settings, *codex, scratch.path(), tree->path_, true);
+  auto const paths = codex_profile_paths(settings, *codex, *tmpdir, tree->path_, true);
   if (!paths) {
     return early(reason::worktree_failed);
   }
@@ -938,6 +957,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   out.exit_code_ = ended.exit_code_;
   // Codex cannot limit commands to prefixes: the profile is all that bounds them.
   out.commands_sandbox_only_ = call.commands_;
+  out.tool_directories_.assign(agent_contract::codex_tool_directories.begin(), agent_contract::codex_tool_directories.end());
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
   }
@@ -1119,15 +1139,17 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
     out.result_.outcome_ = outcome::launch_failure;
     return out;
   }
-  auto home = std::optional<std::filesystem::path>{};
+  auto home   = std::optional<std::filesystem::path>{};
+  auto tmpdir = std::optional<std::filesystem::path>{};
   if (codex) {
-    home = private_codex_home(scratch.path());
-    if (!home) {
+    home   = private_codex_home(scratch.path());
+    tmpdir = private_tmpdir(scratch.path());
+    if (!home || !tmpdir) {
       out.result_.outcome_ = outcome::launch_failure;
       return out;
     }
   }
-  auto const env     = codex ? codex_environment(settings, scratch.path(), *home) : claude_environment(settings);
+  auto const env     = codex ? codex_environment(settings, *tmpdir, *home) : claude_environment(settings);
   auto const version = capture({program->string(), "--version"}, env, 15s);
   auto const fresh =
       version && version->code_ == 0 &&
@@ -1162,7 +1184,7 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
   // prompt from stdin, and at `-` for Codex, which reads stdin when its prompt is `-`. It never appears in the process
   // list, and no limit on one argument bounds it.
   auto const profile =
-      codex ? codex_profile_paths(settings, *program, scratch.path(), work, false).value_or({}) : agent_contract::codex_paths{};
+      codex ? codex_profile_paths(settings, *program, *tmpdir, work, false).value_or({}) : agent_contract::codex_paths{};
   auto argv = codex ? agent_contract::codex_argv(program->string(), call, real(work).value_or(work), schema, profile)
                     : agent_contract::argv(program->string(), call);
   if (argv.size() < 2 || argv.back() != call.prompt_ || argv[argv.size() - 2] != "--") {

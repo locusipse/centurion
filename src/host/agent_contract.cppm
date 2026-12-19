@@ -334,6 +334,12 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 /// The name of the permission profile every Codex call runs under.
 export inline constexpr std::string_view codex_profile_name = "centurion";
 
+/// The standard tool folders every Codex call's permission profile reads, so a call can run git, a compiler and make:
+/// the system, Homebrew's and the local prefixes and the Command Line Tools. A fixed list of the host, shown with the
+/// grant before a translated run and recorded in each Codex call's result.
+export inline constexpr auto codex_tool_directories =
+    std::to_array<std::string_view>({"/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools"});
+
 /// The paths besides the worktree and the grant's read-only directories that a Codex call's permission profile names.
 /// An empty path is left out.
 export struct codex_paths {
@@ -350,9 +356,9 @@ export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
 /// The file system of a Codex call's permission profile, as a TOML inline table: `:minimal` `read`; the worktree
 /// `write` (`read` when @p writes is false); each of @p read_dirs `read`; the paths of @p paths as their members say;
-/// `/tmp` and `/private/tmp` `none`, because `:minimal` leaves them open. A path named twice keeps its widest access.
-/// Paths are quoted with `toml_string`. Everything else on the disk but `:minimal`'s system paths is denied, and the
-/// network is off.
+/// the `codex_tool_directories` `read`; `/tmp` and `/private/tmp` `none`, because `:minimal` leaves them open. A path named twice
+/// keeps its widest access. Paths are quoted with `toml_string`. Everything else on the disk but `:minimal`'s system paths is
+/// denied, and the network is off.
 /// @param writes Whether the worktree is writable.
 /// @param worktree The call's worktree.
 /// @param read_dirs The grant's read-only directories.
@@ -519,6 +525,8 @@ export struct result {
   /// Version 2 Codex with commands: Codex cannot limit commands to prefixes, so the call's permission profile is all
   /// that bounds them.
   bool commands_sandbox_only_{false};
+  /// Version 2 Codex: the tool folders the call's profile could read (`codex_tool_directories`), empty for Claude.
+  std::vector<std::string> tool_directories_{};
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

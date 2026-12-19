@@ -153,9 +153,19 @@ read; the call's own `TMPDIR` write; the repository's git directory read for
 every call, so `git status`, `git diff` and `git log` work and nothing a call
 runs can write a hook, the configuration, a ref or an object there (a hook or a
 config filter planted there would run in the host's own git and in yours); the
-directory of the Codex install read; and `/tmp` and `/private/tmp` denied,
-because `:minimal` leaves them open. Nothing else on the disk is reachable
-beyond `:minimal`'s system paths, and the network is off. Codex cannot limit commands to
+directory of the Codex install read; the standard tool folders read (`/usr`,
+`/opt/homebrew`, `/usr/local` and `/Library/Developer/CommandLineTools`, the
+host's fixed list `codex_tool_directories`, named in the result's
+`tool_directories` and shown with the grant before a translated run); and
+`/tmp` and `/private/tmp` denied, because `:minimal` leaves them open. Nothing
+else on the disk is reachable beyond `:minimal`'s system paths, and the network
+is off. So that git and a compiler run inside it, the call's environment sets
+`GIT_CONFIG_GLOBAL=/dev/null` (your `HOME` is not readable, and your global git
+configuration is not wanted), `xcrun_db` and `CLANG_MODULE_CACHE_PATH` in its
+`TMPDIR`; the first `git`, `cc` or `make` of a call builds Apple's tool cache
+there and takes about a second longer. The call's directory holds its `tmp`
+(the `TMPDIR`, writable) and its private `codex-home` beside it, outside the
+profile. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
 Before the first Codex call of a process the host runs `codex sandbox` under the
@@ -164,8 +174,9 @@ outside it must not. If either does not hold, because the installed Codex
 ignores the profile or does not take it, every Codex call is a `launch_failure`
 with reason `codex_unbounded` before anything is launched. The finding is kept
 for that Codex installation until the process ends.
-A call's `CODEX_HOME` is a private directory of the call that holds only
-links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
+A call's `CODEX_HOME` is a private directory of the call, beside its `TMPDIR` and
+not in it (a command could replace a link inside the `TMPDIR` with one to a
+file of yours), that holds only links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
 

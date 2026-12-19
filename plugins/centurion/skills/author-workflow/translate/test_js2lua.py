@@ -4,6 +4,7 @@ claude. Run with `python3 plugins/centurion/skills/author-workflow/translate/tes
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2236,6 +2237,21 @@ class RunTest(unittest.TestCase):
                 if "--max-budget-usd" in argv:
                     budgets.append(argv[argv.index("--max-budget-usd") + 1])
             self.assertEqual(budgets, ["3", "0.25"])
+
+    def test_the_grant_shown_before_a_run_names_what_a_codex_call_reads(self):
+        """A grant that names Codex is followed by the tool folders every Codex call can read, the host's own list."""
+        grants = [{"capability": "agent.run", "limits": {"vendors": ["claude", "codex"]}}]
+        note = js2lua.codex_grant_note({"grants": grants})
+        for directory in js2lua.CODEX_TOOL_DIRECTORIES:
+            self.assertIn(directory, note)
+        self.assertIn("git directory", note)
+        self.assertIsNone(js2lua.codex_grant_note({"grants": [{"capability": "agent.run", "limits": {"vendors": ["claude"]}}]}))
+        self.assertIsNone(js2lua.codex_grant_note({}))
+        # The host's constant is the same list, in the same order.
+        header = (REPO / "src" / "host" / "agent_contract.cppm").read_text()
+        listed = re.search(r"codex_tool_directories\s*=\s*std::to_array<std::string_view>\(\{([^}]*)\}\)", header)
+        self.assertIsNotNone(listed)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', listed.group(1))), js2lua.CODEX_TOOL_DIRECTORIES)
 
     def test_run_warns_before_the_start_about_args_the_input_lacks(self):
         """The script reads args.name and args.count and the input gives only name: `--run` warns about count before

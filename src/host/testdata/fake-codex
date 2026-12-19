@@ -132,7 +132,9 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
 case " $* " in
 *" --skip-git-repo-check "*) ;;
 *)
-  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  # A worktree has a `.git` file or directory at its top; asking git itself would start Apple's tool shim, which builds a
+  # cache on its first use in each call's TMPDIR and takes over a second.
+  if [ ! -e .git ]; then
     printf 'Not inside a trusted directory and --skip-git-repo-check was not specified.\n' >&2
     exit 1
   fi

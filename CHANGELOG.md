@@ -9,7 +9,14 @@ What changed in each tagged release of this repository, newest first.
   reads its worktree, the grant's `read_dirs`, its own temporary directory, the
   repository's git directory (read-only for every call, so a command cannot
   plant a hook or a config filter that the host's git runs) and the Codex
-  install, and nothing else beyond `:minimal`'s system paths; `/tmp` is denied. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
+  install, and the standard tool folders (`/usr`, `/opt/homebrew`, `/usr/local`
+  and the Command Line Tools, listed in the result's `tool_directories` and
+  shown with the grant before a translated run), and nothing else beyond
+  `:minimal`'s system paths; `/tmp` is denied. A Codex call's environment sets
+  `GIT_CONFIG_GLOBAL=/dev/null` and keeps Apple's tool cache and the compiler's
+  module cache in its own `TMPDIR`, so git, a compiler and make run in the
+  sandbox, and its private Codex home sits beside the `TMPDIR`, outside the
+  profile. A grant's `read_dirs` now applies to Codex calls too. Codex cannot
   limit commands to prefixes, so the result of a Codex call with commands
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile
