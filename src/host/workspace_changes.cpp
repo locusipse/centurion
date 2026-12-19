@@ -551,9 +551,6 @@ auto make_tool(request const& where, std::filesystem::path const& home, std::fil
   auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
   tool.plain_  = {{"PATH", std::string{fixed_path}},
                   {"HOME", home.string()},
-                  {"TMPDIR", home.string()},
-                  {"xcrun_db", (home / "xcrun_db").string()},
-                  {"XDG_CONFIG_HOME", (home / "config").string()},
                   {"LANG", "C"},
                   {"LC_ALL", "C"},
                   {"GIT_CONFIG_GLOBAL", "/dev/null"},
