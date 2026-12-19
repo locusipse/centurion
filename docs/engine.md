@@ -8,7 +8,13 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `e86c4bc` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `e5f8a1d` (the engine's `main`). What the recent pins brought, newest first:
+
+- `e5f8a1d`: the engine's `main` with one additive read: the admission of a
+  bundle run (`bundle_run_admission`) also names the request key its start
+  carried, so a consumer finds the choices it stored under that key before the
+  run started; a child run has no admission, so a consumer reads its root's.
+  No migration.
 
 - `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
