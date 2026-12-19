@@ -371,9 +371,32 @@ private index, and runs git with `GIT_CONFIG_GLOBAL=/dev/null` and
 `GIT_CONFIG_NOSYSTEM=1`. A call that runs in a worktree of its own keeps its
 state as its own result says, not here.
 
-A run started with `delivery start --resume RUN` fetches the state it needs
-from `RUN`'s store into a store of its own, so removing `RUN`'s worktrees and
-store leaves the new run whole. It needs the commit the earlier worktree
-started from: if the repository no longer has it, nothing is reused
-(`resume_base_missing`). `centurion run metrics` counts a reused call apart from
-a real one, with no tokens, cost or latency.
+The runner records a state under the root run's lock, after the call, and
+names it `refs/centurion/states/<activity>` in the store. The ref
+`refs/centurion/worktree` names the state the shared worktree was last
+recorded or set to.
+
+A run started with `delivery start --resume RUN` makes its worktree at the
+commit `RUN`'s worktree started from, and each reused call sets it, under the
+same lock and before the call returns, to the state `RUN` recorded after that
+call: the state is fetched from `RUN`'s store into the new run's store, so
+removing `RUN`'s worktrees and store leaves the new run whole, and a row in
+`call_states` names it, so the new run can itself be resumed. The worktree is
+there, and as the last reused call left it, before anything reads it: the
+workspace changes, the spec capability, a call that runs live and a run whose
+calls were all reused. A reused call's result names the new run's worktree
+(`workspace.path`), and a reused isolated call's `workspace.store` names the
+new run's store, which holds a copy of the kept commit under the same ref.
+The edits of a call that failed in `RUN` are never in it.
+
+It needs the commit the earlier worktree started from: if the repository no
+longer has it, nothing is reused (`resume_base_missing`) and the worktree is
+cut at the repository's `HEAD`. A state that cannot be set because the
+worktree holds changes of a parallel sibling that run live is a miss
+(`worktree_state_conflict`). Each miss is stored with the call's place in the
+run tree, so a process that continues the run (a daemon that retired, or a
+gate answered after a restart) ends the prefix at the same call. In a
+parallel group, a call whose state was set while a sibling ran live, or that
+ran live after a sibling's state was set, has a `mixed_state` note.
+`centurion run metrics` counts a reused call apart from a real one, with no
+tokens, cost or latency, and lists the notes of a resumed run.

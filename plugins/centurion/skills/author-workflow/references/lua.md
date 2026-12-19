@@ -79,11 +79,13 @@ bundle.
   is a `model_calls` row with implementation `reuse` that names the source
   run and activity; `centurion run metrics` counts it under `reused_calls`.
   The resumed run's worktree is cut at the commit `RUN`'s worktree started
-  from and set to the state recorded after the last reused call, so the edits
-  of a call that failed in `RUN` are not there. A call for which nothing was
-  reused has a note saying why (for example `input_changed`,
-  `after_earlier_miss`, `source_failed`, `worktree_state_missing` or
-  `resume_base_missing`).
+  from and set, at each reused call, to the state recorded after it, so it is
+  as the last reused call left it for everything that reads it, and the edits
+  of a call that failed in `RUN` are not there. A resumed run can itself be
+  resumed. A call for which nothing was reused has a note saying why (for
+  example `input_changed`, `input_refused`, `after_earlier_miss`,
+  `source_failed`, `worktree_state_missing` or `resume_base_missing`), which
+  `centurion run metrics RUN` prints.
 
 The choices are written to the store under the start's key before the run
 starts, so a start repeated with the same key and the same options is the same

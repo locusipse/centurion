@@ -147,7 +147,13 @@ Register every new README or spec in this table or from a linked document.
   swaps them into a runtime of its own, never `centuriond`'s.
   `model_override` wraps `turn.call` so a live eval's `--model VENDOR=MODEL`
   rewrites the model of that vendor's turns before the real capability sees
-  them; any other turn passes unchanged.
+  them; any other turn passes unchanged. `start_choices` reads what a
+  `delivery start` chose (models, a run to resume from) from the store under
+  the run's request key, and `resume` wraps `agent.run` and `turn.call` to
+  answer an unchanged call from that run's recorded result: it keeps each miss
+  with its place in `resume_notes`, sets the root's worktree through
+  `agent_run::advance` (under the root's lock, through `state_store`) at every
+  reused call, and writes the `call_states` and `model_calls` rows.
   `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1`: one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,

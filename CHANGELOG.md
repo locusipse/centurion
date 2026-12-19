@@ -32,11 +32,13 @@ What changed in each tagged release of this repository, newest first.
   models of a run's `turn.call` and `agent.run` calls, checked against the
   bundle's grant before any call. `--resume RUN` answers the calls that are
   unchanged from the earlier run `RUN` and runs the rest; its worktree is
-  `RUN`'s as the last reused call left it. The choices are stored under the
+  `RUN`'s as the last reused call left it, set at each reused call under the
+  root run's lock, so a resumed run can be resumed again. The choices are stored under the
   start's key (migration 16), each shared call's worktree state is kept in a
   store of the run's own outside the repository's git directory, a reused call
-  is a `model_calls` row with implementation `reuse`, and `run metrics` counts
-  it under `reused_calls`.
+  is a `model_calls` row with implementation `reuse`, each miss is stored with
+  its place so another process continues the same prefix, and `run metrics`
+  counts reused calls under `reused_calls` and lists why calls were missed.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
