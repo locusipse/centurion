@@ -769,12 +769,14 @@ export struct resume_note_row {
   std::string reason_; ///< One fixed word, 1 to 64 bytes.
   std::string detail_; ///< Text for people, at most 512 bytes.
   /// Where a `miss` call stands in its run tree, as the host encodes it, at most 16384 bytes; empty when the note has none. It is
-  /// what a run that continues in another process reads to rebuild which calls the first miss ended.
+  /// what a run that continues in another process reads to rebuild which calls the first miss ended. `[]` is the place of a miss
+  /// whose position could not be read: no call is exempt from it.
   std::string  position_{};
   std::int64_t recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
 };
 
-/// Records a note. A note of the same kind for the same call is replaced.
+/// Records a note. A note of the same kind for the same call is replaced, except a `miss` that holds a position: the first
+/// miss of a call stays, so a call made again at the same place never erases where the prefix ended.
 /// @param target A connection from `open_writer`.
 /// @param row The note.
 /// @return Success, or `invalid_input` or `storage`.

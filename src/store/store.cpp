@@ -5674,8 +5674,13 @@ auto put_resume_note(database& target, resume_note_row const& row) -> std::expec
   }
   if (auto written =
           execute(*connection,
-                  "insert or replace into resume_notes (root_run_id, run_id, activity_id, kind, reason, detail, "
-                  "position, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, nullif(?7, ''), ?8)",
+                  // A note of the same kind for the same call is replaced, unless it is a miss that holds a place: the first miss
+                  // of a call, which a process that continues the run rebuilds its prefix from, is never overwritten.
+                  "insert into resume_notes (root_run_id, run_id, activity_id, kind, reason, detail, position, recorded_at_ms) "
+                  "values (?1, ?2, ?3, ?4, ?5, ?6, nullif(?7, ''), ?8) "
+                  "on conflict (root_run_id, run_id, activity_id, kind) do update set reason = excluded.reason, "
+                  "detail = excluded.detail, position = excluded.position, recorded_at_ms = excluded.recorded_at_ms "
+                  "where resume_notes.position is null",
                   {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
                    std::string_view{row.kind_}, std::string_view{row.reason_}, std::string_view{row.detail_},
                    std::string_view{row.position_}, row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},

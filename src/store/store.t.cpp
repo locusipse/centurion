@@ -3950,7 +3950,8 @@ TEST_CASE("a miss note keeps where the call stands, and no other note may", "[st
   CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
 }
 
-TEST_CASE("a miss that holds a place is not overwritten by a later note of the call, and a note without one is", "[store][resume]") {
+TEST_CASE("a miss that holds a place is not overwritten by a later note of the call, and a note without one is",
+          "[store][resume]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
@@ -3965,8 +3966,8 @@ TEST_CASE("a miss that holds a place is not overwritten by a later note of the c
                                      .recorded_at_ms_ = 10};
   REQUIRE(store::put_resume_note(*db, note).has_value());
   // The call is made again: its second note has no place, and the first stays.
-  note.reason_         = "after_earlier_miss";
-  note.detail_         = "an earlier call was not answered";
+  note.reason_ = "after_earlier_miss";
+  note.detail_ = "an earlier call was not answered";
   note.position_.clear();
   note.recorded_at_ms_ = 20;
   REQUIRE(store::put_resume_note(*db, note).has_value());
