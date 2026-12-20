@@ -42,7 +42,8 @@ What changed in each tagged release of this repository, newest first.
   the recording of its root's worktrees until it is gone. The host's removal of an
   unchanged isolated worktree, the hash of a blob id and the merge that sets a
   worktree to a state run under the same profile (the removal writes only the
-  worktree and the repository's records of worktrees; the merge writes only the
+  worktree and the repository's record of that worktree, never another
+  worktree's; the merge writes only the
   worktree and the store's temporary files), each selected process is looked at
   again right before it is signalled, a Claude call that can edit files is denied
   `Edit(./.git)` and `Edit(./.git/**)`, and a call whose leader's id could not be

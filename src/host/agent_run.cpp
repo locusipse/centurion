@@ -559,9 +559,9 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
 }
 
 /// Removes the worktree at @p path, asked of the repository's git directory @p common (found from the granted repository,
-/// never through a worktree), under a profile that lets git write only that worktree and the repository's records of
-/// worktrees and read the git directory. A process of a call that left the
-/// call's group and session can still write the tree while git removes it: it swaps a directory of the tree for a link to a
+/// never through a worktree), under a profile that lets git write only that worktree and the repository's own record of it
+/// (`worktree_admin`, not the directory of every worktree's records) and read the git directory. A process of a call that left
+/// the call's group and session can still write the tree while git removes it: it swaps a directory of the tree for a link to a
 /// directory of the owner's between git's look at the path and its opening of it, and git deletes through the link. Under the
 /// profile that deletion fails. A removal that cannot be confined is not run.
 auto remove_worktree(std::filesystem::path const& program, std::filesystem::path const& common, std::filesystem::path const& path,
@@ -571,6 +571,12 @@ auto remove_worktree(std::filesystem::path const& program, std::filesystem::path
   if (!tree || !git_directory) {
     return false;
   }
+  // The records of the worktree to remove, found in the repository's own records. Another worktree's records, which may be
+  // the owner's, are never writable: a link to them planted in the tree would otherwise be followed by git's deletion.
+  auto const admin = worktree_admin(*git_directory, *tree);
+  if (!admin) {
+    return false;
+  }
   std::erase_if(env, [](auto const& entry) { return entry.first.starts_with("GIT_CONFIG_"); });
   env.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
   env.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
@@ -578,8 +584,8 @@ auto remove_worktree(std::filesystem::path const& program, std::filesystem::path
   for (auto& word : hardened({"-C", git_directory->string(), "worktree", "remove", "--force", tree->string()})) {
     argv.push_back(std::move(word));
   }
-  auto const wrapped = git_sandbox::command(
-      std::move(argv), {.read_ = {*git_directory}, .write_ = {*tree, *git_directory / "worktrees"}, .files_ = {}});
+  auto const wrapped =
+      git_sandbox::command(std::move(argv), {.read_ = {*git_directory}, .write_ = {*tree, *admin}, .files_ = {}});
   if (!wrapped) {
     return false;
   }

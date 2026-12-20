@@ -249,8 +249,9 @@ kept, while one could not be. A process that left the group and the session can
 still write the tree while git removes it, and by swapping a directory of the tree
 for a link to a directory of yours it could make git delete through the link. The
 host's removal therefore runs under a profile that lets git write only that
-worktree and the repository's records of worktrees, so the deletion fails and the
-worktree stays. Your own removal of a kept worktree (see Clean up) has no such
+worktree and the repository's own record of it (its directory under
+`<git dir>/worktrees/`, never the records of the repository's other worktrees,
+which may be yours), so the deletion fails and the worktree stays. Your own removal of a kept worktree (see Clean up) has no such
 profile.
 A shared worktree is written by every call of
 the root that runs in it at once (a parallel group), so read-only calls and

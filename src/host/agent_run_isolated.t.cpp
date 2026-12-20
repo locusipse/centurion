@@ -396,7 +396,7 @@ auto removing_git(fixture const& f, std::filesystem::path const& victim, bool re
 
 // A process of a call that left its group and session (the sandbox it runs under still binds it) can swap a directory of the
 // worktree for a link to a directory of the owner's while git removes the worktree; git then deletes through the link. The
-// removal is therefore confined to the worktree and the repository's records of worktrees.
+// removal is therefore confined to the worktree and the repository's record of that worktree.
 TEST_CASE("removing an unchanged isolated worktree deletes nothing outside it", "[host][agent][isolated]") {
   auto       f      = fixture{};
   auto const victim = outside_files(f);
@@ -414,7 +414,7 @@ TEST_CASE("removing an unchanged isolated worktree deletes nothing outside it", 
 // worktrees of the granted repository are among them: the removal may write its own worktree's records and no other.
 TEST_CASE("removing an unchanged isolated worktree leaves the records of another worktree of the repository",
           "[host][agent][isolated]") {
-  auto f           = fixture{};
+  auto       f     = fixture{};
   auto const other = f.root() / "other-worktree";
   REQUIRE(shell("git -C '" + f.repository_.string() + "' worktree add -q --detach '" + other.string() + "'") == 0);
   auto const victim = f.repository_ / ".git" / "worktrees" / "other-worktree";
