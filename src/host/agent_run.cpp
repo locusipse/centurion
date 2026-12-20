@@ -558,6 +558,35 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
   };
 }
 
+/// Removes the worktree at @p path, asked of the repository's git directory @p common (found from the granted repository,
+/// never through a worktree), under a profile that lets git write only that worktree and the repository's records of
+/// worktrees and read the git directory. A process of a call that left the
+/// call's group and session can still write the tree while git removes it: it swaps a directory of the tree for a link to a
+/// directory of the owner's between git's look at the path and its opening of it, and git deletes through the link. Under the
+/// profile that deletion fails. A removal that cannot be confined is not run.
+auto remove_worktree(std::filesystem::path const& program, std::filesystem::path const& common, std::filesystem::path const& path,
+                     environment env) -> bool {
+  auto const tree          = real(path);
+  auto const git_directory = real(common);
+  if (!tree || !git_directory) {
+    return false;
+  }
+  std::erase_if(env, [](auto const& entry) { return entry.first.starts_with("GIT_CONFIG_"); });
+  env.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  env.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
+  auto argv = std::vector<std::string>{program.string()};
+  for (auto& word : hardened({"-C", git_directory->string(), "worktree", "remove", "--force", tree->string()})) {
+    argv.push_back(std::move(word));
+  }
+  auto const wrapped = git_sandbox::command(
+      std::move(argv), {.read_ = {*git_directory}, .write_ = {*tree, *git_directory / "worktrees"}, .files_ = {}});
+  if (!wrapped) {
+    return false;
+  }
+  auto const result = capture(*wrapped, env, 120s);
+  return result && result->code_ == 0;
+}
+
 /// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
 /// that borrows the objects of the repository whose common git directory is @p common. Nothing Centurion records of a
 /// worktree goes into the repository's git directory.
@@ -668,7 +697,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     return std::unexpected(reason::worktree_failed);
   }
   if (!store->restore(path, index, root->base_commit_, *base)) {
-    git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
+    remove_worktree(program, root->git_dir_, path, git_environment());
     return std::unexpected(reason::worktree_failed);
   }
   return worktree{path, *base, true, root->git_dir_};
@@ -714,7 +743,7 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
                                           *head, space.base_commit_)
                           : std::nullopt;
   if (state && *state == space.base_commit_) {
-    if (git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
+    if (remove_worktree(program, *common, space.path_, env)) {
       return;
     }
   }
