@@ -22,6 +22,7 @@ import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.host;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.store;
 
 namespace {
@@ -187,8 +188,13 @@ public:
     REQUIRE(centurion::host::add_store_document_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
-    auto agent            = centurion::host::agent_run::options{};
-    agent.claude_         = CENTURION_FAKE_CLAUDE;
+    auto agent    = centurion::host::agent_run::options{};
+    agent.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    agent.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     agent.worktrees_root_ = _root / "state" / "worktrees";
     agent.evidence_root_  = _root / "state" / "evidence";
     agent.environment_    = {{"FAKE_CLAUDE_LOG", _log.string()}};

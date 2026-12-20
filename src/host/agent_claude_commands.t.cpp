@@ -130,6 +130,10 @@ TEST_CASE("A Claude call with commands adds Bash, one rule per prefix, the sandb
   // tree not.
   CHECK(settings.contains(
       R"("filesystem":{"allowWrite":["/calls/c1"],"denyWrite":["/tmp/claude-501/other","/tmp/claude-501/s"]})"));
+  // With a directory to keep unread, `denyRead` follows `denyWrite`.
+  auto const reading = contract::claude_sandbox_settings({"/calls/c1", {"/tmp/claude-501/s"}, {"/state/states"}});
+  CHECK(reading.contains(
+      R"("filesystem":{"allowWrite":["/calls/c1"],"denyWrite":["/tmp/claude-501/s"],"denyRead":["/state/states"]})"));
 }
 
 TEST_CASE("Without commands a version 2 Claude call reads the stream, with no Bash and no sandbox settings",

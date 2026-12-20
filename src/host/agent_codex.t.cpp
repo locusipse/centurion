@@ -54,34 +54,35 @@ auto stream(std::initializer_list<std::string_view> lines) -> std::string {
 TEST_CASE("A Codex call's argv has its fixed order", "[host][agent_contract][codex]") {
   auto const call     = codex_call(R"(,"system":"Be \"brief\".\nNo shell.")");
   auto const args     = contract::codex_argv("/opt/bin/codex", call, "/state/worktrees/w1", "/state/evidence/r/a.schema.json");
-  auto       expected = std::vector<std::string>{"/opt/bin/codex",
-                                                 "exec",
-                                                 "--json",
-                                                 "--color",
-                                                 "never",
-                                                 "--ephemeral",
-                                                 "--ignore-user-config",
-                                                 "--ignore-rules",
-                                                 "--cd",
-                                                 "/state/worktrees/w1",
-                                                 "--model",
-                                                 "gpt-6.2-astra",
-                                                 "--sandbox",
-                                                 "read-only",
-                                                 "-c",
-                                                 R"(approval_policy="never")",
-                                                 "-c",
-                                                 R"(model_reasoning_effort="high")",
-                                                 "-c",
-                                                 "sandbox_workspace_write.network_access=false",
-                                                 "-c",
-                                                 "project_doc_max_bytes=0",
-                                                 "-c",
-                                                 R"(web_search="disabled")",
-                                                 "-c",
-                                                 "skills.include_instructions=false",
-                                                 "-c",
-                                                 "skills.bundled.enabled=false"};
+  auto       expected = std::vector<std::string>{
+      "/opt/bin/codex",
+      "exec",
+      "--json",
+      "--color",
+      "never",
+      "--ephemeral",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--cd",
+      "/state/worktrees/w1",
+      "--model",
+      "gpt-6.2-astra",
+      "-c",
+      R"(permissions.centurion.filesystem={":minimal"="read", "/state/worktrees/w1"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})",
+      "-c",
+      R"(default_permissions="centurion")",
+      "-c",
+      R"(approval_policy="never")",
+      "-c",
+      R"(model_reasoning_effort="high")",
+      "-c",
+      "project_doc_max_bytes=0",
+      "-c",
+      R"(web_search="disabled")",
+      "-c",
+      "skills.include_instructions=false",
+      "-c",
+      "skills.bundled.enabled=false"};
   for (auto const feature : {"apps", "plugins", "remote_plugin", "plugin_sharing", "skill_mcp_dependency_install", "browser_use",
                              "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "computer_use",
                              "image_generation", "hooks", "multi_agent", "daemon_auto_start", "external_agent_memory_import"}) {
@@ -98,6 +99,7 @@ TEST_CASE("A Codex call's argv has its fixed order", "[host][agent_contract][cod
     CHECK_FALSE(arg.contains("danger"));
     CHECK_FALSE(arg.starts_with("--dangerously"));
     CHECK(arg != "--add-dir");
+    CHECK(arg != "--sandbox");
     CHECK(arg != "--enable");
     CHECK(arg != "--approve-for-me");
     CHECK(arg != "-p");
@@ -121,6 +123,64 @@ TEST_CASE("A Codex call runs read-only unless it can write or asked for commands
   CHECK(contract::codex_sandbox(codex_call(R"(,"tools":["Read","Edit"])")) == "workspace-write");
   CHECK(contract::codex_sandbox(codex_call(R"(,"tools":["Write"])")) == "workspace-write");
   CHECK(contract::codex_sandbox(codex_call(R"(,"commands":true)")) == "workspace-write");
+}
+
+TEST_CASE("A Codex call's permission profile names only what the call may reach", "[host][agent_contract][codex]") {
+  auto const filesystem = [](bool writes, std::vector<std::string> const& read_dirs, contract::codex_paths const& paths) {
+    return contract::codex_filesystem_profile(writes, "/state/worktrees/w1", read_dirs, paths);
+  };
+  SECTION("a read-only call reads its worktree and the git directory, and nothing is writable") {
+    CHECK(
+        filesystem(false, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
+        R"({":minimal"="read", "/state/worktrees/w1"="read", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+  }
+  SECTION("a writing call writes its worktree and never the git directory") {
+    CHECK(
+        filesystem(true, {}, {.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"}) ==
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/state/tmp/c1"="write", "/repo/.git"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+  }
+  SECTION("each read directory is read, between the worktree and the call's own paths") {
+    CHECK(
+        filesystem(true, {"/work/reference", "/opt/docs"}, {.tmpdir_ = "/state/tmp/c1"}) ==
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/work/reference"="read", "/opt/docs"="read", "/state/tmp/c1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+  }
+  SECTION("a path named twice is one key, with its widest access") {
+    CHECK(
+        filesystem(false, {"/state/worktrees/w1", "/opt/codex/bin"}, {.install_dir_ = "/opt/codex/bin"}) ==
+        R"({":minimal"="read", "/state/worktrees/w1"="read", "/opt/codex/bin"="read", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+    CHECK(
+        filesystem(true, {"/state/worktrees/w1"}, {}) ==
+        R"({":minimal"="read", "/state/worktrees/w1"="write", "/usr"="read", "/opt/homebrew"="read", "/usr/local"="read", "/Library/Developer/CommandLineTools"="read", "/opt/homebrew/var"="none", "/tmp"="none", "/private/tmp"="none", "/var/tmp"="none", "/private/var/tmp"="none"})");
+  }
+  SECTION("a path with a quote or a backslash is a TOML string, not table syntax") {
+    CHECK(filesystem(false, {R"(/odd "dir"\x)"}, {}).contains(R"("/odd \"dir\"\\x"="read")"));
+  }
+}
+
+TEST_CASE("The profile is passed in place of --sandbox, with the grant's read directories", "[host][agent_contract][codex]") {
+  auto const granted = contract::validate_limits(
+      R"({"repository":"/work/repo","vendors":["claude","codex"],"models":{"claude":["haiku"],"codex":["gpt-6.2-astra"]},"efforts":{"claude":["low"],"codex":["low","high"]},"tools":["Read","Grep","Glob","Edit","Write"],"max_budget_usd":1,"max_deadline_ms":1200000,"commands":{"codex":{"any_in_sandbox":true}},"read_dirs":["/work/reference"]})");
+  REQUIRE(granted.has_value());
+  auto const call = contract::validate_input(
+      R"({"contract":3,"vendor":"codex","prompt":"review it","model":"gpt-6.2-astra","effort":"high","deadline_ms":600000,"commands":true})",
+      *granted);
+  INFO((call ? std::string{} : call.error()));
+  REQUIRE(call.has_value());
+  CHECK(call->read_dirs_ == std::vector<std::string>{"/work/reference"});
+  auto const paths =
+      contract::codex_paths{.tmpdir_ = "/state/tmp/c1", .git_dir_ = "/repo/.git", .install_dir_ = "/opt/codex/bin"};
+  auto const args = contract::codex_argv("/opt/bin/codex", *call, "/state/worktrees/w1", {}, paths);
+  CHECK(std::ranges::find(args, "--sandbox") == args.end());
+  auto const profile = contract::codex_profile_config(true, "/state/worktrees/w1", {"/work/reference"}, paths);
+  REQUIRE(profile.size() == 4);
+  CHECK(profile.at(0) == "-c");
+  CHECK(profile.at(1).starts_with("permissions.centurion.filesystem={"));
+  CHECK(profile.at(2) == "-c");
+  CHECK(profile.at(3) == R"(default_permissions="centurion")");
+  // The call has commands, so its worktree is writable, and the profile is in the argv as one block.
+  CHECK_FALSE(std::ranges::search(args, profile).empty());
+  CHECK(profile.at(1).contains(R"("/state/worktrees/w1"="write")"));
+  CHECK(profile.at(1).contains(R"("/work/reference"="read")"));
 }
 
 TEST_CASE("Only a Codex call in the read-only sandbox carries the read-only note", "[host][agent_contract][codex]") {

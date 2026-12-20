@@ -261,12 +261,16 @@ The workflow library makes every call through it, so a bundle that uses
   each command on its own, in a note after your `system` text, so your
   prompt need not repeat the grant. Without `commands`, the call has no
   `Bash`, as in version 1.
-- **Codex** runs as `agent.run/codex-exec@1` in Codex's sandbox with the
-  network off: `read-only` when its tools are `Read`, `Grep` and `Glob`
-  and it has no `commands` (it still runs read-only commands to read, and
-  they are recorded; a note after your `system` text tells it that a
-  command that writes, such as a test run, fails there), else `workspace-write`, which needs the grant's
-  `commands.codex`. Codex has no default model, and its `cost_usd` is
+- **Codex** runs as `agent.run/codex-exec@1` under a permission profile with the
+  network off: it reads its worktree, the grant's `read_dirs` and the
+  repository's git directory (read-only for every call), the standard tool
+  folders (`/usr`, `/opt/homebrew`, `/usr/local`, the Command Line Tools) and
+  nothing else on the disk beyond `:minimal`'s system paths. The worktree is read-only when its tools are `Read`, `Grep`
+  and `Glob` and it has no `commands` (it still runs read-only commands to read,
+  and they are recorded; a note after your `system` text tells it that a
+  command that writes, such as a test run, fails there), else writable, which
+  needs the grant's `commands.codex`; its commands are bounded by the profile
+  only, not by prefixes, and the result says so (`commands_sandbox_only`). Codex has no default model, and its `cost_usd` is
   absent; the grant's `max_run_tokens.codex` bounds the tokens of all its
   calls in one root run, checked before each launch.
 - **The result** adds `vendor`, `commands` (at most 64 entries, each
@@ -356,13 +360,14 @@ other key with `invalid_options`.
 
 A call with `isolation = "worktree"` goes to `centurion.agent@3`, every other
 call to `centurion.agent@2` as before. The call works in a worktree of its
-own, cut from a commit of the root's worktree as it stands, so it sees the
-run's earlier work. `reply.workspace` (the second value of `wf.agent`) holds
+own, set to the root's worktree as it stands, so it sees the run's earlier
+work. `reply.workspace` (the second value of `wf.agent`) holds
 `path`, `base_commit`, `isolated` and `kept`; a call that changed its worktree
-keeps it, with `head_commit` and `ref`
-(`refs/centurion/calls/<root run id>/<activity id>`), and one that did not is
-removed. Merging is the workflow's: a later call in the root's worktree with
-`git merge` or `git cherry-pick` under its command prefixes. A `wf.parallel`
+keeps it, with `head_commit`, `ref` (`refs/centurion/calls/<activity id>`) and
+`store`, the root run's own bare repository of states (`states/<root run id>.git`,
+beside the worktrees root): the commit is there and not in the repository, so
+a later call cannot `git merge` it, and the owner takes kept work by hand. A
+call that did not change its worktree has it removed. A `wf.parallel`
 with an isolated item runs every item through `centurion-agent-call@3`
 (`library/agent-call-v3`, installed beside `library/agent-call`), and its
 fourth return value, `workspaces`, holds each isolated item's `reply.workspace`. The

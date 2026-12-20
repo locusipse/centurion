@@ -1,0 +1,446 @@
+// Exercises Centurion's own store of worktree states against real git in a temporary repository: opening it, recording
+// a worktree's state with its deletions and untracked files, setting a worktree to a state, and the guarantees the
+// store exists for: the repository gains no ref and no object, the repository's configuration never runs, and the
+// worktree's own index is untouched. No model is called.
+#include <catch2/catch_test_macros.hpp>
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+import std;
+import centurion.engine.crypto;
+import centurion.host.git_sandbox;
+import centurion.host.state_store;
+
+namespace {
+
+namespace states = centurion::host::state_store;
+
+auto quoted(std::string const& text) -> std::string {
+  auto out = std::string{"'"};
+  for (auto const ch : text) {
+    out += ch == '\'' ? std::string{"'\\''"} : std::string{ch};
+  }
+  return out + "'";
+}
+
+auto output(std::string const& command) -> std::string {
+  auto text = std::string{};
+  auto pipe = ::popen(command.c_str(), "r");
+  REQUIRE(pipe != nullptr);
+  char buffer[512];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  ::pclose(pipe);
+  while (!text.empty() && text.back() == '\n') {
+    text.pop_back();
+  }
+  return text;
+}
+
+/// The git the store is given: the real one, with exactly the environment the store names.
+auto real_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
+              states::confinement const&) -> std::optional<std::string> {
+  auto command = std::string{"env -i"};
+  for (auto const& [name, value] : env) {
+    command += " " + quoted(name + "=" + value);
+  }
+  command += " /usr/bin/git";
+  for (auto const& argument : arguments) {
+    command += " " + quoted(argument);
+  }
+  auto text = std::string{};
+  auto pipe = ::popen((command + " 2>/dev/null").c_str(), "r");
+  if (pipe == nullptr) {
+    return std::nullopt;
+  }
+  char buffer[512];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  if (::pclose(pipe) != 0) {
+    return std::nullopt;
+  }
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+auto write(std::filesystem::path const& path, std::string_view text) -> void {
+  std::filesystem::create_directories(path.parent_path());
+  auto out = std::ofstream{path};
+  out << text;
+}
+
+auto slurp(std::filesystem::path const& path) -> std::string {
+  auto file = std::ifstream{path, std::ios::binary};
+  return {std::istreambuf_iterator<char>{file}, {}};
+}
+
+/// A repository with a worktree, and the directory the stores go in.
+class fixture {
+  std::filesystem::path _root;
+
+public:
+  std::filesystem::path repository_;
+  std::filesystem::path worktree_;
+  std::filesystem::path states_;
+  std::string           head_;
+
+  fixture() {
+    auto error  = std::error_code{};
+    _root       = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
+                  ("centurion-state-store-" + centurion::engine::crypto::random_hex_token());
+    repository_ = _root / "repo";
+    worktree_   = _root / "work";
+    states_     = _root / "states";
+    REQUIRE(std::filesystem::create_directories(repository_));
+    write(repository_ / "keep.txt", "keep\n");
+    write(repository_ / "edit.txt", "before\n");
+    write(repository_ / "gone.txt", "gone\n");
+    write(repository_ / ".gitignore", "ignored.log\n");
+    auto const at = quoted(repository_.string());
+    REQUIRE(std::system(("git init -q -b main " + at + " && git -C " + at + " add -A && git -C " + at +
+                         " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init")
+                            .c_str()) == 0);
+    REQUIRE(std::system(("git -C " + at + " worktree add -q --detach " + quoted(worktree_.string())).c_str()) == 0);
+    head_ = output("git -C " + at + " rev-parse HEAD");
+  }
+  ~fixture() {
+    auto error = std::error_code{};
+    std::filesystem::remove_all(_root, error);
+  }
+  fixture(fixture const&)                    = delete;
+  auto operator=(fixture const&) -> fixture& = delete;
+
+  auto root() const -> std::filesystem::path const& {
+    return _root;
+  }
+
+  auto open(std::string const& id = "root-1") const -> std::optional<states::store> {
+    return states::open(real_git, {{"PATH", "/usr/bin:/bin"}, {"HOME", _root.string()}}, states_, id,
+                        repository_ / ".git" / "objects");
+  }
+
+  /// Git in the repository: its refs and the count of its objects.
+  auto repository_state() const -> std::string {
+    auto const at = quoted(repository_.string());
+    return output("git -C " + at + " for-each-ref") + "\n" + output("git -C " + at + " count-objects -v");
+  }
+
+  auto in_store(states::store const& store, std::string const& words) const -> std::string {
+    return output("GIT_CONFIG_GLOBAL=/dev/null git --git-dir=" + quoted(store.path().string()) + " " + words);
+  }
+
+  auto index() const -> std::filesystem::path {
+    return root() / "private.index";
+  }
+};
+
+} // namespace
+
+TEST_CASE("a store is a private bare repository that borrows the repository's objects", "[host][state_store]") {
+  auto const f     = fixture{};
+  auto const store = f.open();
+  REQUIRE(store);
+  CHECK(store->path() == states::path_of(f.states_, "root-1"));
+  CHECK(slurp(store->path() / "objects" / "info" / "alternates") == (f.repository_ / ".git" / "objects").string() + "\n");
+  CHECK(f.in_store(*store, "rev-parse --is-bare-repository") == "true");
+  CHECK_FALSE(std::filesystem::exists(store->path() / "hooks"));
+  for (auto const& path : {f.states_, store->path()}) {
+    CAPTURE(path);
+    CHECK((std::filesystem::status(path).permissions() &
+           (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) == std::filesystem::perms::none);
+  }
+  // The repository's commits are readable through the store.
+  CHECK(f.in_store(*store, "cat-file -t " + f.head_) == "commit");
+  // Opened again it is the same store; a store that borrows other objects is not this repository's.
+  CHECK(f.open());
+  CHECK_FALSE(states::open(real_git, {{"PATH", "/usr/bin:/bin"}}, f.states_, "root-1", f.root() / "other" / "objects"));
+  CHECK_FALSE(states::open(real_git, {{"PATH", "/usr/bin:/bin"}}, f.states_, "root-2", "relative/objects"));
+}
+
+TEST_CASE("a recorded state holds tracked changes, deletions and untracked files, and nothing the worktree ignores",
+          "[host][state_store]") {
+  auto const f      = fixture{};
+  auto const store  = f.open();
+  auto const before = f.repository_state();
+  REQUIRE(store);
+
+  SECTION("a worktree as it was cut is its parent itself") {
+    CHECK(store->record(f.worktree_, f.index(), f.head_, f.head_) == f.head_);
+  }
+
+  SECTION("a changed worktree is a commit on its parent, the same one every time") {
+    write(f.worktree_ / "edit.txt", "after\n");
+    write(f.worktree_ / "new" / "added.txt", "added\n");
+    write(f.worktree_ / "ignored.log", "noise\n");
+    std::filesystem::remove(f.worktree_ / "gone.txt");
+    auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+    REQUIRE(state);
+    CHECK(*state != f.head_);
+    CHECK(f.in_store(*store, "rev-parse " + *state + "^") == f.head_);
+    CHECK(f.in_store(*store, "show " + *state + ":edit.txt") == "after");
+    CHECK(f.in_store(*store, "show " + *state + ":new/added.txt") == "added");
+    CHECK(f.in_store(*store, "show " + *state + ":keep.txt") == "keep");
+    CHECK(f.in_store(*store, "ls-tree -r --name-only " + *state).contains("gone.txt") == false);
+    CHECK(f.in_store(*store, "ls-tree -r --name-only " + *state).contains("ignored.log") == false);
+    CHECK(f.in_store(*store, "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + *state) ==
+          "Centurion centurion@localhost 2000-01-01T00:00:00Z");
+    CHECK(store->record(f.worktree_, f.index(), f.head_, f.head_) == state);
+    // A state follows an earlier state when the call says so, and equal to it is that state.
+    CHECK(store->record(f.worktree_, f.index(), f.head_, *state) == state);
+    write(f.worktree_ / "edit.txt", "later\n");
+    auto const next = store->record(f.worktree_, f.index(), f.head_, *state);
+    REQUIRE(next);
+    CHECK(f.in_store(*store, "rev-parse " + *next + "^") == *state);
+    // The index file is gone again, and a ref names the state.
+    CHECK_FALSE(std::filesystem::exists(f.index()));
+    CHECK(store->point("refs/centurion/calls/a", *state));
+    CHECK(f.in_store(*store, "rev-parse refs/centurion/calls/a") == *state);
+    CHECK_FALSE(store->point("refs/centurion/calls/b", "not-a-commit"));
+    CHECK_FALSE(store->point("heads/x", *state));
+  }
+
+  SECTION("a worktree's own index is untouched") {
+    auto const own = output("git -C " + quoted(f.worktree_.string()) + " rev-parse --git-dir");
+    auto const idx = std::filesystem::path{own} / "index";
+    auto const was = slurp(idx);
+    write(f.worktree_ / "edit.txt", "after\n");
+    REQUIRE(store->record(f.worktree_, f.index(), f.head_, f.head_));
+    CHECK(slurp(idx) == was);
+  }
+
+  SECTION("a ref that is not a commit id or a parent that is not one is refused") {
+    CHECK_FALSE(store->record(f.worktree_, f.index(), "HEAD", f.head_));
+    CHECK_FALSE(store->record(f.worktree_, f.index(), f.head_, "HEAD"));
+  }
+  // Whatever the section recorded, the repository gained nothing.
+  CHECK(f.repository_state() == before);
+}
+
+TEST_CASE("the repository's configuration never runs when a state is recorded or restored", "[host][state_store]") {
+  auto const f      = fixture{};
+  auto const marker = f.root() / "ran";
+  write(f.repository_ / ".gitattributes", "* filter=mark\n");
+  auto const at = quoted(f.repository_.string());
+  REQUIRE(std::system(("git -C " + at + " add -A && git -C " + at +
+                       " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m attributes")
+                          .c_str()) == 0);
+  auto const head = output("git -C " + at + " rev-parse HEAD");
+  REQUIRE(std::system(("git -C " + at + " worktree add -q --detach " + quoted((f.root() / "second").string())).c_str()) == 0);
+  REQUIRE(std::system(("git -C " + at + " config filter.mark.clean " + quoted("sh -c 'touch " + marker.string() + "; cat'") +
+                       " && git -C " + at + " config filter.mark.smudge " + quoted("sh -c 'touch " + marker.string() + "; cat'") +
+                       " && git -C " + at + " config core.hooksPath " + quoted((f.root() / "hooks").string()))
+                          .c_str()) == 0);
+  auto const store = f.open();
+  REQUIRE(store);
+  write(f.root() / "second" / "edit.txt", "after\n");
+  write(f.root() / "second" / "added.txt", "added\n");
+  auto const state = store->record(f.root() / "second", f.index(), head, head);
+  REQUIRE(state);
+  CHECK(*state != head);
+  CHECK_FALSE(std::filesystem::exists(marker));
+  // Restoring writes the files the state names into a worktree cut at the same commit.
+  auto const third = f.root() / "third";
+  REQUIRE(std::system(("git -C " + at + " worktree add -q --detach " + quoted(third.string()) + " " + head).c_str()) == 0);
+  // The checkout above ran the smudge filter, as the owner's own git would; what follows must not.
+  std::filesystem::remove(marker);
+  CHECK(store->restore(third, f.index(), head, *state));
+  CHECK(slurp(third / "edit.txt") == "after\n");
+  CHECK(slurp(third / "added.txt") == "added\n");
+  CHECK_FALSE(std::filesystem::exists(marker));
+}
+
+TEST_CASE("a worktree is set to a recorded state, changes, deletions and new files included", "[host][state_store]") {
+  auto const f     = fixture{};
+  auto const store = f.open();
+  REQUIRE(store);
+  write(f.worktree_ / "edit.txt", "after\n");
+  write(f.worktree_ / "dir" / "new.txt", "new\n");
+  std::filesystem::remove(f.worktree_ / "gone.txt");
+  auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  auto const own = std::filesystem::path{output("git -C " + quoted(other.string()) + " rev-parse --git-dir")} / "index";
+  auto const was = slurp(own);
+  CHECK(store->restore(other, f.index(), f.head_, f.head_));
+  CHECK(store->restore(other, f.index(), f.head_, *state));
+  CHECK(slurp(other / "edit.txt") == "after\n");
+  CHECK(slurp(other / "dir" / "new.txt") == "new\n");
+  CHECK_FALSE(std::filesystem::exists(other / "gone.txt"));
+  CHECK(slurp(other / "keep.txt") == "keep\n");
+  CHECK_FALSE(std::filesystem::exists(f.index()));
+  CHECK(slurp(own) == was);
+  // It shows as the same change from the commit it was cut at, and recording it again finds the same state.
+  CHECK(output("git -C " + quoted(other.string()) + " status --porcelain --untracked-files=all") ==
+        output("git -C " + quoted(f.worktree_.string()) + " status --porcelain --untracked-files=all"));
+  CHECK(store->record(other, f.index(), f.head_, f.head_) == state);
+}
+
+namespace {
+
+/// The real git, as `real_git` runs it, but through the confinement the store names: what the host runs.
+auto confined_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
+                  states::confinement const& allowed) -> std::optional<std::string> {
+  auto argv = std::vector<std::string>{"/usr/bin/git"};
+  argv.insert(argv.end(), arguments.begin(), arguments.end());
+  auto const wrapped = centurion::host::git_sandbox::command(std::move(argv), allowed);
+  if (!wrapped) {
+    return std::nullopt;
+  }
+  auto command = std::string{"env -i"};
+  for (auto const& [name, value] : env) {
+    command += " " + quoted(name + "=" + value);
+  }
+  for (auto const& argument : *wrapped) {
+    command += " " + quoted(argument);
+  }
+  auto text = std::string{};
+  auto pipe = ::popen((command + " 2>/dev/null").c_str(), "r");
+  if (pipe == nullptr) {
+    return std::nullopt;
+  }
+  char buffer[512];
+  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
+    text.append(buffer, count);
+  }
+  if (::pclose(pipe) != 0) {
+    return std::nullopt;
+  }
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+/// A runner that remembers the confinement of every command and runs the real git unconfined.
+struct watching_git {
+  std::vector<std::pair<std::vector<std::string>, states::confinement>> seen_;
+
+  auto runner() {
+    return [this](std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds timeout,
+                  states::confinement const& allowed) {
+      seen_.emplace_back(arguments, allowed);
+      return real_git(arguments, env, timeout, allowed);
+    };
+  }
+};
+
+auto holds(std::vector<std::filesystem::path> const& paths, std::filesystem::path const& wanted) -> bool {
+  return std::ranges::find(paths, wanted) != paths.end();
+}
+
+} // namespace
+
+TEST_CASE("every git command of the store is given the confinement it needs and no more", "[host][state_store]") {
+  auto const f       = fixture{};
+  auto       watched = watching_git{};
+  auto const store = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(store);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(store->point("refs/centurion/calls/a", *state));
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  auto const before_restore = watched.seen_.size();
+  REQUIRE(store->restore(other, f.index(), f.head_, *state));
+
+  auto const objects = f.repository_ / ".git" / "objects";
+  auto       adds    = 0;
+  auto       merges  = 0;
+  REQUIRE_FALSE(watched.seen_.empty());
+  for (auto at = std::size_t{}; at < watched.seen_.size(); ++at) {
+    auto const& [arguments, allowed] = watched.seen_[at];
+    auto const restoring             = at >= before_restore;
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    CAPTURE(text);
+    // The store is written by every command that writes anything; nothing else is, but the index and, for the merge that
+    // rewrites the other worktree, that worktree.
+    CHECK(allowed.write_.size() >= 1);
+    CHECK(allowed.files_.size() <= 1);
+    if (restoring) {
+      // Setting a worktree to a state writes that worktree, the index and the store's temporary files, never the store's
+      // configuration: a link swapped in while it writes could otherwise name a filter the host runs later.
+      CHECK(allowed.write_ == std::vector{store->path() / "tmp", other});
+    } else {
+      CHECK(allowed.write_.front() == store->path());
+    }
+    CHECK(std::ranges::none_of(allowed.write_, [&](auto const& path) { return path == f.repository_ || path == f.states_; }));
+    if (text.contains(" add -A")) {
+      ++adds;
+      // Recording reads the worktree it records and the objects the store borrows, and writes the store and the index.
+      CHECK(holds(allowed.read_, f.worktree_));
+      CHECK(holds(allowed.read_, objects));
+      CHECK(allowed.write_ == std::vector{store->path()});
+      CHECK(allowed.files_ == std::vector{f.index()});
+    }
+    if (text.contains(" read-tree -m -u")) {
+      ++merges;
+      CHECK(holds(allowed.write_, other));
+    }
+  }
+  CHECK(adds == 1);
+  CHECK(merges == 1);
+}
+
+#ifdef __APPLE__
+TEST_CASE("a worktree that is being swapped between a file and a link to a secret never gives its secret to the store",
+          "[host][state_store][confinement]") {
+  auto const f      = fixture{};
+  auto const secret = f.root() / "outside" / "secret.txt";
+  auto const spare  = f.root() / "spare";
+  auto const stop   = f.root() / "stop";
+  write(secret, std::string(80, 's') + "\nTHE-SECRET-OF-ANOTHER-RUN\n");
+  std::filesystem::create_directories(spare);
+  auto const store = states::open(confined_git, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(store);
+
+  // Two writers swap their files as fast as they can while the host records the worktree again and again.
+  auto pids = std::vector<pid_t>{};
+  for (auto writer = 0; writer < 2; ++writer) {
+    auto const command = std::string{"python3 "} + CENTURION_LINK_SWAPPER + " " + quoted(f.worktree_.string()) + " " +
+                         quoted(secret.string()) + " 200 " + quoted(stop.string()) + " 120 " + quoted(spare.string()) +
+                         " >/dev/null 2>&1 & echo $!";
+    pids.push_back(static_cast<pid_t>(std::stol(output(command))));
+  }
+  auto const blob  = output("git hash-object " + quoted(secret.string()));
+  auto       kept  = 0;
+  auto       lost  = 0;
+  auto const until = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+  for (auto round = 0; round < 60 && std::chrono::steady_clock::now() < until; ++round) {
+    auto const state = store->record(f.worktree_, f.index(), f.head_, f.head_);
+    if (!state) {
+      // A read of the secret is refused, so the record fails rather than keeps the file.
+      ++lost;
+      continue;
+    }
+    ++kept;
+    CHECK(f.in_store(*store, "ls-tree -r " + *state).contains(blob) == false);
+  }
+  write(stop, "");
+  for (auto const pid : pids) {
+    for (auto wait = 0; wait < 100 && ::kill(pid, 0) == 0; ++wait) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    ::kill(pid, SIGKILL);
+  }
+  INFO("recorded " << kept << " states, " << lost << " refused");
+  // No object of the store holds the secret's bytes.
+  CHECK(output("git --git-dir=" + quoted(store->path().string()) + " cat-file --batch-all-objects --batch | grep -a -c " +
+               "THE-SECRET-OF-ANOTHER-RUN; true") == "0");
+  CHECK(kept + lost > 0);
+}
+#endif

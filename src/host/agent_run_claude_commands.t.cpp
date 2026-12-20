@@ -10,6 +10,7 @@ import std;
 import centurion.engine.crypto;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 
 namespace {
 
@@ -76,7 +77,12 @@ public:
     auto const dir = repository_.string();
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = evidence_;
     settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
@@ -186,9 +192,14 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   auto const& lines    = calls.front();
   auto const  call_dir = env_of(lines, "TMPDIR");
   REQUIRE(call_dir);
-  auto expected =
+  // Its commands may not write the worktree's own `.git`, which names the repository git reads for the worktree.
+  REQUIRE(result.workspace_);
+  auto const worktree_git = std::filesystem::path{result.workspace_->path_} / ".git";
+  auto       expected =
       contract::argv(CENTURION_FAKE_CLAUDE, input,
-                     contract::claude_sandbox_paths{*call_dir, {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"}});
+                     contract::claude_sandbox_paths{*call_dir,
+                                                    {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session", worktree_git},
+                                                    {f.worktrees_.parent_path() / "states"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);
@@ -199,7 +210,9 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(at("--allowedTools").contains("Bash(make test:*)"));
   CHECK(at("--settings")
             .contains(R"("denyWrite":[")" + (f.temp_root_ / "a-scratchpad").string() + R"(",")" +
-                      (f.temp_root_ / "other-session").string() + R"("])"));
+                      (f.temp_root_ / "other-session").string() + R"(",")" + worktree_git.string() + R"("])"));
+  // Its commands may not read the root runs' state stores, which hold every run's kept work.
+  CHECK(at("--settings").contains(R"("denyRead":[")" + (f.worktrees_.parent_path() / "states").string() + R"("])"));
 
   // The Bash timeouts, and the call's own TMPDIR with the caches under it, gone after the call.
   CHECK(env_of(lines, "BASH_DEFAULT_TIMEOUT_MS") == "300000");
@@ -229,6 +242,35 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(private_file(jsonl));
   REQUIRE(result.recording_);
   CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
+}
+
+// What a run keeps in the worktrees directory (its root worktree and the worktrees of its isolated calls) is that run's own:
+// a call's commands read the worktrees of their own run and of no other.
+TEST_CASE("a Claude call's commands may not read another run's worktrees", "[host][agent][commands]") {
+  auto const f     = fixture{};
+  auto const where = fixture::scope();
+  auto const other = uuid();
+  auto const own   = where.root_run_id_;
+  for (auto const& name : {other, other + ".calls", own + ".calls"}) {
+    REQUIRE(std::filesystem::create_directories(f.worktrees_ / name / "act"));
+  }
+  {
+    auto lock = std::ofstream(f.worktrees_ / (other + ".lock"));
+  }
+  auto const result = f.run(where, f.call("stream-commands"));
+  REQUIRE(result.outcome_ == outcome::completed);
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 1);
+  auto const args     = with_prefix(calls.front(), "arg=");
+  auto const settings = *std::next(std::ranges::find(args, "--settings"));
+  auto const denied   = [&](std::filesystem::path const& path) { return settings.contains("\"" + path.string() + "\""); };
+  CHECK(denied(f.worktrees_ / other));
+  CHECK(denied(f.worktrees_ / (other + ".calls")));
+  CHECK(denied(f.worktrees_ / (other + ".lock")));
+  CHECK(denied(f.worktrees_.parent_path() / "states"));
+  // Its own run's are its own.
+  CHECK_FALSE(denied(f.worktrees_ / own));
+  CHECK_FALSE(denied(f.worktrees_ / (own + ".calls")));
 }
 
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {

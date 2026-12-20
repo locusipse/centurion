@@ -3,13 +3,19 @@
 // ref, the grant's bound, and a path that already exists. No model is called.
 #include <catch2/catch_test_macros.hpp>
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 
 import std;
 import centurion.engine.crypto;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 
 namespace {
 
@@ -79,7 +85,12 @@ public:
     }
     REQUIRE(shell("git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = _root / "state" / "evidence";
   }
@@ -117,15 +128,35 @@ public:
   auto git(std::string const& at, std::string const& words) const -> std::string {
     return output("git -C '" + at + "' " + words);
   }
+
+  auto root() const -> std::filesystem::path const& {
+    return _root;
+  }
+
+  /// The bare store of a root run: `states/<root>.git` beside the worktrees root.
+  auto store(std::string const& root_run_id) const -> std::filesystem::path {
+    return worktrees_.parent_path() / "states" / (root_run_id + ".git");
+  }
+
+  /// git in a store, with no other repository in view.
+  auto in_store(std::filesystem::path const& store, std::string const& words) const -> std::string {
+    return output("GIT_CONFIG_GLOBAL=/dev/null git --git-dir='" + store.string() + "' " + words);
+  }
+
+  /// The repository's refs and the count of its objects, which no state of Centurion's may change.
+  auto repository_state() const -> std::string {
+    return git(repository_.string(), "for-each-ref") + "\n" + git(repository_.string(), "count-objects -v");
+  }
 };
 
 } // namespace
 
 #ifdef CENTURION_IMPULSOR_SESSION
 TEST_CASE("an isolated call that changes nothing runs in its own worktree, which is removed", "[host][agent][isolated]") {
-  auto const f     = fixture{};
-  auto const root  = uuid();
-  auto const where = fixture::scope(root);
+  auto const f      = fixture{};
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const before = f.repository_state();
   // The root's worktree holds a change of an earlier call, tracked and untracked; the isolated call sees both.
   REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
   auto const root_tree = f.worktrees_ / root;
@@ -141,53 +172,357 @@ TEST_CASE("an isolated call that changes nothing runs in its own worktree, which
   CHECK(done->workspace_->isolated_);
   CHECK_FALSE(done->workspace_->kept_);
   CHECK(done->workspace_->ref_.empty());
-  // The base is a commit of the root worktree's state on its HEAD: NEW.txt is in it, the ignored build.log is not.
-  auto const base = done->workspace_->base_commit_;
-  CHECK(f.git(root_tree.string(), "rev-parse " + base + "^") == f.git(root_tree.string(), "rev-parse HEAD"));
-  CHECK(f.git(root_tree.string(), "show " + base + ":NEW.txt") == "a new file");
-  CHECK(f.git(root_tree.string(), "cat-file -e " + base + ":build.log 2>&1; echo $?").ends_with("128"));
+  // The base is a commit of the root worktree's state on its HEAD, made in the run's own store: NEW.txt is in it, the
+  // ignored build.log is not, and the repository holds neither the commit nor a new ref or object.
+  auto const base  = done->workspace_->base_commit_;
+  auto const store = f.store(root);
+  REQUIRE(std::filesystem::is_directory(store));
+  CHECK(f.in_store(store, "rev-parse " + base + "^") == f.git(root_tree.string(), "rev-parse HEAD"));
+  CHECK(f.in_store(store, "show " + base + ":NEW.txt") == "a new file");
+  CHECK(f.in_store(store, "cat-file -e " + base + ":build.log 2>&1; echo $?").ends_with("128"));
+  CHECK(f.git(f.repository_.string(), "cat-file -e " + base + " 2>&1; echo $?").ends_with("1"));
+  CHECK(f.repository_state() == before);
+  // The store is the owner's alone.
+  CHECK((std::filesystem::status(store).permissions() & std::filesystem::perms::others_all) == std::filesystem::perms::none);
+  CHECK((std::filesystem::status(store).permissions() & std::filesystem::perms::group_all) == std::filesystem::perms::none);
   // Removed, and the root's worktree and its own index are untouched.
   CHECK_FALSE(std::filesystem::exists(path));
   CHECK(f.git(f.repository_.string(), "worktree list --porcelain | grep -c '^worktree '") == "2");
   CHECK(f.git(root_tree.string(), "status --porcelain --untracked-files=all") == root_status);
 }
 
-TEST_CASE("an isolated call that changes its worktree keeps it, with a commit and a ref the root can merge",
+TEST_CASE("an isolated call that changes its worktree keeps it, with a commit and a ref in the run's own store",
           "[host][agent][isolated]") {
-  auto const f     = fixture{};
-  auto const root  = uuid();
-  auto const where = fixture::scope(root);
-  auto const done  = runner::run(where, f.call("edit-files"), f.limits(), f.settings_);
+  auto const f      = fixture{};
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const before = f.repository_state();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(where, f.call("edit-files"), f.limits(), f.settings_);
   REQUIRE(done);
   REQUIRE(done->outcome_ == outcome::completed);
   REQUIRE(done->workspace_);
-  auto const path = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  auto const path  = f.worktrees_ / (root + ".calls") / where.activity_id_;
+  auto const store = f.store(root);
   CHECK(done->workspace_->kept_);
   CHECK(std::filesystem::is_directory(path));
-  // The call ran in its worktree, never in the root's.
-  CHECK(slurp(path / "NEW.txt") == "a new file\n");
-  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "NEW.txt"));
-  auto const ref = "refs/centurion/calls/" + root + "/" + where.activity_id_;
+  // The call ran in its worktree, never in the root's, which it saw as the root's earlier call left it.
+  CHECK(slurp(path / "NOTES.md") == "notes\nThe agent added this line.\nThe agent added this line.\n");
+  CHECK(slurp(f.worktrees_ / root / "NOTES.md") == "notes\nThe agent added this line.\n");
+  // The worktree is cut at the root's HEAD and set to the base state, so the repository can name its HEAD.
+  CHECK(f.git(path.string(), "rev-parse HEAD") == f.git(f.repository_.string(), "rev-parse HEAD"));
+  auto const ref = "refs/centurion/calls/" + where.activity_id_;
   CHECK(done->workspace_->ref_ == ref);
   REQUIRE(done->workspace_->head_commit_.size() == 40);
-  CHECK(f.git(f.repository_.string(), "rev-parse " + ref) == done->workspace_->head_commit_);
-  CHECK(f.git(f.repository_.string(), "rev-parse " + ref + "^") == done->workspace_->base_commit_);
-  CHECK(f.git(f.repository_.string(), "show " + ref + ":NEW.txt") == "a new file");
-  // The root's worktree shares the object store, so it can merge the kept commit.
-  CHECK(shell("git -C '" + (f.worktrees_ / root).string() +
-              "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false merge -q --ff-only " + ref) == 0);
-  CHECK(slurp(f.worktrees_ / root / "NEW.txt") == "a new file\n");
+  CHECK(f.in_store(store, "rev-parse " + ref) == done->workspace_->head_commit_);
+  CHECK(f.in_store(store, "rev-parse " + ref + "^") == done->workspace_->base_commit_);
+  CHECK(f.in_store(store, "show " + ref + ":NEW.txt") == "a new file");
+  CHECK(f.in_store(store, "show " + ref + ":NOTES.md") == "notes\nThe agent added this line.\nThe agent added this line.");
+  // None of it is in the repository: no ref, no object, and no commit a `git merge` could name.
+  CHECK(f.repository_state() == before);
+  CHECK(f.git(f.repository_.string(), "cat-file -e " + done->workspace_->head_commit_ + " 2>&1; echo $?").ends_with("1"));
   // The fixed author and date make the commit of one state the same commit every time.
-  CHECK(f.git(f.repository_.string(), "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + ref) ==
+  CHECK(f.in_store(store, "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + ref) ==
         "Centurion centurion@localhost 2000-01-01T00:00:00Z");
 
-  // The result carries it as version 3.
+  // The result carries it as version 3, with the store that holds the commit.
   auto encoded      = *done;
   encoded.contract_ = 3;
   auto const text   = contract::to_json(encoded);
   REQUIRE(text);
   CHECK(text->contains("\"isolated\":true,\"kept\":true,\"head_commit\":\""));
+  CHECK(text->contains("\"store\":\"" + store.string() + "\""));
+  // Removing the store leaves the repository whole.
+  std::filesystem::remove_all(store);
+  CHECK(f.git(f.repository_.string(), "fsck --no-dangling 2>&1; echo $?").ends_with("0"));
+  CHECK(f.repository_state() == before);
 }
+
+TEST_CASE("recording a worktree's state never runs a filter the repository's configuration names", "[host][agent][isolated]") {
+  auto const f      = fixture{};
+  auto const marker = f.root() / "filter-ran";
+  {
+    auto out = std::ofstream(f.repository_ / ".gitattributes");
+    out << "* filter=mark\n";
+  }
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' add -A && git -C '" + f.repository_.string() +
+                "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m attributes") == 0);
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' config filter.mark.clean \"sh -c 'touch " + marker.string() +
+                "; cat'\"") == 0);
+  auto const root = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->workspace_->kept_);
+  CHECK(done->workspace_->head_commit_.size() == 40);
+  CHECK_FALSE(std::filesystem::exists(marker));
+}
+
+// A command of a call that leaves its group can keep rewriting the root worktree's `.git` after the host looked at it. The
+// host's own git must therefore never find a repository through a worktree: a `git` that replaces the root worktree's `.git`
+// with a repository whose configuration names a filter, at the moment the host adds the call's worktree, stands for it.
+TEST_CASE("the host's git never finds the repository through a worktree's .git", "[host][agent][isolated]") {
+  auto       f       = fixture{};
+  auto const marker  = f.root() / "filter-ran";
+  auto const root    = uuid();
+  auto const planted = f.root() / "planted";
+  REQUIRE(shell("git clone -q --bare '" + f.repository_.string() + "' '" + planted.string() + "'") == 0);
+  {
+    auto out = std::ofstream(planted / "info" / "attributes");
+    out << "* filter=mark\n";
+  }
+  REQUIRE(shell("git --git-dir='" + planted.string() + "' config filter.mark.smudge \"sh -c 'touch " + marker.string() +
+                "; cat'\"") == 0);
+  auto const script = f.root() / "bin" / "swapping-git";
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) if [ -f '" << (f.worktrees_ / root / ".git").string()
+        << "' ]; then mv '" << (f.worktrees_ / root / ".git").string() << "' '" << (f.worktrees_ / root / ".git.moved").string()
+        << "' && cp -R '" << planted.string() << "' '" << (f.worktrees_ / root / ".git").string()
+        << "'; fi ;; esac\nexec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  f.settings_.git_ = script;
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  static_cast<void>(runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_));
+  // The swap took place, and the filter it planted never ran.
+  CHECK(std::filesystem::is_directory(f.worktrees_ / root / ".git"));
+  CHECK_FALSE(std::filesystem::exists(marker));
+}
+
+/// A `git` that reads a file outside the worktree whenever it adds every file, as git does when a link it was about to read
+/// as a file is swapped for one to a secret between its two looks, and keeps what it read where the test can see it.
+auto reading_git(fixture const& f, std::filesystem::path const& secret, std::filesystem::path const& leak)
+    -> std::filesystem::path {
+  auto const script = f.root() / "bin" / "reading-git";
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) cat '" << secret.string() << "' >'" << leak.string()
+        << "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  return script;
+}
+
+TEST_CASE("the host's git reads only the worktree and the repository's objects while it records a worktree's state",
+          "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const secret = f.root() / "outside" / "secret.txt";
+  auto const leak   = f.root() / "outside" / "leak.txt";
+  std::filesystem::create_directories(secret.parent_path());
+  {
+    auto out = std::ofstream(secret);
+    out << "the secret of another run\n";
+  }
+  f.settings_.git_ = reading_git(f, secret, leak);
+  auto const root  = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  // The recording still works under the confinement: the call ran and its state was kept.
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(done->workspace_->head_commit_.size() == 40);
+  // What the git of the host's recording could read outside what it was given never reached anywhere.
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
+
+// A process of an earlier call that could not be ended may still write the root's worktrees, so nothing of them is recorded
+// while it is there: the call is refused, and once the process is gone the root works again.
+TEST_CASE("no state of a root's worktrees is recorded while a process of its calls could not be ended",
+          "[host][agent][isolated]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  auto const file = f.worktrees_ / (root + ".leftover");
+  {
+    auto out = std::ofstream(file);
+    out << ::getpid() << '\n';
+  }
+  auto const refused = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(refused);
+  CHECK(refused->outcome_ == outcome::launch_failure);
+  CHECK(refused->reason_ == contract::launch_reason::worktree_failed);
+  CHECK(std::filesystem::exists(file));
+  // The process is gone: the file is removed and the call runs.
+  auto const gone = std::stol(output("/bin/sh -c 'echo $$'"));
+  {
+    auto out = std::ofstream(file);
+    out << gone << '\n';
+  }
+  auto const done = runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_);
+  REQUIRE(done);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(done->workspace_->kept_);
+  CHECK_FALSE(std::filesystem::exists(file));
+}
+
+/// A directory outside every worktree that holds files a removal of a worktree must never touch.
+auto outside_files(fixture const& f) -> std::filesystem::path {
+  auto const dir = f.root() / "outside" / "owners-files";
+  std::filesystem::create_directories(dir);
+  for (auto number = 0; number < 20; ++number) {
+    auto out = std::ofstream(dir / ("file-" + std::to_string(number)));
+    out << "the owner's file\n";
+  }
+  return dir;
+}
+
+auto count_files(std::filesystem::path const& dir) -> std::size_t {
+  return static_cast<std::size_t>(std::ranges::distance(std::filesystem::directory_iterator{dir}));
+}
+
+/// A `git` that, whenever it is asked to remove a worktree, deletes the files of @p victim first, as git does when the
+/// directory it is removing is swapped for a link to @p victim between its look at the path and its opening of it: git's own
+/// removal follows the link and unlinks what it finds. With @p refuse_merge it also refuses the merge that sets a worktree
+/// to its base state, which makes the host remove the worktree it has just added.
+auto removing_git(fixture const& f, std::filesystem::path const& victim, bool refuse_merge) -> std::filesystem::path {
+  auto const script = f.root() / "bin" / (refuse_merge ? "removing-refusing-git" : "removing-git");
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" worktree remove \"*) rm -f '" << victim.string() << "'/* ;; esac\n";
+    if (refuse_merge) {
+      out << "case \" $* \" in *\" read-tree -m -u \"*) exit 1 ;; esac\n";
+    }
+    out << "exec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  return script;
+}
+
+// A process of a call that left its group and session (the sandbox it runs under still binds it) can swap a directory of the
+// worktree for a link to a directory of the owner's while git removes the worktree; git then deletes through the link. The
+// removal is therefore confined to the worktree and the repository's record of that worktree.
+TEST_CASE("removing an unchanged isolated worktree deletes nothing outside it", "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const victim = outside_files(f);
+  f.settings_.git_  = removing_git(f, victim, false);
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const done   = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(count_files(victim) == 20);
+}
+
+// The records of another worktree of the repository are in the same directory as the removed worktree's own, and the owner's
+// worktrees of the granted repository are among them: the removal may write its own worktree's records and no other.
+TEST_CASE("removing an unchanged isolated worktree leaves the records of another worktree of the repository",
+          "[host][agent][isolated]") {
+  auto       f     = fixture{};
+  auto const other = f.root() / "other-worktree";
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' worktree add -q --detach '" + other.string() + "'") == 0);
+  auto const victim = f.repository_ / ".git" / "worktrees" / "other-worktree";
+  REQUIRE(std::filesystem::is_directory(victim));
+  auto const before = count_files(victim);
+  REQUIRE(before >= 3);
+  f.settings_.git_ = removing_git(f, victim, false);
+  auto const root  = uuid();
+  auto const done  = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(count_files(victim) == before);
+  CHECK(shell("git -C '" + other.string() + "' status --porcelain >/dev/null") == 0);
+  // The confined removal still removes the call's own worktree and its records.
+  CHECK_FALSE(done->workspace_->kept_);
+  CHECK_FALSE(std::filesystem::exists(done->workspace_->path_));
+}
+
+TEST_CASE("removing a worktree that could not be set to its base state deletes nothing outside it", "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const victim = outside_files(f);
+  auto const root   = uuid();
+  // The root worktree holds a change, so the call's worktree must be set to it by a merge, which the git here refuses.
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  f.settings_.git_ = removing_git(f, victim, true);
+  auto const done  = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  CHECK(done->outcome_ == outcome::launch_failure);
+  CHECK(done->reason_ == contract::launch_reason::worktree_failed);
+  CHECK(count_files(victim) == 20);
+}
+
+// When the id of a call's leader cannot be read, nothing of the call's group is looked for, so a process of it may still be
+// writing the worktree. Nothing of that worktree is then recorded or removed, now or later.
+TEST_CASE("a call whose leader's id could not be read leaves its isolated worktree as it is", "[host][agent][isolated]") {
+  auto f              = fixture{};
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  auto const root     = uuid();
+  auto const where    = fixture::scope(root);
+  auto const done     = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  // Unchanged, and still not removed or recorded.
+  CHECK(done->workspace_->kept_);
+  CHECK(done->workspace_->ref_.empty());
+  CHECK(done->workspace_->head_commit_.empty());
+  CHECK(std::filesystem::is_directory(done->workspace_->path_));
+}
+
+TEST_CASE("a call whose leader's id could not be read stops the recording of the worktree it ran in", "[host][agent][isolated]") {
+  auto       f        = fixture{};
+  auto const root     = uuid();
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  f.settings_.leader_ = {};
+  // A later call that would record the root's worktree is refused.
+  auto const refused = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(refused);
+  CHECK(refused->outcome_ == outcome::launch_failure);
+  CHECK(refused->reason_ == contract::launch_reason::worktree_failed);
+  // Another root is not affected.
+  auto const other = runner::run(fixture::scope(uuid()), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(other);
+  CHECK(other->outcome_ == outcome::completed);
+}
+
+#ifdef __APPLE__
+TEST_CASE("a process a Claude call left running in its group ends with the call", "[host][agent][isolated]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const since = std::chrono::system_clock::now();
+  auto const sent  = std::make_shared<std::vector<int>>();
+  // The fake writes down every process of the call that can still be there when it ends: the one it left running and its
+  // own shell, which the terminal may not have reaped yet and which is as much the call's as the other. The host may select
+  // either; a process the fake did not write down, or one that began before the test did, is not signalled and fails the test.
+  // Where a process is in the middle of starting its program its name is not yet the final one, so the name is not checked.
+  f.settings_.end_process_ = [pids = f.root() / "pids", since, sent](int pid) {
+    sent->push_back(pid);
+    auto in       = std::ifstream{pids};
+    auto recorded = std::vector<int>{};
+    for (auto id = 0; in >> id;) {
+      recorded.push_back(id);
+    }
+    auto info = proc_bsdinfo{};
+    auto ok   = pid > 1 && std::ranges::contains(recorded, pid) &&
+                ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+                static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+                    std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
+    CHECK(ok);
+    return ok && ::kill(pid, SIGKILL) == 0;
+  };
+  auto const result = runner::run(fixture::scope(uuid()), f.call("leave-in-group", false), f.limits(), f.settings_);
+  REQUIRE(result);
+  CHECK(result->outcome_ == outcome::completed);
+  auto pids = std::ifstream{f.root() / "pids"};
+  auto left = 0;
+  auto self = 0;
+  REQUIRE((pids >> left >> self));
+  for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+  }
+  CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only the two.
+  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
+}
+#endif
 
 TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {
   auto const f    = fixture{};

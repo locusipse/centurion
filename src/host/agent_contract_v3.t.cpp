@@ -107,7 +107,8 @@ TEST_CASE("Version 3's result adds the isolated workspace; versions 1 and 2 neve
                                               .isolated_    = true,
                                               .kept_        = true,
                                               .head_commit_ = std::string(40, 'b'),
-                                              .ref_         = "refs/centurion/calls/r/a"};
+                                              .ref_         = "refs/centurion/calls/a",
+                                              .store_       = "/state/states/r.git"};
   value.contract_  = 3;
   auto const kept  = parsed(value);
   auto const space = kept.root().at_key("workspace");
@@ -115,12 +116,14 @@ TEST_CASE("Version 3's result adds the isolated workspace; versions 1 and 2 neve
   CHECK(space->at_key("isolated")->get<bool>() == true);
   CHECK(space->at_key("kept")->get<bool>() == true);
   CHECK(space->at_key("head_commit")->get<std::string_view>() == std::string(40, 'b'));
-  CHECK(space->at_key("ref")->get<std::string_view>() == "refs/centurion/calls/r/a");
+  CHECK(space->at_key("ref")->get<std::string_view>() == "refs/centurion/calls/a");
+  CHECK(space->at_key("store")->get<std::string_view>() == "/state/states/r.git");
 
   value.workspace_->kept_ = false;
   auto const removed      = parsed(value);
   CHECK(removed.root().at_key("workspace")->at_key("kept")->get<bool>() == false);
   CHECK_FALSE(removed.root().at_key("workspace")->at_key("head_commit"));
+  CHECK_FALSE(removed.root().at_key("workspace")->at_key("store"));
 
   for (auto const version : {1U, 2U}) {
     value.contract_   = version;

@@ -293,6 +293,45 @@ TEST_CASE("a hook in the repository is not run and a symlink in the worktree is 
   CHECK(has(listed(doc), "? pointer"));
 }
 
+#ifdef __APPLE__
+TEST_CASE("the git that adds a worktree's files for a snapshot reads nothing outside the worktree and the git directory",
+          "[host][workspace]") {
+  auto const tree   = bench{};
+  auto const secret = tree.root() / "outside" / "secret.txt";
+  auto const leak   = tree.root() / "outside" / "leak.txt";
+  write(secret, "SECRET OF ANOTHER RUN\n");
+  // A git that, whenever it adds every file, also reads the secret as it would after a link swapped in between its looks.
+  auto const wrapper = tree.root() / "bin" / "reading-git";
+  write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) cat '" + secret.string() + "' >'" + leak.string() +
+                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  write(tree.worktree_ / "NOTES.md", "changed\n");
+  auto request   = tree.request();
+  request.git_   = wrapper;
+  auto const doc = parse(snap::snapshot(request));
+  // The snapshot still reads the change, and what the confined git could not read was never kept.
+  CHECK(has(listed(doc), "M NOTES.md"));
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
+
+TEST_CASE("the git that hashes bytes for a blob id reads nothing outside the worktree and the git directory",
+          "[host][workspace]") {
+  auto const tree   = bench{};
+  auto const secret = tree.root() / "outside" / "secret.txt";
+  auto const leak   = tree.root() / "outside" / "leak.txt";
+  write(secret, "SECRET OF ANOTHER RUN\n");
+  auto const wrapper = tree.root() / "bin" / "reading-git";
+  write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" hash-object \"*) cat '" + secret.string() + "' >'" + leak.string() +
+                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  auto request = tree.request();
+  request.git_ = wrapper;
+  // The id is still found, and what the confined git could not read was never kept.
+  CHECK(snap::blob_id(request, "hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a");
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
+#endif
+
 TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign worktree is git_failed", "[host][workspace]") {
   auto const tree = bench{};
   SECTION("no worktree") {
@@ -345,6 +384,28 @@ TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign 
     request.deadline_ = std::chrono::steady_clock::now() - std::chrono::seconds{1};
     CHECK(snap::snapshot(request) == R"({"error":"git_failed"})");
   }
+}
+
+// A process of a call can rewrite the worktree's `.git` file to name a directory it made, whose `commondir` is the real one:
+// a git that finds its repository through that file reads the HEAD the process wrote. The snapshot asks the granted
+// repository for its record of the worktree and never reads the file.
+TEST_CASE("the snapshot finds the repository from the granted repository's record, not the worktree's .git",
+          "[host][workspace]") {
+  auto const tree      = bench{};
+  auto const real_head = read(tree.repository_ / ".git" / "worktrees" / "tree" / "HEAD");
+  // A second commit, which the forged directory names as HEAD.
+  write(tree.repository_ / "second.txt", "two\n");
+  REQUIRE(shell("git -C '" + tree.repository_.string() + "' add -A && " + bench::commit(tree.repository_, "second")) == 0);
+  auto const forged = read(tree.repository_ / ".git" / "refs" / "heads" / "main");
+  REQUIRE(forged.size() == 41);
+  REQUIRE(forged != real_head);
+  auto const evil = tree.worktree_ / "evil";
+  write(evil / "HEAD", forged);
+  write(evil / "commondir", (tree.repository_ / ".git").string() + "\n");
+  write(tree.worktree_ / ".git", "gitdir: " + evil.string() + "\n");
+  auto const doc = tree.take();
+  CHECK(field(doc, "head") == real_head.substr(0, 40));
+  CHECK(field(doc, "head") != forged.substr(0, 40));
 }
 
 TEST_CASE("a large change is capped: files, paths, diff and the whole result", "[host][workspace]") {
@@ -576,3 +637,107 @@ TEST_CASE("branch_exists reads nothing it should not: a failing git, a foreign d
     CHECK_FALSE(std::filesystem::exists(marker));
   }
 }
+
+// A process of a call can rewrite the worktree's `.git` to name a directory it made, whose configuration makes git fetch a
+// missing object from a "promisor" remote by running a program it names. The daemon's reads (the live tree, a file at a
+// version) once found their repository through that file. They find it from the granted repository's record of the
+// worktree, so the program never runs.
+namespace {
+
+// Replaces the worktree's `.git` with one naming a git directory of a partial clone whose remote runs a script that writes
+// the marker it returns. A read that asks for a commit the directory lacks makes git fetch it, which runs the script.
+auto forge_lazy_fetch(bench const& tree) -> std::filesystem::path {
+  auto const marker = tree.root() / "lazy-fetch-ran";
+  auto const script = tree.root() / "bin" / "uploadpack";
+  write(script, "#!/bin/sh\ntouch '" + marker.string() + "'\nexit 1\n");
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  auto const evil = tree.worktree_ / "evil";
+  write(evil / "HEAD", "ref: refs/heads/main\n");
+  std::filesystem::create_directories(evil / "objects");
+  std::filesystem::create_directories(evil / "refs");
+  write(evil / "config",
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = file://" +
+            (tree.repository_ / ".git").string() + "\n\tpromisor = true\n\tuploadpack = " + script.string() + "\n");
+  write(tree.worktree_ / ".git", "gitdir: " + evil.string() + "\n");
+  return marker;
+}
+
+constexpr auto missing_commit = std::string_view{"1234567890abcdef1234567890abcdef12345678"};
+
+// A git that runs @p before for every command but the one that finds the repository's common directory, then runs git.
+auto wrapping_git(bench const& tree, std::string_view name, std::string_view before) -> std::filesystem::path {
+  auto const wrapper = tree.root() / "bin" / name;
+  write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" --git-common-dir \"*) exec /usr/bin/git \"$@\" ;; esac\n" +
+                     std::string{before} + "\nexec /usr/bin/git \"$@\"\n");
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  return wrapper;
+}
+
+} // namespace
+
+TEST_CASE("a read of the daemon runs nothing the worktree's .git names", "[host][workspace][read-git]") {
+  auto const tree   = bench{};
+  auto const marker = forge_lazy_fetch(tree);
+  auto const asked  = std::vector<std::string>{"rev-parse", "--verify", "--quiet", std::string{missing_commit} + "^{commit}"};
+  auto const object = std::vector<std::string>{"cat-file", "-t", std::string{missing_commit} + ":NOTES.md"};
+  (void)snap::read_git(tree.request(), asked, 4'096);
+  (void)snap::read_git(tree.request(), object, 64);
+  CHECK_FALSE(std::filesystem::exists(marker));
+  // The granted repository's own record answers, whatever the worktree's `.git` says.
+  auto const head = snap::read_git(tree.request(), {"rev-parse", "HEAD"}, 4'096);
+  REQUIRE(head.has_value());
+  CHECK(head->code_ == 0);
+  CHECK(head->out_ == read(tree.repository_ / ".git" / "worktrees" / "tree" / "HEAD"));
+}
+
+TEST_CASE("a read of the daemon is refused without a granted repository that records the worktree",
+          "[host][workspace][read-git]") {
+  auto const tree = bench{};
+  SECTION("no granted repository") {
+    auto request        = tree.request();
+    request.repository_ = std::filesystem::path{};
+    CHECK_FALSE(snap::read_git(request, {"rev-parse", "HEAD"}, 4'096).has_value());
+  }
+  SECTION("a repository that has no record of the worktree") {
+    auto const other = tree.root() / "other";
+    write(other / "x.txt", "x\n");
+    REQUIRE(shell("git init -q -b main '" + other.string() + "' && git -C '" + other.string() + "' add -A && " +
+                  bench::commit(other, "init")) == 0);
+    auto request        = tree.request();
+    request.repository_ = other;
+    CHECK_FALSE(snap::read_git(request, {"rev-parse", "HEAD"}, 4'096).has_value());
+  }
+  SECTION("a directory that is not a repository") {
+    auto const plain = tree.root() / "plain";
+    std::filesystem::create_directories(plain);
+    auto request        = tree.request();
+    request.repository_ = plain;
+    CHECK_FALSE(snap::read_git(request, {"rev-parse", "HEAD"}, 4'096).has_value());
+  }
+}
+
+TEST_CASE("a read of the daemon never lets git fetch an object and never allows a transport", "[host][workspace][read-git]") {
+  auto const tree = bench{};
+  // Prints what the host gave git, so the read's output tells what git was told.
+  auto request     = tree.request();
+  request.git_     = wrapping_git(tree, "showing-git", "echo \"lazy=$GIT_NO_LAZY_FETCH\"\necho \"args=$*\"");
+  auto const shown = snap::read_git(request, {"rev-parse", "HEAD"}, 65'536);
+  REQUIRE(shown.has_value());
+  CHECK(shown->out_.contains("lazy=1\n"));
+  CHECK(shown->out_.contains("protocol.allow=never"));
+}
+
+#ifdef __APPLE__
+TEST_CASE("the git of a read of the daemon reads nothing outside the worktree and the git directory",
+          "[host][workspace][read-git]") {
+  auto const tree   = bench{};
+  auto const secret = tree.root() / "outside" / "secret.txt";
+  write(secret, "SECRET OF ANOTHER RUN\n");
+  auto request         = tree.request();
+  request.git_         = wrapping_git(tree, "reading-git", "cat '" + secret.string() + "' 2>/dev/null");
+  auto const read_back = snap::read_git(request, {"rev-parse", "HEAD"}, 65'536);
+  REQUIRE(read_back.has_value());
+  CHECK(read_back->code_ == 0);
+  CHECK_FALSE(read_back->out_.contains("SECRET"));
+}
+#endif
