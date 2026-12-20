@@ -660,6 +660,22 @@ TEST_CASE("a process that continues the run never sets the worktree to an older 
   CHECK(read(w.worktree(second) / "NEW.txt") == "a new file\n");
 }
 
+TEST_CASE("a call the earlier run made and this run never reaches does not let a later call be reused", "[resume]") {
+  auto const w     = world{};
+  auto const first = run_of(w.start_input("first", "{}"));
+  REQUIRE(w.vendor_calls() == 3);
+  // The first call, which edits the files, is replaced by a call of another kind: the second and third keep their keys and
+  // their questions, but the state they stand on holds edits that this run never made.
+  auto const again = w.start_input("again", R"({"skip_first":true})", {"--resume", first});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 0);
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.misses(run) == std::vector<std::string>{"earlier_call_skipped", "after_earlier_miss"});
+  CHECK_FALSE(fs::exists(w.worktree(run) / "NEW.txt"));
+}
+
 TEST_CASE("a run that continues in another process finds the worktree as its last reused call left it", "[resume]") {
   auto w     = world{};
   auto first = run_of(w.start_input("first", R"({"mode":"gated"})"));
