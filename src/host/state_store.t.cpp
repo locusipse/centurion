@@ -430,7 +430,7 @@ TEST_CASE("every git command of the store allows no transport and fetches no obj
   auto const f     = fixture{};
   auto       calls = std::vector<std::pair<std::vector<std::string>, states::environment>>{};
   auto const git   = [&](std::vector<std::string> const& arguments, states::environment const& env,
-                       std::chrono::milliseconds timeout, states::confinement const& allowed) {
+                         std::chrono::milliseconds timeout, states::confinement const& allowed) {
     calls.emplace_back(arguments, env);
     return real_git(arguments, env, timeout, allowed);
   };
@@ -458,9 +458,8 @@ TEST_CASE("every git command of the store allows no transport and fetches no obj
     auto const text = std::ranges::fold_left(arguments, std::string{},
                                              [](std::string sum, std::string const& word) { return sum + " " + word; });
     CAPTURE(text);
-    auto const pair = std::ranges::adjacent_find(arguments, [](auto const& a, auto const& b) {
-      return a == "-c" && b == "protocol.allow=never";
-    });
+    auto const pair = std::ranges::adjacent_find(
+        arguments, [](auto const& a, auto const& b) { return a == "-c" && b == "protocol.allow=never"; });
     CHECK(pair != arguments.end());
     CHECK(std::ranges::find(env, std::pair<std::string, std::string>{"GIT_NO_LAZY_FETCH", "1"}) != env.end());
   }

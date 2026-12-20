@@ -12,10 +12,10 @@ using namespace std::chrono_literals;
 /// The ids git is given for every state, so one state is the same commit every time.
 constexpr auto identity_date = std::string_view{"2000-01-01T00:00:00+0000"};
 
-/// git's refusal to run hooks or a file-system monitor, whatever the configuration says.
+/// git's refusal to run hooks or a file-system monitor, whatever the configuration says, and to open any transport.
 auto hardened(std::vector<std::string> arguments) -> std::vector<std::string> {
-  arguments.insert(arguments.begin(),
-                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null"});
+  arguments.insert(arguments.begin(), {"-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c",
+                                       "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null"});
   return arguments;
 }
 
@@ -27,12 +27,13 @@ auto commit_id(std::optional<std::string> const& text) -> bool {
   return text && commit_id(std::string_view{*text});
 }
 
-/// No variable of git's own, and no configuration but the store's.
+/// No variable of git's own, no configuration but the store's, and no object fetched from a promisor remote.
 auto closed(environment base) -> environment {
   std::erase_if(base, [](auto const& entry) { return entry.first.starts_with("GIT_"); });
   base.emplace_back("GIT_TERMINAL_PROMPT", "0");
   base.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
   base.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
+  base.emplace_back("GIT_NO_LAZY_FETCH", "1");
   return base;
 }
 
@@ -197,7 +198,9 @@ auto store::fetch(std::filesystem::path const& from, std::string_view source_ref
       }
     }
   }
-  return run({"-C", _path.string(), "fetch", "--quiet", "--no-tags", from.string(), std::format("+{}:{}", source_ref, ref)},
+  // The one transport git may open is the local one, to the other store; every other stays refused.
+  return run({"-c", "protocol.file.allow=always", "-C", _path.string(), "fetch", "--quiet", "--no-tags", from.string(),
+              std::format("+{}:{}", source_ref, ref)},
              lookup_environment(), confinement{.read_ = std::move(reads), .write_ = {_path}, .files_ = {}}, 120s)
       .has_value();
 }
@@ -225,7 +228,7 @@ auto open(git_runner git, environment base, std::filesystem::path const& states_
   }
   if (!std::filesystem::exists(path, error)) {
     auto const env = closed(base);
-    if (!git({"init", "--bare", "--quiet", "--template=", path.string()}, env, 30s,
+    if (!git(hardened({"init", "--bare", "--quiet", "--template=", path.string()}), env, 30s,
              confinement{.read_ = {}, .write_ = {path}, .files_ = {}})) {
       return std::nullopt;
     }

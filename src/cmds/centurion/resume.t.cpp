@@ -110,8 +110,8 @@ public:
     REQUIRE(centurion::host::add_workspace_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
-    _agent.claude_         = CENTURION_FAKE_CLAUDE;
-    _agent.codex_          = CENTURION_FAKE_CODEX;
+    _agent.claude_ = CENTURION_FAKE_CLAUDE;
+    _agent.codex_  = CENTURION_FAKE_CODEX;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
     _agent.end_process_ =
         centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
