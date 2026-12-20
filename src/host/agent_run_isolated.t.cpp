@@ -410,6 +410,30 @@ TEST_CASE("removing an unchanged isolated worktree deletes nothing outside it", 
   CHECK(count_files(victim) == 20);
 }
 
+// The records of another worktree of the repository are in the same directory as the removed worktree's own, and the owner's
+// worktrees of the granted repository are among them: the removal may write its own worktree's records and no other.
+TEST_CASE("removing an unchanged isolated worktree leaves the records of another worktree of the repository",
+          "[host][agent][isolated]") {
+  auto f           = fixture{};
+  auto const other = f.root() / "other-worktree";
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' worktree add -q --detach '" + other.string() + "'") == 0);
+  auto const victim = f.repository_ / ".git" / "worktrees" / "other-worktree";
+  REQUIRE(std::filesystem::is_directory(victim));
+  auto const before = count_files(victim);
+  REQUIRE(before >= 3);
+  f.settings_.git_ = removing_git(f, victim, false);
+  auto const root  = uuid();
+  auto const done  = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(count_files(victim) == before);
+  CHECK(shell("git -C '" + other.string() + "' status --porcelain >/dev/null") == 0);
+  // The confined removal still removes the call's own worktree and its records.
+  CHECK_FALSE(done->workspace_->kept_);
+  CHECK_FALSE(std::filesystem::exists(done->workspace_->path_));
+}
+
 TEST_CASE("removing a worktree that could not be set to its base state deletes nothing outside it", "[host][agent][isolated]") {
   auto       f      = fixture{};
   auto const victim = outside_files(f);
