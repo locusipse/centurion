@@ -131,6 +131,30 @@ TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]"
   CHECK(sent == 5);
   ::kill(held, SIGKILL);
 }
+// A profile is not a mark of Centurion's: any process whose sandbox can write what a call's can, and not write the evidence,
+// would be taken for the call's, and the macOS daemons and the helpers of the owner's applications are such processes. The
+// evidence path is outside the temporary folder, as the real one is.
+TEST_CASE("a process the test started outside any call is not selected whatever its sandbox allows", "[host][call_processes]") {
+  auto const s        = scratch{};
+  auto const home     = std::getenv("HOME");
+  REQUIRE(home != nullptr);
+  auto const evidence = std::filesystem::path{home} / ".local" / "state" /
+                        ("centurion-call-processes-test-" + centurion::engine::crypto::random_hex_token());
+  REQUIRE(std::filesystem::create_directories(evidence));
+  auto       error     = std::error_code{};
+  auto const calls_dir = std::filesystem::canonical(std::filesystem::temp_directory_path(), error);
+  // It can write the whole of the temporary folder, so its profile allows the call's directory, and it is denied the evidence.
+  auto const outsider = start("/bin/sleep 60", &calls_dir);
+  auto const what     = calls::probe{.inside_ = s.path("inside"), .outside_ = evidence};
+  auto       found    = false;
+  for (auto round = 0; round < 40 && !found; ++round) {
+    found = holds(calls::members(what), outsider);
+    std::this_thread::sleep_for(50ms);
+  }
+  ::kill(outsider, SIGKILL);
+  std::filesystem::remove_all(evidence, error);
+  CHECK_FALSE(found);
+}
 #else
 TEST_CASE("no process of a call is found where no profile names one", "[host][call_processes]") {
   CHECK(centurion::host::call_processes::members({}).empty());
