@@ -509,12 +509,14 @@ before it was answered in this run too (`earlier_call_skipped` otherwise): a cal
 this run no longer makes, or makes as another kind of call, leaves its edits out of
 the worktree, and a later call must not stand on them.
 
-A shared-worktree call inside a parallel group is reused only when the group of
-`RUN` held no worktree state of another item (`group_sibling_state` otherwise). The
+A shared-worktree call inside a parallel group is reused only when no other item of
+the group in `RUN` made a shared-worktree call (`group_sibling_state` otherwise),
+whatever became of that call: one that completed, failed, was cancelled or recorded
+no state may still have edited the worktree that a later item's state holds. The
 items of a group are answered at once and in any order, so when one is answered it
 cannot be known whether this run reaches the others, and a state taken after a
 sibling's edits would hold them silently. This gives up some reuse for correctness:
-a group of shared-worktree calls that made states is made again whole. Items that run
+a group of two or more shared-worktree calls is made again whole. Items that run
 with `isolation: 'worktree'` have no state in the shared worktree and are reused as
 before.
 

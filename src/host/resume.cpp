@@ -188,6 +188,8 @@ struct plan {
   std::set<std::pair<std::string, std::string>>           reused_;
   std::map<std::pair<std::string, std::string>, position> state_places_; ///< Where the earlier states' calls stood.
   std::map<std::string, run_calls, std::less<>>           calls_;
+  /// The places of the runs of the earlier tree that made a shared-worktree `agent.run` call, whatever its outcome; found once.
+  std::optional<std::vector<position>> shared_callers_;
 };
 
 /// A place in the run tree as the text a miss note keeps: an array of `[key, item, group]`.
@@ -429,6 +431,57 @@ class resuming final : public cap::capability {
     return made.state_places_.emplace(key, std::move(*out)).first->second;
   }
 
+  /// Whether a call made without a worktree of its own is one the recorded input does not rule out: an input that was not kept
+  /// could have been either.
+  static auto shares_worktree(st::capability_call const& call) -> bool {
+    if (call.capability_ != "agent.run" || call.state_ == st::call_state::memoized) {
+      return false;
+    }
+    if (!call.input_json_) {
+      return true;
+    }
+    auto const input = json::document::parse(*call.input_json_);
+    return !input || !input->root().at_key("isolation");
+  }
+
+  /// The places of the runs of the earlier tree that made a shared-worktree `agent.run` call, whatever its outcome: a call that
+  /// failed, was cancelled or has no recorded state may still have edited the worktree that a later call's state holds.
+  static auto shared_callers(view& v, plan& made) -> std::expected<std::vector<position> const*, std::string> {
+    if (made.shared_callers_) {
+      return &*made.shared_callers_;
+    }
+    auto out    = std::vector<position>{};
+    auto before = std::optional<std::string>{};
+    while (true) {
+      auto const page = v.workflows_.runs_page(before ? std::optional<std::string_view>{*before} : std::nullopt, 1000);
+      if (!page) {
+        return std::unexpected(text_of(page));
+      }
+      for (auto const& each : *page) {
+        if (each.root_run_id_ != made.source_root_) {
+          continue;
+        }
+        auto const calls = v.effects_.calls(each.id_);
+        if (!calls) {
+          return std::unexpected(text_of(calls));
+        }
+        if (!std::ranges::any_of(*calls, shares_worktree)) {
+          continue;
+        }
+        auto place = groups_of(v, each.id_);
+        if (!place) {
+          return std::unexpected(place.error());
+        }
+        out.push_back(std::move(*place));
+      }
+      if (page->size() < 1000) {
+        break;
+      }
+      before = page->back().id_;
+    }
+    return &made.shared_callers_.emplace(std::move(out));
+  }
+
   /// A miss when a state of the earlier run recorded before @p state has no call of this run that answered it, other than the
   /// calls of the group @p where is in; nothing when every one was answered.
   static auto skipped_before(view& v, plan& made, store::call_state_row const& state, position const& where)
@@ -508,21 +561,17 @@ class resuming final : public cap::capability {
       if (state == made.states_.end()) {
         return miss{"worktree_state_missing", "the earlier run recorded no worktree state after this call"};
       }
-      // A state of another item of the call's parallel group may hold edits that this run never makes, and which of the group's
-      // calls this run reaches cannot be told when this one is answered: the state would stand on them silently.
-      for (auto const& sibling : made.states_) {
-        if (&sibling == &*state) {
-          continue;
-        }
-        auto const place = state_place_of(v, made, sibling);
-        if (!place) {
-          return miss{"source_unreadable", place.error()};
-        }
-        if (exempt(*place, where)) {
-          return miss{
-              "group_sibling_state",
-              "a sibling in the same parallel group left a worktree state in the earlier run, which this run may not make"};
-        }
+      // A shared-worktree call of another item of the call's parallel group may have edited the worktree that this call's state
+      // holds, whether it completed, failed or was cancelled, and which of the group's calls this run reaches cannot be told when
+      // this one is answered: the state would stand on those edits silently. The calls decide, not the states they left.
+      auto const callers = shared_callers(v, made);
+      if (!callers) {
+        return miss{"source_unreadable", callers.error()};
+      }
+      if (std::ranges::any_of(**callers, [&](position const& caller) { return exempt(caller, where); })) {
+        return miss{"group_sibling_state",
+                    "a sibling in the same parallel group made a call in the shared worktree in the earlier run, which this run "
+                    "may not make"};
       }
       // The state stands on every edit the earlier run made before it: a call of it that this run did not answer, outside the
       // call's own group, means those edits were not made here.
