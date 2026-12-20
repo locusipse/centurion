@@ -43,7 +43,9 @@
 # profile; `leaks` reads and writes any FILE, as a Codex that ignores the profile; `leaky-write` reads as `bounded` does
 # and writes any FILE, as a Codex that keeps the profile's reads and ignores its writes; `unsupported` fails at once, as a
 # Codex that does not take the profile; `leaky-vartmp` reads and writes as `bounded` does, except that it also writes
-# under `/var/tmp`, as a Codex whose profile leaves the system's temporary directory open. When FAKE_CODEX_SANDBOX_LOG names a file, each
+# under `/var/tmp`, as a Codex whose profile leaves the system's temporary directory open; `leaky-git` reads and writes as
+# `bounded` does, except that it also writes a file named `.git` in DIR, as a Codex that does not protect the worktree's
+# own `.git` (`bounded` denies that write, as Codex does). When FAKE_CODEX_SANDBOX_LOG names a file, each
 # sandbox call appends its argument vector, one `arg=` line each.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
@@ -97,6 +99,13 @@ if [ "$1" = "sandbox" ]; then
     printf 'cat: %s: Operation not permitted\n' "$file" >&2
     exit 1
     ;;
+  leaky-git)
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
   leaky-vartmp)
     case "$1:$file" in
     */touch:/var/tmp/* | */touch:/private/var/tmp/*) exec "$@" ;;
@@ -108,6 +117,12 @@ if [ "$1" = "sandbox" ]; then
     exit 1
     ;;
   *)
+    case "$1:$file" in
+    */touch:"$dir"/.git)
+      printf 'touch: %s: Operation not permitted\n' "$file" >&2
+      exit 1
+      ;;
+    esac
     case "$file" in
     "$dir"/*) exec "$@" ;;
     esac
