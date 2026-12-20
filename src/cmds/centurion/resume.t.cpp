@@ -9,6 +9,7 @@
 import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.async;
+import centurion.engine.capability;
 import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.json;
@@ -23,6 +24,7 @@ import centurion.store;
 namespace {
 
 namespace app    = centurion::cmd::centurion;
+namespace cap    = centurion::engine::capability;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace json   = centurion::engine::json;
@@ -235,6 +237,67 @@ public:
     return {};
   }
 
+  /// Calls the agent capability once more as the attempt of the call of @p root's tree whose input holds @p needle made it, the
+  /// way a process that continues the run does after a restart: the same activity, attempt and place, the bundle's own grant.
+  /// A call that the capability answers from the earlier run does not start the fake claude.
+  [[nodiscard]] auto call_again(std::string const& root, std::string_view needle,
+                                st::workflow_origin granted_by = st::workflow_origin::file) const -> cap::call_outcome {
+    auto database = st::database::open(st::options{.path_ = this->database(), .create_ = false});
+    REQUIRE(database.has_value());
+    auto const effects = st::effect_repository{*database};
+    auto const bundles = st::bundle_repository{*database};
+    auto       context = cap::capability_context{};
+    auto       input   = std::string{};
+    for (auto const& row : model_calls(root)) {
+      auto const calls = effects.calls(row.caller_run_id_);
+      REQUIRE(calls.has_value());
+      for (auto const& call : *calls) {
+        if (call.activity_id_ == row.activity_id_ && call.input_json_ && call.input_json_->contains(needle)) {
+          context.run_id_      = row.caller_run_id_;
+          context.activity_id_ = call.activity_id_;
+          context.attempt_id_  = call.attempt_id_;
+          context.position_    = call.position_;
+          input                = *call.input_json_;
+        }
+      }
+    }
+    REQUIRE_FALSE(context.run_id_.empty());
+    // The attempt's recording is written once: a call made again as the same attempt starts from none.
+    for (auto const* extension : {".cast", ".jsonl"}) {
+      auto error = std::error_code{};
+      fs::remove(_root / "state/evidence" / context.run_id_ / (context.activity_id_ + extension), error);
+    }
+    context.root_run_id_        = root;
+    context.caller_.origin_     = st::workflow_origin::file;
+    context.granted_by_.origin_ = granted_by;
+    auto const admission        = bundles.admission(root);
+    REQUIRE((admission.has_value() && admission->has_value()));
+    auto const bundle = bundles.find_by_id((*admission)->bundle_id_);
+    REQUIRE((bundle.has_value() && bundle->has_value()));
+    auto limits = std::string{};
+    for (auto const& grant : (*bundle)->identity_.grants_) {
+      if (grant.capability_ == "agent.run") {
+        limits = grant.limits_json_;
+      }
+    }
+    auto const implementation =
+        std::ranges::find_if(_options.capabilities_, [](auto const& each) { return each->descriptor().name_ == "agent.run"; });
+    REQUIRE(implementation != _options.capabilities_.end());
+    auto const data   = json::document::parse(input);
+    auto const bounds = json::document::parse(limits);
+    REQUIRE((data.has_value() && bounds.has_value()));
+    auto       executor = engine::async::thread_executor{};
+    auto       scope    = engine::async::task_scope{executor};
+    auto       result   = std::optional<cap::call_outcome>{};
+    auto const consume  = [&]() -> engine::async::task<void> {
+      result = co_await (*implementation)->call(context, data->root(), bounds->root());
+    };
+    REQUIRE(scope.spawn(consume()));
+    REQUIRE(scope.join().failures_.empty());
+    REQUIRE(result.has_value());
+    return std::move(*result);
+  }
+
   [[nodiscard]] auto reader() const {
     auto opened = centurion::store::open_reader(centurion::store::environment_location(database()).value(),
                                                 centurion::store::identity_of(database()));
@@ -348,8 +411,14 @@ if mode == "parallel" then
   answers[2] = results[2]
   answers[3] = results[3]
 else
-  local _, one = wf.agent(first, options())
-  answers[1] = one
+  if input.skip_first then
+    -- A call of another kind stands in the first agent call's place: the calls after it keep their keys.
+    wf.changes("skipped")
+    answers[1] = "skipped"
+  else
+    local _, one = wf.agent(first, options())
+    answers[1] = one
+  end
   if mode == "gated" then wf.gate("hold", "wait here") end
   local _, two = wf.agent(second, options())
   answers[2] = two
@@ -548,6 +617,29 @@ TEST_CASE("a run that continues in another process still ends its prefix at the 
   CHECK(w.vendor_calls() == 6);
   CHECK(w.reused(second) == 0);
   CHECK(w.misses(second) == std::vector<std::string>{"input_changed", "after_earlier_miss", "after_earlier_miss"});
+}
+
+TEST_CASE("a call made again at the place of a miss keeps the first miss on record, also for the process that continues",
+          "[resume]") {
+  auto w     = world{};
+  auto first = run_of(w.start("first", "Summarise src."));
+  REQUIRE(w.vendor_calls() == 3);
+  // Call 1 changed: it is the first miss, and calls 2 and 3 run live after it.
+  auto const second = run_of(w.start_input("second", R"({"first":"Edit the notes again. edit-files"})", {"--resume", first}));
+  REQUIRE(w.vendor_calls() == 6);
+  REQUIRE(w.reused(second) == 0);
+
+  // The call that missed is made again, as when the process ended while it ran. Another process then continues the run: the
+  // unchanged call 3 must still run live, because call 1 ended the prefix.
+  auto const again = w.call_again(second, "Edit the notes again");
+  INFO((again ? "" : again.error().message_));
+  REQUIRE(again.has_value());
+  INFO(json::minify(again->value_.root()).value_or(""));
+  REQUIRE(w.vendor_calls() == 7);
+  w.restart();
+  auto const last = w.call_again(second, "Summarise src.");
+  REQUIRE(last.has_value());
+  CHECK(w.vendor_calls() == 8);
 }
 
 TEST_CASE("a run that continues in another process finds the worktree as its last reused call left it", "[resume]") {
