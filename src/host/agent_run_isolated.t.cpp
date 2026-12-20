@@ -360,6 +360,129 @@ TEST_CASE("no state of a root's worktrees is recorded while a process of its cal
   CHECK_FALSE(std::filesystem::exists(file));
 }
 
+/// A directory outside every worktree that holds files a removal of a worktree must never touch.
+auto outside_files(fixture const& f) -> std::filesystem::path {
+  auto const dir = f.root() / "outside" / "owners-files";
+  std::filesystem::create_directories(dir);
+  for (auto number = 0; number < 20; ++number) {
+    auto out = std::ofstream(dir / ("file-" + std::to_string(number)));
+    out << "the owner's file\n";
+  }
+  return dir;
+}
+
+auto count_files(std::filesystem::path const& dir) -> std::size_t {
+  return static_cast<std::size_t>(std::ranges::distance(std::filesystem::directory_iterator{dir}));
+}
+
+/// A `git` that, whenever it is asked to remove a worktree, deletes the files of @p victim first, as git does when the
+/// directory it is removing is swapped for a link to @p victim between its look at the path and its opening of it: git's own
+/// removal follows the link and unlinks what it finds. With @p refuse_merge it also refuses the merge that sets a worktree
+/// to its base state, which makes the host remove the worktree it has just added.
+auto removing_git(fixture const& f, std::filesystem::path const& victim, bool refuse_merge) -> std::filesystem::path {
+  auto const script = f.root() / "bin" / (refuse_merge ? "removing-refusing-git" : "removing-git");
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" worktree remove \"*) rm -f '" << victim.string() << "'/* ;; esac\n";
+    if (refuse_merge) {
+      out << "case \" $* \" in *\" read-tree -m -u \"*) exit 1 ;; esac\n";
+    }
+    out << "exec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  return script;
+}
+
+// A process of a call that left its group and session (the sandbox it runs under still binds it) can swap a directory of the
+// worktree for a link to a directory of the owner's while git removes the worktree; git then deletes through the link. The
+// removal is therefore confined to the worktree and the repository's record of that worktree.
+TEST_CASE("removing an unchanged isolated worktree deletes nothing outside it", "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const victim = outside_files(f);
+  f.settings_.git_  = removing_git(f, victim, false);
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const done   = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(count_files(victim) == 20);
+}
+
+// The records of another worktree of the repository are in the same directory as the removed worktree's own, and the owner's
+// worktrees of the granted repository are among them: the removal may write its own worktree's records and no other.
+TEST_CASE("removing an unchanged isolated worktree leaves the records of another worktree of the repository",
+          "[host][agent][isolated]") {
+  auto       f     = fixture{};
+  auto const other = f.root() / "other-worktree";
+  REQUIRE(shell("git -C '" + f.repository_.string() + "' worktree add -q --detach '" + other.string() + "'") == 0);
+  auto const victim = f.repository_ / ".git" / "worktrees" / "other-worktree";
+  REQUIRE(std::filesystem::is_directory(victim));
+  auto const before = count_files(victim);
+  REQUIRE(before >= 3);
+  f.settings_.git_ = removing_git(f, victim, false);
+  auto const root  = uuid();
+  auto const done  = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  CHECK(count_files(victim) == before);
+  CHECK(shell("git -C '" + other.string() + "' status --porcelain >/dev/null") == 0);
+  // The confined removal still removes the call's own worktree and its records.
+  CHECK_FALSE(done->workspace_->kept_);
+  CHECK_FALSE(std::filesystem::exists(done->workspace_->path_));
+}
+
+TEST_CASE("removing a worktree that could not be set to its base state deletes nothing outside it", "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const victim = outside_files(f);
+  auto const root   = uuid();
+  // The root worktree holds a change, so the call's worktree must be set to it by a merge, which the git here refuses.
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  f.settings_.git_ = removing_git(f, victim, true);
+  auto const done  = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  CHECK(done->outcome_ == outcome::launch_failure);
+  CHECK(done->reason_ == contract::launch_reason::worktree_failed);
+  CHECK(count_files(victim) == 20);
+}
+
+// When the id of a call's leader cannot be read, nothing of the call's group is looked for, so a process of it may still be
+// writing the worktree. Nothing of that worktree is then recorded or removed, now or later.
+TEST_CASE("a call whose leader's id could not be read leaves its isolated worktree as it is", "[host][agent][isolated]") {
+  auto f              = fixture{};
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  auto const root     = uuid();
+  auto const where    = fixture::scope(root);
+  auto const done     = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  // Unchanged, and still not removed or recorded.
+  CHECK(done->workspace_->kept_);
+  CHECK(done->workspace_->ref_.empty());
+  CHECK(done->workspace_->head_commit_.empty());
+  CHECK(std::filesystem::is_directory(done->workspace_->path_));
+}
+
+TEST_CASE("a call whose leader's id could not be read stops the recording of the worktree it ran in", "[host][agent][isolated]") {
+  auto       f        = fixture{};
+  auto const root     = uuid();
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  f.settings_.leader_ = {};
+  // A later call that would record the root's worktree is refused.
+  auto const refused = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(refused);
+  CHECK(refused->outcome_ == outcome::launch_failure);
+  CHECK(refused->reason_ == contract::launch_reason::worktree_failed);
+  // Another root is not affected.
+  auto const other = runner::run(fixture::scope(uuid()), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(other);
+  CHECK(other->outcome_ == outcome::completed);
+}
+
 #ifdef __APPLE__
 TEST_CASE("a process a Claude call left running in its group ends with the call", "[host][agent][isolated]") {
   auto f = fixture{};

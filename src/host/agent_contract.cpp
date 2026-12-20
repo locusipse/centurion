@@ -1049,6 +1049,11 @@ auto argv(std::string_view executable, input const& call, claude_sandbox_paths c
   // A read directory is a working directory of the session that Read, Grep and Glob may read; every tool that writes a
   // file is denied there, as a deny rule wins over any allow. Claude Code writes an absolute path rule with `//`.
   auto denied = std::string{};
+  // The sandbox of a call's commands binds only them: the tools that write a file run in Claude Code's own process. The
+  // worktree's `.git` file names the repository that the owner's own git finds from the worktree, so no tool may write it.
+  if (has("Edit") || has("Write")) {
+    denied = "Edit(./.git),Edit(./.git/**)";
+  }
   for (auto const& dir : call.read_dirs_) {
     allowed += (allowed.empty() ? "Read(/" : ",Read(/") + dir + "/**)";
     denied += (denied.empty() ? "Edit(/" : ",Edit(/") + dir + "/**)";

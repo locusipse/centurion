@@ -220,6 +220,13 @@ them. If a process cannot be ended, its id is written to
 alive no state of that root's worktrees is recorded: an isolated call of the
 root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
 file goes when the processes do; remove it yourself only after you ended them.
+When the id of a call's leader cannot be read, nothing of the call's group is looked
+for, so the host cannot say that no process of the call is left. It then writes an
+empty file `<worktree path>.unread` beside the worktree the call ran in (for the
+root's worktree, `<worktrees root>/<root run id>.unread`): while it is there, nothing
+of that worktree is recorded or removed, and an isolated call of the root is refused
+`worktree_failed` if it would record the root's worktree. The host never removes it;
+remove it yourself only when no process of the call is alive.
 
 What this does not close. A process that left the group and the session
 (`setsid`, or a double fork that also changes its session) is not found and keeps
@@ -238,8 +245,14 @@ start time is read from the system clock, so a clock set back during a call can
 hide a process. Neither the host's own group nor its own session is ever taken
 for a call's. The removal of an unchanged isolated worktree (git deleting the
 tree) runs after the call's processes were ended, and is skipped, the worktree
-kept, while one could not be; a process that left the group and the session
-could still write the tree while git removes it, and is the same limit.
+kept, while one could not be. A process that left the group and the session can
+still write the tree while git removes it, and by swapping a directory of the tree
+for a link to a directory of yours it could make git delete through the link. The
+host's removal therefore runs under a profile that lets git write only that
+worktree and the repository's own record of it (its directory under
+`<git dir>/worktrees/`, never the records of the repository's other worktrees,
+which may be yours), so the deletion fails and the worktree stays. Your own removal of a kept worktree (see Clean up) has no such
+profile.
 A shared worktree is written by every call of
 the root that runs in it at once (a parallel group), so read-only calls and
 recordings may see a half-written file. Two things cross every profile and
@@ -264,7 +277,9 @@ The daemon asks the root run's grants for the repository (its `agent.run` grant,
 else its `workspace.changes` grant); a root that holds neither has no readable
 worktree, and the daemon reads nothing. Those reads run confined like the
 snapshot, with git forbidden to fetch an object or open a transport. As a second
-line, a Claude call's sandbox may not write the worktree's own `.git`, and the
+line, a Claude call's sandbox may not write the worktree's own `.git`, a call that
+may edit files is denied `Edit(./.git)` and `Edit(./.git/**)` (the tools that write
+a file run in Claude Code's own process, not in the sandbox), and the
 check the host makes of Codex before its first call (see above) writes it and must
 see it unchanged; Claude Code's own protections name the git directory's hooks and
 configuration, not that file, and Codex's protection of it is Codex's, not ours.
@@ -385,7 +400,12 @@ worktree only. A workflow-library call passes `isolation = "worktree"`
 and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
 (`library/agent-call-v3`).
 
-**Clean up.** Nothing removes a worktree but an unchanged isolated one. After you have read or taken what
+**Clean up.** Nothing removes a worktree but an unchanged isolated one. Remove a kept worktree only when no
+process of the call that ran in it is alive: a process of the call that left its group and session may
+still write the tree, and swapping a directory of the tree for a link to a directory of yours while `git
+worktree remove` or `rm -r` deletes it makes the removal delete through the link, with your permissions. The
+host's own removal is confined; yours is not. Check `ps` for what the call started before you remove it.
+After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
 else to `$HOME/.local/state/centurion/worktrees`:

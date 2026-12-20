@@ -36,12 +36,16 @@ export struct probe {
 export [[nodiscard]] auto members(probe const& what) -> std::vector<int>;
 
 /// Signals each process of @p what's call with SIGKILL and looks again, up to five times. Only the processes `members`
-/// names are signalled.
+/// names are signalled, and each is looked at again right before its signal: one that has ended, left the call's group and
+/// session, or began outside the window since is not signalled.
 /// @param what The call's marks.
 /// @param send Sends the signal to a process; a test passes one that checks the process is its own first. Absent, it is
 ///             `kill(pid, SIGKILL)`.
+/// @param after_selection Called after a round selected its processes and before the first is signalled; a test passes
+///                        one that changes them. Absent, nothing is called.
 /// @return The processes that are still there.
-export [[nodiscard]] auto end(probe const& what, std::function<bool(int)> const& send = {}) -> std::vector<int>;
+export [[nodiscard]] auto end(probe const& what, std::function<bool(int)> const& send = {},
+                              std::function<void()> const& after_selection = {}) -> std::vector<int>;
 
 /// The `send` of `end` for a test that runs a real call: it signals a process (with SIGKILL) only when the test recorded it,
 /// and when it began at or after @p since. Any other process is not signalled, and @p refused is told its id, so the test

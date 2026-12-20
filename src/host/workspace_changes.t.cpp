@@ -313,6 +313,23 @@ TEST_CASE("the git that adds a worktree's files for a snapshot reads nothing out
   CHECK(has(listed(doc), "M NOTES.md"));
   CHECK_FALSE(std::filesystem::exists(leak));
 }
+
+TEST_CASE("the git that hashes bytes for a blob id reads nothing outside the worktree and the git directory",
+          "[host][workspace]") {
+  auto const tree   = bench{};
+  auto const secret = tree.root() / "outside" / "secret.txt";
+  auto const leak   = tree.root() / "outside" / "leak.txt";
+  write(secret, "SECRET OF ANOTHER RUN\n");
+  auto const wrapper = tree.root() / "bin" / "reading-git";
+  write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" hash-object \"*) cat '" + secret.string() + "' >'" + leak.string() +
+                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+  std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
+  auto request = tree.request();
+  request.git_ = wrapper;
+  // The id is still found, and what the confined git could not read was never kept.
+  CHECK(snap::blob_id(request, "hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a");
+  CHECK_FALSE(std::filesystem::exists(leak));
+}
 #endif
 
 TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign worktree is git_failed", "[host][workspace]") {

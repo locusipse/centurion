@@ -381,6 +381,33 @@ TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]"
   CHECK(sent == 5);
 }
 
+// A process id read once may name another process by the time the signal is sent: the process ended and its id was taken. Each
+// process is looked at again right before it is signalled, and one that is gone, or no longer in the call's group or
+// session, or began outside the window, is not signalled.
+TEST_CASE("a process that ended between its selection and the signal is not signalled", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const gone   = mine.spawn({.group_ = true});
+  auto const what   = calls::probe{.group_ = gone, .started_ = before, .ended_ = clock_type::now() + 1h};
+  REQUIRE(holds(settled(what, 1), gone));
+  auto       sent  = std::vector<int>{};
+  auto const after = [&] {
+    // The selected process ends and is reaped before the first signal.
+    REQUIRE(mine.ours(gone));
+    ::kill(gone, SIGKILL);
+    ::waitpid(gone, nullptr, 0);
+  };
+  auto const survivors = calls::end(
+      what,
+      [&](int pid) {
+        sent.push_back(pid);
+        return false;
+      },
+      after);
+  CHECK(sent.empty());
+  CHECK(survivors.empty());
+}
+
 // Every test that runs a real call gives its settings this hook, so a process the test did not start is never signalled.
 TEST_CASE("the hook for a test signals only a process the test recorded, and only one that began after it did",
           "[host][call_processes]") {

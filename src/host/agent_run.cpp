@@ -559,6 +559,41 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
   };
 }
 
+/// Removes the worktree at @p path, asked of the repository's git directory @p common (found from the granted repository,
+/// never through a worktree), under a profile that lets git write only that worktree and the repository's own record of it
+/// (`worktree_admin`, not the directory of every worktree's records) and read the git directory. A process of a call that left
+/// the call's group and session can still write the tree while git removes it: it swaps a directory of the tree for a link to a
+/// directory of the owner's between git's look at the path and its opening of it, and git deletes through the link. Under the
+/// profile that deletion fails. A removal that cannot be confined is not run.
+auto remove_worktree(std::filesystem::path const& program, std::filesystem::path const& common, std::filesystem::path const& path,
+                     environment env) -> bool {
+  auto const tree          = real(path);
+  auto const git_directory = real(common);
+  if (!tree || !git_directory) {
+    return false;
+  }
+  // The records of the worktree to remove, found in the repository's own records. Another worktree's records, which may be
+  // the owner's, are never writable: a link to them planted in the tree would otherwise be followed by git's deletion.
+  auto const admin = worktree_admin(*git_directory, *tree);
+  if (!admin) {
+    return false;
+  }
+  std::erase_if(env, [](auto const& entry) { return entry.first.starts_with("GIT_CONFIG_"); });
+  env.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
+  env.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
+  auto argv = std::vector<std::string>{program.string()};
+  for (auto& word : hardened({"-C", git_directory->string(), "worktree", "remove", "--force", tree->string()})) {
+    argv.push_back(std::move(word));
+  }
+  auto const wrapped =
+      git_sandbox::command(std::move(argv), {.read_ = {*git_directory}, .write_ = {*tree, *admin}, .files_ = {}});
+  if (!wrapped) {
+    return false;
+  }
+  auto const result = capture(*wrapped, env, 120s);
+  return result && result->code_ == 0;
+}
+
 /// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
 /// that borrows the objects of the repository whose common git directory is @p common. Nothing Centurion records of a
 /// worktree goes into the repository's git directory.
@@ -604,6 +639,19 @@ auto leftover_present(std::filesystem::path const& file) -> bool {
   return present;
 }
 
+/// The file beside a worktree that says a process of a call that ran in it may still be running, because the id of the call's
+/// leader could not be read and so no process of the call was looked for. Nothing of the worktree is recorded or removed
+/// while it is there; the file is never removed by the host, which cannot know the processes are gone.
+auto unread_marker(std::filesystem::path const& tree) -> std::filesystem::path {
+  return std::filesystem::path{tree.string() + ".unread"};
+}
+
+/// Whether nothing of the worktree at @p tree may be recorded because of an earlier call that ran in it.
+auto unread_present(std::filesystem::path const& tree) -> bool {
+  auto error = std::error_code{};
+  return std::filesystem::exists(std::filesystem::symlink_status(unread_marker(tree), error));
+}
+
 /// The file that counts the states of a root's shared worktree, in the order they were recorded or set.
 auto sequence_file(roots const& place, scope const& where) -> std::filesystem::path {
   return place.worktrees_ / (where.root_run_id_ + ".sequence");
@@ -646,8 +694,9 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   // recorded then, and the result stands without one.
   auto const env    = git_environment();
   auto const common = locked ? repository_common(program, std::filesystem::path{granted.repository_}, env) : std::nullopt;
-  auto const store =
-      common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common) : std::nullopt;
+  auto const store  = common && !leftover_present(leftover_file(place, where)) && !unread_present(root)
+                          ? open_store(where, settings, place, *common)
+                          : std::nullopt;
   // The worktree's commit is read from the repository's own record of it, never through the worktree's `.git`.
   auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
   auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
@@ -661,13 +710,18 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   }
 }
 
-/// Writes down the processes of a root's call that could not be ended.
-void record_leftover(roots const& place, scope const& where, std::vector<int> const& left) {
-  if (left.empty()) {
+/// Writes down the processes of a root's call that could not be ended, and marks the worktree the call ran in when the
+/// call's leader could not be found.
+void record_leftover(roots const& place, scope const& where, session_process::result const& ended,
+                     std::filesystem::path const& tree) {
+  if (ended.leader_unread_) {
+    auto marker = std::ofstream{unread_marker(tree), std::ios::app};
+  }
+  if (ended.left_.empty()) {
     return;
   }
   if (auto file = std::ofstream{leftover_file(place, where), std::ios::app}) {
-    for (auto const pid : left) {
+    for (auto const pid : ended.left_) {
       file << pid << '\n';
     }
   }
@@ -690,7 +744,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
   if (!root) {
     return std::unexpected(root.error());
   }
-  if (leftover_present(leftover_file(place, where))) {
+  if (leftover_present(leftover_file(place, where)) || unread_present(root->path_)) {
     return std::unexpected(reason::worktree_failed);
   }
   auto const calls = calls_directory(place, where);
@@ -739,7 +793,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     return std::unexpected(reason::worktree_failed);
   }
   if (!store->restore(path, index, root->base_commit_, *base)) {
-    git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
+    remove_worktree(program, root->git_dir_, path, git_environment());
     return std::unexpected(reason::worktree_failed);
   }
   return worktree{path, *base, true, root->git_dir_};
@@ -777,15 +831,16 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const repo    = std::filesystem::path{granted.repository_};
   // Everything of the repository is asked of the granted repository and its own records, never of a worktree.
   auto const common = locked ? repository_common(program, repo, env) : std::nullopt;
-  auto const store =
-      common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common) : std::nullopt;
-  auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
-  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
-  auto const state = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
-                                          *head, space.base_commit_)
+  auto const store  = common && !leftover_present(leftover_file(place, where)) && !unread_present(space.path_)
+                          ? open_store(where, settings, place, *common)
                           : std::nullopt;
+  auto const admin  = store ? worktree_admin(*common, root) : std::nullopt;
+  auto const head   = admin ? worktree_head(program, *admin, env) : std::nullopt;
+  auto const state  = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                           *head, space.base_commit_)
+                           : std::nullopt;
   if (state && *state == space.base_commit_) {
-    if (git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
+    if (remove_worktree(program, *common, space.path_, env)) {
       return;
     }
   }
@@ -1177,10 +1232,11 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   };
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
+  request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
   // Whatever a command left running in the call's group or session ended with the call. One that could not be ended is
   // written down, and no state of the root's worktrees is recorded while it is there.
-  record_leftover(*place, where, ended.left_);
+  record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1322,8 +1378,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   // A command of the call may start a process that stays in its group: it ends with the call.
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
+  request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
-  record_leftover(*place, where, ended.left_);
+  record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {

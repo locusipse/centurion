@@ -916,7 +916,11 @@ auto blob_id(request const& where, std::string_view bytes) -> std::optional<std:
     if (!place) {
       return std::nullopt;
     }
-    auto const tool = make_tool(where, home, place->admin_, place->worktree_);
+    auto tool = make_tool(where, home, place->admin_, place->worktree_);
+    // Confined like every other git of the host: it reads the worktree, the git directory and the private file below, and
+    // writes nothing.
+    tool.confine_ =
+        git_sandbox::confinement{.read_ = {place->worktree_, place->common_, scratch.path()}, .write_ = {}, .files_ = {}};
     // The bytes go to a private file, hashed as they are: no filter, no end-of-line conversion. git hashes in the
     // repository's own object format, so the id is the one the spec commit holds. Nothing is written to the repository.
     auto const file = scratch.path() / "blob";
