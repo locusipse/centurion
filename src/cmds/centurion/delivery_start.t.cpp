@@ -440,6 +440,35 @@ TEST_CASE("a model the grant does not hold fails the start before any call, nami
   CHECK_FALSE(runs.out_.contains("models"));
 }
 
+TEST_CASE("a start that asks for models fails when the bundle's grants cannot be read, and records nothing",
+          "[delivery][start][models]") {
+  auto const space = bench{};
+  space.install_model_bundle();
+  auto const ran = space.cli({"delivery", "start", "no-such-bundle", "--local", "--key", "none-1", "--model", "codex=gpt-5"});
+  CHECK(ran.code_ != 0);
+  CHECK(ran.err_.contains("grants"));
+  CHECK_FALSE(space.choices("none-1").has_value());
+}
+
+TEST_CASE("a key that already names a start without choices accepts no models and no resume", "[delivery][start][models]") {
+  auto const space = bench{};
+  space.install_model_bundle();
+  auto const plain = space.cli({"--json", "delivery", "start", "models", "--key", "k-1", "--local"});
+  INFO(plain.out_ << plain.err_);
+  REQUIRE(plain.code_ == 0);
+
+  auto const models = space.cli({"delivery", "start", "models", "--key", "k-1", "--local", "--model", "codex=gpt-5-mini"});
+  CHECK(models.code_ == 2);
+  CHECK(models.err_.contains("already names a start"));
+  auto const resume = space.cli({"delivery", "start", "models", "--key", "k-1", "--local", "--resume", "an-earlier-run"});
+  CHECK(resume.code_ == 2);
+  CHECK_FALSE(space.choices("k-1").has_value());
+  // The same start sent again, with nothing added, is still the same start.
+  auto const again = space.cli({"--json", "delivery", "start", "models", "--key", "k-1", "--local"});
+  CHECK(again.code_ == 0);
+  CHECK(string_at(again.out_, "/id") == string_at(plain.out_, "/id"));
+}
+
 TEST_CASE("through a daemon the start's choices are recorded under the key the run's admission names",
           "[delivery][start][models][daemon]") {
   auto const space = bench{true};
