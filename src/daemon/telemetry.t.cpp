@@ -21,6 +21,7 @@ import centurion.engine.store;
 import centurion.engine.telemetry;
 import centurion.engine.wire;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.host.store_capability;
 import centurion.host.telemetry;
 import centurion.host.turn_capability;
@@ -834,9 +835,14 @@ auto watch_turn(std::string_view scenario, std::string const& say,
                 std::function<void(store::turn_progress_row const&)> const& each) -> void {
   auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
   REQUIRE(::mkdtemp(pattern.data()) != nullptr);
-  auto const where         = fs::path{pattern};
-  auto       settings      = centurion::host::agent_run::options{};
-  settings.claude_         = CENTURION_FAKE_CLAUDE;
+  auto const where    = fs::path{pattern};
+  auto       settings = centurion::host::agent_run::options{};
+  settings.claude_    = CENTURION_FAKE_CLAUDE;
+  // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+  settings.end_process_ =
+      centurion::host::call_processes::signal_only_recorded(where / "pids", std::chrono::system_clock::now(), [](int pid) {
+        FAIL_CHECK("the host selected a process the test did not record: " << pid);
+      });
   settings.worktrees_root_ = where / "worktrees";
   settings.evidence_root_  = where / "evidence";
   settings.environment_    = {{"FAKE_CLAUDE_SAY", say}};

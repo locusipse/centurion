@@ -114,6 +114,9 @@ WRITE_TOOLS = ("Edit", "Write")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # The vendors of agent.run version 2, in the order the grant lists them.
 VENDORS = ("claude", "codex")
+# The tool folders every Codex call's permission profile can read besides its worktree (the host's list, `codex_tool_directories`
+# in src/host/agent_contract.cppm), so a call can run git, a compiler and make; shown with the grant before a run.
+CODEX_TOOL_DIRECTORIES = ("/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools")
 # A command prefix of the Claude commands grant: 1 to 32 prefixes of 1 to 8 tokens, each token 1
 # to 128 characters with no shell metacharacter, space or glob.
 COMMAND_TOKEN_RE = re.compile(r"^[A-Za-z0-9._/=:@+-]{1,128}$")
@@ -4157,7 +4160,8 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
     prefixes, turns a call's `Bash` tool into commands under the grant; `read_dirs`, absolute real paths checked by
-    `read_dir_error`, are directories every Claude call may read and never write (the grant's `read_dirs`).
+    `read_dir_error`, are directories every call may read and never write (the grant's `read_dirs`; a Codex call reads them through its
+    permission profile).
     `script_sha256` is the hash of the script's bytes, written in the header; without it, the hash of `src`.
     `allow_models` is a list of (vendor, model) the grant allows besides the models the script names, for a start that
     chooses another model; the vendor must be one the script calls."""
@@ -4350,6 +4354,16 @@ def read_dir_error(value, repository):
     return None
 
 
+def codex_grant_note(manifest):
+    """The line shown with a grant that names Codex: what a Codex call reads besides its worktree and the grant's own
+    `read_dirs` (the tool folders, and the repository's git directory read-only), or None when the grant has no Codex."""
+    for grant in manifest.get("grants") or []:
+        if "codex" in grant.get("limits", {}).get("vendors", []):
+            return ("  Codex calls also read, in every call: " + ", ".join(CODEX_TOOL_DIRECTORIES) +
+                    "; and the repository's git directory, never writing it")
+    return None
+
+
 def read_dirs(values):
     """The `--read-dir` values as real paths, without repeats and in their order."""
     return list(dict.fromkeys(os.path.realpath(value) for value in values or []))
@@ -4516,7 +4530,7 @@ def main(argv=None):
                         help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
                              f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
     parser.add_argument("--read-dir", action="append", metavar="PATH",
-                        help="a directory beside the repository that every Claude call may read (Read, Grep, Glob) and "
+                        help="a directory beside the repository that every call may read (Claude: Read, Grep, Glob) and "
                              "never write or run commands in; repeatable, at most "
                              f"{MAX_READ_DIRS}. Absolute and existing; the grant's read_dirs, shown before the run")
     parser.add_argument("--isolated-worktrees", type=int, default=DEFAULT_ISOLATED_WORKTREES, metavar="N",
@@ -4642,6 +4656,9 @@ def main_run(args):
     print("grant (read it before the run starts):")
     for grant in manifest.get("grants", []):
         print(f"  {grant['capability']}: {json.dumps(grant['limits'], sort_keys=True)}")
+    note = codex_grant_note(manifest)
+    if note:
+        print(note)
     print(f"run cost ceiling: {number_lua(args.max_run_usd)} USD")
     for construct, line in result["meaning_changes"]:
         print(f"meaning change: {construct}" + (f" (line {line})" if line else ""))

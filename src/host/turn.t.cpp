@@ -10,6 +10,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.host.session_stdout;
 import centurion.host.turn_contract;
 
@@ -125,8 +126,13 @@ public:
                  ("centurion-turn-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directories(_root / "codex-home"));
     std::ofstream(_root / "codex-home" / "auth.json") << R"({"tokens":"x"})";
-    log_                      = _root / "fake.log";
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    log_              = _root / "fake.log";
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.codex_          = CENTURION_FAKE_CODEX;
     settings_.worktrees_root_ = _root / "state" / "worktrees";
     settings_.evidence_root_  = _root / "state" / "evidence";
@@ -367,6 +373,22 @@ TEST_CASE("a Claude turn runs with no tool in an empty directory and returns con
   }
 }
 
+TEST_CASE("a Codex turn is refused, before it starts, when Codex does not hold its profile", "[turn]") {
+  auto       f    = fixture{};
+  auto const home = env_guard{"CODEX_HOME", f.codex_home().string()};
+  f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX", "leaks");
+  auto const call  = valid(request(
+      "codex", user("@turn:turn-answer"),
+      R"(,"response_schema":{"type":"object","required":["colour"],"additionalProperties":false,"properties":{"colour":{"type":"string"}}})"));
+  auto const where = runner::scope{
+      .root_run_id_ = "00000000-0000-4000-8000-000000000001", .run_id_ = "run-1", .activity_id_ = "act-1", .origin_ = "file"};
+  auto const ran = runner::run_turn(where, turn::agent_input(call), f.settings_);
+  REQUIRE(ran.has_value());
+  CHECK(ran->result_.outcome_ == contract::outcome::launch_failure);
+  CHECK(ran->result_.reason_ == contract::launch_reason::codex_unbounded);
+  CHECK(f.calls().empty());
+}
+
 TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a command fails", "[turn]") {
   auto const f    = fixture{};
   auto const home = env_guard{"CODEX_HOME", f.codex_home().string()};
@@ -384,7 +406,8 @@ TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a
     CHECK(at(result, "/model_calls/0/usage/input_tokens") == "300");
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
-    CHECK(value_after(calls.front(), "--sandbox") == "read-only");
+    CHECK_FALSE(has(calls.front(), "arg=--sandbox"));
+    CHECK(has(calls.front(), R"(arg=default_permissions="centurion")"));
     // The call's directory is not a repository, and Codex refuses one without this flag.
     CHECK(has(calls.front(), "arg=--skip-git-repo-check"));
     CHECK(has(calls.front(), "prompt-from=stdin"));

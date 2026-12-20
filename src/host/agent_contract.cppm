@@ -243,7 +243,7 @@ export struct input {
   std::vector<std::vector<std::string>> command_prefixes_{};
   /// A Claude call with commands: the per-command timeout, the grant's `max_command_ms` or else the call's deadline.
   std::uint64_t command_ms_{0};
-  /// A Claude call under a grant with `read_dirs`: the directories it may read and never write.
+  /// A call under a grant with `read_dirs`: the directories it may read and never write.
   std::vector<std::string> read_dirs_{};
 };
 
@@ -287,12 +287,15 @@ export [[nodiscard]] auto validate_input(std::string_view input_json, limits con
 export struct claude_sandbox_paths {
   std::filesystem::path              write_{};      ///< The call's directory, where its TMPDIR and caches point.
   std::vector<std::filesystem::path> deny_write_{}; ///< Each directory under Claude Code's temporary tree at the start.
+  std::vector<std::filesystem::path>
+      deny_read_{}; ///< What the call's commands may not read: the state stores' root and the other runs' worktrees.
 };
 
 /// The `--settings` a Claude call with commands passes: the sandbox on, no
 /// unsandboxed escape, no automatic approval of sandboxed commands outside the rules, no allowed network domain, no
-/// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given) and
-/// `denyWrite` (in the order given). Key paths as Claude Code 2.1.341 names them.
+/// Unix socket and no local binding, and the filesystem's `allowWrite` (the call's directory, when given), `denyWrite`
+/// and, when there are any, `denyRead` (each in the order given). Key paths as Claude Code 2.1.341 names them; `denyRead`
+/// has not been seen against a live Claude Code.
 /// @param paths The call's directory and the directories to deny.
 /// @return The settings JSON, compact.
 export [[nodiscard]] auto claude_sandbox_settings(claude_sandbox_paths const& paths) -> std::string;
@@ -322,11 +325,29 @@ export [[nodiscard]] auto claude_version_live_checked(std::string_view version) 
 export [[nodiscard]] auto argv(std::string_view executable, input const& call, claude_sandbox_paths const& paths = {})
     -> std::vector<std::string>;
 
-/// The Codex sandbox of a call: `read-only` when its tools are a subset of
-/// Read, Grep and Glob and it does not ask for commands, else `workspace-write`.
+/// What a Codex call may do with its worktree: `read-only` when its tools are a subset of
+/// Read, Grep and Glob and it does not ask for commands, else `workspace-write`. The worktree is `read` in the
+/// first case and `write` in the second, in the call's permission profile.
 /// @param call A validated Codex input.
 /// @return `read-only` or `workspace-write`.
 export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
+
+/// The name of the permission profile every Codex call runs under.
+export inline constexpr std::string_view codex_profile_name = "centurion";
+
+/// The standard tool folders every Codex call's permission profile reads, so a call can run git, a compiler and make:
+/// the system, Homebrew's and the local prefixes and the Command Line Tools. A fixed list of the host, shown with the
+/// grant before a translated run and recorded in each Codex call's result.
+export inline constexpr auto codex_tool_directories =
+    std::to_array<std::string_view>({"/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools"});
+
+/// The paths besides the worktree and the grant's read-only directories that a Codex call's permission profile names.
+/// An empty path is left out.
+export struct codex_paths {
+  std::filesystem::path tmpdir_{};      ///< The call's own TMPDIR, `write`.
+  std::filesystem::path git_dir_{};     ///< The repository's git common directory, `read` for every call.
+  std::filesystem::path install_dir_{}; ///< The directory of the Codex executable, `read`.
+};
 
 /// A TOML basic string holding @p text: quoted, with `"`, `\` and control characters escaped. Codex parses a `-c`
 /// value as TOML, so this is how text reaches a configuration key as text.
@@ -334,17 +355,47 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 /// @return The quoted string.
 export [[nodiscard]] auto toml_string(std::string_view text) -> std::string;
 
+/// The file system of a Codex call's permission profile, as a TOML inline table: `:minimal` `read`; the worktree
+/// `write` (`read` when @p writes is false); each of @p read_dirs `read`; the paths of @p paths as their members say;
+/// the `codex_tool_directories` `read`; `/opt/homebrew/var`, where Homebrew keeps database data, `none`; `/tmp`, `/private/tmp`,
+/// `/var/tmp` and
+/// `/private/var/tmp` `none`, because `:minimal` leaves them open. A path named twice
+/// keeps its widest access. Paths are quoted with `toml_string`. Everything else on the disk but `:minimal`'s system paths is
+/// denied, and the network is off.
+/// @param writes Whether the worktree is writable.
+/// @param worktree The call's worktree.
+/// @param read_dirs The grant's read-only directories.
+/// @param paths The other paths.
+/// @return The inline table, such as `{":minimal"="read", "/w"="write"}`.
+export [[nodiscard]] auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree,
+                                                   std::vector<std::string> const& read_dirs, codex_paths const& paths)
+    -> std::string;
+
+/// The `-c` pairs that define the call's permission profile and make it the default: `-c
+/// permissions.centurion.filesystem={...}` and `-c default_permissions="centurion"`.
+/// @param writes Whether the worktree is writable.
+/// @param worktree The call's worktree.
+/// @param read_dirs The grant's read-only directories.
+/// @param paths The other paths.
+/// @return Four arguments.
+export [[nodiscard]] auto codex_profile_config(bool writes, std::filesystem::path const& worktree,
+                                               std::vector<std::string> const& read_dirs, codex_paths const& paths)
+    -> std::vector<std::string>;
+
 /// Builds the exact argv for one `codex exec` call, in a fixed order. No element goes through a shell,
-/// and `--` precedes the prompt. `system` becomes `developer_instructions`; a call in the read-only sandbox appends
+/// and `--` precedes the prompt. There is no `--sandbox`: the call's permission profile (`codex_profile_config`) bounds
+/// what it reads and writes. `system` becomes `developer_instructions`; a call with a read-only worktree appends
 /// the read-only note to it, after a blank line. The skill catalog is off
 /// (`skills.include_instructions` and `skills.bundled.enabled` false).
 /// @param executable The absolute path of `codex`.
 /// @param call A validated Codex input.
 /// @param worktree The absolute worktree, passed as `--cd`.
 /// @param schema_file The file holding the minified schema, outside the worktree; empty when the call has no schema.
+/// @param paths The profile's other paths.
 /// @return The argv, `executable` first.
 export [[nodiscard]] auto codex_argv(std::string_view executable, input const& call, std::filesystem::path const& worktree,
-                                     std::filesystem::path const& schema_file) -> std::vector<std::string>;
+                                     std::filesystem::path const& schema_file, codex_paths const& paths = {})
+    -> std::vector<std::string>;
 
 /// How a call ended. The workflow, not the activity, decides what a non-completed outcome means.
 export enum class outcome {
@@ -369,6 +420,7 @@ export enum class launch_reason {
   claude_version,      ///< `claude --version` is below the minimum.
   codex_not_found,     ///< No absolute `codex` was found (version 2).
   codex_version,       ///< `codex --version` is below the minimum (version 2).
+  codex_unbounded,     ///< The installed Codex does not hold the call's permission profile (version 2).
   worktree_failed,     ///< The worktree could not be created.
   worktree_mismatch,   ///< An existing worktree belongs to another repository.
 };
@@ -393,11 +445,12 @@ export struct usage_counts {
 /// The worktree a call ran in.
 export struct workspace_info {
   std::string path_;            ///< The worktree directory.
-  std::string base_commit_;     ///< The 40-hex commit it was cut from.
+  std::string base_commit_;     ///< The 40-hex commit it was cut from; an isolated call's, the base state in the store.
   bool        isolated_{false}; ///< Version 3: a worktree of the call's own.
   bool        kept_{false};     ///< Version 3: it changed, so it was kept and its state committed.
   std::string head_commit_{};   ///< Version 3, when kept: the commit of its state.
-  std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<root_run_id>/<activity_id>`.
+  std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<activity_id>`, a ref of the store.
+  std::string store_{};         ///< Version 3, when kept: the root run's own store, a bare repository that holds the commit.
 };
 
 /// The bytes a denial's target keeps, cut on a character boundary.
@@ -472,6 +525,11 @@ export struct result {
   /// Version 2 Claude, when its stream was read: each tool use other than Bash, at most 128.
   std::optional<std::vector<tool_record>> tools_{};
   bool                                    tools_truncated_{false}; ///< More tool uses were reported than were kept.
+  /// Version 2 Codex with commands: Codex cannot limit commands to prefixes, so the call's permission profile is all
+  /// that bounds them.
+  bool commands_sandbox_only_{false};
+  /// Version 2 Codex: the tool folders the call's profile could read (`codex_tool_directories`), empty for Claude.
+  std::vector<std::string> tool_directories_{};
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

@@ -33,6 +33,12 @@ export struct options {
   /// Claude Code's temporary trees, whose directories a call with commands may not write; empty
   /// means `/tmp/claude-<uid>` and `/private/tmp/claude-<uid>`. For tests.
   std::vector<std::filesystem::path> claude_temp_roots_{};
+  /// Sends the signal that ends a process of a call when the call ends; absent, SIGKILL. A test passes one that checks the
+  /// process is one it started before it signals.
+  std::function<bool(int)> end_process_{};
+  /// Replaces the process id of a call's leader as it was read; a test passes one that returns nothing, as a failed read
+  /// does. Absent, the id is used as read.
+  std::function<std::optional<int>(std::optional<int>)> leader_{};
 };
 
 /// A refusal before anything ran. It is an activity failure, not a result.

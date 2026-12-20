@@ -103,7 +103,14 @@ redirection (`cat > file`) where the call's `Edit` rule allows. Neither reaches
 further than the call's `Read` and `Edit` tools. The runner appends a fixed note
 to the system prompt, after your `system` text: it names the prefixes and tells
 Claude to run each command on its own, because a chained command is refused
-whole when any part is refused. A Codex call in the read-only sandbox gets a
+whole when any part is refused. The sandbox of a call with commands also lists
+in its `filesystem.denyRead` the directory that holds the root runs' state
+stores (below) and, as the call starts, each entry of the worktrees directory
+that belongs to another run (its root worktree, the worktrees of its isolated
+calls and its lock file; what a run holds begins with its root run's id), so a
+command reads no other run's kept work; a run's own entries stay readable, and
+a worktree another run makes after the call started is not in the list. This
+key has not been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
 note too: a command that writes, such as a test run, fails there because of
 the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
@@ -111,14 +118,18 @@ Claude Code matches; `Write` is covered by the `Edit` rule.
 
 **Directories to read beside the repository.** A version 3 grant's `read_dirs`
 (1 to 8 absolute, normalized directories, none inside the repository and none
-holding it) lets every Claude call read them and never write them. Claude Code
+holding it) lets every call read them and never write them. Claude Code
 has no read-only flag for an extra directory, so each is passed as `--add-dir`,
 where reads need no rule, with `Read(/DIR/**)` among the allowed tools and
 `Edit(/DIR/**)` among the disallowed ones (a deny wins over any allow and covers
 every tool that writes a file); a call with commands also has it in the
 sandbox's `denyWrite`. Before the call starts, each must exist, be named by its
-real path and lie apart from the worktrees, or the call is refused
-`agent_input_refused`. A Codex call under such a grant is refused the same way.
+real path and lie apart from the worktrees, the evidence and the state stores
+(each holds what other calls and runs wrote), must not hold the host's
+temporary directory (every call's scratch and probe files) and must not overlap
+your Codex home (your login), or the call is refused
+`agent_input_refused`; a Codex call is refused the same way. A Codex call reads
+them through its permission profile, below, as `read` entries.
 A refused write is a `permission_denials` entry, and a call that still ended in
 an answer keeps it in its `blocked` result; with the workflow library's
 `on_refusal = "return"`, the call goes on with that answer.
@@ -139,12 +150,144 @@ exact version; that path is separate from this activity, which runs the
 host's `codex`. Each call runs
 `codex exec --json` with your configuration ignored, the features listed in
 `codex_disabled_features` (`src/host/agent_contract.cppm`) turned off by name, web search disabled, project instruction
-files not loaded, the skill catalog off, and `--ephemeral`, in Codex's
-`read-only` sandbox, or `workspace-write` for a call that may write or run
-commands. Its `CODEX_HOME` is a private directory of the call that holds only
-links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
+files not loaded, the skill catalog off, and `--ephemeral`, under a permission
+profile the host writes for the call, in place of `--sandbox`, which in Codex
+0.179.0 lets a call read the whole disk. The profile (`-c
+permissions.centurion.filesystem=...` with `-c default_permissions="centurion"`)
+gives `:minimal` read; the call's worktree write, or read when its tools are
+only `Read`, `Grep` and `Glob` and it has no commands; each `read_dirs` entry
+read; the call's own `TMPDIR` write; the repository's git directory read for
+every call, so `git status`, `git diff` and `git log` work and nothing a call
+runs can write a hook, the configuration, a ref or an object there (a hook or a
+config filter planted there would run in the host's own git and in yours). The
+read covers the directory's `config`, so a call can read the repository's remote
+URLs, and a token embedded in one is as readable to a call as to you: keep
+credentials out of remote URLs (use a credential helper) for a repository a
+Codex call may run commands in; the
+directory of the Codex install read; the standard tool folders read (`/usr`,
+`/opt/homebrew`, `/usr/local` and `/Library/Developer/CommandLineTools`, the
+host's fixed list `codex_tool_directories`, named in the result's
+`tool_directories` and shown with the grant before a translated run), except
+`/opt/homebrew/var`, where Homebrew keeps the data of its databases, which is
+denied; and `/tmp`, `/private/tmp`, `/var/tmp` and `/private/var/tmp` denied, because
+`:minimal` leaves them open (`/var/tmp` is shared by every process of yours, so
+two runs' calls could pass data through it). Nothing
+else on the disk is reachable beyond `:minimal`'s system paths, and the network
+is off. So that git and a compiler run inside it, the call's environment sets
+`GIT_CONFIG_GLOBAL=/dev/null` (your `HOME` is not readable, and your global git
+configuration is not wanted), `XDG_CONFIG_HOME` in its `TMPDIR` (so git does not
+warn on every command that it cannot read your `~/.config/git/ignore`), `xcrun_db` and `CLANG_MODULE_CACHE_PATH` in its
+`TMPDIR`; the first `git`, `cc` or `make` of a call builds Apple's tool cache
+there and takes about a second longer. The call's directory holds its `tmp`
+(the `TMPDIR`, writable) and its private `codex-home` beside it, outside the
+profile. Codex cannot limit commands to
+prefixes, so a call with commands still needs the grant's `commands.codex`, and
+only the profile bounds them; its result says so with `commands_sandbox_only`.
+Before the first Codex call of a process the host runs `codex sandbox` under the
+same profile, with no model, five times: a file inside the profile must read,
+a file outside it must not, a write outside it (`touch`) must fail, and so must
+a write in `/var/tmp` and a write of the worktree's own `.git` (a file of the
+check's own, whose time must not change). The files outside lie in a directory of their own beside
+the call's directory, which the host removes, and the host removes its file in
+`/var/tmp`. If any of the five does not hold, because the installed Codex
+ignores the profile, ignores only its writes or does not take it, every Codex call is a `launch_failure`
+with reason `codex_unbounded` before anything is launched. The finding is kept
+for that Codex installation until the process ends.
+A call's `CODEX_HOME` is a private directory of the call, beside its `TMPDIR` and
+not in it (a command could replace a link inside the `TMPDIR` with one to a
+file of yours), that holds only links to your `auth.json` and `auth.lock`, so your global `AGENTS.md`, skills,
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
+
+**What a command leaves running, and the limits.** A command of a call can start a
+process that outlives it. When a call ends, whatever its outcome, for Claude and
+for Codex alike, the host ends the processes it can name as the call's with
+`SIGKILL`. It names a process as the call's only by what Centurion made true of
+it, all three at once: it is yours, it is in the process group or the session
+the host started the call in, and it began after the call did and before the
+host saw the call's leader end. It reads each of your processes' owner, group,
+session and start time from the kernel, so a process that renamed itself is
+found the same. This reaches `nohup` jobs and servers a command started in the
+group. The start window matters because a group or session is named by its
+leader's process id: once no member is left, that number can belong to any
+process that starts later, and one that began after the call ended is never
+signalled. A process's sandbox profile, its working directory and the files it
+holds open are never used to pick it: the system's daemons and the helpers of
+your applications run under profiles that let them write what a call's does, and
+a call can move or link files so that another process of yours seems to hold
+them. If a process cannot be ended, its id is written to
+`<worktrees root>/<root run id>.leftover`, and while any process listed there is
+alive no state of that root's worktrees is recorded: an isolated call of the
+root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
+file goes when the processes do; remove it yourself only after you ended them.
+When the id of a call's leader cannot be read, nothing of the call's group is looked
+for, so the host cannot say that no process of the call is left. It then writes an
+empty file `<worktree path>.unread` beside the worktree the call ran in (for the
+root's worktree, `<worktrees root>/<root run id>.unread`): while it is there, nothing
+of that worktree is recorded or removed, and an isolated call of the root is refused
+`worktree_failed` if it would record the root's worktree. The host never removes it;
+remove it yourself only when no process of the call is alive.
+
+What this does not close. A process that left the group and the session
+(`setsid`, or a double fork that also changes its session) is not found and keeps
+running, under the sandbox it was started with, which still bounds what it
+writes and reads. This is a limit we accept: the host's own git over the call's
+worktree runs under its own profile and finds the repository from the granted
+repository's records, so such a process cannot make it read outside the worktree.
+That profile lets the host's git read the metadata (existence, size and times, never
+the contents) of any path on the machine, a lookup git makes before it opens a
+path; the call's own commands do not get this, and nothing of it reaches the call.
+A process that keeps starting new processes (a fork loop) can outrun the signal
+and the looks made when the call ends, with the same result. The processes are
+looked for when the call ends: one that a surviving process of the call starts
+later is found only if it is still in the call's group or session then. The
+start time is read from the system clock, so a clock set back during a call can
+hide a process. Neither the host's own group nor its own session is ever taken
+for a call's. The removal of an unchanged isolated worktree (git deleting the
+tree) runs after the call's processes were ended, and is skipped, the worktree
+kept, while one could not be. A process that left the group and the session can
+still write the tree while git removes it, and by swapping a directory of the tree
+for a link to a directory of yours it could make git delete through the link. The
+host's removal therefore runs under a profile that lets git write only that
+worktree and the repository's own record of it (its directory under
+`<git dir>/worktrees/`, never the records of the repository's other worktrees,
+which may be yours), so the deletion fails and the worktree stays. Your own removal of a kept worktree (see Clean up) has no such
+profile.
+A shared worktree is written by every call of
+the root that runs in it at once (a parallel group), so read-only calls and
+recordings may see a half-written file. Two things cross every profile and
+cannot be closed by one: Darwin notifications (`notifyutil -p NAME` in a
+command wakes `notifyutil -1 NAME` in a command of another call, whichever
+profile it runs under), a covert channel between runs, like the one `/var/tmp`
+was closed for; and the reads the profile grants (the worktree, the git
+directory, `read_dirs`, the tool folders). Prefer an isolated worktree for work
+that must not change under another call, and review a call that ran commands.
+
+What a kept worktree carries out. A file a call wrote in a worktree is code the
+moment something outside the profile runs it: a `process.exec` step of a
+workflow that builds or tests in a kept worktree, or your own build there,
+runs whatever the call wrote, with none of the call's limits. Treat a kept
+worktree as untrusted input until you have read its changes. The host's own
+git never does this: it adds and removes a call's worktree from the granted
+repository, which no call can write, and every read of a worktree (the snapshot,
+and the daemon's reads for the live workspace: the tree, a file, a file at a spec
+version) finds the repository from the repository's own record of the worktree,
+never through the worktree's `.git` file, so a replaced `.git` runs nothing there.
+The daemon asks the root run's grants for the repository (its `agent.run` grant,
+else its `workspace.changes` grant); a root that holds neither has no readable
+worktree, and the daemon reads nothing. Those reads run confined like the
+snapshot, with git forbidden to fetch an object or open a transport. As a second
+line, a Claude call's sandbox may not write the worktree's own `.git`, a call that
+may edit files is denied `Edit(./.git)` and `Edit(./.git/**)` (the tools that write
+a file run in Claude Code's own process, not in the sandbox), and the
+check the host makes of Codex before its first call (see above) writes it and must
+see it unchanged; Claude Code's own protections name the git directory's hooks and
+configuration, not that file, and Codex's protection of it is Codex's, not ours.
+
+One known gap: `/usr/bin/perl` does not run inside a Codex call, because the
+profile does not read `/System/Library/Perl`, which dyld needs for it. Commands
+that need Perl fail with a message from dyld; the folder is not among the
+standard tool folders.
 
 **After a Claude Code upgrade.** What a call with commands can reach depends
 on Claude Code's own sandbox and permission rules, which a release can
@@ -202,22 +345,54 @@ with `isolated_worktrees`, from 1 to 64: how many such worktrees one root run
 may make. A call past that number, or one under a grant without the key, is
 refused `agent_input_refused` before anything runs. Under the root's lock the
 runner makes the root's worktree if it is not there yet, records its current
-state (tracked changes and untracked files that are not ignored) as a commit
-on its `HEAD` through a private index, with the author `Centurion
-<centurion@localhost>` and the date 2000-01-01, and adds a detached worktree
-at that commit, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`. The
+state (tracked changes and untracked files that its own `.gitignore` files do
+not ignore) as a commit on its `HEAD`, with the author `Centurion
+<centurion@localhost>` and the date 2000-01-01, adds a detached worktree at
+the root's `HEAD`, `$CENTURION_WORKTREES/<root run id>.calls/<activity id>`,
+and sets it to that state. The commit is not in the repository: it is in the
+root run's own store, `states/<root run id>.git` in the parent of the worktrees
+root (beside `evidence/`), a bare repository that borrows the repository's
+objects as a read-only alternate and writes only its own. Centurion commits a
+worktree there with `GIT_DIR` set to the store, a private index file, no global
+or system git configuration and no hooks, so the repository's configuration (a
+clean filter, a hook) never runs when a state is recorded, and the repository
+gains no ref and no object. Only its owner can enter the store. Every one of
+those git commands, and the one that reads a worktree for the workspace
+snapshot, which finds the repository from the granted repository's own record of
+the worktree (the `gitdir` file the repository keeps for it) and never through
+the worktree's `.git` file that a process of a call can rewrite, and the daemon's reads of a worktree for the live
+workspace, which find it the same way, run under a macOS Seatbelt profile that `sandbox-exec` applies
+(`/usr/bin/sandbox-exec`, present on every macOS, so the host depends on no
+agent being installed; the profile text is the grant): it reads the worktree
+and the repository's objects, writes the store and its private index, and has
+no network. git looks at a path and then opens it, following links, so a
+process that is still writing the worktree (a concurrent call of a parallel
+group, or a process that outlived its call) could swap a link to a file it
+cannot read for a regular file of the same size and make an unconfined git
+store that file's bytes as the worktree's; under the profile the open fails, the
+recording fails, and the call's worktree is kept with no ref. The host must not
+run inside a Seatbelt profile itself, as one cannot be applied inside another.
+The profile runs Apple's real git program, found once outside the profile through
+`xcode-select`, and not the `/usr/bin/git` shim: the shim asks the
+developer-tools services for that program, the profile denies them, and each call
+would wait seconds.
+The
 call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
 sandbox and Codex's `--cd` are that worktree. A path that already exists is
 `launch_failure` with reason `worktree_failed`. When the call ends, whatever its
-outcome, the runner checks the worktree with `git status --porcelain
---untracked-files=all`: unchanged, it is removed; changed, it is kept, its
-state is committed the same way and
-`refs/centurion/calls/<root run id>/<activity id>` points at the commit. The
+outcome, the runner records the worktree's state in the store: equal to the
+base, the worktree is removed; otherwise it is kept, with its state commit
+(whose parent is the base state) and `refs/centurion/calls/<activity id>` in the
+store pointing at it. The
 result's workspace object adds `workspace.isolated` (true), `workspace.kept`
-and, when kept, `workspace.head_commit` and `workspace.ref`; `workspace.path`
-is the call's worktree and `workspace.base_commit` the commit it was cut from. Merging a kept commit into the root's worktree is the
-workflow's: the commit is in the repository's object store, so a later call
-with `git merge` or `git cherry-pick` under its command prefixes can take it.
+and, when kept, `workspace.head_commit`, `workspace.ref` and `workspace.store`
+(the store's path); `workspace.path` is the call's worktree and
+`workspace.base_commit` the base state, a commit of the store (the root's own
+`HEAD` when its worktree had no change). A later call cannot `git merge` a kept
+commit: the repository does not hold it, and a Codex call cannot write the
+repository's git directory. You take kept work by hand, for example with
+`git --git-dir=STORE diff BASE HEAD_COMMIT`, or by copying files from the kept
+worktree; the workflow cannot merge it yet.
 Replay reads the recorded result and never makes, checks or removes a
 worktree. The workspace snapshot and `process.exec` still read the root's
 worktree only. A workflow-library call passes `isolation = "worktree"`
@@ -225,7 +400,12 @@ worktree only. A workflow-library call passes `isolation = "worktree"`
 and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
 (`library/agent-call-v3`).
 
-**Clean up.** Nothing removes a worktree but an unchanged isolated one. After you have read or taken what
+**Clean up.** Nothing removes a worktree but an unchanged isolated one. Remove a kept worktree only when no
+process of the call that ran in it is alive: a process of the call that left its group and session may
+still write the tree, and swapping a directory of the tree for a link to a directory of yours while `git
+worktree remove` or `rm -r` deletes it makes the removal delete through the link, with your permissions. The
+host's own removal is confined; yours is not. Check `ps` for what the call started before you remove it.
+After you have read or taken what
 you need from it, remove the worktree, its `<root run id>.lock` file beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
 else to `$HOME/.local/state/centurion/worktrees`:
@@ -239,14 +419,14 @@ rm -r "$(dirname "$root")/evidence/RUN_ID"
 ```
 
 A root whose calls asked for isolation also has `ROOT_RUN_ID.calls/`: remove
-each kept worktree in it, then the directory, and the refs once the work is
-merged or no longer needed:
+each kept worktree in it, then the directory, and then the root's state store,
+which holds the kept commits (the repository holds none of them, so nothing
+else of the run is left in it):
 
 ```sh
 for path in "$root/ROOT_RUN_ID.calls"/*/; do git -C /absolute/repository worktree remove --force "$path"; done
 rm -r "$root/ROOT_RUN_ID.calls"
-git -C /absolute/repository for-each-ref --format='%(refname)' refs/centurion/calls/ROOT_RUN_ID \
-  | xargs -n 1 git -C /absolute/repository update-ref -d
+rm -r "$(dirname "$root")/states/ROOT_RUN_ID.git"
 ```
 
 **Live smoke.** Not part of any test and not yet run. It checks the points
@@ -276,7 +456,7 @@ worktree is under `$work/worktrees`.
 `centurion.turn@1` is the other way to call a model: one
 turn with no tool of the vendor's own, in an empty private directory, over
 the `turn.call` capability. Claude Code runs as `claude -p` with `--tools ""`
-and a forced reply schema; Codex as `codex exec` in a read-only sandbox with a
+and a forced reply schema; Codex as `codex exec` under a read-only profile with a
 private `CODEX_HOME`, and a turn in which Codex ran a command is
 `vendor_action_used`. The conversation is rendered as one transcript and sent
 on the CLI's stdin, so it never appears in the process list. The turn runs

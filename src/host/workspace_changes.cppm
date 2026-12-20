@@ -174,11 +174,15 @@ export struct git_output {
 
 /// Runs one read-only git command in @p where's worktree, with the explicit environment and settings of the snapshot: a
 /// private empty HOME, no global or system configuration or attributes, the user's excludes off, hooks, the file-system
-/// monitor, the untracked cache and external diff off, and no optional locks. The worktree's own ignore rules apply. The
-/// caller passes the command and its arguments (such as `ls-files`, `ls-tree`, `cat-file` or a `diff` with
+/// monitor, the untracked cache and external diff off, no optional locks, no transport allowed and no object fetched from a
+/// promisor remote. The worktree's own ignore rules apply. The repository is the granted one's, asked of it as the
+/// snapshot asks, and git runs confined as the snapshot's does: it reads the worktree and the repository, and writes only
+/// its scratch directory. The worktree's own `.git`, which a process of a call can rewrite, is never read. The caller
+/// passes the command and its arguments (such as `ls-files`, `ls-tree`, `cat-file` or a `diff` with
 /// `--no-ext-diff --no-textconv`); nothing here checks out, adds or diffs against the worktree, so no filter driver runs.
 /// It blocks until git ends, at @p where's token or deadline, or after 60 s. It never throws.
-/// @param where The worktree (its real path), the git and the bounds; the repository is not used.
+/// @param where The worktree (its real path), the granted repository, the git and the bounds. A request with no
+///        repository, or one that does not record the worktree, is refused.
 /// @param arguments The command and its arguments, after git's global options.
 /// @param limit The most bytes of standard output kept.
 /// @return What git printed and its status, or nothing when it could not run or was stopped.

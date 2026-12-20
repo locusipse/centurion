@@ -141,7 +141,7 @@ directory, so a call gets each one as a working directory (`--add-dir PATH`), wh
 without a prompt, plus a deny rule `Edit(//PATH/**)` (`--disallowedTools`), which covers every tool that writes a file
 and wins over any allow rule. A call with commands also has each directory in its sandbox's `denyWrite`, and runs no
 command there beyond the granted prefixes. Before the call starts, the host checks that each directory exists, is
-named by its own real path and lies apart from the worktrees; a call outside that is refused `agent_input_refused`.
+named by its own real path and lies apart from the worktrees, the evidence and the state stores; a call outside that is refused `agent_input_refused`.
 A Codex call gets the same directories as read entries of the permission profile the host writes for it, and the host
 makes the same checks of each directory; this needs a host that bounds Codex calls by that profile. A write there is
 refused like any other, and with the meaning change `refusals_not_fatal` the call goes on with its answer and the
@@ -538,7 +538,7 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `parallel_write` | A call inside `parallel` without `isolation: 'worktree'` can `Edit` or `Write`, has commands, or runs on Codex with `workspace-write` (it can `Edit` or `Write`); every such item shares the root run's one worktree, and two builds in one tree collide |
 | `unchecked_agent_result` | A result is read where the translator emits no nil check (see [Results](#results)) |
 | `try_fallback` | The `catch` of the [try fallback](#the-try-fallback) takes fewer failures than in Claude Code |
-| `isolated_worktree` | A call with `isolation: 'worktree'` runs in a worktree of its own cut from a commit of the run's worktree as it stands, removed when unchanged and kept under `refs/centurion/calls/<root>/<activity>` when changed; the script merges it, and the grant's `isolated_worktrees` (`--isolated-worktrees`, default 16) bounds how many a run makes. Until a live comparison with Claude Code, the base and the cleanup may differ from its own |
+| `isolated_worktree` | A call with `isolation: 'worktree'` runs in a worktree of its own set to the run's worktree as it stands, removed when unchanged and kept under `refs/centurion/calls/<activity>` in the run's own state store (not in the repository) when changed; the owner takes kept work by hand, and the grant's `isolated_worktrees` (`--isolated-worktrees`, default 16) bounds how many a run makes. Until a live comparison with Claude Code, the base and the cleanup may differ from its own |
 | `catch_narrower` | A [general `catch`](#try-and-catch) takes script-level errors only: an activity failure, a library refusal and an engine limit end the run where Claude Code's `catch` would take them |
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |

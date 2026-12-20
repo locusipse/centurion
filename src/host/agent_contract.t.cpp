@@ -351,6 +351,8 @@ TEST_CASE("The argv has its exact order", "[host][agent_contract]") {
                                                                                   "Read,Edit",
                                                                                   "--allowedTools",
                                                                                   "Read(./**),Edit(./**)",
+                                                                                  "--disallowedTools",
+                                                                                  "Edit(./.git),Edit(./.git/**)",
                                                                                   "--append-system-prompt=be brief",
                                                                                   R"(--json-schema={"type":"object"})",
                                                                                   "--",
@@ -385,6 +387,22 @@ TEST_CASE("The permission rules name only Read and Edit, which Claude Code match
   // --tools still names each granted tool.
   auto const args = contract::argv("/c", *contract::validate_input(input_text(R"("tools":["Read","Write"])"), all));
   CHECK(std::ranges::find(args, "Read,Write") != args.end());
+}
+
+// A sandbox binds only the commands of a call; the Edit and Write tools write from Claude Code's own process. The worktree's
+// `.git` file names the repository a later `git status` of the owner's finds, so a call that can edit files may not edit it.
+TEST_CASE("A call that can edit files may not edit the worktree's .git, whatever else it may do", "[host][agent_contract]") {
+  auto const all    = *contract::validate_limits(limits_with("tools", R"(["Read","Grep","Glob","Edit","Write"])"));
+  auto const denied = [&](std::string_view tools) {
+    auto const call = contract::validate_input(input_text(std::format(R"("tools":{})", tools)), all);
+    REQUIRE(call.has_value());
+    auto const args  = contract::argv("/c", *call);
+    auto const found = std::ranges::find(args, "--disallowedTools");
+    return found == args.end() || found + 1 == args.end() ? std::string{} : *(found + 1);
+  };
+  CHECK(denied(R"(["Read","Edit"])") == "Edit(./.git),Edit(./.git/**)");
+  CHECK(denied(R"(["Write"])") == "Edit(./.git),Edit(./.git/**)");
+  CHECK(denied(R"(["Read","Grep","Glob"])").empty());
 }
 
 TEST_CASE("A value that starts with a dash stays one argv element", "[host][agent_contract]") {

@@ -128,7 +128,14 @@ Register every new README or spec in this table or from a linked document.
   under the grant's prefixes and Claude Code's sandbox
   (`agent.run/claude-headless@2`),
   read by `session_stdout::read_claude_stream`; and, for a
-  version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`), whose fake is `testdata/fake-codex`; `agent_capability`
+  version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`), whose fake is `testdata/fake-codex`, under a
+  permission profile the host writes for each call (`agent_contract::codex_profile_config`; the repository's git directory
+  is read-only in it) that `codex sandbox` checks once per process, with no model; `state_store` is the bare
+  repository of worktree states for each root run, `states/<root run id>.git`, the only place Centurion commits a
+  worktree's state, which never writes the repository's git directory; `git_sandbox` applies a Seatbelt profile
+  (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording, the workspace
+  snapshot, the daemon's reads of a worktree and the removal of an unchanged isolated worktree), and `call_processes` finds a call's processes by the marks Centurion set (its process group or session, owner and a start between the call's start and its end), never by a sandbox profile, a directory or an open file, to end them with the call, and gives a test the hook (`signal_only_recorded`) that signals only a process the test recorded;
+  `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
   before it launches. `model_call_record` builds the `model_calls` row of a
   finished call, from a turn's result or an agent call's receipt, and writes it
@@ -210,7 +217,11 @@ Register every new README or spec in this table or from a linked document.
   every call `review_unavailable`. `workspace.cpp` holds the workspace reads,
   `centurion.workspace.tree` and `centurion.workspace.file`: the run resolved
   to its root as the caller, git's file set of the root's worktree (tracked,
-  and untracked but not ignored) through `workspace_changes::read_git`, a file
+  and untracked but not ignored) through `workspace_changes::read_git`, which
+  finds the repository from the root's granted repository (the `repository` of
+  its `agent.run` or `workspace.changes` grant, read from the engine database;
+  a root with none has no readable worktree), never through the worktree's
+  `.git`, and runs confined, a file
   read only when its real path stays in the worktree and in that set, at most
   1 MiB, and, at a spec version, the store's spec text, git at the joined
   snapshot's base or head, the snapshot's hunk (`diff_only`), `not_recorded`
@@ -239,7 +250,8 @@ Register every new README or spec in this table or from a linked document.
   etcli-cpp tree, `tree.cppm` (module `centurion.cmd.centurion.tree`): the
   engine's families (`run` carries `run watch` and `run metrics` as extras of
   the engine's family), `serve`, and Centurion's own commands,
-  in a capacity profile sized to the tree, so its help texts are whole; its
+  in a capacity profile sized to the tree: `max_name_` bounds names and
+  values, `max_text_` help text, so its help texts are whole; its
   constant needs `-fconstexpr-steps` (`CMakeLists.txt`). `application.cpp` binds
   the typed handlers (`<command>_arguments`, read with `field<"--x">`) to the
   tree's paths; `command-surface.txt` lists the commands, positionals and options

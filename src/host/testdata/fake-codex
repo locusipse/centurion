@@ -23,6 +23,12 @@
 #   big-stream      about 3 MiB of item.updated events, then as ok-text
 #   huge            over 8 MiB of item.updated events
 #   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
+#   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid and its own to FAKE_CODEX_PIDS, then as
+#                   ok-text: the call ends and the process does not
+#   leave-held      starts a process of its own session that holds a file in the call's TMPDIR open, writes its pid to
+#                   FAKE_CODEX_PIDS, then as ok-text: nothing names it as the call's, so it is not ended
+#   leave-clean     starts a process of its own session, in the root directory, that holds nothing of the call, writes its
+#                   pid to FAKE_CODEX_PIDS, then as ok-text: it is not ended either
 #   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
 #                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
 # The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript:
@@ -31,6 +37,16 @@
 #   @turn:turn-shell   one command_execution item (cat /etc/hosts), then the same answer: the vendor used its own shell
 # A turn whose transcript holds a unified diff and no `@turn:` marker is the diff-summary example's check: it
 # answers {"missed":[...]} from the diff's `diff --git` lines, as the block before the scenarios says.
+# `codex sandbox -c ... -P NAME -C DIR -- /bin/cat FILE` and `-- /usr/bin/touch FILE` are the host's checks that the
+# permission profile holds, a read and a write; they call no model. FAKE_CODEX_SANDBOX picks what the sandbox does:
+# `bounded` (the default) reads or writes FILE only inside DIR and is denied elsewhere, as a Codex that holds the
+# profile; `leaks` reads and writes any FILE, as a Codex that ignores the profile; `leaky-write` reads as `bounded` does
+# and writes any FILE, as a Codex that keeps the profile's reads and ignores its writes; `unsupported` fails at once, as a
+# Codex that does not take the profile; `leaky-vartmp` reads and writes as `bounded` does, except that it also writes
+# under `/var/tmp`, as a Codex whose profile leaves the system's temporary directory open; `leaky-git` reads and writes as
+# `bounded` does, except that it also writes a file named `.git` in DIR, as a Codex that does not protect the worktree's
+# own `.git` (`bounded` denies that write, as Codex does). When FAKE_CODEX_SANDBOX_LOG names a file, each
+# sandbox call appends its argument vector, one `arg=` line each.
 # When FAKE_CODEX_LOG names a file, each call appends its working directory, its argument vector, its environment, one
 # `home=<name> -> <link target>` line (or `home=<name>` for a file that is not a link) per entry of $CODEX_HOME and,
 # when it got --output-schema, that file's contents.
@@ -38,6 +54,82 @@
 if [ "$1" = "--version" ]; then
   printf 'codex-cli %s\n' "${FAKE_CODEX_VERSION:-0.179.0}"
   exit 0
+fi
+
+if [ "$1" = "sandbox" ]; then
+  if [ -n "$FAKE_CODEX_SANDBOX_LOG" ]; then
+    {
+      printf 'sandbox\n'
+      for arg in "$@"; do
+        printf 'arg=%s\n' "$arg"
+      done
+    } >>"$FAKE_CODEX_SANDBOX_LOG"
+  fi
+  shift
+  dir=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -C)
+      dir=$2
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    esac
+    shift
+  done
+  file=$2
+  case "${FAKE_CODEX_SANDBOX:-bounded}" in
+  unsupported)
+    printf 'error: unknown permission profile\n' >&2
+    exit 2
+    ;;
+  leaks)
+    exec "$@"
+    ;;
+  leaky-write)
+    case "$1" in
+    */touch) exec "$@" ;;
+    esac
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
+  leaky-git)
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
+  leaky-vartmp)
+    case "$1:$file" in
+    */touch:/var/tmp/* | */touch:/private/var/tmp/*) exec "$@" ;;
+    esac
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
+  *)
+    case "$1:$file" in
+    */touch:"$dir"/.git)
+      printf 'touch: %s: Operation not permitted\n' "$file" >&2
+      exit 1
+      ;;
+    esac
+    case "$file" in
+    "$dir"/*) exec "$@" ;;
+    esac
+    printf 'cat: %s: Operation not permitted\n' "$file" >&2
+    exit 1
+    ;;
+  esac
 fi
 
 for last in "$@"; do :; done
@@ -84,7 +176,9 @@ if [ -n "$FAKE_CODEX_LOG" ]; then
 case " $* " in
 *" --skip-git-repo-check "*) ;;
 *)
-  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  # A worktree has a `.git` file or directory at its top; asking git itself would start Apple's tool shim, which builds a
+  # cache on its first use in each call's TMPDIR and takes over a second.
+  if [ ! -e .git ]; then
     printf 'Not inside a trusted directory and --skip-git-repo-check was not specified.\n' >&2
     exit 1
   fi
@@ -252,6 +346,33 @@ case "$last" in
   ;;
 *huge*)
   line "$thread"; line "$started"; filler 9000; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-in-group*)
+  # The left process and this shell, the two of the call that can still be there when it ends, before the answer.
+  nohup sleep 120 >/dev/null 2>&1 &
+  printf '%s\n%s\n' "$!" "$$" >"$FAKE_CODEX_PIDS"
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-held*)
+  /usr/bin/perl -e 'use POSIX; POSIX::setsid(); chdir "/"; open(my $held, ">", "$ENV{TMPDIR}/held") or die; sleep 120' >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
+  # The process has left the call's session when its group is its own pid, and holds the file once it exists.
+  waited=0
+  while { [ "$(ps -o pgid= -p "$!" | tr -d ' ')" != "$!" ] || [ ! -e "$TMPDIR/held" ]; } && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-clean*)
+  /usr/bin/perl -e 'use POSIX; POSIX::setsid(); chdir "/"; sleep 120' >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
+  waited=0
+  while [ "$(ps -o pgid= -p "$!" | tr -d ' ')" != "$!" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
   ;;
 *sleep*)
   sleep 30 &
