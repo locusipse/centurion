@@ -1074,10 +1074,10 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   };
   request.end_group_ = true;
   auto const ended   = session_process::run(request);
-  // Whatever a command left running ends with the call: the group went with the call, and a process that left it is found by
-  // the profile it still runs under. One that cannot be ended is written down, and no state of the root's worktrees is
-  // recorded while it is there.
-  if (auto const left = call_processes::end({.inside_ = *tmpdir, .outside_ = dir}); !left.empty()) {
+  // Whatever a command left running ends with the call: the group went with the call, and a process that left it but holds
+  // the call's own temporary directory is found by that. One that cannot be ended is written down, and no state of the
+  // root's worktrees is recorded while it is there.
+  if (auto const left = call_processes::end({.group_ = ended.group_leader_, .tmpdir_ = *tmpdir}); !left.empty()) {
     if (auto file = std::ofstream{leftover_file(*place, where), std::ios::app}) {
       for (auto const pid : left) {
         file << pid << '\n';

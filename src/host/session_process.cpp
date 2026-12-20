@@ -292,6 +292,7 @@ auto run(request const& profile) -> result {
   // member is there, and a group with no member is no group: the signal finds none.
   if (group_leader) {
     ::killpg(*group_leader, SIGKILL);
+    result.group_leader_ = *group_leader;
   }
   if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
     // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.

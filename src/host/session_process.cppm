@@ -74,6 +74,8 @@ export struct result {
   session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
   std::optional<turn_evidence> turn_{};             ///< Verified Codex turn when available.
   std::string                  codex_thread_{};     ///< Bounded identity from validated headless stdout.
+  /// The id of the child that led its own process group and session, when the request asked to end the group; 0 otherwise.
+  int group_leader_{0};
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.

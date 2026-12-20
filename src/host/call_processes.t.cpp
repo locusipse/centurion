@@ -1,12 +1,16 @@
-// Exercises how an agent call's processes are found by their profile and ended: a process under a profile of the call's
-// own is found, wherever it went, and nothing else is. A profile here is `sandbox-exec`'s, as the host's own confinement
-// is, and no model is called.
+// Exercises how an agent call's processes are found by the marks Centurion set on them and ended: a process in the call's
+// group or session, or one that holds the call's own temporary directory, is found; nothing else is, whatever its sandbox
+// allows. Every process here is started by the test, and nothing is signalled that the test did not start.
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
 #include <signal.h>
-#include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 
 import std;
 import centurion.engine.crypto;
@@ -18,6 +22,138 @@ namespace {
 namespace calls = centurion::host::call_processes;
 using namespace std::chrono_literals;
 
+/// How a test process is started: in its own session or group, in a directory, holding a file, under a sandbox profile.
+struct how {
+  bool                  session_{false};
+  bool                  group_{false};
+  std::filesystem::path cwd_{};
+  std::filesystem::path hold_{};
+  std::string           profile_{};
+};
+
+/// The parent of @p pid, or 0 when it cannot be read.
+auto parent_of(pid_t pid) -> pid_t {
+  auto info = proc_bsdinfo{};
+  return ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info)
+             ? static_cast<pid_t>(info.pbi_ppid)
+             : 0;
+}
+
+/// Whether @p pid is this test process's own descendant.
+auto descends(pid_t pid) -> bool {
+  for (auto step = 0; step < 64 && pid > 1; ++step) {
+    pid = parent_of(pid);
+    if (pid == ::getpid()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto alive(pid_t pid) -> bool {
+  return ::kill(pid, 0) == 0;
+}
+
+auto holds(std::vector<int> const& pids, pid_t pid) -> bool {
+  return std::ranges::find(pids, pid) != pids.end();
+}
+
+/// The processes this test started: the only ones it ever signals.
+class started {
+  std::vector<pid_t> _pids;
+
+public:
+  started() = default;
+  ~started() {
+    for (auto const pid : _pids) {
+      ::kill(pid, SIGKILL);
+      ::waitpid(pid, nullptr, WNOHANG);
+    }
+  }
+  started(started const&)                    = delete;
+  auto operator=(started const&) -> started& = delete;
+
+  void add(pid_t pid) {
+    _pids.push_back(pid);
+  }
+  auto has(pid_t pid) const -> bool {
+    return std::ranges::find(_pids, pid) != _pids.end();
+  }
+
+  /// A child that sleeps, started as @p mode says.
+  auto spawn(how const& mode = {}) -> pid_t {
+    auto const cwd     = mode.cwd_.string();
+    auto const hold    = mode.hold_.string();
+    auto const profile = mode.profile_;
+    auto const pid     = ::fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+      if (mode.session_) {
+        ::setsid();
+      }
+      if (mode.group_) {
+        ::setpgid(0, 0);
+      }
+      if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) {
+        ::_exit(126);
+      }
+      if (!hold.empty() && ::open(hold.c_str(), O_RDONLY) < 0) {
+        ::_exit(126);
+      }
+      if (profile.empty()) {
+        ::execl("/bin/sleep", "sleep", "60", static_cast<char*>(nullptr));
+      } else {
+        ::execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", profile.c_str(), "/bin/sleep", "60", static_cast<char*>(nullptr));
+      }
+      ::_exit(127);
+    }
+    add(pid);
+    return pid;
+  }
+
+  /// A session leader that sleeps, with two children of its own: one in its group and one in a group of its own, both in
+  /// its session. Gives the leader and the two ids.
+  auto family() -> std::array<pid_t, 3> {
+    int ends[2];
+    REQUIRE(::pipe(ends) == 0);
+    auto const leader = ::fork();
+    REQUIRE(leader >= 0);
+    if (leader == 0) {
+      ::setsid();
+      pid_t mates[2] = {0, 0};
+      for (auto index = 0; index < 2; ++index) {
+        mates[index] = ::fork();
+        if (mates[index] == 0) {
+          if (index == 1) {
+            ::setpgid(0, 0);
+          }
+          ::execl("/bin/sleep", "sleep", "60", static_cast<char*>(nullptr));
+          ::_exit(127);
+        }
+      }
+      ::write(ends[1], mates, sizeof mates);
+      ::execl("/bin/sleep", "sleep", "60", static_cast<char*>(nullptr));
+      ::_exit(127);
+    }
+    add(leader);
+    pid_t mates[2] = {0, 0};
+    REQUIRE(::read(ends[0], mates, sizeof mates) == static_cast<ssize_t>(sizeof mates));
+    ::close(ends[0]);
+    ::close(ends[1]);
+    add(mates[0]);
+    add(mates[1]);
+    return {leader, mates[0], mates[1]};
+  }
+
+  /// Signals @p pid only if this test started it, and only if it descends from this process: anything else fails the test and
+  /// is not signalled.
+  auto kill_ours(pid_t pid) const -> bool {
+    auto const ours = has(pid) && descends(pid);
+    CHECK(ours);
+    return ours && ::kill(pid, SIGKILL) == 0;
+  }
+};
+
 class scratch {
   std::filesystem::path _root;
 
@@ -26,9 +162,13 @@ public:
     auto error = std::error_code{};
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-call-processes-" + centurion::engine::crypto::random_hex_token());
-    REQUIRE(std::filesystem::create_directories(_root / "inside"));
-    REQUIRE(std::filesystem::create_directories(_root / "evidence"));
-    REQUIRE(std::filesystem::create_directories(_root / "another"));
+    REQUIRE(std::filesystem::create_directories(_root / "call"));
+    REQUIRE(std::filesystem::create_directories(_root / "call-other"));
+    REQUIRE(std::filesystem::create_directories(_root / "elsewhere"));
+    for (auto const* name : {"call/held", "call-other/held", "elsewhere/held"}) {
+      auto out = std::ofstream{_root / name};
+      out << "x";
+    }
   }
   ~scratch() {
     auto error = std::error_code{};
@@ -40,123 +180,159 @@ public:
   auto path(std::string_view name) const -> std::filesystem::path {
     return _root / name;
   }
-  auto probe() const -> calls::probe {
-    return {.inside_ = path("inside"), .outside_ = path("evidence")};
+  /// The call's own temporary directory.
+  auto call() const -> std::filesystem::path {
+    return path("call");
   }
 };
 
-/// Starts @p command in the background under a profile that lets it write only @p where, and gives its pid. The command
-/// is a shell line; `$!` is the pid of the sandbox-exec, which is the process the command runs as.
-auto start(std::string const& command, std::filesystem::path const* where) -> pid_t {
-  auto const profile = where ? "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"" + where->string() +
-                                   "\") (subpath \"/dev\"))"
-                             : std::string{"(version 1)(allow default)"};
-  auto       text    = std::string{};
-  auto pipe = ::popen(("/usr/bin/sandbox-exec -p '" + profile + "' " + command + " >/dev/null 2>&1 & echo $!").c_str(), "r");
-  REQUIRE(pipe != nullptr);
-  char buffer[64];
-  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
-    text.append(buffer, count);
+/// Every selected process is one this test started and descends from it, checked before anything is signalled.
+void require_ours(std::vector<int> const& found, started const& mine) {
+  for (auto const pid : found) {
+    INFO("selected pid " << pid);
+    REQUIRE(mine.has(pid));
+    REQUIRE(descends(pid));
   }
-  ::pclose(pipe);
-  return static_cast<pid_t>(std::stol(text));
 }
 
-auto alive(pid_t pid) -> bool {
-  return ::kill(pid, 0) == 0;
+auto sorted(std::vector<int> pids) -> std::vector<int> {
+  std::ranges::sort(pids);
+  return pids;
 }
 
-auto holds(std::vector<pid_t> const& pids, pid_t pid) -> bool {
-  return std::ranges::find(pids, pid) != pids.end();
-}
-
-auto wait_for_members(calls::probe const& what, pid_t pid) -> bool {
+void wait_gone(pid_t pid) {
   for (auto round = 0; round < 100; ++round) {
-    if (holds(calls::members(what), pid)) {
-      return true;
+    ::waitpid(pid, nullptr, WNOHANG);
+    if (!alive(pid)) {
+      return;
     }
     std::this_thread::sleep_for(50ms);
   }
-  return false;
 }
 
 } // namespace
 
-TEST_CASE("a process under the call's profile is a member of the call, and no other process is", "[host][call_processes]") {
+TEST_CASE("the call's group and session are found, and a process with neither mark is not", "[host][call_processes]") {
   auto const s      = scratch{};
-  auto const inside = s.path("inside");
-  auto const other  = s.path("another");
-  auto const ours   = start("/bin/sleep 60", &inside);
-  auto const theirs = start("/bin/sleep 60", &other);
-  auto const owner  = start("/bin/sleep 60", nullptr);
-  REQUIRE(wait_for_members(s.probe(), ours));
-  auto const found = calls::members(s.probe());
-  CHECK(holds(found, ours));
-  // Another call's profile writes its own directory, and an ordinary process's writes everything: neither is a member.
-  CHECK_FALSE(holds(found, theirs));
-  CHECK_FALSE(holds(found, owner));
-  CHECK_FALSE(holds(found, ::getpid()));
-  for (auto const pid : {ours, theirs, owner}) {
-    ::kill(pid, SIGKILL);
-  }
-}
-
-TEST_CASE("a process that left the call's session and holds nothing of the call is still found and ended",
-          "[host][call_processes]") {
-  auto const s      = scratch{};
-  auto const inside = s.path("inside");
-  // It starts its own session, goes to the root directory and holds no file: nothing but its profile ties it to the call.
-  auto const escaped = start("/usr/bin/perl -e 'use POSIX; POSIX::setsid(); chdir \"/\"; sleep 60'", &inside);
-  REQUIRE(wait_for_members(s.probe(), escaped));
-  auto const survivors = calls::end(s.probe());
-  CHECK(survivors.empty());
-  for (auto round = 0; round < 60 && alive(escaped); ++round) {
+  auto       mine   = started{};
+  auto const family = mine.family();
+  // None of these has the call's group, session or directory, though the first can write the whole temporary folder and
+  // is denied the evidence directory, as the system's daemons and the owner's applications are.
+  auto const temporary = std::filesystem::canonical(std::filesystem::temp_directory_path()).string();
+  auto const sandboxed = mine.spawn({.profile_ = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"" +
+                                                 temporary + "\") (subpath \"/dev\"))"});
+  auto const plain     = mine.spawn();
+  auto const left      = mine.spawn({.session_ = true, .cwd_ = "/"});
+  auto const what      = calls::probe{.group_ = family[0], .tmpdir_ = s.call()};
+  auto       found     = calls::members(what);
+  for (auto round = 0; round < 40 && found.size() < 3; ++round) {
     std::this_thread::sleep_for(50ms);
+    found = calls::members(what);
   }
-  CHECK_FALSE(alive(escaped));
-  ::kill(escaped, SIGKILL);
+  require_ours(found, mine);
+  CHECK(sorted(found) == sorted({family[0], family[1], family[2]}));
+  CHECK_FALSE(holds(found, sandboxed));
+  CHECK_FALSE(holds(found, plain));
+  CHECK_FALSE(holds(found, left));
+  CHECK_FALSE(holds(found, ::getpid()));
+
+  auto const survivors = calls::end(what, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(survivors.empty());
+  for (auto const pid : family) {
+    wait_gone(pid);
+    CHECK_FALSE(alive(pid));
+  }
+  // What had neither mark is still running.
+  CHECK(alive(sandboxed));
+  CHECK(alive(plain));
+  CHECK(alive(left));
 }
 
-TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]") {
-  auto const s      = scratch{};
-  auto const inside = s.path("inside");
-  auto const held   = start("/bin/sleep 60", &inside);
-  REQUIRE(wait_for_members(s.probe(), held));
-  auto       sent      = 0;
-  auto const survivors = calls::end(s.probe(), [&](pid_t) {
-    ++sent;
-    return false;
-  });
-  CHECK(holds(survivors, held));
-  CHECK(sent == 5);
-  ::kill(held, SIGKILL);
+TEST_CASE("a process that left the session and holds the call's temporary directory is found, any other is not",
+          "[host][call_processes]") {
+  auto const s    = scratch{};
+  auto       mine = started{};
+  // Each took itself out of the call's session; two still hold the call's directory, by an open file and as its directory.
+  auto const by_file = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call/held")});
+  auto const by_cwd  = mine.spawn({.session_ = true, .cwd_ = s.call()});
+  // The directory beside it whose name begins with the call's, another directory and nothing at all are not the call's.
+  auto const neighbour = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call-other/held")});
+  auto const away      = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("elsewhere/held")});
+  auto const nothing   = mine.spawn({.session_ = true, .cwd_ = "/"});
+  auto const what      = calls::probe{.tmpdir_ = s.call()};
+  auto       found     = calls::members(what);
+  for (auto round = 0; round < 40 && found.size() < 2; ++round) {
+    std::this_thread::sleep_for(50ms);
+    found = calls::members(what);
+  }
+  require_ours(found, mine);
+  CHECK(sorted(found) == sorted({by_file, by_cwd}));
+
+  CHECK(calls::end(what, [&](int pid) { return mine.kill_ours(pid); }).empty());
+  wait_gone(by_file);
+  wait_gone(by_cwd);
+  CHECK_FALSE(alive(by_file));
+  CHECK_FALSE(alive(by_cwd));
+  CHECK(alive(neighbour));
+  CHECK(alive(away));
+  CHECK(alive(nothing));
 }
-// A profile is not a mark of Centurion's: any process whose sandbox can write what a call's can, and not write the evidence,
-// would be taken for the call's, and the macOS daemons and the helpers of the owner's applications are such processes. The
-// evidence path is outside the temporary folder, as the real one is.
+
+// The mark is Centurion's: a profile that lets a process write what a call's does names nothing of the call. The evidence
+// path is outside the temporary folder, as the real one is, and the process can write the whole temporary folder.
 TEST_CASE("a process the test started outside any call is not selected whatever its sandbox allows", "[host][call_processes]") {
   auto const s    = scratch{};
+  auto       mine = started{};
   auto const home = std::getenv("HOME");
   REQUIRE(home != nullptr);
   auto const evidence = std::filesystem::path{home} / ".local" / "state" /
                         ("centurion-call-processes-test-" + centurion::engine::crypto::random_hex_token());
   REQUIRE(std::filesystem::create_directories(evidence));
   auto       error     = std::error_code{};
-  auto const calls_dir = std::filesystem::canonical(std::filesystem::temp_directory_path(), error);
-  // It can write the whole of the temporary folder, so its profile allows the call's directory, and it is denied the evidence.
-  auto const outsider = start("/bin/sleep 60", &calls_dir);
-  auto const what     = calls::probe{.inside_ = s.path("inside"), .outside_ = evidence};
-  auto       found    = false;
-  for (auto round = 0; round < 40 && !found; ++round) {
-    found = holds(calls::members(what), outsider);
+  auto const temporary = std::filesystem::canonical(std::filesystem::temp_directory_path(), error).string();
+  auto const outsider  = mine.spawn({.profile_ = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"" +
+                                                 temporary + "\") (subpath \"/dev\"))"});
+  auto const what      = calls::probe{.group_ = 0, .tmpdir_ = s.call()};
+  auto       found     = false;
+  for (auto round = 0; round < 20 && !found; ++round) {
+    auto const members = calls::members(what);
+    require_ours(members, mine);
+    found = holds(members, outsider);
     std::this_thread::sleep_for(50ms);
   }
-  ::kill(outsider, SIGKILL);
   std::filesystem::remove_all(evidence, error);
   CHECK_FALSE(found);
+  CHECK(calls::members(what).empty());
+}
+
+TEST_CASE("the host's own group and session are never a call's", "[host][call_processes]") {
+  auto const s = scratch{};
+  CHECK(calls::members({.group_ = static_cast<int>(::getpgrp()), .tmpdir_ = {}}).empty());
+  CHECK(calls::members({.group_ = static_cast<int>(::getsid(0)), .tmpdir_ = {}}).empty());
+  CHECK(calls::members({.group_ = 1, .tmpdir_ = {}}).empty());
+  CHECK(calls::members({.group_ = 0, .tmpdir_ = {}}).empty());
+  CHECK(calls::members({.group_ = 0, .tmpdir_ = "relative"}).empty());
+}
+
+TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]") {
+  auto const s    = scratch{};
+  auto       mine = started{};
+  auto const held = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call/held")});
+  auto const what = calls::probe{.tmpdir_ = s.call()};
+  for (auto round = 0; round < 40 && calls::members(what).empty(); ++round) {
+    std::this_thread::sleep_for(50ms);
+  }
+  auto       sent      = 0;
+  auto const survivors = calls::end(what, [&](int pid) {
+    REQUIRE(mine.has(pid));
+    ++sent;
+    return false;
+  });
+  CHECK(holds(survivors, held));
+  CHECK(sent == 5);
 }
 #else
-TEST_CASE("no process of a call is found where no profile names one", "[host][call_processes]") {
+TEST_CASE("no process of a call is found where no mark names one", "[host][call_processes]") {
   CHECK(centurion::host::call_processes::members({}).empty());
 }
 #endif
