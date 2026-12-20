@@ -289,6 +289,11 @@ auto run(request const& profile) -> result {
       group_leader = static_cast<pid_t>(*running->shell_pid_);
     }
   }
+  if (profile.leader_) {
+    auto const seen = group_leader ? std::optional<int>{*group_leader} : std::nullopt;
+    auto const used = profile.leader_(seen);
+    group_leader    = used ? std::optional<pid_t>{static_cast<pid_t>(*used)} : std::nullopt;
+  }
   auto result = wait(terminal, launched->session_id_, profile, registration);
   registration.reset();
   // The group outlives its leader when a command left a process in it. The leader's pid names the group as long as one

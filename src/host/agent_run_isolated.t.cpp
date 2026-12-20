@@ -424,6 +424,41 @@ TEST_CASE("removing a worktree that could not be set to its base state deletes n
   CHECK(count_files(victim) == 20);
 }
 
+// When the id of a call's leader cannot be read, nothing of the call's group is looked for, so a process of it may still be
+// writing the worktree. Nothing of that worktree is then recorded or removed, now or later.
+TEST_CASE("a call whose leader's id could not be read leaves its isolated worktree as it is", "[host][agent][isolated]") {
+  auto f              = fixture{};
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  auto const root     = uuid();
+  auto const where    = fixture::scope(root);
+  auto const done     = runner::run(where, f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->workspace_);
+  CHECK(done->outcome_ == outcome::completed);
+  // Unchanged, and still not removed or recorded.
+  CHECK(done->workspace_->kept_);
+  CHECK(done->workspace_->ref_.empty());
+  CHECK(done->workspace_->head_commit_.empty());
+  CHECK(std::filesystem::is_directory(done->workspace_->path_));
+}
+
+TEST_CASE("a call whose leader's id could not be read stops the recording of the worktree it ran in", "[host][agent][isolated]") {
+  auto       f        = fixture{};
+  auto const root     = uuid();
+  f.settings_.leader_ = [](std::optional<int>) { return std::optional<int>{}; };
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  f.settings_.leader_ = {};
+  // A later call that would record the root's worktree is refused.
+  auto const refused = runner::run(fixture::scope(root), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(refused);
+  CHECK(refused->outcome_ == outcome::launch_failure);
+  CHECK(refused->reason_ == contract::launch_reason::worktree_failed);
+  // Another root is not affected.
+  auto const other = runner::run(fixture::scope(uuid()), f.call("ok-text"), f.limits(), f.settings_);
+  REQUIRE(other);
+  CHECK(other->outcome_ == outcome::completed);
+}
+
 #ifdef __APPLE__
 TEST_CASE("a process a Claude call left running in its group ends with the call", "[host][agent][isolated]") {
   auto f = fixture{};

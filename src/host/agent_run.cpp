@@ -1135,6 +1135,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   };
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
+  request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
   // Whatever a command left running in the call's group or session ended with the call. One that could not be ended is
   // written down, and no state of the root's worktrees is recorded while it is there.
@@ -1280,6 +1281,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   // A command of the call may start a process that stays in its group: it ends with the call.
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
+  request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
   record_leftover(*place, where, ended.left_);
 
