@@ -139,8 +139,13 @@ TEST_CASE("a confined git runs Apple's real program, not the shim that looks it 
   CHECK(line->at(3) != "/usr/bin/git");
   CHECK(std::filesystem::path{line->at(3)}.filename() == "git");
   CHECK(::access(line->at(3).c_str(), X_OK) == 0);
+  // The owner's own configuration is outside the profile: a run is given none, as the host's runs are.
+  ::setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+  ::setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
   auto const started = std::chrono::steady_clock::now();
   CHECK(status_of(*line) == 0);
   CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{3});
+  ::unsetenv("GIT_CONFIG_GLOBAL");
+  ::unsetenv("GIT_CONFIG_NOSYSTEM");
 }
 #endif

@@ -2,6 +2,7 @@
 /// @brief Runs the host's git under a macOS Seatbelt profile that names what it may read and write.
 module;
 
+#include <stdio.h>
 #include <unistd.h>
 
 module centurion.host.git_sandbox;
@@ -65,6 +66,41 @@ auto resolved(std::filesystem::path const& path) -> std::filesystem::path {
   return error ? path.lexically_normal() : parent / path.filename();
 }
 
+#if defined(__APPLE__)
+/// The program Apple's `/usr/bin/git` shim stands for, by its real path, or nothing when it cannot be found. The shim
+/// asks the developer-tools services where the program is, and a profile that denies them makes it wait seconds on each
+/// call; the program itself needs none of them. It is looked up once, outside any profile.
+auto developer_git() -> std::optional<std::filesystem::path> {
+  static auto const found = [] -> std::optional<std::filesystem::path> {
+    auto candidates = std::vector<std::filesystem::path>{};
+    if (auto* const pipe = ::popen("/usr/bin/xcode-select -p 2>/dev/null", "r")) {
+      auto line = std::string{};
+      auto buffer = std::array<char, 512>{};
+      while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
+        line += buffer.data();
+      }
+      ::pclose(pipe);
+      while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
+      }
+      if (!line.empty()) {
+        candidates.emplace_back(std::filesystem::path{line} / "usr/bin/git");
+      }
+    }
+    candidates.emplace_back("/Applications/Xcode.app/Contents/Developer/usr/bin/git");
+    candidates.emplace_back("/Library/Developer/CommandLineTools/usr/bin/git");
+    for (auto const& candidate : candidates) {
+      auto error = std::error_code{};
+      if (auto const real = std::filesystem::canonical(candidate, error); !error && ::access(real.c_str(), X_OK) == 0) {
+        return real;
+      }
+    }
+    return std::nullopt;
+  }();
+  return found;
+}
+#endif
+
 } // namespace
 
 auto profile(confinement const& allowed, std::filesystem::path const& program) -> std::optional<std::string> {
@@ -126,6 +162,11 @@ auto command(std::vector<std::string> argv, confinement const& allowed) -> std::
 #if defined(__APPLE__)
   if (argv.empty() || !std::filesystem::path{argv.front()}.is_absolute() || ::access(sandbox_exec.data(), X_OK) != 0) {
     return std::nullopt;
+  }
+  if (argv.front() == "/usr/bin/git") {
+    if (auto const real = developer_git()) {
+      argv.front() = real->string();
+    }
   }
   auto const text = profile(allowed, argv.front());
   if (!text) {
