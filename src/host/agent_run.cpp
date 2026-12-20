@@ -535,32 +535,6 @@ auto state_index(state_store::store const& store, std::string_view activity_id) 
   return store.path() / std::format("centurion-index-{}", activity_id);
 }
 
-/// After a call that completed in the root's shared worktree: the worktree's state is committed in the root's own store and
-/// named by `refs/centurion/states/<activity>`, under the root's lock. A state that could not be recorded leaves the result's
-/// state empty; the result stands, and a run that resumes from this one finds no state after the call.
-auto finish_shared(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
-                   agent_contract::result& out) -> void {
-  auto&      space   = *out.workspace_;
-  auto       guard   = lock{};
-  auto const program = git_program(settings);
-  auto const root    = place.worktrees_ / where.root_run_id_;
-  auto const locked  = path_safe(where.activity_id_) && lock_root(where, granted, settings, place, guard);
-  // The store is found from the repository, never by asking the worktree again: the call's profile and this path name one git
-  // directory.
-  auto const store = locked ? open_store(where, settings, place, std::filesystem::path{granted.repository_}) : std::nullopt;
-  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), git_environment()) : std::nullopt;
-  auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
-  if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
-    space.state_commit_ = *state;
-    space.state_store_  = store->path().string();
-  }
-}
-
-/// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
-auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
-  return place.worktrees_ / (where.root_run_id_ + ".calls");
-}
-
 /// The file that names the processes of a root's calls that could not be ended. While one of them is still there, no state
 /// of the root's worktrees is recorded: such a process runs under a call's profile and may still write a worktree.
 auto leftover_file(roots const& place, scope const& where) -> std::filesystem::path {
@@ -582,6 +556,35 @@ auto leftover_present(std::filesystem::path const& file) -> bool {
     std::filesystem::remove(file, error);
   }
   return present;
+}
+
+/// After a call that completed in the root's shared worktree: the worktree's state is committed in the root's own store and
+/// named by `refs/centurion/states/<activity>`, under the root's lock. A state that could not be recorded leaves the result's
+/// state empty; the result stands, and a run that resumes from this one finds no state after the call.
+auto finish_shared(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                   agent_contract::result& out) -> void {
+  auto&      space   = *out.workspace_;
+  auto       guard   = lock{};
+  auto const program = git_program(settings);
+  auto const root    = place.worktrees_ / where.root_run_id_;
+  auto const locked  = path_safe(where.activity_id_) && lock_root(where, granted, settings, place, guard);
+  // The store is found from the repository, never by asking the worktree again: the call's profile and this path name one git
+  // directory. While a process of an earlier call of the root could not be ended it may still write the worktree: no state is
+  // recorded then, and the result stands without one.
+  auto const store = locked && !leftover_present(leftover_file(place, where))
+                         ? open_store(where, settings, place, std::filesystem::path{granted.repository_})
+                         : std::nullopt;
+  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), git_environment()) : std::nullopt;
+  auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
+  if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
+    space.state_commit_ = *state;
+    space.state_store_  = store->path().string();
+  }
+}
+
+/// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
+auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".calls");
 }
 
 /// A worktree of the call's own, cut from a commit of the root worktree's current state, under the root's lock. The
@@ -1592,6 +1595,10 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   auto const ref = state_ref(where.activity_id_);
   if (!store->fetch(source->store_, source->state_ref_, ref) || store->resolve(ref) != std::optional{source->state_commit_}) {
     return fail(failure::source_missing, "the earlier run's worktree state cannot be copied");
+  }
+  // The restore writes the worktree: a process of an earlier call that could not be ended may be writing it too.
+  if (leftover_present(leftover_file(*place, where))) {
+    return fail(failure::failed, "a process of an earlier call of the run is still running, so its worktree is not set");
   }
   auto const from = store->resolve(worktree_ref).value_or(tree->base_commit_);
   if (!store->restore(tree->path_, state_index(*store, where.activity_id_), from, source->state_commit_)) {
