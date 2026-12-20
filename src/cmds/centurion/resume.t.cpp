@@ -642,6 +642,34 @@ TEST_CASE("a call made again at the place of a miss keeps the first miss on reco
   CHECK(w.vendor_calls() == 8);
 }
 
+TEST_CASE("a miss that records no place, or one that cannot be read, ends reuse for the process that continues", "[resume]") {
+  auto w     = world{};
+  auto first = run_of(w.start("first", "Summarise src."));
+  auto const second = run_of(w.start("second", "Summarise src.", {"--resume", first}));
+  REQUIRE(w.vendor_calls() == 3);
+  REQUIRE(w.reused(second) == 3);
+  // A miss whose place could not be read is written with an empty place: nothing is exempt from it.
+  {
+    auto writer = centurion::store::open_writer(centurion::store::environment_location(w.database()).value(),
+                                                centurion::store::identity_of(w.database()));
+    REQUIRE(writer.has_value());
+    auto const calls = w.model_calls(second);
+    REQUIRE_FALSE(calls.empty());
+    REQUIRE(centurion::store::put_resume_note(*writer, {.root_run_id_ = second,
+                                                        .run_id_      = calls.front().caller_run_id_,
+                                                        .activity_id_ = calls.front().activity_id_,
+                                                        .kind_        = "miss",
+                                                        .reason_      = "source_unreadable",
+                                                        .detail_      = "the place could not be read",
+                                                        .position_    = "[]"})
+                .has_value());
+  }
+  w.restart();
+  auto const again = w.call_again(second, "Summarise src.");
+  REQUIRE(again.has_value());
+  CHECK(w.vendor_calls() == 4);
+}
+
 TEST_CASE("a process that continues the run never sets the worktree to an older state than one already set", "[resume]") {
   auto w = world{};
   // The writer is recorded last among the group's states, then the call after the group.
