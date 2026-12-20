@@ -351,7 +351,27 @@ public:
   /// Whether the state @p row names holds the file NEW.txt, which the group's writer adds: a state without it was recorded
   /// before the writer ended.
   static auto holds_new_file(centurion::store::call_state_row const& row) -> bool {
-    return shell("git --git-dir='" + row.store_path_ + "' cat-file -e " + row.state_commit_ + ":NEW.txt && echo yes") == "yes";
+    return holds_file(row, "NEW.txt");
+  }
+  /// Whether the state @p row names holds the file @p name.
+  static auto holds_file(centurion::store::call_state_row const& row, std::string_view name) -> bool {
+    return shell("git --git-dir='" + row.store_path_ + "' cat-file -e " + row.state_commit_ + ":" + std::string{name} +
+                 " && echo yes") == "yes";
+  }
+  /// The state the call of @p root's tree whose input holds @p needle recorded; none when it recorded none.
+  [[nodiscard]] auto state_of(std::string const& root, std::string_view needle) const
+      -> std::optional<centurion::store::call_state_row> {
+    auto database = st::database::open(st::options{.path_ = this->database(), .create_ = false});
+    REQUIRE(database.has_value());
+    auto const effects = st::effect_repository{*database};
+    for (auto const& row : call_states(root)) {
+      auto const calls = effects.calls(row.run_id_, row.activity_id_);
+      REQUIRE(calls.has_value());
+      if (std::ranges::any_of(*calls, [&](auto const& call) { return call.input_json_ && call.input_json_->contains(needle); })) {
+        return row;
+      }
+    }
+    return std::nullopt;
   }
   [[nodiscard]] auto call_states(std::string const& root) const -> std::vector<centurion::store::call_state_row> {
     auto read = reader();
@@ -413,9 +433,10 @@ if mode == "parallel" then
     function() return input.p2 or "Summarise NOTES.md. ok-text", item_options() end,
     function() return input.p3 or "Edit the notes. edit-files", item_options() end,
   })
-  answers[1] = results[1]
-  answers[2] = results[2]
-  answers[3] = results[3]
+  -- A call that did not complete leaves a nil slot: a placeholder keeps the answers a list.
+  answers[1] = results[1] or "failed"
+  answers[2] = results[2] or "failed"
+  answers[3] = results[3] or "failed"
 else
   if input.skip_first then
     -- A call of another kind stands in the first agent call's place: the calls after it keep their keys.
@@ -888,8 +909,10 @@ TEST_CASE("a shared-worktree item whose sibling in the earlier group is not made
   auto const     first = w.start_input("first", input);
   REQUIRE(string_at(first.out_, "/status") == "completed");
   REQUIRE(w.vendor_calls() == 4);
-  auto const states = w.call_states(run_of(first));
-  REQUIRE(std::ranges::any_of(states, [](auto const& row) { return world::holds_new_file(row); }));
+  // Item 2 ends after the writer: the state it was left in holds the writer's file, not only the writer's own state.
+  auto const left = w.state_of(run_of(first), "pause-text");
+  REQUIRE(left.has_value());
+  REQUIRE(world::holds_new_file(*left));
 
   // This run's item 1 no longer writes. Item 2 is unchanged, but the state it was left in holds item 1's edits, which this run
   // never makes: it must run live, and the worktree must not hold the file.
@@ -905,6 +928,36 @@ TEST_CASE("a shared-worktree item whose sibling in the earlier group is not made
   CHECK(std::ranges::count(w.misses(run), "group_sibling_state") >= 1);
   CHECK_FALSE(fs::exists(w.worktree(run) / "NEW.txt"));
   CHECK_FALSE(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
+}
+
+TEST_CASE("a shared-worktree item is not reused when a sibling that failed left no state of its own", "[resume]") {
+  auto const w = world{};
+  // Item 1 edits a file and fails, and item 3 fails, so neither records a state. Item 2 only reads and ends after them, so its
+  // state holds the failed call's file.
+  constexpr auto input =
+      R"({"mode":"parallel","p1":"Edit the notes. edit-then-error","p2":"Summarise NOTES.md. ok-text pause-text",)"
+      R"("p3":"Summarise src. error","changes":true})";
+  auto const first = w.start_input("first", input);
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE_FALSE(w.state_of(first_run, "edit-then-error").has_value());
+  auto const left = w.state_of(first_run, "pause-text");
+  REQUIRE(left.has_value());
+  REQUIRE(world::holds_file(*left, "PARTIAL.txt"));
+
+  // Item 1 no longer edits. Item 2 is unchanged, but the state it was left in holds the failed call's file.
+  auto const again = w.start_input("again",
+                                   R"({"mode":"parallel","p1":"Summarise README.md. ok-text",)"
+                                   R"("p2":"Summarise NOTES.md. ok-text pause-text","p3":"Summarise src. error","changes":true})",
+                                   {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 0);
+  CHECK(std::ranges::count(w.misses(run), "group_sibling_state") >= 1);
+  CHECK_FALSE(fs::exists(w.worktree(run) / "PARTIAL.txt"));
+  CHECK(read(w.worktree(run) / "NOTES.md") == "notes\n");
 }
 
 TEST_CASE("the items of a parallel group that each run in a worktree of their own are reused as before", "[resume]") {
