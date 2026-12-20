@@ -24,8 +24,9 @@ create table start_choices (
 -- the worktree is cut from: store_path names that repository, and the state is its ref
 -- refs/centurion/states/<activity>. sequence is the place of the state among the root run's
 -- states, given under the root's lock as each was recorded or set: it never ties, which the
--- time (recorded_at_ms, a millisecond) can. run_id is the run that made the call and activity_id the
--- calling activity. The root run leads the key, so a run's rows are one range.
+-- time (recorded_at_ms, a millisecond) can. run_id is the run that made the call and
+-- activity_id the calling activity. The root run leads the key, so a run's rows are one
+-- range.
 create table call_states (
     root_run_id text not null check (length(root_run_id) between 1 and 128),
     run_id text not null check (length(run_id) between 1 and 128),
