@@ -189,11 +189,11 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   // Its commands may not write the worktree's own `.git`, which names the repository git reads for the worktree.
   REQUIRE(result.workspace_);
   auto const worktree_git = std::filesystem::path{result.workspace_->path_} / ".git";
-  auto       expected     = contract::argv(CENTURION_FAKE_CLAUDE, input,
-                                           contract::claude_sandbox_paths{*call_dir,
-                                                                          {f.temp_root_ / "a-scratchpad",
-                                                                           f.temp_root_ / "other-session", worktree_git},
-                                                                          {f.worktrees_.parent_path() / "states"}});
+  auto       expected =
+      contract::argv(CENTURION_FAKE_CLAUDE, input,
+                     contract::claude_sandbox_paths{*call_dir,
+                                                    {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session", worktree_git},
+                                                    {f.worktrees_.parent_path() / "states"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);

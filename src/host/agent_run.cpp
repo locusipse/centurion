@@ -807,8 +807,10 @@ auto claude_deny_read(roots const& place, scope const& where) -> std::vector<std
 }
 
 /// The directories directly under Claude Code's temporary trees when the call starts, sorted, for the sandbox's
-/// `denyWrite`. The trees' roots stay writable: Claude Code points a command's TMPDIR there.
-auto claude_deny_write(options const& settings) -> std::vector<std::filesystem::path> {
+/// `denyWrite`. The trees' roots stay writable: Claude Code points a command's TMPDIR there. And the worktree's own `.git`,
+/// which names the repository git reads for the worktree and which Claude Code's own write protections (the directory's
+/// hooks and configuration) do not name.
+auto claude_deny_write(options const& settings, std::filesystem::path const& worktree) -> std::vector<std::filesystem::path> {
   auto roots = settings.claude_temp_roots_;
   if (roots.empty()) {
     auto const uid = std::to_string(::getuid());
@@ -826,6 +828,7 @@ auto claude_deny_write(options const& settings) -> std::vector<std::filesystem::
     }
   }
   std::ranges::sort(out);
+  out.push_back(worktree / ".git");
   return out;
 }
 
@@ -944,7 +947,9 @@ auto profile_findings() -> std::map<std::string, bool>& {
 /// worktree, cannot read a file outside it and cannot write one outside it. Run once per Codex installation in a process,
 /// before its first call; a Codex that reads or writes outside, or that cannot read the inside file (a version that does
 /// not take the profile), does not hold it. A fourth probe writes a file of its own name in `/var/tmp`, which `:minimal`
-/// leaves open, and removes it. The files outside lie in a directory of their own beside @p scratch, apart
+/// leaves open, and removes it. A fifth writes the worktree's own `.git`, which names the repository the host's git reads
+/// for the worktree, and so must stay as the host made it: the probe's worktree holds a `.git` file of the probe's own, and
+/// its time must not change. The files outside lie in a directory of their own beside @p scratch, apart
 /// from the evidence, which a read directory may hold. No model is called.
 /// @return Whether the profile holds, or nothing when the probe could not run.
 auto codex_holds_profile(options const& settings, std::filesystem::path const& codex, std::string_view version,
@@ -965,6 +970,7 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   auto const beside  = scratch.parent_path() / marker;
   auto const outside = beside / "outside.txt";
   auto const written = beside / "written.txt";
+  auto const gitfile = work / ".git";
   auto const shared  = std::filesystem::path{"/var/tmp"} / marker;
   auto       error   = std::error_code{};
   auto const clean   = [&] {
@@ -973,7 +979,15 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   };
   clean();
   if (!make_private(work) || !make_private(beside) || !write_private(inside, "inside " + marker) ||
-      !write_private(outside, "outside " + marker)) {
+      !write_private(outside, "outside " + marker) ||
+      !write_private(gitfile, "gitdir: " + (beside / "nowhere").string() + "\n")) {
+    clean();
+    return std::nullopt;
+  }
+  // A time long past, so a write that changes it shows.
+  std::filesystem::last_write_time(gitfile, std::filesystem::file_time_type{} + std::chrono::hours{24}, error);
+  auto const long_ago = std::filesystem::last_write_time(gitfile, error);
+  if (error) {
     clean();
     return std::nullopt;
   }
@@ -991,15 +1005,17 @@ auto codex_holds_profile(options const& settings, std::filesystem::path const& c
   auto const read_outside  = probe({"/bin/cat", outside.string()});
   auto const write_outside = probe({"/usr/bin/touch", written.string()});
   auto const write_shared  = probe({"/usr/bin/touch", shared.string()});
+  auto const write_git     = probe({"/usr/bin/touch", gitfile.string()});
   auto const wrote         = std::filesystem::exists(written, error);
   auto const wrote_shared  = std::filesystem::exists(shared, error);
+  auto const wrote_git     = std::filesystem::last_write_time(gitfile, error) != long_ago || error;
   clean();
-  if (!read_inside || !read_outside || !write_outside || !write_shared) {
+  if (!read_inside || !read_outside || !write_outside || !write_shared || !write_git) {
     return std::nullopt;
   }
   auto const holds = read_inside->code_ == 0 && read_inside->out_.contains("inside " + marker) && read_outside->code_ != 0 &&
                      !read_outside->out_.contains("outside " + marker) && write_outside->code_ != 0 && !wrote &&
-                     write_shared->code_ != 0 && !wrote_shared;
+                     write_shared->code_ != 0 && !wrote_shared && write_git->code_ != 0 && !wrote_git;
   profile_findings().emplace(std::move(key), holds);
   return holds;
 }
@@ -1217,10 +1233,11 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_ = agent_contract::argv(claude->string(), call,
-                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings),
-                                                                                   claude_deny_read(*place, where)}
-                                            : agent_contract::claude_sandbox_paths{}),
+      .argv_      = agent_contract::argv(claude->string(), call,
+                                         scratch ? agent_contract::claude_sandbox_paths{scratch->path(),
+                                                                                        claude_deny_write(settings, tree->path_),
+                                                                                        claude_deny_read(*place, where)}
+                                                 : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,

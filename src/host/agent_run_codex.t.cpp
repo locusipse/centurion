@@ -1277,6 +1277,13 @@ TEST_CASE("a writing call under the installed codex cannot write, move or remove
   CHECK(read(gitfile) == before);
   sandbox.under("echo 'gitdir: /tmp/elsewhere' >> " + shell_quote(gitfile.string()));
   CHECK(read(gitfile) == before);
+  // The host's profile check writes it with `touch`: its time is what shows.
+  auto error = std::error_code{};
+  std::filesystem::last_write_time(gitfile, std::filesystem::file_time_type{} + std::chrono::hours{24}, error);
+  auto const long_ago = std::filesystem::last_write_time(gitfile, error);
+  REQUIRE_FALSE(error);
+  sandbox.under("touch " + shell_quote(gitfile.string()));
+  CHECK((std::filesystem::last_write_time(gitfile, error) == long_ago));
   sandbox.under("mv " + shell_quote(gitfile.string()) + " " + shell_quote((scenario.work_ / "moved").string()));
   CHECK(std::filesystem::exists(gitfile));
   CHECK_FALSE(std::filesystem::exists(scenario.work_ / "moved"));
