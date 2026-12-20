@@ -604,28 +604,24 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
 }
 
 /// Resumes a parallel group's earlier run, whose states' recorded times @p time_of rewrites, and checks that the worktree keeps
-/// the writer's file. The writer's state holds NEW.txt. The states of the plain calls that ended before it do not, and a resume
-/// that sets one of them after the writer's removes the writer's file; which calls end first is up to the machine, so the earlier
-/// run is made again until some did. The reused items are answered at once, in any order: only the order in which the earlier run
-/// recorded its states can tell which is the later.
+/// the writer's file. The writer waits, so the states of the plain calls are recorded before it makes NEW.txt and do not hold it:
+/// a resume that sets one of them after the writer's removes the writer's file. The reused items are answered at once, in any
+/// order; only the order in which the earlier run recorded its states can tell which is the later.
 template <typename Function> void resume_group_with_times(Function&& time_of) {
-  auto const w       = world{};
-  auto       earlier = std::string{};
-  for (auto attempt = 0; attempt < 30 && earlier.empty(); ++attempt) {
-    auto const first = w.start_input(std::format("first-{}", attempt), R"({"mode":"parallel","changes":true})");
-    REQUIRE(string_at(first.out_, "/status") == "completed");
-    auto const states = w.call_states(run_of(first));
-    REQUIRE(states.size() == 4);
-    if (std::ranges::any_of(states, [](auto const& row) { return !world::holds_new_file(row); })) {
-      earlier = run_of(first);
-    }
-  }
-  REQUIRE_FALSE(earlier.empty());
+  constexpr auto input = R"({"mode":"parallel","p3":"Edit the notes. edit-files edit-late","changes":true})";
+  constexpr auto again_input =
+      R"({"mode":"parallel","p2":"Summarise doc. ok-text","p3":"Edit the notes. edit-files edit-late","changes":true})";
+  auto const w     = world{};
+  auto const first = w.start_input("first", input);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const earlier = run_of(first);
+  auto const states  = w.call_states(earlier);
+  REQUIRE(states.size() == 4);
+  REQUIRE(std::ranges::any_of(states, [](auto const& row) { return !world::holds_new_file(row); }));
+  REQUIRE(std::ranges::any_of(states, [](auto const& row) { return world::holds_new_file(row); }));
   w.rewrite_recorded_times(earlier, time_of);
-  for (auto round = 0; round < 3; ++round) {
-    auto const again =
-        w.start_input(std::format("again-{}", round), R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
-                      {"--resume", earlier});
+  for (auto round = 0; round < 2; ++round) {
+    auto const again = w.start_input(std::format("again-{}", round), again_input, {"--resume", earlier});
     INFO("round " << round << ": " << again.out_ << again.err_);
     REQUIRE(string_at(again.out_, "/status") == "completed");
     auto const run = run_of(again);

@@ -3,7 +3,7 @@
 # marker below: the delivery chain's stage bundles put `[stage:<name>]` in their prompts, and the pair selects
 # the answer (see the scenario block). FAKE_CLAUDE_STATE names a directory, outside the worktree, for the counters a
 # scenario keeps between calls. Without the token, the last argument is the prompt, and a marker in it selects the
-# stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), pause-text (ok-text's answer after three seconds), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), edit-then-error (it appends a line to NOTES.md and creates PARTIAL.txt, then fails like `error`), schema-unmet, answer-limit, error, budget, denial, nonzero, killed (ok-text's result line, then it ends by SIGKILL), leave-in-group (ok-text's answer after starting a `nohup sleep` in its group, its pid in FAKE_CLAUDE_PIDS), sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
+# stdout shape: ok-text, ok-schema, ok-findings (a findings object), ok-verdict (a verdict object; it wins over ok-findings), ok-summary (a schema answer {summary}), ok-big (a 65000-byte answer), pause-text (ok-text's answer after three seconds), edit-files (it appends a line to NOTES.md, creates NEW.txt and an ignored build.log in the working directory, and answers like ok-text), edit-late (with edit-files: it waits three seconds first, so a call that ends sooner is recorded before the file exists), edit-then-error (it appends a line to NOTES.md and creates PARTIAL.txt, then fails like `error`), schema-unmet, answer-limit, error, budget, denial, nonzero, killed (ok-text's result line, then it ends by SIGKILL), leave-in-group (ok-text's answer after starting a `nohup sleep` in its group, its pid in FAKE_CLAUDE_PIDS), sleep, huge or garbage. When FAKE_CLAUDE_LOG names a
 # file, each call appends its working directory, its HOME, its argument vector and its environment to it. FAKE_CLAUDE_VERSION replaces the
 # version `--version` prints.
 #
@@ -564,6 +564,9 @@ case "$last" in
   ;;
 esac
 
+case "$last" in
+*edit-late*) sleep 3 ;;
+esac
 case "$last" in
 *edit-then-error*)
   printf 'The agent began this line.\n' >>NOTES.md
