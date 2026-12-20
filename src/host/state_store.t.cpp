@@ -353,21 +353,30 @@ TEST_CASE("every git command of the store is given the confinement it needs and 
   auto const other = f.root() / "other";
   REQUIRE(std::system(
               ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  auto const before_restore = watched.seen_.size();
   REQUIRE(store->restore(other, f.index(), f.head_, *state));
 
   auto const objects = f.repository_ / ".git" / "objects";
   auto       adds    = 0;
   auto       merges  = 0;
   REQUIRE_FALSE(watched.seen_.empty());
-  for (auto const& [arguments, allowed] : watched.seen_) {
+  for (auto at = std::size_t{}; at < watched.seen_.size(); ++at) {
+    auto const& [arguments, allowed] = watched.seen_[at];
+    auto const restoring             = at >= before_restore;
     auto const text = std::ranges::fold_left(arguments, std::string{},
                                              [](std::string sum, std::string const& word) { return sum + " " + word; });
     CAPTURE(text);
     // The store is written by every command that writes anything; nothing else is, but the index and, for the merge that
     // rewrites the other worktree, that worktree.
     CHECK(allowed.write_.size() >= 1);
-    CHECK(allowed.write_.front() == store->path());
     CHECK(allowed.files_.size() <= 1);
+    if (restoring) {
+      // Setting a worktree to a state writes that worktree, the index and the store's temporary files, never the store's
+      // configuration: a link swapped in while it writes could otherwise name a filter the host runs later.
+      CHECK(allowed.write_ == std::vector{store->path() / "tmp", other});
+    } else {
+      CHECK(allowed.write_.front() == store->path());
+    }
     CHECK(std::ranges::none_of(allowed.write_, [&](auto const& path) { return path == f.repository_ || path == f.states_; }));
     if (text.contains(" add -A")) {
       ++adds;
