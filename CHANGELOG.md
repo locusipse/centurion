@@ -24,14 +24,19 @@ What changed in each tagged release of this repository, newest first.
   carries `commands_sandbox_only`. Before its first Codex call a process asks
   the installed Codex, with `codex sandbox` and no model, whether the profile
   holds (a read inside it works, a read and a write outside it fail, and a write in
-  `/var/tmp` fails); if not,
+  `/var/tmp` and a write of the worktree's own `.git` fail); if not,
   every Codex call is refused `codex_unbounded` before launch. The git the
   host runs over a worktree that a process may still be writing (the state
   store's recording and restore, and the workspace snapshot) runs under a
   Seatbelt profile (`sandbox-exec`) that reads the worktree and the
   repository's objects and writes only the store and its index, so a link
   swapped in between git's two looks at a path cannot make it store a file
-  outside the worktree. A call's process group is ended when the call ends,
+  outside the worktree. The daemon's reads of a worktree for the live
+  workspace (the tree, a file, a file at a spec version) find the repository
+  from the root's granted repository, never through the worktree's `.git`, which
+  a process of a call can rewrite, and run under the same profile with lazy
+  fetches and transports off; a root with no granted repository has no readable
+  worktree. A Claude call's sandbox may not write the worktree's `.git`. A call's process group is ended when the call ends,
   whatever the outcome, and a process of a Codex call that left the group is
   found by the profile it runs under and ended; one that cannot be ended stops
   the recording of its root's worktrees until it is gone. A Claude call's commands may not read
