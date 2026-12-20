@@ -566,6 +566,29 @@ auto shell_ok(std::string const& command) -> void {
   REQUIRE(std::system((command + " >/dev/null 2>&1").c_str()) == 0);
 }
 
+/// A git repository at @p where with one committed file, `keep.txt`.
+auto make_repository(fs::path const& where) -> fs::path {
+  fs::create_directories(where);
+  shell_ok(std::format("cd '{}' && git init -q -b main && printf 'kept\\n' > keep.txt && git add -A && git -c user.name=t "
+                       "-c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m base",
+                       where.string()));
+  return where;
+}
+
+/// A worktree of @p repository at @p where, as the agent activity makes one.
+auto add_worktree(fs::path const& repository, fs::path const& where) -> void {
+  fs::create_directories(where.parent_path());
+  shell_ok(std::format("git -C '{}' worktree add -q --detach '{}' HEAD", repository.string(), where.string()));
+}
+
+/// A script that ends at once, holding the grant to read @p repository's worktrees: the root's granted repository is where
+/// the workspace reads find a worktree.
+auto watched_script(fs::path const& repository) -> std::string {
+  return std::format(R"js({{"name":"w","source":"return workflow.complete(workflow.input())","engine_version":"lua-5.5-v9",)js"
+                     R"js("request_key":"w1","grants":[{{"capability":"workspace.changes","limits":{{"repository":"{}"}}}}]}})js",
+                     repository.string());
+}
+
 auto text_field(std::string_view json_text, std::string_view pointer) -> std::string {
   auto document = engine::json::document::parse(json_text);
   REQUIRE(document.has_value());
@@ -580,7 +603,8 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
           "[daemon][watch]") {
   using namespace std::chrono_literals;
   space const       here;
-  auto const        worktrees = here.database().parent_path() / "worktrees";
+  auto const        worktrees  = here.database().parent_path() / "worktrees";
+  auto const        repository = make_repository(here.database().parent_path() / "repository");
   environment const roots{"CENTURION_WORKTREES", worktrees.string()};
   auto              served_out = outcome{};
   auto              serving    = std::jthread([&] { served_out = run_daemon(here.database(), {"serve"}); });
@@ -589,14 +613,12 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
   CHECK(served(owner.welcome(), daemon::workspace_watch_operation));
 
   // A run `local` owns, and its worktree: a git repository with one file.
-  auto started = owner.call("run.start_script", R"js({"name":"w","source":"return workflow.complete(workflow.input())",)js"
-                                                R"js("engine_version":"lua-5.5-v9","request_key":"w1"})js");
+  auto started = owner.call("run.start_script", watched_script(repository));
   INFO((started ? *started : std::string{started.error().message()}));
   REQUIRE(started.has_value());
   auto const run      = text_field(*started, "/run/id");
   auto const worktree = worktrees / run;
-  fs::create_directories(worktree);
-  shell_ok(std::format("cd '{}' && git init -q && printf 'kept\\n' > keep.txt", worktree.string()));
+  add_worktree(repository, worktree);
 
   raw_client watcher{engine::client::daemon_socket(here.database())};
   auto       watch_open = false;
@@ -666,7 +688,8 @@ TEST_CASE("an open workspace watch keeps an on-demand centuriond up past its coo
           "[daemon][watch]") {
   using namespace std::chrono_literals;
   space const       here;
-  auto const        worktrees = here.database().parent_path() / "worktrees";
+  auto const        worktrees  = here.database().parent_path() / "worktrees";
+  auto const        repository = make_repository(here.database().parent_path() / "repository");
   environment const roots{"CENTURION_WORKTREES", worktrees.string()};
   auto              served_out = outcome{};
   auto              serving = std::jthread([&] { served_out = run_daemon(here.database(), {"serve", "--idle-exit", "300ms"}); });
@@ -674,15 +697,13 @@ TEST_CASE("an open workspace watch keeps an on-demand centuriond up past its coo
   auto run = std::string{};
   {
     auto owner   = join(here.database());
-    auto started = owner.call("run.start_script", R"js({"name":"w","source":"return workflow.complete(workflow.input())",)js"
-                                                  R"js("engine_version":"lua-5.5-v9","request_key":"w1"})js");
+    auto started = owner.call("run.start_script", watched_script(repository));
     INFO((started ? *started : std::string{started.error().message()}));
     REQUIRE(started.has_value());
     run = text_field(*started, "/run/id");
   }
   auto const worktree = worktrees / run;
-  fs::create_directories(worktree);
-  shell_ok(std::format("cd '{}' && git init -q && printf 'kept\\n' > keep.txt", worktree.string()));
+  add_worktree(repository, worktree);
 
   auto watcher = std::optional<raw_client>{};
   watcher.emplace(engine::client::daemon_socket(here.database()));
