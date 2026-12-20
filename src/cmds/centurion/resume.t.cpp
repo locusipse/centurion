@@ -642,6 +642,24 @@ TEST_CASE("a call made again at the place of a miss keeps the first miss on reco
   CHECK(w.vendor_calls() == 8);
 }
 
+TEST_CASE("a process that continues the run never sets the worktree to an older state than one already set", "[resume]") {
+  auto w = world{};
+  // The writer is recorded last among the group's states, then the call after the group.
+  constexpr auto input = R"({"mode":"parallel","p3":"Edit the notes. edit-files edit-late","changes":true})";
+  auto const     first = run_of(w.start_input("first", input));
+  REQUIRE(w.vendor_calls() == 4);
+  auto const second = run_of(w.start_input("second", input, {"--resume", first}));
+  REQUIRE(w.vendor_calls() == 4);
+  REQUIRE(w.reused(second) == 4);
+  REQUIRE(read(w.worktree(second) / "NEW.txt") == "a new file\n");
+  // Another process answers an item whose state the earlier run recorded before the writer's: the worktree stays as it is.
+  w.restart();
+  auto const again = w.call_again(second, "Summarise README.md");
+  REQUIRE(again.has_value());
+  CHECK(w.vendor_calls() == 4);
+  CHECK(read(w.worktree(second) / "NEW.txt") == "a new file\n");
+}
+
 TEST_CASE("a run that continues in another process finds the worktree as its last reused call left it", "[resume]") {
   auto w     = world{};
   auto first = run_of(w.start_input("first", R"({"mode":"gated"})"));
