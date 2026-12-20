@@ -56,7 +56,7 @@ auto budget_json() -> std::string {
 }
 
 // The bundle's grants, read from the database without opening a runtime: those of the named version, else of the published one.
-// Empty when the database or the bundle cannot be read; the start itself then fails with its own error.
+// Empty when the database or the bundle cannot be read; a start that asks for models then fails.
 auto grants_of(std::filesystem::path const& database, std::string const& name, std::optional<std::uint64_t> version)
     -> std::optional<std::vector<engine::store::capability_grant>> {
   auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
@@ -69,6 +69,20 @@ auto grants_of(std::filesystem::path const& database, std::string const& name, s
     return std::nullopt;
   }
   return (*found)->identity_.grants_;
+}
+
+// Whether the engine already holds a request under this principal and key: a start with that key returns its run and starts
+// nothing, so choices written for it would only change what an existing run is read to have chosen. The database is asked with
+// a digest no request has, which answers a conflict for a key that is in use. A database that cannot be read counts as in use.
+auto key_in_use(std::filesystem::path const& database, std::string_view principal, std::string_view key) -> bool {
+  auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
+  if (!opened) {
+    return true;
+  }
+  auto const identity = engine::store::request_identity{
+      .scope_ = std::string{principal}, .key_ = std::string{key}, .operation_digest_ = std::string(64, '0')};
+  auto const replayed = engine::store::bundle_repository{*opened}.replay_start(identity);
+  return !replayed || replayed->has_value();
 }
 
 // What the start asks for beyond its bundle: parsed, checked against the grants, and written to the store under the start's
@@ -90,17 +104,31 @@ auto record_choices(engine::commands::context& invocation, delivery_start_argume
     return std::nullopt;
   }
   if (!choices.models_.empty()) {
-    if (auto const grants = grants_of(invocation.options_.database_.path_, selector.first, selector.second)) {
-      if (auto granted = host::start_choices::check_models_granted(choices.models_, *grants); !granted) {
-        invocation.err_ << "error: " << granted.error() << '\n';
-        return exit_code::usage;
-      }
+    // The grants decide whether a model may be asked for: a bundle whose grants cannot be read fails the start, never passes it.
+    auto const grants = grants_of(invocation.options_.database_.path_, selector.first, selector.second);
+    if (!grants) {
+      invocation.err_ << "error: the grants of bundle " << selector.first << " cannot be read, so --model cannot be checked\n";
+      return exit_code::failure;
+    }
+    if (auto granted = host::start_choices::check_models_granted(choices.models_, *grants); !granted) {
+      invocation.err_ << "error: " << granted.error() << '\n';
+      return exit_code::usage;
     }
   }
   auto writer = open_store_writer(invocation.options_.database_.path_);
   if (!writer) {
     invocation.err_ << "error: " << display(writer.error().message()) << '\n';
     return store_exit_code(writer.error());
+  }
+  if (key_in_use(invocation.options_.database_.path_, principal, key)) {
+    // A start that recorded no choices and exists: choices added to it would change what a later resume from it reads its calls
+    // to have used. A start that recorded choices keeps them: the same ones again are a retry, others a conflict below.
+    auto const present = store::find_start_choices(*writer, principal, key);
+    if (!present || !*present) {
+      invocation.err_ << "error: --key " << key
+                      << " already names a start without them, so --model and --resume cannot be added\n";
+      return exit_code::usage;
+    }
   }
   if (auto put = store::put_start_choices(*writer, choices); !put) {
     invocation.err_ << "error: " << display(put.error().message()) << '\n';
