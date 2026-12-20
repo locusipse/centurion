@@ -25,6 +25,7 @@ import centurion.engine.version;
 import centurion.host;
 import centurion.host.agent_capability;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.host.colours_fixture;
 import centurion.host.live_terminal;
 import centurion.host.live_terminal_socket;
@@ -933,8 +934,12 @@ struct agent_bench {
   }
 
   auto settings() const -> centurion::host::agent_run::options {
-    auto out            = centurion::host::agent_run::options{};
-    out.claude_         = CENTURION_FAKE_CLAUDE;
+    auto out    = centurion::host::agent_run::options{};
+    out.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    out.end_process_ = centurion::host::call_processes::signal_only_recorded(
+        space_.path_ / "pids", std::chrono::system_clock::now(),
+        [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
     out.codex_          = CENTURION_FAKE_CODEX;
     out.worktrees_root_ = space_.path_ / "state" / "worktrees";
     out.evidence_root_  = space_.path_ / "state" / "evidence";

@@ -18,6 +18,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.host;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.host.anthropic_turn;
 import centurion.store;
 
@@ -97,8 +98,13 @@ public:
     _registry = std::move(*made);
     REQUIRE(centurion::host::add_turn_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_read_file_activity(*_registry).has_value());
-    auto settings            = centurion::host::agent_run::options{};
-    settings.claude_         = CENTURION_FAKE_CLAUDE;
+    auto settings    = centurion::host::agent_run::options{};
+    settings.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings.codex_          = CENTURION_FAKE_CODEX;
     settings.worktrees_root_ = _root / "state/worktrees";
     settings.evidence_root_  = _root / "state/evidence";

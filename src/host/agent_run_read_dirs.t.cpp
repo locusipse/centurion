@@ -9,6 +9,7 @@ import std;
 import centurion.engine.crypto;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 
 namespace {
 
@@ -90,7 +91,12 @@ public:
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init") ==
             0);
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.codex_          = CENTURION_FAKE_CODEX;
     settings_.environment_    = {{"FAKE_CODEX_LOG", (_root / "codex.log").string()}};
     settings_.worktrees_root_ = worktrees_;
