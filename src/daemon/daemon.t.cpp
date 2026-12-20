@@ -172,7 +172,8 @@ class stop_on_exit {
   bool     _armed = true;
 
 public:
-  explicit stop_on_exit(fs::path database) : _database{std::move(database)} {}
+  explicit stop_on_exit(fs::path database) : _database{std::move(database)} {
+  }
   stop_on_exit(stop_on_exit const&)                    = delete;
   auto operator=(stop_on_exit const&) -> stop_on_exit& = delete;
   /// The test stopped the daemon itself.

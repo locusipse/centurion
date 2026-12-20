@@ -74,7 +74,7 @@ auto developer_git() -> std::optional<std::filesystem::path> {
   static auto const found = [] -> std::optional<std::filesystem::path> {
     auto candidates = std::vector<std::filesystem::path>{};
     if (auto* const pipe = ::popen("/usr/bin/xcode-select -p 2>/dev/null", "r")) {
-      auto line = std::string{};
+      auto line   = std::string{};
       auto buffer = std::array<char, 512>{};
       while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
         line += buffer.data();
