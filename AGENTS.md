@@ -134,7 +134,7 @@ Register every new README or spec in this table or from a linked document.
   repository of worktree states for each root run, `states/<root run id>.git`, the only place Centurion commits a
   worktree's state, which never writes the repository's git directory; `git_sandbox` applies a Seatbelt profile
   (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording and the workspace
-  snapshot), and `call_processes` finds a Codex call's processes by the marks Centurion set (its process group and session, and its own `TMPDIR` held open or as a working directory), never by a sandbox profile, to end them with the call;
+  snapshot), and `call_processes` finds a call's processes by the marks Centurion set (its process group or session, owner and a start between the call's start and its end), never by a sandbox profile, a directory or an open file, to end them with the call;
   `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
   before it launches. `model_call_record` builds the `model_calls` row of a
