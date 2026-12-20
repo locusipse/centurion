@@ -426,10 +426,10 @@ TEST_CASE("a Codex call that can write, or asked for commands, writes its worktr
   }
 }
 
-// The git directory of the profile is the one the call's worktree was verified against under the root's lock. Asking the
-// worktree again afterwards would follow whatever its `.git` file names by then, which nothing holds fixed: git is
-// asked for the common directory of the call's worktree only while the lock is held, never to write the profile.
-TEST_CASE("a Codex call's profile names the git directory verified under the lock, not one read after it",
+// The git directory of the profile is the one the granted repository names. The host's git is never started in the root's
+// worktree, nor pointed at it by `-C`: it would find its repository through the worktree's `.git` file, which a command of a
+// call can rewrite, and nothing holds that fixed.
+TEST_CASE("a Codex call's profile names the repository's git directory, and git is never asked through the root's worktree",
           "[host][agent][codex]") {
   auto       f       = fixture{};
   auto const git     = f.root() / "git-log";
@@ -447,25 +447,21 @@ TEST_CASE("a Codex call's profile names the git directory verified under the loc
     auto const before = read(git);
     auto const result = f.run(fixture::scope(root), f.call("ok-text"));
     REQUIRE(result.outcome_ == outcome::completed);
-    // What git was asked of the root's worktree during this call, line by line.
-    auto       asked           = std::istringstream{read(git).substr(before.size())};
-    auto       count           = std::size_t{};
-    auto       in              = std::string{};
-    auto const path            = (f.worktrees_ / root).string();
-    auto       last_for_common = std::size_t{};
-    auto       lines           = std::size_t{};
+    // What git was asked during this call, line by line.
+    auto       asked    = std::istringstream{read(git).substr(before.size())};
+    auto       in       = std::string{};
+    auto const path     = (f.worktrees_ / root).string();
+    auto       lines    = std::size_t{};
+    auto       through  = std::size_t{};
+    auto       worktree = std::size_t{};
     while (std::getline(asked, in)) {
       ++lines;
-      if (in.contains("-C " + path + " ") && in.contains("--git-common-dir")) {
-        ++count;
-        last_for_common = lines;
-      }
+      through += in.contains("-C " + path) ? 1 : 0;
+      worktree += in.contains("--show-toplevel") ? 1 : 0;
     }
-    // The first call makes the worktree and asks it nothing about its git directory; a later call verifies it once, with
-    // its top, under the lock. Either way, nothing asks it again after the lock for the profile.
-    CHECK(count == (std::string{label}.starts_with("first") ? 0U : 1U));
-    // And the call's last question to git is not about the common directory.
-    CHECK(last_for_common < lines);
+    CHECK(lines > 0);
+    CHECK(through == 0);
+    CHECK(worktree == 0);
   }
 }
 
@@ -648,11 +644,11 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
 }
 
 // A command of a call can start a process that outlives it: `nohup` keeps it in the call's process group, `setsid` takes it
-// out of it. When the call ends, neither stays: the group is ended with the call, and a process that left it is found by
-// the profile it still runs under and ended too.
-TEST_CASE("a process a Codex call left running ends with the call", "[host][agent][codex]") {
+// out of it. When the call ends, the group is ended with the call, and a process that left it but holds the call's own
+// temporary directory is ended too. One that left and holds nothing of the call has no mark of the call's, and stays.
+TEST_CASE("a process a Codex call left running ends with the call when a mark of the call names it", "[host][agent][codex]") {
   auto const f = fixture{};
-  for (auto const* mode : {"leave-in-group", "leave-profiled"}) {
+  for (auto const* mode : {"leave-in-group", "leave-held"}) {
     CAPTURE(mode);
     auto const result = f.run(fixture::scope(uuid()), f.call(mode, R"(,"commands":true)"));
     CHECK(result.outcome_ == outcome::completed);
@@ -663,8 +659,21 @@ TEST_CASE("a process a Codex call left running ends with the call", "[host][agen
       std::this_thread::sleep_for(50ms);
     }
     CHECK_FALSE(alive(left));
+    // The id is one the fake codex of this test wrote down; it is the only one signalled.
     ::kill(left, SIGKILL);
   }
+}
+
+TEST_CASE("a process that left the call and holds nothing of it is not ended", "[host][agent][codex]") {
+  auto const f      = fixture{};
+  auto const result = f.run(fixture::scope(uuid()), f.call("leave-clean", R"(,"commands":true)"));
+  CHECK(result.outcome_ == outcome::completed);
+  auto pids = std::istringstream{read(f.root() / "pids")};
+  auto left = 0;
+  REQUIRE(pids >> left);
+  std::this_thread::sleep_for(500ms);
+  CHECK(alive(left));
+  ::kill(left, SIGKILL);
 }
 
 TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {

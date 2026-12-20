@@ -425,6 +425,67 @@ auto commit_id(std::optional<std::string> const& text) -> bool {
          std::ranges::all_of(*text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
+/// The repository's git common directory by its real path, asked of the granted repository itself, which no call can write.
+auto repository_common(std::filesystem::path const& program, std::filesystem::path const& repo, environment const& env)
+    -> std::optional<std::filesystem::path> {
+  auto const found = git(program, {"-C", repo.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, env);
+  return found ? real(*found) : std::nullopt;
+}
+
+/// The directory the repository keeps for the worktree at @p tree, found in the repository's own records (the `gitdir` file
+/// of each entry under `worktrees/`), never through the worktree's `.git`: a command of a call can rewrite that file, and a
+/// git that finds its repository through it runs what the replacement names, outside every profile.
+auto worktree_admin(std::filesystem::path const& common, std::filesystem::path const& tree)
+    -> std::optional<std::filesystem::path> {
+  auto const want  = real(tree);
+  auto       error = std::error_code{};
+  if (!want) {
+    return std::nullopt;
+  }
+  for (auto entry = std::filesystem::directory_iterator{common / "worktrees", error};
+       !error && entry != std::filesystem::end(entry); entry.increment(error)) {
+    auto in   = std::ifstream{entry->path() / "gitdir"};
+    auto line = std::string{};
+    if (!std::getline(in, line)) {
+      continue;
+    }
+    auto const link = std::filesystem::path{line};
+    if (link.filename() == ".git" && real(link.parent_path()) == want) {
+      return entry->path();
+    }
+  }
+  return std::nullopt;
+}
+
+/// Whether the directory at @p tree is a worktree, or a repository, of some other repository than the one whose common
+/// directory is @p common. Only the text of its `.git` is read; no git runs there.
+auto belongs_elsewhere(std::filesystem::path const& tree, std::filesystem::path const& common) -> bool {
+  auto const dot    = tree / ".git";
+  auto       error  = std::error_code{};
+  auto const status = std::filesystem::symlink_status(dot, error);
+  if (std::filesystem::is_directory(status)) {
+    auto const own = real(dot);
+    return own && *own != common;
+  }
+  if (!std::filesystem::is_regular_file(status)) {
+    return false;
+  }
+  auto in   = std::ifstream{dot};
+  auto line = std::string{};
+  if (!std::getline(in, line) || !line.starts_with("gitdir: ")) {
+    return false;
+  }
+  // `<common>/worktrees/<name>`
+  auto const other = real(std::filesystem::path{line.substr(8)}.parent_path().parent_path());
+  return other && *other != common;
+}
+
+/// The commit a worktree is at, read from the repository's record of it.
+auto worktree_head(std::filesystem::path const& program, std::filesystem::path const& admin, environment const& env)
+    -> std::optional<std::string> {
+  return git(program, hardened({"--git-dir=" + admin.string(), "rev-parse", "HEAD"}), env);
+}
+
 /// The root's worktree, with the root's lock already held: created on first use at @p base, or at `HEAD` when that is empty,
 /// and verified on later ones.
 auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
@@ -433,39 +494,30 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
   auto const env           = git_environment();
   auto const path          = place.worktrees_ / where.root_run_id_;
   auto const repo          = std::filesystem::path{granted.repository_};
-  auto const expected      = git(program, {"-C", repo.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, env);
-  auto const expected_real = expected ? real(*expected) : std::nullopt;
+  auto const expected_real = repository_common(program, repo, env);
   if (!expected_real) {
     return std::unexpected(reason::worktree_failed);
   }
   auto       error  = std::error_code{};
   auto const status = std::filesystem::symlink_status(path, error);
+  auto       admin  = std::optional<std::filesystem::path>{};
   if (std::filesystem::exists(status)) {
-    // Reuse only a real directory that is itself the top of a work tree of this repository.
-    auto const found =
-        std::filesystem::is_directory(status) && !std::filesystem::is_symlink(status)
-            ? git(program, {"-C", path.string(), "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"},
-                  env)
-            : std::nullopt;
-    auto const newline = found ? found->find('\n') : std::string::npos;
-    if (newline == std::string::npos) {
-      return std::unexpected(reason::worktree_failed);
-    }
-    auto const common = real(found->substr(0, newline));
-    auto const top    = real(found->substr(newline + 1));
-    if (!common || !top || *top != real(path)) {
-      return std::unexpected(reason::worktree_failed);
-    }
-    if (*common != *expected_real) {
-      return std::unexpected(reason::worktree_mismatch);
+    // Reuse only a real directory that the repository itself lists as a worktree at this path.
+    auto const plain = std::filesystem::is_directory(status) && !std::filesystem::is_symlink(status);
+    admin            = plain ? worktree_admin(*expected_real, path) : std::nullopt;
+    if (!admin) {
+      return std::unexpected(plain && belongs_elsewhere(path, *expected_real) ? reason::worktree_mismatch
+                                                                              : reason::worktree_failed);
     }
   } else if (!git(program,
                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repo.string(), "worktree", "add",
                    "--detach", path.string(), base.empty() ? std::string{"HEAD"} : std::string{base}},
                   env, 120s)) {
     return std::unexpected(reason::worktree_failed);
+  } else {
+    admin = worktree_admin(*expected_real, path);
   }
-  auto const head = git(program, {"-C", path.string(), "rev-parse", "HEAD"}, env);
+  auto const head = admin ? worktree_head(program, *admin, env) : std::nullopt;
   if (!commit_id(head)) {
     return std::unexpected(reason::worktree_failed);
   }
@@ -509,17 +561,12 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
 }
 
 /// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
-/// that borrows its objects. Nothing Centurion records of a worktree goes into the repository's git directory.
-auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& in_repository)
+/// that borrows the objects of the repository whose common git directory is @p common. Nothing Centurion records of a
+/// worktree goes into the repository's git directory.
+auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& common)
     -> std::optional<state_store::store> {
-  auto const program = git_program(settings);
-  auto const common =
-      git(program, {"-C", in_repository.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, git_environment());
-  auto const objects = common ? real(*common) : std::nullopt;
-  if (!objects) {
-    return std::nullopt;
-  }
-  return state_store::open(confined_git(program), git_environment(), place.states_, where.root_run_id_, *objects / "objects");
+  return state_store::open(confined_git(git_program(settings)), git_environment(), place.states_, where.root_run_id_,
+                           common / "objects");
 }
 
 /// The ref in a root's store that names the state a call left the shared worktree in.
@@ -571,10 +618,13 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   // The store is found from the repository, never by asking the worktree again: the call's profile and this path name one git
   // directory. While a process of an earlier call of the root could not be ended it may still write the worktree: no state is
   // recorded then, and the result stands without one.
-  auto const store = locked && !leftover_present(leftover_file(place, where))
-                         ? open_store(where, settings, place, std::filesystem::path{granted.repository_})
-                         : std::nullopt;
-  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), git_environment()) : std::nullopt;
+  auto const env    = git_environment();
+  auto const common = locked ? repository_common(program, std::filesystem::path{granted.repository_}, env) : std::nullopt;
+  auto const store  = common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common)
+                                                                               : std::nullopt;
+  // The worktree's commit is read from the repository's own record of it, never through the worktree's `.git`.
+  auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
+  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
   auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
   if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
     space.state_commit_ = *state;
@@ -625,7 +675,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     return std::unexpected(reason::worktree_failed); // nothing reuses an isolated worktree
   }
   auto const program = git_program(settings);
-  auto const store   = open_store(where, settings, place, root->path_);
+  auto const store   = open_store(where, settings, place, root->git_dir_);
   auto const index   = calls / ("." + where.activity_id_ + ".index");
   // The root worktree's state on its HEAD, recorded in the store: the base the call's worktree is set to.
   auto const base = store ? store->record(root->path_, index, root->base_commit_, root->base_commit_) : std::nullopt;
@@ -640,12 +690,15 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
     }
   }
   // The worktree is added at the root's HEAD, which the repository holds, and set to the base state.
-  if (!git(program, hardened({"-C", root->path_.string(), "worktree", "add", "--detach", path.string(), root->base_commit_}),
+  // From the granted repository, which no call can write, never from the root worktree: a git started there finds its
+  // repository through the worktree's `.git`, which a call can rewrite.
+  auto const repo = std::filesystem::path{granted.repository_};
+  if (!git(program, hardened({"-C", repo.string(), "worktree", "add", "--detach", path.string(), root->base_commit_}),
            git_environment(), 120s)) {
     return std::unexpected(reason::worktree_failed);
   }
   if (!store->restore(path, index, root->base_commit_, *base)) {
-    git(program, hardened({"-C", root->path_.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
+    git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", path.string()}), git_environment(), 120s);
     return std::unexpected(reason::worktree_failed);
   }
   return worktree{path, *base, true, root->git_dir_};
@@ -675,14 +728,18 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const env     = git_environment();
   auto const root    = place.worktrees_ / where.root_run_id_;
   auto const locked  = lock_root(where, granted, settings, place, guard);
+  auto const repo    = std::filesystem::path{granted.repository_};
+  // Everything of the repository is asked of the granted repository and its own records, never of a worktree.
+  auto const common = locked ? repository_common(program, repo, env) : std::nullopt;
   auto const store =
-      locked && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, root) : std::nullopt;
-  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
+      common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common) : std::nullopt;
+  auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
+  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
   auto const state = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
                                           *head, space.base_commit_)
                           : std::nullopt;
   if (state && *state == space.base_commit_) {
-    if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
+    if (git(program, hardened({"-C", repo.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
       return;
     }
   }
@@ -1058,10 +1115,10 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   };
   request.end_group_ = true;
   auto const ended   = session_process::run(request);
-  // Whatever a command left running ends with the call: the group went with the call, and a process that left it is found by
-  // the profile it still runs under. One that cannot be ended is written down, and no state of the root's worktrees is
-  // recorded while it is there.
-  if (auto const left = call_processes::end({.inside_ = *tmpdir, .outside_ = dir}); !left.empty()) {
+  // Whatever a command left running ends with the call: the group went with the call, and a process that left it but holds
+  // the call's own temporary directory is found by that. One that cannot be ended is written down, and no state of the
+  // root's worktrees is recorded while it is there.
+  if (auto const left = call_processes::end({.group_ = ended.group_leader_, .tmpdir_ = *tmpdir}); !left.empty()) {
     if (auto file = std::ofstream{leftover_file(*place, where), std::ios::app}) {
       for (auto const pid : left) {
         file << pid << '\n';
@@ -1560,7 +1617,8 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   if (!path_safe(where.activity_id_) || !lock_root(where, granted, settings, *place, guard)) {
     return fail(failure::failed, "the root run's lock could not be taken");
   }
-  auto const store = open_store(where, settings, *place, granted.repository_);
+  auto const common = repository_common(git_program(settings), std::filesystem::path{granted.repository_}, git_environment());
+  auto const store  = common ? open_store(where, settings, *place, *common) : std::nullopt;
   if (!store) {
     return fail(failure::failed, "the root run's state store could not be opened");
   }

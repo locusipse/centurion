@@ -201,30 +201,39 @@ call is written to your own file.
 **What a command leaves running, and the limits.** A command of a call can start a
 process that outlives it. When a call ends, whatever its outcome, the host ends
 the call's whole process group with `SIGKILL`, which reaches `nohup` jobs and
-servers the command started in the group. A process that took itself out of the
-group and the session (`setsid`, a double fork) is found another way: it keeps
-the Seatbelt profile it was started under, which it cannot remove, and a Codex
-call's profile is the only one that lets a process write that call's own
-`TMPDIR` and denies the call's evidence directory, which any ordinary process of
-yours may write. The host asks the kernel (`sandbox_check`) what each process's
-profile allows and ends those that match, so a process that changed its
-directory, closed its files or renamed itself is found the same. A Claude call's
-group is ended with the call; its sandbox is Claude Code's own and not
-recognized this way, so a Claude command's process that left the group is not
-found. If a process of a Codex call cannot be ended, its id is written to
+servers the command started in the group. For a Codex call it then looks for
+what left the group, and names a process as the call's only by a mark Centurion
+itself set: the call's process group or session, or the call's own `TMPDIR`
+(a directory made for that call alone), which the process has as its working
+directory or holds a file in. It asks the kernel for each of your processes'
+group, session, directory and open files, so a process that renamed itself is
+found the same, and it ends only those. A process's sandbox profile is never
+used to pick it: the system's daemons and the helpers of your applications run
+under profiles that let them write what a call's does, and ending them is not
+this host's to do. A Claude call's group is ended with the call; a Claude
+command's process that left the group is not found. If a process of a Codex
+call cannot be ended, its id is written to
 `<worktrees root>/<root run id>.leftover`, and while any process listed there is
 alive no state of that root's worktrees is recorded: an isolated call of the
 root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
 file goes when the processes do; remove it yourself only after you ended them.
 
-What this does not close. A process that is outside the group and the session,
-and whose call is not a Codex call, is not found. The check runs once, when the
-call ends: a process that a surviving process of the call starts later is
-a process of the same profile, but it is looked for only if it exists then. The
+What this does not close. A process that left the group and the session and
+holds neither the call's directory nor a file in it has no mark of the call's:
+it is not found, and a Codex command that starts one (`setsid` with a changed
+directory, a double fork that closes its files) keeps running, under the
+profile it was started with, which still bounds what it writes and reads. A
+process that keeps starting new processes (a fork loop) can outrun both the
+signal to the group and the one look made when the call ends, with the same
+result; whatever survives stays inside the profile. A Claude call's leavers are not looked for
+at all. The check runs once, when the call ends: a process that a surviving
+process of the call starts later is looked for only if it exists then. The
 group is named by its leader's process id, signalled as soon as the call's output
 is read; had the group no member left, the id could in principle have been taken
 by an unrelated process that leads a group of its own in that moment, a risk the
-host shares with any stop of a session. A shared worktree is written by every call of
+host shares with any stop of a session. Neither the host's own group nor its
+own session is ever taken for a call's, and no other process is signalled.
+A shared worktree is written by every call of
 the root that runs in it at once (a parallel group), so read-only calls and
 recordings may see a half-written file. Two things cross every profile and
 cannot be closed by one: Darwin notifications (`notifyutil -p NAME` in a
@@ -233,6 +242,21 @@ profile it runs under), a covert channel between runs, like the one `/var/tmp`
 was closed for; and the reads the profile grants (the worktree, the git
 directory, `read_dirs`, the tool folders). Prefer an isolated worktree for work
 that must not change under another call, and review a call that ran commands.
+
+What a kept worktree carries out. A file a call wrote in a worktree is code the
+moment something outside the profile runs it: a `process.exec` step of a
+workflow that builds or tests in a kept worktree, or your own build there,
+runs whatever the call wrote, with none of the call's limits. Treat a kept
+worktree as untrusted input until you have read its changes. The host's own
+git never does this: it adds and removes a call's worktree from the granted
+repository, which no call can write, and reads a worktree's `HEAD` from the
+repository's own record of it, never by finding the repository through the
+worktree's `.git` file, so a replaced `.git` runs nothing there.
+
+One known gap: `/usr/bin/perl` does not run inside a Codex call, because the
+profile does not read `/System/Library/Perl`, which dyld needs for it. Commands
+that need Perl fail with a message from dyld; the folder is not among the
+standard tool folders.
 
 **After a Claude Code upgrade.** What a call with commands can reach depends
 on Claude Code's own sandbox and permission rules, which a release can
