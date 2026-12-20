@@ -1,30 +1,36 @@
 /// @file
-/// @brief Finds the processes of an agent call by a mark Centurion itself set, and ends them.
+/// @brief Finds the processes of an agent call by the process group and session Centurion started it in, and ends them.
 ///
-/// A command of a call can start a process that outlives the call: `nohup` keeps it in the call's process group, which the
-/// host ends with the call, and `setsid` or a double fork takes it out of the group and out of the call's session. What
-/// names a process as the call's is only what Centurion made true of it: it is in the process group or the session the host
-/// started the call in, or it holds the call's own temporary directory (a directory made for the call alone, under a name
-/// no other process has reason to open) as its working directory or through an open file. A process's sandbox is no mark: a
-/// profile that lets a process write what a call's does is one the system's daemons and the owner's applications also run
-/// under. A process that left the group and the session and holds nothing of the call is therefore not found. Only macOS
-/// lists another process's directory and files this way; elsewhere no process is found.
+/// A command of a call can start a process that outlives the call: `nohup` keeps it in the call's process group, and
+/// `setsid` or a double fork takes it out of the group and out of the call's session. What names a process as the call's is
+/// only what Centurion made true of it: it belongs to the owner, it is in the process group or the session the host started
+/// the call in, and it started after the call did and before the host saw the call's leader end. The start window is what
+/// keeps an unrelated process out: a group or session id is the number of its leader's process, and once every member has
+/// gone the number may name a process that has nothing to do with the call, but such a process started after the call
+/// ended. A process's sandbox, its working directory and the files it holds open are no mark: a profile that lets a process
+/// write what a call's does is one the system's daemons and the owner's applications also run under, and a call can move or
+/// link files so that another process appears to hold them. A process that left the group and the session is not found; the
+/// call's own sandbox still binds it. Only macOS lists another process's group, session and start time this way; elsewhere
+/// no process is found.
 export module centurion.host.call_processes;
 
 import std;
 
 namespace centurion::host::call_processes {
 
-/// What Centurion set on a call's processes.
+/// What Centurion knows of a call's processes.
 export struct probe {
-  int                   group_{0}; ///< The call's process group and session, which its leader's id names; 0 for none.
-  std::filesystem::path tmpdir_{};   ///< The call's own temporary directory, an existing absolute path made for it alone.
-  std::chrono::system_clock::time_point started_{}; ///< The moment before the call's leader was started.
-  std::chrono::system_clock::time_point ended_{};   ///< The moment up to which a process counts as the call's.
+  int group_{0}; ///< The call's process group and session, which its leader's id names; 0 for none.
+  /// The moment before the call's leader was started. A process that began earlier is not the call's. The clock's own
+  /// default value means none, and nothing is found.
+  std::chrono::system_clock::time_point started_{};
+  /// The moment, after the leader's end was seen, up to which a process counts. A process that began later is never the
+  /// call's, whatever its group or session.
+  std::chrono::system_clock::time_point ended_{};
 };
 
-/// The processes, other than this one, that are in the call's process group or session, or that have the call's temporary
-/// directory as their working directory or hold a file in it open. The host's own group and session never count.
+/// The processes of the owner, other than this one, that are in the call's process group or session and began between
+/// `started_` and `ended_`. The host's own group and session never count.
 /// @param what The call's marks.
 /// @return Their ids.
 export [[nodiscard]] auto members(probe const& what) -> std::vector<int>;

@@ -1,5 +1,5 @@
 /// @file
-/// @brief Finds the processes of an agent call by a mark Centurion itself set, and ends them.
+/// @brief Finds the processes of an agent call by its process group, session and start window, and ends them.
 module;
 
 #include <signal.h>
@@ -21,45 +21,9 @@ namespace {
 /// `proc_bsdinfo`'s status of a process that has ended and awaits its parent.
 constexpr auto zombie = 5U;
 
-/// Whether @p path is @p dir or inside it, by whole path components.
-auto within(std::string_view path, std::string const& dir) -> bool {
-  return path == dir || (path.size() > dir.size() && path.starts_with(dir) && path[dir.size()] == '/');
-}
-
-auto real(std::filesystem::path const& path) -> std::filesystem::path {
-  auto error = std::error_code{};
-  auto out   = std::filesystem::canonical(path, error);
-  return error ? path : out;
-}
-
-/// Whether @p pid has @p dir (a real path) as its working directory or holds a file inside it open.
-auto holds(pid_t pid, std::string const& dir) -> bool {
-  auto here = proc_vnodepathinfo{};
-  if (::proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &here, sizeof here) == static_cast<int>(sizeof here) &&
-      within(here.pvi_cdir.vip_path, dir)) {
-    return true;
-  }
-  auto const size = ::proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
-  if (size <= 0) {
-    return false;
-  }
-  auto       files = std::vector<proc_fdinfo>(static_cast<std::size_t>(size) / sizeof(proc_fdinfo) + 8);
-  auto const got   = ::proc_pidinfo(pid, PROC_PIDLISTFDS, 0, files.data(), static_cast<int>(files.size() * sizeof(proc_fdinfo)));
-  if (got <= 0) {
-    return false;
-  }
-  files.resize(static_cast<std::size_t>(got) / sizeof(proc_fdinfo));
-  for (auto const& file : files) {
-    if (file.proc_fdtype != PROX_FDTYPE_VNODE) {
-      continue;
-    }
-    auto info = vnode_fdinfowithpath{};
-    if (::proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, sizeof info) == static_cast<int>(sizeof info) &&
-        within(info.pvip.vip_path, dir)) {
-      return true;
-    }
-  }
-  return false;
+/// The microseconds since the epoch of @p moment.
+auto micros(std::chrono::system_clock::time_point moment) -> std::int64_t {
+  return std::chrono::duration_cast<std::chrono::microseconds>(moment.time_since_epoch()).count();
 }
 #endif
 
@@ -69,11 +33,13 @@ auto members(probe const& what) -> std::vector<int> {
   auto out = std::vector<int>{};
 #if defined(__APPLE__)
   auto const self = ::getpid();
-  // A group or a session that is this process's own, or that is no real one, is no mark of a call.
+  // A group or a session that is this process's own, or that is no real one, is no mark of a call; a call with no start, or
+  // one that ended before it began, has no window.
   auto const group =
       what.group_ > 1 && what.group_ != ::getpgrp() && what.group_ != ::getsid(0) ? static_cast<pid_t>(what.group_) : 0;
-  auto const dir = what.tmpdir_.is_absolute() ? real(what.tmpdir_).string() : std::string{};
-  if (group == 0 && dir.empty()) {
+  auto const from = micros(what.started_);
+  auto const to   = micros(what.ended_);
+  if (group == 0 || what.started_ == std::chrono::system_clock::time_point{} || to < from) {
     return out;
   }
   auto count = ::proc_listallpids(nullptr, 0);
@@ -93,8 +59,12 @@ auto members(probe const& what) -> std::vector<int> {
         info.pbi_uid != ::getuid() || info.pbi_status == zombie) {
       continue;
     }
-    if ((group != 0 && (static_cast<pid_t>(info.pbi_pgid) == group || ::getsid(pid) == group)) ||
-        (!dir.empty() && holds(pid, dir))) {
+    auto const began =
+        static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
+    if (began < from || began > to) {
+      continue;
+    }
+    if (static_cast<pid_t>(info.pbi_pgid) == group || ::getsid(pid) == group) {
       out.push_back(pid);
     }
   }

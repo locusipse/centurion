@@ -384,7 +384,8 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
   }
   CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
-  CHECK(*sent == std::vector<int>{static_cast<int>(left)});
+  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only it.
+  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == static_cast<int>(left); }));
 }
 #endif
 
