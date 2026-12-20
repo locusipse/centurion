@@ -4,6 +4,15 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The command trees of `centurion` and `centuriond` store each name and value
+  at its own bound, `max_name_` (22 and 18 characters), and keep `max_text_`
+  for help text, so names no longer take the length of the longest help text.
+  The release `centurion` (`release` preset, macOS arm64, Homebrew LLVM) is
+  smaller: 12,959,360 bytes stripped, from
+  18,441,504 (about 30 per cent), with its `__DATA_CONST` segment at 2.3 MB
+  instead of 7.8 MB; `centuriond` goes from 9,521,248 to 9,438,880 bytes
+  stripped. The engine pin moves to `dbbf4a9` ([docs/engine.md](docs/engine.md)).
+
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
