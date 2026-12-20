@@ -3,6 +3,7 @@
 // call the fake claude, so no model is called.
 #include <catch2/catch_test_macros.hpp>
 
+#include <sqlite3.h>
 #include <unistd.h>
 
 import std;
@@ -264,6 +265,24 @@ public:
   [[nodiscard]] auto has_note(std::string const& root, std::string_view kind) const -> bool {
     auto const all = notes(root);
     return std::ranges::any_of(all, [&](auto const& note) { return note.kind_ == kind; });
+  }
+  /// Rewrites the times at which the states of @p root_run were recorded, as @p time_of says for each state, so that a time can
+  /// tie with another or name the wrong order. What was recorded first stays the earlier state, whatever its time says now.
+  template <typename Function> void rewrite_recorded_times(std::string const& root_run, Function&& time_of) const {
+    auto writer = centurion::store::open_writer(centurion::store::environment_location(database()).value(),
+                                                centurion::store::identity_of(database()));
+    REQUIRE(writer.has_value());
+    for (auto const& row : call_states(root_run)) {
+      auto const text = std::format("update call_states set recorded_at_ms = {} where root_run_id = '{}' and run_id = '{}' and "
+                                    "activity_id = '{}'",
+                                    time_of(row), root_run, row.run_id_, row.activity_id_);
+      REQUIRE(sqlite3_exec(writer->native_handle(), text.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+  }
+  /// Whether the state @p row names holds the file NEW.txt, which the group's writer adds: a state without it was recorded
+  /// before the writer ended.
+  static auto holds_new_file(centurion::store::call_state_row const& row) -> bool {
+    return shell("git --git-dir='" + row.store_path_ + "' cat-file -e " + row.state_commit_ + ":NEW.txt && echo yes") == "yes";
   }
   [[nodiscard]] auto call_states(std::string const& root) const -> std::vector<centurion::store::call_state_row> {
     auto read = reader();
@@ -581,6 +600,44 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
       CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
       CHECK(w.has_note(run, "mixed_state"));
     }
+  }
+}
+
+TEST_CASE("reused calls of a group leave the later state of the earlier run whatever times it recorded", "[resume]") {
+  auto const w = world{};
+  // The writer's state holds NEW.txt. The states of the plain calls that ended before it do not, and a resume that sets one of
+  // them after the writer's removes the writer's file; which calls end first is up to the machine, so the earlier run is made
+  // again until some did.
+  auto earlier = std::string{};
+  for (auto attempt = 0; attempt < 30 && earlier.empty(); ++attempt) {
+    auto const first = w.start_input(std::format("first-{}", attempt), R"({"mode":"parallel","changes":true})");
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    auto const states = w.call_states(run_of(first));
+    REQUIRE(states.size() == 4);
+    if (std::ranges::any_of(states, [](auto const& row) { return !world::holds_new_file(row); })) {
+      earlier = run_of(first);
+    }
+  }
+  REQUIRE_FALSE(earlier.empty());
+
+  SECTION("states recorded in the same millisecond") {
+    w.rewrite_recorded_times(earlier, [](auto const&) { return 1000; });
+  }
+  SECTION("times that name the later state as the earlier one") {
+    w.rewrite_recorded_times(earlier, [](auto const& row) { return world::holds_new_file(row) ? 1000 : 2000; });
+  }
+  // The reused items are answered at once, in any order; only the order in which the earlier run recorded its states can tell
+  // which is the later.
+  for (auto round = 0; round < 6; ++round) {
+    auto const again =
+        w.start_input(std::format("again-{}", round), R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
+                      {"--resume", earlier});
+    INFO("round " << round << ": " << again.out_ << again.err_);
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    auto const run = run_of(again);
+    CHECK(w.reused(run) == 2);
+    CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
+    CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
   }
 }
 
