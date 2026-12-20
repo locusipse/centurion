@@ -3950,6 +3950,45 @@ TEST_CASE("a miss note keeps where the call stands, and no other note may", "[st
   CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
 }
 
+TEST_CASE("a miss that holds a place is not overwritten by a later note of the call, and a note without one is", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto note = store::resume_note_row{.root_run_id_    = "root-1",
+                                     .run_id_         = "run-1",
+                                     .activity_id_    = "act-1",
+                                     .kind_           = "miss",
+                                     .reason_         = "input_changed",
+                                     .detail_         = "the prompt changed",
+                                     .position_       = R"([["phase-1.agent-1","0",false]])",
+                                     .recorded_at_ms_ = 10};
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  // The call is made again: its second note has no place, and the first stays.
+  note.reason_         = "after_earlier_miss";
+  note.detail_         = "an earlier call was not answered";
+  note.position_.clear();
+  note.recorded_at_ms_ = 20;
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  // A note without a place is replaced, by one with or without it.
+  note.activity_id_ = "act-2";
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.reason_   = "no_source_call";
+  note.position_ = R"([["phase-1.agent-2","0",false]])";
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+
+  auto rows = store::resume_notes(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).activity_id_ == "act-1");
+  CHECK(rows->at(0).reason_ == "input_changed");
+  CHECK(rows->at(0).position_ == R"([["phase-1.agent-1","0",false]])");
+  CHECK(rows->at(0).recorded_at_ms_ == 10);
+  CHECK(rows->at(1).activity_id_ == "act-2");
+  CHECK(rows->at(1).reason_ == "no_source_call");
+  CHECK(rows->at(1).position_ == R"([["phase-1.agent-2","0",false]])");
+}
+
 TEST_CASE("a store from before migration 0016 has no start choices, call states or notes", "[store][resume]") {
   directory const dir;
   {
