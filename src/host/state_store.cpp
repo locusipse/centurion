@@ -149,8 +149,17 @@ auto store::restore(std::filesystem::path const& worktree, std::filesystem::path
   auto const at    = worktree.string();
   auto       error = std::error_code{};
   std::filesystem::remove(index, error);
-  // The merge rewrites the worktree, so this git also writes it; the objects it reads are the store's and the borrowed.
-  auto const allowed = confinement{.read_ = borrowed(), .write_ = {_path, worktree}, .files_ = {index}};
+  // The merge rewrites the worktree, so this git also writes it. The store itself is only read (its objects and the borrowed
+  // ones): a link swapped into the worktree while it writes must not reach the store's configuration, which names the
+  // filters and merge drivers the host runs later, outside any profile. Its temporary files are the one place it writes.
+  auto const allowed = confinement{.read_ =
+                                       [&] {
+                                         auto out = borrowed();
+                                         out.push_back(_path);
+                                         return out;
+                                       }(),
+                                   .write_ = {_path / "tmp", worktree},
+                                   .files_ = {index}};
   // The refresh gives each file of the worktree its stat data, so the merge sees them as unchanged from FROM.
   auto const done = run({"-C", at, "read-tree", std::string{from}}, env, allowed) &&
                     run({"-C", at, "update-index", "-q", "--refresh"}, env, allowed) &&
