@@ -510,13 +510,15 @@ this run no longer makes, or makes as another kind of call, leaves its edits out
 the worktree, and a later call must not stand on them.
 
 A shared-worktree call inside a parallel group is reused only when no other item of
-the group in `RUN` made a shared-worktree call (`group_sibling_state` otherwise),
+the group in `RUN` made a shared-worktree call, an `agent.run` call without
+`isolation: 'worktree'` or any `process.exec` call (`group_sibling_state` otherwise),
 whatever became of that call: one that completed, failed, was cancelled or recorded
 no state may still have edited the worktree that a later item's state holds. The
 items of a group are answered at once and in any order, so when one is answered it
 cannot be known whether this run reaches the others, and a state taken after a
 sibling's edits would hold them silently. This gives up some reuse for correctness:
-a group of two or more shared-worktree calls is made again whole. Items that run
+a group of two or more items that made shared-worktree calls is made again whole
+(one item that makes two calls is still reused). Items that run
 with `isolation: 'worktree'` have no state in the shared worktree and are reused as
 before.
 

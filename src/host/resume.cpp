@@ -188,7 +188,8 @@ struct plan {
   std::set<std::pair<std::string, std::string>>           reused_;
   std::map<std::pair<std::string, std::string>, position> state_places_; ///< Where the earlier states' calls stood.
   std::map<std::string, run_calls, std::less<>>           calls_;
-  /// The places of the runs of the earlier tree that made a shared-worktree `agent.run` call, whatever its outcome; found once.
+  /// The places of the runs of the earlier tree that made a shared-worktree call (`agent.run` or `process.exec`), whatever its
+  /// outcome; found once.
   std::optional<std::vector<position>> shared_callers_;
 };
 
@@ -431,10 +432,17 @@ class resuming final : public cap::capability {
     return made.state_places_.emplace(key, std::move(*out)).first->second;
   }
 
-  /// Whether a call made without a worktree of its own is one the recorded input does not rule out: an input that was not kept
-  /// could have been either.
+  /// Whether a call is one the recorded input does not rule out from editing the root's shared worktree: an `agent.run` call
+  /// without a worktree of its own (an input that was not kept could have been either), and every `process.exec` call, whose
+  /// command runs in the root's worktree under a root-run grant and whose input does not say which grant it ran under.
   static auto shares_worktree(st::capability_call const& call) -> bool {
-    if (call.capability_ != "agent.run" || call.state_ == st::call_state::memoized) {
+    if (call.state_ == st::call_state::memoized) {
+      return false;
+    }
+    if (call.capability_ == "process.exec") {
+      return true;
+    }
+    if (call.capability_ != "agent.run") {
       return false;
     }
     if (!call.input_json_) {
@@ -444,7 +452,8 @@ class resuming final : public cap::capability {
     return !input || !input->root().at_key("isolation");
   }
 
-  /// The places of the runs of the earlier tree that made a shared-worktree `agent.run` call, whatever its outcome: a call that
+  /// The places of the runs of the earlier tree that made a shared-worktree call (`agent.run` or
+  /// `process.exec`), whatever its outcome: a call that
   /// failed, was cancelled or has no recorded state may still have edited the worktree that a later call's state holds.
   static auto shared_callers(view& v, plan& made) -> std::expected<std::vector<position> const*, std::string> {
     if (made.shared_callers_) {
