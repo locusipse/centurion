@@ -425,6 +425,74 @@ TEST_CASE("every git command of the store is given the confinement it needs and 
   CHECK(merges == 1);
 }
 
+TEST_CASE("the store's lookups and copies are confined to the store, the objects it borrows and the store it copies from",
+          "[host][state_store]") {
+  auto const f       = fixture{};
+  auto       watched = watching_git{};
+  auto const first   = f.open("root-1");
+  auto const second  = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-2",
+                                    f.repository_ / ".git" / "objects");
+  REQUIRE(first);
+  REQUIRE(second);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = first->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(first->point("refs/centurion/states/a", *state));
+  watched.seen_.clear();
+
+  REQUIRE(second->fetch(first->path(), "refs/centurion/states/a", "refs/centurion/states/b"));
+  REQUIRE(second->resolve("refs/centurion/states/b") == state);
+  REQUIRE(second->repository_has(f.head_));
+
+  auto const objects = f.repository_ / ".git" / "objects";
+  auto       fetches = 0;
+  REQUIRE(watched.seen_.size() >= 3);
+  for (auto const& [arguments, allowed] : watched.seen_) {
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    CAPTURE(text);
+    // Nothing but the second store is written, no worktree is read, and the repository's own objects are read, never written.
+    CHECK(allowed.write_ == std::vector{second->path()});
+    CHECK(allowed.files_.empty());
+    CHECK(holds(allowed.read_, objects));
+    CHECK_FALSE(holds(allowed.read_, f.worktree_));
+    CHECK_FALSE(holds(allowed.write_, objects));
+    if (text.contains(" fetch ")) {
+      ++fetches;
+      CHECK(holds(allowed.read_, first->path()));
+    } else {
+      CHECK_FALSE(holds(allowed.read_, first->path()));
+    }
+  }
+  CHECK(fetches == 1);
+}
+
+#ifdef __APPLE__
+TEST_CASE("a state is looked up, copied and checked against the repository under the confinement the host runs git in",
+          "[host][state_store][confinement]") {
+  auto const f      = fixture{};
+  auto const first  = states::open(confined_git, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                   f.repository_ / ".git" / "objects");
+  auto const second = states::open(confined_git, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-2",
+                                   f.repository_ / ".git" / "objects");
+  REQUIRE(first);
+  REQUIRE(second);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = first->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(first->point("refs/centurion/states/a", *state));
+  CHECK(first->resolve("refs/centurion/states/a") == state);
+  CHECK_FALSE(first->resolve("refs/centurion/states/missing"));
+
+  CHECK(second->fetch(first->path(), "refs/centurion/states/a", "refs/centurion/states/b"));
+  CHECK(second->resolve("refs/centurion/states/b") == state);
+  CHECK(f.in_store(*second, "cat-file -p " + *state + ":edit.txt") == "after");
+  CHECK_FALSE(second->fetch(f.root() / "no-such-store", "refs/centurion/states/a", "refs/centurion/states/c"));
+  CHECK(second->repository_has(f.head_));
+  CHECK_FALSE(second->repository_has(*state));
+}
+#endif
+
 #ifdef __APPLE__
 TEST_CASE("a worktree that is being swapped between a file and a link to a secret never gives its secret to the store",
           "[host][state_store][confinement]") {
