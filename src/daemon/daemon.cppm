@@ -445,6 +445,9 @@ export struct workspace_reach {
   std::filesystem::path worktrees_root_{};
   /// Absolute `git`; empty: `/usr/bin/git`.
   std::filesystem::path git_{};
+  /// The repository the root run's worktree is cut from, as its grants name it: asked of the run, never of the worktree. A
+  /// root with none has no readable worktree.
+  std::function<std::optional<std::filesystem::path>(std::string_view root_run_id)> repository_of_{};
 };
 
 /// Runs `centurion.workspace.tree` or `centurion.workspace.file`: the handler `centuriond`

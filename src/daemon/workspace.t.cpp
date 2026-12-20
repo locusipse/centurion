@@ -53,8 +53,9 @@ auto write_file(fs::path const& path, std::string_view text) -> void {
   out << text;
 }
 
-/// A worktree for @p root under a worktrees root of its own, a git repository with three commits' worth of files, a store,
-/// and the reach the operations see: `local` owns the root and its child, and no other run.
+/// A repository with a few files, a worktree of it for @p root under a worktrees root of its own (as the agent activity makes
+/// one), a store, and the reach the operations see: `local` owns the root and its child, and no other run, and the root's
+/// granted repository is the one the worktree is cut from.
 class bench {
   fs::path _dir;
 
@@ -68,15 +69,17 @@ public:
     auto wrote = store::open_writer(store_file(), identity, store::migration_mode::apply);
     REQUIRE(wrote.has_value());
     store_.emplace(std::move(*wrote));
-    fs::create_directories(worktree());
-    git("init -q");
-    write_file(worktree() / "keep.txt", "kept\n");
-    write_file(worktree() / "src/a.txt", "first\n");
-    write_file(worktree() / "notes.txt", "notes\n");
-    write_file(worktree() / "docs/spec.md", "Spec on disk.\n");
-    write_file(worktree() / ".gitignore", ".env\n");
-    git("add -A");
-    git("commit -q -m base");
+    fs::create_directories(repository());
+    write_file(repository() / "keep.txt", "kept\n");
+    write_file(repository() / "src/a.txt", "first\n");
+    write_file(repository() / "notes.txt", "notes\n");
+    write_file(repository() / "docs/spec.md", "Spec on disk.\n");
+    write_file(repository() / ".gitignore", ".env\n");
+    in(repository(), "init -q -b main");
+    in(repository(), "add -A");
+    in(repository(), "commit -q -m base");
+    fs::create_directories(worktrees());
+    in(repository(), std::format("worktree add -q --detach '{}' HEAD", worktree().string()));
   }
   bench(bench const&)                    = delete;
   auto operator=(bench const&) -> bench& = delete;
@@ -92,6 +95,9 @@ public:
   [[nodiscard]] auto store_file() const -> fs::path {
     return _dir / "store.db";
   }
+  [[nodiscard]] auto repository() const -> fs::path {
+    return _dir / "repo";
+  }
   [[nodiscard]] auto worktrees() const -> fs::path {
     return _dir / "worktrees";
   }
@@ -99,16 +105,23 @@ public:
     return worktrees() / root;
   }
 
-  auto git(std::string const& words) const -> std::string {
+  static auto in(fs::path const& where, std::string const& words) -> std::string {
     return shell(std::format("cd '{}' && git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=t "
                              "-c user.email=t@example.com {}",
-                             worktree().string(), words));
+                             where.string(), words));
+  }
+
+  auto git(std::string const& words) const -> std::string {
+    return in(worktree(), words);
   }
 
   [[nodiscard]] auto reach() const -> daemon::workspace_reach {
     auto reached            = daemon::workspace_reach{};
     reached.worktrees_root_ = worktrees();
-    reached.root_of_        = [](std::string_view run) -> std::expected<std::string, wire::failure> {
+    reached.repository_of_  = [repository = repository()](std::string_view run) -> std::optional<fs::path> {
+      return run == root ? std::optional{repository} : std::nullopt;
+    };
+    reached.root_of_ = [](std::string_view run) -> std::expected<std::string, wire::failure> {
       if (run == root || run == child) {
         return std::string{root};
       }
@@ -262,6 +275,57 @@ TEST_CASE("the live tree lists tracked and untracked files, never ignored ones o
   }
 }
 
+// A process of a call can rewrite the worktree's `.git` to name a directory it made, whose configuration makes git fetch a
+// missing object by running a program it names. The reads find the worktree's repository from the root's granted
+// repository, never through that file, so they list the worktree as it is and run nothing.
+TEST_CASE("a worktree whose .git names a directory of its own is read from the granted repository", "[daemon][workspace]") {
+  bench const here;
+  auto const  marker = here.dir() / "lazy-fetch-ran";
+  auto const  script = here.dir() / "uploadpack";
+  write_file(script, "#!/bin/sh\ntouch '" + marker.string() + "'\nexit 1\n");
+  fs::permissions(script, fs::perms::owner_all);
+  auto const evil = here.worktree() / "evil";
+  write_file(evil / "HEAD", "ref: refs/heads/main\n");
+  fs::create_directories(evil / "objects");
+  fs::create_directories(evil / "refs");
+  write_file(evil / "config",
+             "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n"
+             "\turl = file://" +
+                 (here.repository() / ".git").string() + "\n\tpromisor = true\n\tuploadpack = " + script.string() + "\n");
+  write_file(here.worktree() / ".git", "gitdir: " + evil.string() + "\n");
+
+  auto const tree = parse(here.call(daemon::workspace_tree_operation, std::format(R"({{"run_id":"{}"}})", root)));
+  CHECK(text_at(tree, "/state") == "live");
+  CHECK(paths(tree).contains("keep.txt"));
+  CHECK(text_at(parse(here.file("keep.txt")), "/text") == "kept\n");
+  CHECK_FALSE(fs::exists(marker));
+}
+
+TEST_CASE("a root with no granted repository, or one that does not record its worktree, has no readable worktree",
+          "[daemon][workspace]") {
+  bench const here;
+  auto        reach = here.reach();
+  auto const  tree  = std::format(R"({{"run_id":"{}"}})", root);
+  SECTION("no way to ask for the repository") {
+    reach.repository_of_ = {};
+    CHECK(text_at(parse(daemon::workspace_operation(reach, daemon::workspace_tree_operation, tree)), "/state") == "no_worktree");
+  }
+  SECTION("a root with no grant") {
+    reach.repository_of_ = [](std::string_view) -> std::optional<fs::path> { return std::nullopt; };
+    CHECK(text_at(parse(daemon::workspace_operation(reach, daemon::workspace_tree_operation, tree)), "/state") == "no_worktree");
+    CHECK(code(daemon::workspace_operation(reach, daemon::workspace_file_operation,
+                                           std::format(R"({{"run_id":"{}","path":"keep.txt"}})", root))) ==
+          wire::status::not_found);
+  }
+  SECTION("a repository that has no record of the worktree") {
+    auto const other = here.dir() / "other";
+    fs::create_directories(other);
+    bench::in(other, "init -q -b main");
+    reach.repository_of_ = [other](std::string_view) -> std::optional<fs::path> { return other; };
+    CHECK(text_at(parse(daemon::workspace_operation(reach, daemon::workspace_tree_operation, tree)), "/state") == "no_worktree");
+  }
+}
+
 TEST_CASE("a root with no worktree answers no_worktree, and its files are not found", "[daemon][workspace]") {
   bench const here;
   fs::remove_all(here.worktree());
@@ -278,7 +342,7 @@ TEST_CASE("a live file is read only inside the worktree and the file set", "[dae
   fs::create_symlink("keep.txt", here.worktree() / "inside.txt");
   fs::create_symlink(here.dir() / "outside.txt", here.worktree() / "out.txt");
   fs::create_symlink(".env", here.worktree() / "env.txt");
-  fs::create_symlink(".git/config", here.worktree() / "config.txt");
+  fs::create_symlink(".git", here.worktree() / "config.txt");
   write_file(here.worktree() / "big.bin", std::string(daemon::workspace_max_file_bytes + 1, 'x'));
   write_file(here.worktree() / "blob.bin", std::string{"\xff\xfe\x00\x01", 4});
 
