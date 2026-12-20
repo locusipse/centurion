@@ -199,40 +199,43 @@ configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
 
 **What a command leaves running, and the limits.** A command of a call can start a
-process that outlives it. When a call ends, whatever its outcome, the host ends
-the call's whole process group with `SIGKILL`, which reaches `nohup` jobs and
-servers the command started in the group. For a Codex call it then looks for
-what left the group, and names a process as the call's only by a mark Centurion
-itself set: the call's process group or session, or the call's own `TMPDIR`
-(a directory made for that call alone), which the process has as its working
-directory or holds a file in. It asks the kernel for each of your processes'
-group, session, directory and open files, so a process that renamed itself is
-found the same, and it ends only those. A process's sandbox profile is never
-used to pick it: the system's daemons and the helpers of your applications run
-under profiles that let them write what a call's does, and ending them is not
-this host's to do. A Claude call's group is ended with the call; a Claude
-command's process that left the group is not found. If a process of a Codex
-call cannot be ended, its id is written to
+process that outlives it. When a call ends, whatever its outcome, for Claude and
+for Codex alike, the host ends the processes it can name as the call's with
+`SIGKILL`. It names a process as the call's only by what Centurion made true of
+it, all three at once: it is yours, it is in the process group or the session
+the host started the call in, and it began after the call did and before the
+host saw the call's leader end. It reads each of your processes' owner, group,
+session and start time from the kernel, so a process that renamed itself is
+found the same. This reaches `nohup` jobs and servers a command started in the
+group. The start window matters because a group or session is named by its
+leader's process id: once no member is left, that number can belong to any
+process that starts later, and one that began after the call ended is never
+signalled. A process's sandbox profile, its working directory and the files it
+holds open are never used to pick it: the system's daemons and the helpers of
+your applications run under profiles that let them write what a call's does, and
+a call can move or link files so that another process of yours seems to hold
+them. If a process cannot be ended, its id is written to
 `<worktrees root>/<root run id>.leftover`, and while any process listed there is
 alive no state of that root's worktrees is recorded: an isolated call of the
 root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
 file goes when the processes do; remove it yourself only after you ended them.
 
-What this does not close. A process that left the group and the session and
-holds neither the call's directory nor a file in it has no mark of the call's:
-it is not found, and a Codex command that starts one (`setsid` with a changed
-directory, a double fork that closes its files) keeps running, under the
-profile it was started with, which still bounds what it writes and reads. A
-process that keeps starting new processes (a fork loop) can outrun both the
-signal to the group and the one look made when the call ends, with the same
-result; whatever survives stays inside the profile. A Claude call's leavers are not looked for
-at all. The check runs once, when the call ends: a process that a surviving
-process of the call starts later is looked for only if it exists then. The
-group is named by its leader's process id, signalled as soon as the call's output
-is read; had the group no member left, the id could in principle have been taken
-by an unrelated process that leads a group of its own in that moment, a risk the
-host shares with any stop of a session. Neither the host's own group nor its
-own session is ever taken for a call's, and no other process is signalled.
+What this does not close. A process that left the group and the session
+(`setsid`, or a double fork that also changes its session) is not found and keeps
+running, under the sandbox it was started with, which still bounds what it
+writes and reads. This is a limit we accept: the host's own git over the call's
+worktree runs under its own profile and finds the repository from the granted
+repository's records, so such a process cannot make it read outside the worktree.
+A process that keeps starting new processes (a fork loop) can outrun the signal
+and the looks made when the call ends, with the same result. The processes are
+looked for when the call ends: one that a surviving process of the call starts
+later is found only if it is still in the call's group or session then. The
+start time is read from the system clock, so a clock set back during a call can
+hide a process. Neither the host's own group nor its own session is ever taken
+for a call's. The removal of an unchanged isolated worktree (git deleting the
+tree) runs after the call's processes were ended, and is skipped, the worktree
+kept, while one could not be; a process that left the group and the session
+could still write the tree while git removes it, and is the same limit.
 A shared worktree is written by every call of
 the root that runs in it at once (a parallel group), so read-only calls and
 recordings may see a half-written file. Two things cross every profile and
@@ -327,7 +330,9 @@ or system git configuration and no hooks, so the repository's configuration (a
 clean filter, a hook) never runs when a state is recorded, and the repository
 gains no ref and no object. Only its owner can enter the store. Every one of
 those git commands, and the one that reads a worktree for the workspace
-snapshot, runs under a macOS Seatbelt profile that `sandbox-exec` applies
+snapshot, which finds the repository from the granted repository's own record of
+the worktree (the `gitdir` file the repository keeps for it) and never through
+the worktree's `.git` file that a process of a call can rewrite, runs under a macOS Seatbelt profile that `sandbox-exec` applies
 (`/usr/bin/sandbox-exec`, present on every macOS, so the host depends on no
 agent being installed; the profile text is the grant): it reads the worktree
 and the repository's objects, writes the store and its private index, and has

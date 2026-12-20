@@ -546,8 +546,11 @@ struct reader {
 };
 
 // The read-only git of a reader: an explicit environment with a private HOME and hooks, the file-system monitor, external
-// diff and the user's attributes off, rooted at @p worktree.
-auto make_tool(request const& where, std::filesystem::path const& home, std::filesystem::path const& worktree) -> reader {
+// diff and the user's attributes off. Its repository is @p admin, the directory the granted repository keeps for the
+// worktree, and its work tree is @p worktree: git never looks at the worktree's own `.git`, which a process of a call can
+// rewrite. With no @p admin (a reader that has no granted repository to ask) git finds the repository from @p worktree.
+auto make_tool(request const& where, std::filesystem::path const& home, std::filesystem::path const& admin,
+               std::filesystem::path const& worktree) -> reader {
   auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
   tool.plain_  = {{"PATH", std::string{fixed_path}},
                   {"HOME", home.string()},
@@ -579,28 +582,66 @@ auto make_tool(request const& where, std::filesystem::path const& home, std::fil
                   "color.ui=false",
                   "-C",
                   worktree.string()};
+  if (!admin.empty()) {
+    tool.prefix_.push_back("--git-dir=" + admin.string());
+    tool.prefix_.push_back("--work-tree=" + worktree.string());
+  }
   return tool;
 }
 
-// The repository's common git directory when @p worktree is the top of a work tree of the granted repository, else nothing.
-auto verified_common(reader const& tool, request const& where, std::filesystem::path const& worktree)
+// The directory the granted repository keeps for the worktree at @p tree, found in the repository's own records (the
+// `gitdir` file of each entry under `<common>/worktrees/`), never through the worktree's `.git`. None when the repository
+// has no record of that worktree.
+auto worktree_admin(std::filesystem::path const& common, std::filesystem::path const& tree)
     -> std::optional<std::filesystem::path> {
-  auto const repository = real(where.repository_.string());
-  auto const expected =
-      tool.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, tool.plain_);
-  auto const found = tool.run({"rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"}, tool.plain_);
-  if (!repository || !expected || expected->code_ != 0 || !found || found->code_ != 0) {
+  auto error = std::error_code{};
+  for (auto entry = std::filesystem::directory_iterator{common / "worktrees", error};
+       !error && entry != std::filesystem::end(entry); entry.increment(error)) {
+    auto in   = std::ifstream{entry->path() / "gitdir"};
+    auto line = std::string{};
+    if (!std::getline(in, line)) {
+      continue;
+    }
+    auto const link = std::filesystem::path{line};
+    if (link.filename() == ".git" && real(link.parent_path().string()) == tree) {
+      return entry->path();
+    }
+  }
+  return std::nullopt;
+}
+
+// Where the granted repository keeps the work tree at @p where's worktree.
+struct located {
+  std::filesystem::path worktree_; ///< The worktree's real path.
+  std::filesystem::path common_;   ///< The repository's common git directory.
+  std::filesystem::path admin_;    ///< The directory the repository keeps for the worktree.
+};
+
+// The repository is the granted one's, asked of it, and the worktree is found in the records the repository keeps of its
+// worktrees; the worktree's `.git` is never read. None when the repository has no record of the worktree.
+auto locate(request const& where, std::filesystem::path const& home) -> std::optional<located> {
+  auto const worktree = real(where.worktree_.string());
+  if (!worktree) {
     return std::nullopt;
   }
-  auto const lines   = trimmed(found->out_);
-  auto const newline = lines.find('\n');
-  auto const common  = newline == std::string::npos ? std::nullopt : real(lines.substr(0, newline));
-  auto const top     = newline == std::string::npos ? std::nullopt : real(lines.substr(newline + 1));
-  auto const wanted  = real(trimmed(expected->out_));
-  if (!common || !top || !wanted || *top != worktree || *common != *wanted) {
+  auto asked     = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
+  asked.prefix_  = {"--no-optional-locks", "-c", "core.fsmonitor=false"};
+  auto const out = asked.run({"-C", where.repository_.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"},
+                             {{"PATH", std::string{fixed_path}},
+                              {"HOME", home.string()},
+                              {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                              {"GIT_CONFIG_NOSYSTEM", "1"},
+                              {"GIT_OPTIONAL_LOCKS", "0"},
+                              {"GIT_TERMINAL_PROMPT", "0"}});
+  if (!out || out->code_ != 0) {
     return std::nullopt;
   }
-  return common;
+  auto const common = real(trimmed(out->out_));
+  auto       admin  = common ? worktree_admin(*common, *worktree) : std::nullopt;
+  if (!admin) {
+    return std::nullopt;
+  }
+  return located{*worktree, *common, std::move(*admin)};
 }
 
 } // namespace
@@ -616,8 +657,7 @@ auto snapshot(request const& where) -> std::string {
     if (!std::filesystem::is_directory(status) || std::filesystem::is_symlink(status)) {
       return git_failed_json();
     }
-    auto const worktree = real(where.worktree_.string());
-    if (!worktree || (!where.git_.empty() && !where.git_.is_absolute())) {
+    if (!where.git_.empty() && !where.git_.is_absolute()) {
       return git_failed_json();
     }
     auto const scratch = scratch_directory{};
@@ -635,13 +675,15 @@ auto snapshot(request const& where) -> std::string {
       return git_failed_json();
     }
 
-    auto tool   = make_tool(where, home, *worktree);
-    auto common = verified_common(tool, where, *worktree);
-    if (!common) {
+    auto const place = locate(where, home);
+    if (!place) {
       return git_failed_json();
     }
+    auto const& worktree = place->worktree_;
+    auto const& common   = place->common_;
+    auto        tool     = make_tool(where, home, place->admin_, worktree);
     // From here on git is confined: the worktree and the git directory to read, the scratch directory to write.
-    tool.confine_   = git_sandbox::confinement{.read_ = {*worktree, *common}, .write_ = {scratch.path()}, .files_ = {}};
+    tool.confine_   = git_sandbox::confinement{.read_ = {worktree, common}, .write_ = {scratch.path()}, .files_ = {}};
     auto const head = tool.run({"rev-parse", "HEAD"}, tool.plain_);
     if (!head || head->code_ != 0 || !hex40(trimmed(head->out_))) {
       return git_failed_json();
@@ -662,7 +704,7 @@ auto snapshot(request const& where) -> std::string {
 
     // The private index and object store: the diff is built here, so the worktree's index and the repository's objects
     // are only read. The repository's own objects are reachable as an alternate.
-    auto const shared_objects = (*common / "objects").string();
+    auto const shared_objects = (common / "objects").string();
     if (shared_objects.find(':') != std::string::npos) {
       return git_failed_json();
     }
@@ -778,7 +820,7 @@ auto read_git(request const& where, std::vector<std::string> arguments, std::siz
     if (error) {
       return std::nullopt;
     }
-    auto const tool = make_tool(where, home, where.worktree_);
+    auto const tool = make_tool(where, home, {}, where.worktree_);
     auto       ran  = tool.run(std::move(arguments), tool.plain_, limit);
     if (!ran) {
       return std::nullopt;
@@ -844,8 +886,7 @@ auto blob_id(request const& where, std::string_view bytes) -> std::optional<std:
     if (error || !std::filesystem::is_directory(status) || std::filesystem::is_symlink(status)) {
       return std::nullopt;
     }
-    auto const worktree = real(where.worktree_.string());
-    if (!worktree || (!where.git_.empty() && !where.git_.is_absolute())) {
+    if (!where.git_.empty() && !where.git_.is_absolute()) {
       return std::nullopt;
     }
     auto const scratch = scratch_directory{};
@@ -857,10 +898,11 @@ auto blob_id(request const& where, std::string_view bytes) -> std::optional<std:
     if (error) {
       return std::nullopt;
     }
-    auto const tool = make_tool(where, home, *worktree);
-    if (!verified_common(tool, where, *worktree)) {
+    auto const place = locate(where, home);
+    if (!place) {
       return std::nullopt;
     }
+    auto const tool = make_tool(where, home, place->admin_, place->worktree_);
     // The bytes go to a private file, hashed as they are: no filter, no end-of-line conversion. git hashes in the
     // repository's own object format, so the id is the one the spec commit holds. Nothing is written to the repository.
     auto const file = scratch.path() / "blob";

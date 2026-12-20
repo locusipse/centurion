@@ -369,6 +369,28 @@ TEST_CASE("a missing worktree is no_worktree, and a git that fails or a foreign 
   }
 }
 
+// A process of a call can rewrite the worktree's `.git` file to name a directory it made, whose `commondir` is the real one:
+// a git that finds its repository through that file reads the HEAD the process wrote. The snapshot asks the granted
+// repository for its record of the worktree and never reads the file.
+TEST_CASE("the snapshot finds the repository from the granted repository's record, not the worktree's .git",
+          "[host][workspace]") {
+  auto const tree      = bench{};
+  auto const real_head = read(tree.repository_ / ".git" / "worktrees" / "tree" / "HEAD");
+  // A second commit, which the forged directory names as HEAD.
+  write(tree.repository_ / "second.txt", "two\n");
+  REQUIRE(shell("git -C '" + tree.repository_.string() + "' add -A && " + bench::commit(tree.repository_, "second")) == 0);
+  auto const forged = read(tree.repository_ / ".git" / "refs" / "heads" / "main");
+  REQUIRE(forged.size() == 41);
+  REQUIRE(forged != real_head);
+  auto const evil = tree.worktree_ / "evil";
+  write(evil / "HEAD", forged);
+  write(evil / "commondir", (tree.repository_ / ".git").string() + "\n");
+  write(tree.worktree_ / ".git", "gitdir: " + evil.string() + "\n");
+  auto const doc = tree.take();
+  CHECK(field(doc, "head") == real_head.substr(0, 40));
+  CHECK(field(doc, "head") != forged.substr(0, 40));
+}
+
 TEST_CASE("a large change is capped: files, paths, diff and the whole result", "[host][workspace]") {
   auto const tree = bench{};
   // 300 new files with long names, and one that is large and full of characters JSON must escape.

@@ -35,10 +35,14 @@ export struct request {
   /// for an incomplete capture, `timed_out`, `cancelled`). The Colours path never sets it, and its receipt never
   /// carries output.
   std::function<void(std::string_view)> stdout_sink_{};
-  /// End the process's whole group when the call ends, whatever the outcome: a command of the call can start a process that
-  /// stays in the group (`nohup`) and would otherwise run on after the call. A process that left the group is not reached
-  /// here.
+  /// End the processes of the call's group and session when the call ends, whatever the outcome: a command of the call can
+  /// start a process that stays in the group (`nohup`) and would otherwise run on after the call. Only processes of the
+  /// owner that began after the call did and before its end was seen are ended; a process that left the group and the
+  /// session is not reached here.
   bool end_group_{false};
+  /// Sends the signal to a process the host selected to end; absent it is SIGKILL. A test passes one that checks the process
+  /// is one it started before it signals.
+  std::function<bool(int)> end_process_{};
 };
 
 /// The host reports lifecycle and stdout classification without returning process output.
@@ -74,8 +78,9 @@ export struct result {
   session_stdout::measurements usage_{};            ///< Validated numeric vendor measurements.
   std::optional<turn_evidence> turn_{};             ///< Verified Codex turn when available.
   std::string                  codex_thread_{};     ///< Bounded identity from validated headless stdout.
-  /// The id of the child that led its own process group and session, when the request asked to end the group; 0 otherwise.
-  int group_leader_{0};
+  /// The processes of the call's group or session that were still there after they were signalled, when the request asked
+  /// to end the group.
+  std::vector<int> left_{};
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.

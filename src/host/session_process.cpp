@@ -12,6 +12,7 @@ module centurion.host.session_process;
 
 import std;
 import centurion.engine.crypto;
+import centurion.host.call_processes;
 import centurion.host.session_stdout;
 import centurion.host.session_turn;
 import centurion.host.session_codex_observer;
@@ -259,18 +260,20 @@ auto run(request const& profile) -> result {
   if (!group) {
     return {outcome::launch_failure};
   }
-  auto const launched = terminal.spawn({.group_id_            = group->group_id_,
-                                        .label_               = "Centurion headless session",
-                                        .cwd_                 = profile.fixture_,
-                                        .command_             = {},
-                                        .env_                 = profile.environment_,
-                                        .size_                = session::size{.cols_ = 80, .rows_ = 24},
-                                        .recording_path_      = profile.recording_,
-                                        .argv_                = profile.argv_,
-                                        .stdout_limit_        = profile.stdout_limit_,
-                                        .recording_policy_    = session::recording_policy{.max_bytes_ = profile.recording_limit_},
-                                        .terminal_replies_    = false,
-                                        .inherit_environment_ = false});
+  // Before the child exists: every process of the call began after this moment.
+  auto const call_began = std::chrono::system_clock::now();
+  auto const launched   = terminal.spawn({.group_id_            = group->group_id_,
+                                          .label_               = "Centurion headless session",
+                                          .cwd_                 = profile.fixture_,
+                                          .command_             = {},
+                                          .env_                 = profile.environment_,
+                                          .size_                = session::size{.cols_ = 80, .rows_ = 24},
+                                          .recording_path_      = profile.recording_,
+                                          .argv_                = profile.argv_,
+                                          .stdout_limit_        = profile.stdout_limit_,
+                                          .recording_policy_    = session::recording_policy{.max_bytes_ = profile.recording_limit_},
+                                          .terminal_replies_    = false,
+                                          .inherit_environment_ = false});
   if (!launched) {
     auto closed = terminal.close_group(group->group_id_);
     return {closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown};
@@ -289,10 +292,11 @@ auto run(request const& profile) -> result {
   auto result = wait(terminal, launched->session_id_, profile, registration);
   registration.reset();
   // The group outlives its leader when a command left a process in it. The leader's pid names the group as long as one
-  // member is there, and a group with no member is no group: the signal finds none.
+  // member is there; once none is, another process may take the number. So only processes that began before this moment
+  // are ended, and a process that began after it is never signalled.
   if (group_leader) {
-    ::killpg(*group_leader, SIGKILL);
-    result.group_leader_ = *group_leader;
+    result.left_ = call_processes::end(
+        {.group_ = *group_leader, .started_ = call_began, .ended_ = std::chrono::system_clock::now()}, profile.end_process_);
   }
   if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
     // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.

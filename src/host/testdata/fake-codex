@@ -26,9 +26,9 @@
 #   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid to FAKE_CODEX_PIDS, then as
 #                   ok-text: the call ends and the process does not
 #   leave-held      starts a process of its own session that holds a file in the call's TMPDIR open, writes its pid to
-#                   FAKE_CODEX_PIDS, then as ok-text
+#                   FAKE_CODEX_PIDS, then as ok-text: nothing names it as the call's, so it is not ended
 #   leave-clean     starts a process of its own session, in the root directory, that holds nothing of the call, writes its
-#                   pid to FAKE_CODEX_PIDS, then as ok-text: nothing of the call names it, so it is not ended
+#                   pid to FAKE_CODEX_PIDS, then as ok-text: it is not ended either
 #   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
 #                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
 # The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript:

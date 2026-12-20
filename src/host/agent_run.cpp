@@ -15,7 +15,6 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
-import centurion.host.call_processes;
 import centurion.host.git_sandbox;
 import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -656,6 +655,18 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   }
 }
 
+/// Writes down the processes of a root's call that could not be ended.
+void record_leftover(roots const& place, scope const& where, std::vector<int> const& left) {
+  if (left.empty()) {
+    return;
+  }
+  if (auto file = std::ofstream{leftover_file(place, where), std::ios::app}) {
+    for (auto const pid : left) {
+      file << pid << '\n';
+    }
+  }
+}
+
 /// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
 auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
   return place.worktrees_ / (where.root_run_id_ + ".calls");
@@ -744,6 +755,11 @@ auto place_call(scope const& where, agent_contract::input const& call, agent_con
 /// After an isolated call: an unchanged worktree is removed; a changed one is kept, its state committed in the root's
 /// store and a ref there pointed at the commit, so the commit outlives the worktree. The base is the state the worktree
 /// was set to, so a call that left it as it was changed nothing, whatever the root's own state was.
+///
+/// This runs after the call's processes were ended: the removal below is git deleting the tree, and a process of the call
+/// that still ran and wrote the tree could swap a directory for a link between git's two looks at a path. A process that
+/// could not be ended is written down, and then nothing is recorded and nothing is removed: the tree is kept. A process that
+/// left the call's group and session is not found, and the sandbox it runs under is what still binds it.
 auto finish_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
                      agent_contract::result& out) -> void {
   auto&      space   = *out.workspace_;
@@ -1137,18 +1153,12 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     bytes.assign(captured_bytes);
     captured = true;
   };
-  request.end_group_ = true;
-  auto const ended   = session_process::run(request);
-  // Whatever a command left running ends with the call: the group went with the call, and a process that left it but holds
-  // the call's own temporary directory is found by that. One that cannot be ended is written down, and no state of the
-  // root's worktrees is recorded while it is there.
-  if (auto const left = call_processes::end({.group_ = ended.group_leader_, .tmpdir_ = *tmpdir}); !left.empty()) {
-    if (auto file = std::ofstream{leftover_file(*place, where), std::ios::app}) {
-      for (auto const pid : left) {
-        file << pid << '\n';
-      }
-    }
-  }
+  request.end_group_   = true;
+  request.end_process_ = settings.end_process_;
+  auto const ended     = session_process::run(request);
+  // Whatever a command left running in the call's group or session ended with the call. One that could not be ended is
+  // written down, and no state of the root's worktrees is recorded while it is there.
+  record_leftover(*place, where, ended.left_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1287,8 +1297,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     captured = true;
   };
   // A command of the call may start a process that stays in its group: it ends with the call.
-  request.end_group_ = true;
-  auto const ended   = session_process::run(request);
+  request.end_group_   = true;
+  request.end_process_ = settings.end_process_;
+  auto const ended     = session_process::run(request);
+  record_leftover(*place, where, ended.left_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {

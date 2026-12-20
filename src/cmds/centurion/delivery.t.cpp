@@ -394,8 +394,9 @@ public:
     return out;
   }
 
-  /// Removes the `.git` file of every linked worktree of the shared repository: what a run's agents left there can no longer be
-  /// read by git, as when the disk fails or a person deletes it.
+  /// Removes the `.git` file of every linked worktree of the shared repository and the repository's own record of it (its
+  /// `gitdir` file): what a run's agents left there can no longer be read by git, as when the disk fails or a person deletes it.
+  /// The host finds a worktree's repository from that record and never through the `.git` file, so both go.
   void break_worktrees() const {
     auto const listed = git("worktree list --porcelain");
     auto       lines  = std::istringstream{listed};
@@ -414,6 +415,17 @@ public:
       REQUIRE_FALSE(error);
     }
     REQUIRE_FALSE(first);
+    auto const common = fs::path{git("rev-parse --path-format=absolute --git-common-dir")};
+    auto       path   = common.string();
+    while (!path.empty() && path.back() == '\n') {
+      path.pop_back();
+    }
+    auto error = std::error_code{};
+    for (auto const& entry : fs::directory_iterator{fs::path{path} / "worktrees", error}) {
+      auto gone = std::error_code{};
+      fs::remove(entry.path() / "gitdir", gone);
+      REQUIRE_FALSE(gone);
+    }
   }
 
   /// The one pending gate, which must be named @p name.
