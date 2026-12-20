@@ -37,8 +37,8 @@ What changed in each tagged release of this repository, newest first.
   a process of a call can rewrite, and run under the same profile with lazy
   fetches and transports off; a root with no granted repository has no readable
   worktree. A Claude call's sandbox may not write the worktree's `.git`. A call's process group is ended when the call ends,
-  whatever the outcome, and a process of a Codex call that left the group is
-  found by the profile it runs under and ended; one that cannot be ended stops
+  whatever the outcome, with every process it started that is still in the
+  call's process group or session and began during the call; one that cannot be ended stops
   the recording of its root's worktrees until it is gone. The host's removal of an
   unchanged isolated worktree, the hash of a blob id and the merge that sets a
   worktree to a state run under the same profile (the removal writes only the
