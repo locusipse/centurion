@@ -52,7 +52,8 @@ What changed in each tagged release of this repository, newest first.
   start's key (migration 16), each shared call's worktree state is kept in a
   store of the run's own outside the repository's git directory, a reused call
   is a `model_calls` row with implementation `reuse`, each miss is stored with
-  its place so another process continues the same prefix, and `run metrics`
+  its place so another process continues the same prefix (a retried miss keeps its first record, and a call is reused
+  only when every earlier state outside its group was answered too), and `run metrics`
   counts reused calls under `reused_calls` and lists why calls were missed.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is

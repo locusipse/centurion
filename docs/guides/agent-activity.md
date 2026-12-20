@@ -480,7 +480,14 @@ The edits of a call that failed in `RUN` are never in it. The calls of a paralle
 group are answered at once and in any order; the worktree takes the state that
 `RUN` recorded last, which each row in `call_states` says by a sequence number
 given under the root's lock as the state was recorded, never by its time, so two
-states recorded in the same millisecond keep their order.
+states recorded in the same millisecond keep their order. The largest of those numbers
+that a resumed run has set is kept in a file beside the root's worktree, under the same
+lock, and `advance` decides from it: a process that continues the run never sets an
+older state than one already set. A call is reused from a state only when every state
+`RUN` recorded before it, outside the call's own parallel group, was answered in this
+run too (`earlier_call_skipped` otherwise): a call that this run no longer makes, or
+makes as another kind of call, leaves its edits out of the worktree, and a later call
+must not stand on them.
 
 It needs the commit the earlier worktree started from: if the repository no
 longer has it, nothing is reused (`resume_base_missing`) and the worktree is
@@ -488,8 +495,18 @@ cut at the repository's `HEAD`. A state that cannot be set because the
 worktree holds changes of a parallel sibling that run live is a miss
 (`worktree_state_conflict`). Each miss is stored with the call's place in the
 run tree, so a process that continues the run (a daemon that retired, or a
-gate answered after a restart) ends the prefix at the same call. In a
+gate answered after a restart) ends the prefix at the same call. The first miss
+of a call stays: a call made again at the same place does not replace it. A
+miss whose place could not be read is stored with an empty one, which ends the
+prefix for every later call. In a
 parallel group, a call whose state was set while a sibling ran live, or that
 ran live after a sibling's state was set, has a `mixed_state` note.
 `centurion run metrics` counts a reused call apart from a real one, with no
 tokens, cost or latency, and lists the notes of a resumed run.
+
+Limits that stay. The resume wrapper's plans, and the reader of the start's choices, keep one entry for
+each root run they have seen until the process ends: a daemon that lives long holds one entry per
+resumed root run. Only `agent.run` cuts the worktree at the earlier run's base: in a run whose
+shared-worktree work is driven by `turn.call` and tool activities alone, the worktree is not cut
+there. A start whose `--key` already names a start that chose nothing refuses `--model` and
+`--resume`.
