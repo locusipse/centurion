@@ -250,6 +250,39 @@ TEST_CASE("recording a worktree's state never runs a filter the repository's con
   CHECK_FALSE(std::filesystem::exists(marker));
 }
 
+// A command of a call that leaves its group can keep rewriting the root worktree's `.git` after the host looked at it. The
+// host's own git must therefore never find a repository through a worktree: a `git` that replaces the root worktree's `.git`
+// with a repository whose configuration names a filter, at the moment the host adds the call's worktree, stands for it.
+TEST_CASE("the host's git never finds the repository through a worktree's .git", "[host][agent][isolated]") {
+  auto       f       = fixture{};
+  auto const marker  = f.root() / "filter-ran";
+  auto const root    = uuid();
+  auto const planted = f.root() / "planted";
+  REQUIRE(shell("git clone -q --bare '" + f.repository_.string() + "' '" + planted.string() + "'") == 0);
+  {
+    auto out = std::ofstream(planted / "info" / "attributes");
+    out << "* filter=mark\n";
+  }
+  REQUIRE(shell("git --git-dir='" + planted.string() + "' config filter.mark.smudge \"sh -c 'touch " + marker.string() +
+                "; cat'\"") == 0);
+  auto const script = f.root() / "bin" / "swapping-git";
+  std::filesystem::create_directories(script.parent_path());
+  {
+    auto out = std::ofstream(script);
+    out << "#!/bin/sh\ncase \" $* \" in *\" worktree add \"*) if [ -f '" << (f.worktrees_ / root / ".git").string()
+        << "' ]; then mv '" << (f.worktrees_ / root / ".git").string() << "' '" << (f.worktrees_ / root / ".git.moved").string()
+        << "' && cp -R '" << planted.string() << "' '" << (f.worktrees_ / root / ".git").string()
+        << "'; fi ;; esac\nexec /usr/bin/git \"$@\"\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+  f.settings_.git_ = script;
+  REQUIRE(runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_));
+  static_cast<void>(runner::run(fixture::scope(root), f.call("edit-files"), f.limits(), f.settings_));
+  // The swap took place, and the filter it planted never ran.
+  CHECK(std::filesystem::is_directory(f.worktrees_ / root / ".git"));
+  CHECK_FALSE(std::filesystem::exists(marker));
+}
+
 /// A `git` that reads a file outside the worktree whenever it adds every file, as git does when a link it was about to read
 /// as a file is swapped for one to a secret between its two looks, and keeps what it read where the test can see it.
 auto reading_git(fixture const& f, std::filesystem::path const& secret, std::filesystem::path const& leak)

@@ -135,8 +135,8 @@ TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]"
 // would be taken for the call's, and the macOS daemons and the helpers of the owner's applications are such processes. The
 // evidence path is outside the temporary folder, as the real one is.
 TEST_CASE("a process the test started outside any call is not selected whatever its sandbox allows", "[host][call_processes]") {
-  auto const s        = scratch{};
-  auto const home     = std::getenv("HOME");
+  auto const s    = scratch{};
+  auto const home = std::getenv("HOME");
   REQUIRE(home != nullptr);
   auto const evidence = std::filesystem::path{home} / ".local" / "state" /
                         ("centurion-call-processes-test-" + centurion::engine::crypto::random_hex_token());
