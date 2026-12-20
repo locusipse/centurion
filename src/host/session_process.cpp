@@ -3,6 +3,7 @@
 module;
 
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -278,8 +279,20 @@ auto run(request const& profile) -> result {
   if (profile.live_ && profile.live_->feed_) {
     registration = profile.live_->feed_->activate(profile.live_->owner_, static_cast<bool>(profile.live_->project_));
   }
+  // The child leads its own group, so its pid names the group. It is read now, while the session runs.
+  auto group_leader = std::optional<pid_t>{};
+  if (profile.end_group_) {
+    if (auto const running = terminal.list_processes(launched->session_id_); running && running->shell_pid_) {
+      group_leader = static_cast<pid_t>(*running->shell_pid_);
+    }
+  }
   auto result = wait(terminal, launched->session_id_, profile, registration);
   registration.reset();
+  // The group outlives its leader when a command left a process in it. The leader's pid names the group as long as one
+  // member is there, and a group with no member is no group: the signal finds none.
+  if (group_leader) {
+    ::killpg(*group_leader, SIGKILL);
+  }
   if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
     // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.
     result.exit_code_ = stop_and_confirm(terminal, launched->session_id_);

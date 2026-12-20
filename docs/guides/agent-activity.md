@@ -104,9 +104,13 @@ further than the call's `Read` and `Edit` tools. The runner appends a fixed note
 to the system prompt, after your `system` text: it names the prefixes and tells
 Claude to run each command on its own, because a chained command is refused
 whole when any part is refused. The sandbox of a call with commands also lists
-the directory that holds the root runs' state stores (below) in its
-`filesystem.denyRead`, so a command reads no run's kept work; this key has not
-been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
+in its `filesystem.denyRead` the directory that holds the root runs' state
+stores (below) and, as the call starts, each entry of the worktrees directory
+that belongs to another run (its root worktree, the worktrees of its isolated
+calls and its lock file; what a run holds begins with its root run's id), so a
+command reads no other run's kept work; a run's own entries stay readable, and
+a worktree another run makes after the call started is not in the list. This
+key has not been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
 note too: a command that writes, such as a test run, fails there because of
 the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
@@ -155,7 +159,11 @@ only `Read`, `Grep` and `Glob` and it has no commands; each `read_dirs` entry
 read; the call's own `TMPDIR` write; the repository's git directory read for
 every call, so `git status`, `git diff` and `git log` work and nothing a call
 runs can write a hook, the configuration, a ref or an object there (a hook or a
-config filter planted there would run in the host's own git and in yours); the
+config filter planted there would run in the host's own git and in yours). The
+read covers the directory's `config`, so a call can read the repository's remote
+URLs, and a token embedded in one is as readable to a call as to you: keep
+credentials out of remote URLs (use a credential helper) for a repository a
+Codex call may run commands in; the
 directory of the Codex install read; the standard tool folders read (`/usr`,
 `/opt/homebrew`, `/usr/local` and `/Library/Developer/CommandLineTools`, the
 host's fixed list `codex_tool_directories`, named in the result's
@@ -190,20 +198,41 @@ file of yours), that holds only links to your `auth.json` and `auth.lock`, so yo
 configuration and hooks never reach it, and a login Codex refreshes during the
 call is written to your own file.
 
-**A known limit: what a command leaves running.** The host ends a Codex call's
-process group (the call and what it started inside the group) with `SIGKILL`
-only when the call reaches its deadline or is cancelled. When the call ends
-by itself, nothing is killed: the terminal's hangup ends the processes still
-in the call's session, but a command that started a process with `nohup`, a
-server, or a process in a session of its own (`setsid`) leaves it running. It
-stays inside the call's profile, so it still writes only the worktree, but it can change a shared worktree while
-a later read-only call reads it, or while the host records the worktree's state.
-Finding such a process is not reliable on macOS: a marker in the call's
-environment is hidden from `ps` for system programs, and a process that left the
-group has no link back to the call. So the host does not look for them. Review a
-call that ran commands (its result lists them) for a background job, and prefer
-an isolated worktree for work that must not change under another call. `codex
-exec` was not run to see whether it puts a command in a group of its own.
+**What a command leaves running, and the limits.** A command of a call can start a
+process that outlives it. When a call ends, whatever its outcome, the host ends
+the call's whole process group with `SIGKILL`, which reaches `nohup` jobs and
+servers the command started in the group. A process that took itself out of the
+group and the session (`setsid`, a double fork) is found another way: it keeps
+the Seatbelt profile it was started under, which it cannot remove, and a Codex
+call's profile is the only one that lets a process write that call's own
+`TMPDIR` and denies the call's evidence directory, which any ordinary process of
+yours may write. The host asks the kernel (`sandbox_check`) what each process's
+profile allows and ends those that match, so a process that changed its
+directory, closed its files or renamed itself is found the same. A Claude call's
+group is ended with the call; its sandbox is Claude Code's own and not
+recognized this way, so a Claude command's process that left the group is not
+found. If a process of a Codex call cannot be ended, its id is written to
+`<worktrees root>/<root run id>.leftover`, and while any process listed there is
+alive no state of that root's worktrees is recorded: an isolated call of the
+root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
+file goes when the processes do; remove it yourself only after you ended them.
+
+What this does not close. A process that is outside the group and the session,
+and whose call is not a Codex call, is not found. The check runs once, when the
+call ends: a process that a surviving process of the call starts later is
+a process of the same profile, but it is looked for only if it exists then. The
+group is named by its leader's process id, signalled as soon as the call's output
+is read; had the group no member left, the id could in principle have been taken
+by an unrelated process that leads a group of its own in that moment, a risk the
+host shares with any stop of a session. A shared worktree is written by every call of
+the root that runs in it at once (a parallel group), so read-only calls and
+recordings may see a half-written file. Two things cross every profile and
+cannot be closed by one: Darwin notifications (`notifyutil -p NAME` in a
+command wakes `notifyutil -1 NAME` in a command of another call, whichever
+profile it runs under), a covert channel between runs, like the one `/var/tmp`
+was closed for; and the reads the profile grants (the worktree, the git
+directory, `read_dirs`, the tool folders). Prefer an isolated worktree for work
+that must not change under another call, and review a call that ran commands.
 
 **After a Claude Code upgrade.** What a call with commands can reach depends
 on Claude Code's own sandbox and permission rules, which a release can
@@ -272,7 +301,24 @@ objects as a read-only alternate and writes only its own. Centurion commits a
 worktree there with `GIT_DIR` set to the store, a private index file, no global
 or system git configuration and no hooks, so the repository's configuration (a
 clean filter, a hook) never runs when a state is recorded, and the repository
-gains no ref and no object. Only its owner can enter the store. The
+gains no ref and no object. Only its owner can enter the store. Every one of
+those git commands, and the one that reads a worktree for the workspace
+snapshot, runs under a macOS Seatbelt profile that `sandbox-exec` applies
+(`/usr/bin/sandbox-exec`, present on every macOS, so the host depends on no
+agent being installed; the profile text is the grant): it reads the worktree
+and the repository's objects, writes the store and its private index, and has
+no network. git looks at a path and then opens it, following links, so a
+process that is still writing the worktree (a concurrent call of a parallel
+group, or a process that outlived its call) could swap a link to a file it
+cannot read for a regular file of the same size and make an unconfined git
+store that file's bytes as the worktree's; under the profile the open fails, the
+recording fails, and the call's worktree is kept with no ref. The host must not
+run inside a Seatbelt profile itself, as one cannot be applied inside another.
+The profile runs Apple's real git program, found once outside the profile through
+`xcode-select`, and not the `/usr/bin/git` shim: the shim asks the
+developer-tools services for that program, the profile denies them, and each call
+would wait seconds.
+The
 call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
 sandbox and Codex's `--cd` are that worktree. A path that already exists is
 `launch_failure` with reason `worktree_failed`. When the call ends, whatever its

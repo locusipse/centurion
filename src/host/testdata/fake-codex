@@ -23,6 +23,11 @@
 #   big-stream      about 3 MiB of item.updated events, then as ok-text
 #   huge            over 8 MiB of item.updated events
 #   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
+#   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid to FAKE_CODEX_PIDS, then as
+#                   ok-text: the call ends and the process does not
+#   leave-profiled  starts a process of its own session, under a profile that lets it write the call's TMPDIR and nothing
+#                   else (as a command of a Codex call is), that holds no file of the call, writes its pid to
+#                   FAKE_CODEX_PIDS, then as ok-text
 #   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
 #                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
 # The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript:
@@ -325,6 +330,24 @@ case "$last" in
   ;;
 *huge*)
   line "$thread"; line "$started"; filler 9000; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-in-group*)
+  nohup sleep 120 >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-profiled*)
+  here=$(cd "$TMPDIR" && pwd -P)
+  /usr/bin/sandbox-exec -p "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"$here\") (subpath \"/dev\"))" \
+    /usr/bin/perl -e 'use POSIX; POSIX::setsid(); chdir "/"; sleep 120' >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
+  # The process has left the call's session when its group is its own pid.
+  waited=0
+  while [ "$(ps -o pgid= -p "$!" | tr -d ' ')" != "$!" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
   ;;
 *sleep*)
   sleep 30 &

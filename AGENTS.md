@@ -132,7 +132,10 @@ Register every new README or spec in this table or from a linked document.
   permission profile the host writes for each call (`agent_contract::codex_profile_config`; the repository's git directory
   is read-only in it) that `codex sandbox` checks once per process, with no model; `state_store` is the bare
   repository of worktree states for each root run, `states/<root run id>.git`, the only place Centurion commits a
-  worktree's state, which never writes the repository's git directory; `agent_capability`
+  worktree's state, which never writes the repository's git directory; `git_sandbox` applies a Seatbelt profile
+  (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording and the workspace
+  snapshot), and `call_processes` finds a Codex call's processes by the profile they run under, to end them with the call;
+  `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
   before it launches. `model_call_record` builds the `model_calls` row of a
   finished call, from a turn's result or an agent call's receipt, and writes it

@@ -165,6 +165,32 @@ auto run_daemon(fs::path const& database, std::vector<std::string> words) -> out
   return {code, out.str(), err.str()};
 }
 
+/// Stops the daemon serving a database when a test leaves before it did: a failed REQUIRE would otherwise join the
+/// serving thread for good, and a test that fails must end, not hang.
+class stop_on_exit {
+  fs::path _database;
+  bool     _armed = true;
+
+public:
+  explicit stop_on_exit(fs::path database) : _database{std::move(database)} {
+  }
+  stop_on_exit(stop_on_exit const&)                    = delete;
+  auto operator=(stop_on_exit const&) -> stop_on_exit& = delete;
+  /// The test stopped the daemon itself.
+  void disarm() {
+    _armed = false;
+  }
+  ~stop_on_exit() {
+    if (!_armed) {
+      return;
+    }
+    try {
+      static_cast<void>(run_daemon(_database, {"serve", "stop", "--timeout", "20"}));
+    } catch (...) { // NOLINT(bugprone-empty-catch): nothing more can be done for a daemon that did not stop.
+    }
+  }
+};
+
 /// Joins the daemon serving @p database, waiting for it to listen.
 auto join(fs::path const& database) -> engine::client::connection {
   for (auto tries = 0; tries < 500; ++tries) {
@@ -234,6 +260,7 @@ TEST_CASE("serve migrates the store, withholds the direct actions, answers statu
   space const here;
   auto        served_out = outcome{};
   auto        serving    = std::jthread([&] { served_out = run_daemon(here.database(), {"serve"}); });
+  auto        leaving    = stop_on_exit{here.database()};
   {
     auto connection = join(here.database());
     auto welcome    = connection.welcome();
@@ -285,6 +312,7 @@ TEST_CASE("serve migrates the store, withholds the direct actions, answers statu
   auto const stopped = run_daemon(here.database(), {"serve", "stop", "--timeout", "20"});
   INFO(stopped.out_ << stopped.err_);
   CHECK(stopped.code_ == 0);
+  leaving.disarm();
   serving.join();
   INFO(served_out.err_);
   CHECK(served_out.code_ == 0);
@@ -556,6 +584,7 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
   environment const roots{"CENTURION_WORKTREES", worktrees.string()};
   auto              served_out = outcome{};
   auto              serving    = std::jthread([&] { served_out = run_daemon(here.database(), {"serve"}); });
+  auto              leaving    = stop_on_exit{here.database()};
   auto              owner      = join(here.database());
   CHECK(served(owner.welcome(), daemon::workspace_watch_operation));
 
@@ -627,6 +656,7 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
     CHECK_FALSE(std::holds_alternative<engine::wire::response>(*message));
   }
   CHECK(ended == watch_open);
+  leaving.disarm();
   serving.join();
   CHECK(served_out.code_ == 0);
   CHECK(daemon::workspace_pollers() == 0);

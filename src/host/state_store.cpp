@@ -63,6 +63,12 @@ auto store::path() const -> std::filesystem::path const& {
 
 auto store::environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const -> environment {
   auto out = closed(_base);
+  // The store's own directory is the only place git may write besides the index: its temporary files, and Apple's tool
+  // cache and the configuration home git looks in, which the owner's home does not provide here.
+  auto const scratch = _path / "tmp";
+  out.emplace_back("TMPDIR", scratch.string());
+  out.emplace_back("xcrun_db", (scratch / "xcrun_db").string());
+  out.emplace_back("XDG_CONFIG_HOME", (scratch / "config").string());
   out.emplace_back("GIT_DIR", _path.string());
   out.emplace_back("GIT_WORK_TREE", worktree.string());
   out.emplace_back("GIT_INDEX_FILE", index.string());
@@ -74,9 +80,26 @@ auto store::environment_for(std::filesystem::path const& worktree, std::filesyst
   return out;
 }
 
-auto store::run(std::vector<std::string> arguments, environment const& env, std::chrono::milliseconds timeout) const
-    -> std::optional<std::string> {
-  return _git(hardened(std::move(arguments)), env, timeout);
+auto store::borrowed() const -> std::vector<std::filesystem::path> {
+  auto out = std::vector<std::filesystem::path>{};
+  if (auto in = std::ifstream{_path / "objects" / "info" / "alternates"}) {
+    for (auto line = std::string{}; std::getline(in, line);) {
+      if (!line.empty()) {
+        out.emplace_back(line);
+      }
+    }
+  }
+  return out;
+}
+
+auto store::run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
+                std::chrono::milliseconds timeout) const -> std::optional<std::string> {
+  auto error = std::error_code{};
+  std::filesystem::create_directories(_path / "tmp", error);
+  if (error) {
+    return std::nullopt;
+  }
+  return _git(hardened(std::move(arguments)), env, timeout, allowed);
 }
 
 auto store::record(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
@@ -85,17 +108,26 @@ auto store::record(std::filesystem::path const& worktree, std::filesystem::path 
   auto const at    = worktree.string();
   auto       error = std::error_code{};
   auto const clear = [&] { std::filesystem::remove(index, error); };
+  // Reads the worktree and the borrowed objects; writes the store (the blobs of what it adds) and the index.
+  auto const allowed = confinement{.read_ =
+                                       [&] {
+                                         auto out = borrowed();
+                                         out.push_back(worktree);
+                                         return out;
+                                       }(),
+                                   .write_ = {_path},
+                                   .files_ = {index}};
   clear();
   // The index starts as the HEAD's tree, so `add -A` also stages what the call deleted.
-  auto const tree = commit_id(head) && commit_id(parent) && run({"-C", at, "read-tree", std::string{head}}, env) &&
-                            run({"-C", at, "add", "-A"}, env, 120s)
-                        ? run({"-C", at, "write-tree"}, env)
+  auto const tree = commit_id(head) && commit_id(parent) && run({"-C", at, "read-tree", std::string{head}}, env, allowed) &&
+                            run({"-C", at, "add", "-A"}, env, allowed, 120s)
+                        ? run({"-C", at, "write-tree"}, env, allowed)
                         : std::nullopt;
   clear();
   if (!commit_id(tree)) {
     return std::nullopt;
   }
-  auto const base = run({"-C", at, "rev-parse", std::string{parent} + "^{tree}"}, env);
+  auto const base = run({"-C", at, "rev-parse", std::string{parent} + "^{tree}"}, env, allowed);
   if (!commit_id(base)) {
     return std::nullopt;
   }
@@ -104,7 +136,7 @@ auto store::record(std::filesystem::path const& worktree, std::filesystem::path 
   }
   auto const commit = run(
       {"-C", at, "commit-tree", "--no-gpg-sign", *tree, "-p", std::string{parent}, "-m", "Centurion: the state of a worktree"},
-      env);
+      env, allowed);
   return commit_id(commit) ? commit : std::nullopt;
 }
 
@@ -117,10 +149,12 @@ auto store::restore(std::filesystem::path const& worktree, std::filesystem::path
   auto const at    = worktree.string();
   auto       error = std::error_code{};
   std::filesystem::remove(index, error);
+  // The merge rewrites the worktree, so this git also writes it; the objects it reads are the store's and the borrowed.
+  auto const allowed = confinement{.read_ = borrowed(), .write_ = {_path, worktree}, .files_ = {index}};
   // The refresh gives each file of the worktree its stat data, so the merge sees them as unchanged from FROM.
-  auto const done = run({"-C", at, "read-tree", std::string{from}}, env) &&
-                    run({"-C", at, "update-index", "-q", "--refresh"}, env) &&
-                    run({"-C", at, "read-tree", "-m", "-u", std::string{from}, std::string{state}}, env, 120s);
+  auto const done = run({"-C", at, "read-tree", std::string{from}}, env, allowed) &&
+                    run({"-C", at, "update-index", "-q", "--refresh"}, env, allowed) &&
+                    run({"-C", at, "read-tree", "-m", "-u", std::string{from}, std::string{state}}, env, allowed, 120s);
   std::filesystem::remove(index, error);
   return done;
 }
@@ -128,7 +162,12 @@ auto store::restore(std::filesystem::path const& worktree, std::filesystem::path
 auto store::point(std::string_view ref, std::string_view commit) const -> bool {
   auto env = closed(_base);
   env.emplace_back("GIT_DIR", _path.string());
-  return commit_id(commit) && ref.starts_with("refs/") && run({"update-ref", std::string{ref}, std::string{commit}}, env);
+  env.emplace_back("TMPDIR", (_path / "tmp").string());
+  env.emplace_back("xcrun_db", (_path / "tmp" / "xcrun_db").string());
+  env.emplace_back("XDG_CONFIG_HOME", (_path / "tmp" / "config").string());
+  return commit_id(commit) && ref.starts_with("refs/") &&
+         run({"-C", _path.string(), "update-ref", std::string{ref}, std::string{commit}}, env,
+             confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}});
 }
 
 auto store::resolve(std::string_view ref) const -> std::optional<std::string> {
@@ -137,7 +176,7 @@ auto store::resolve(std::string_view ref) const -> std::optional<std::string> {
   if (!ref.starts_with("refs/")) {
     return std::nullopt;
   }
-  auto found = run({"rev-parse", "--verify", "--quiet", std::format("{}^{{commit}}", ref)}, env);
+  auto found = run({"rev-parse", "--verify", "--quiet", std::format("{}^{{commit}}", ref)}, env, confinement{});
   return commit_id(found) ? found : std::nullopt;
 }
 
@@ -145,7 +184,8 @@ auto store::fetch(std::filesystem::path const& from, std::string_view source_ref
   auto env = closed(_base);
   env.emplace_back("GIT_DIR", _path.string());
   return from.is_absolute() && source_ref.starts_with("refs/") && ref.starts_with("refs/") &&
-         run({"fetch", "--quiet", "--no-tags", from.string(), std::format("+{}:{}", source_ref, ref)}, env, 120s).has_value();
+         run({"fetch", "--quiet", "--no-tags", from.string(), std::format("+{}:{}", source_ref, ref)}, env, confinement{}, 120s)
+             .has_value();
 }
 
 auto store::repository_has(std::string_view commit) const -> bool {
@@ -157,7 +197,7 @@ auto store::repository_has(std::string_view commit) const -> bool {
   auto env = closed(_base);
   env.emplace_back("GIT_DIR", _path.string());
   env.emplace_back("GIT_OBJECT_DIRECTORY", line);
-  return run({"cat-file", "-e", std::format("{}^{{commit}}", commit)}, env).has_value();
+  return run({"cat-file", "-e", std::format("{}^{{commit}}", commit)}, env, confinement{}).has_value();
 }
 
 auto open(git_runner git, environment base, std::filesystem::path const& states_root, std::string_view root_run_id,
@@ -171,7 +211,8 @@ auto open(git_runner git, environment base, std::filesystem::path const& states_
   }
   if (!std::filesystem::exists(path, error)) {
     auto const env = closed(base);
-    if (!git({"init", "--bare", "--quiet", "--template=", path.string()}, env, 30s)) {
+    if (!git({"init", "--bare", "--quiet", "--template=", path.string()}, env, 30s,
+             confinement{.read_ = {}, .write_ = {path}, .files_ = {}})) {
       return std::nullopt;
     }
     std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);

@@ -15,6 +15,8 @@ module centurion.host.agent_run;
 
 import std;
 import centurion.host.agent_contract;
+import centurion.host.call_processes;
+import centurion.host.git_sandbox;
 import centurion.host.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
@@ -489,6 +491,23 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
   return prepare_locked(where, granted, settings, place);
 }
 
+/// The git of the state store: each command runs under the confinement the store names (a Seatbelt profile that lets it read
+/// the worktree and the repository's objects and write the store and the private index), so a worktree a process is still
+/// writing cannot make git read a file outside it. A command that cannot be confined is not run.
+auto confined_git(std::filesystem::path const& program) -> state_store::git_runner {
+  return [program](std::vector<std::string> const& arguments, state_store::environment const& env,
+                   std::chrono::milliseconds timeout, state_store::confinement const& allowed) -> std::optional<std::string> {
+    auto argv = std::vector<std::string>{program.string()};
+    argv.insert(argv.end(), arguments.begin(), arguments.end());
+    auto const wrapped = git_sandbox::command(std::move(argv), allowed);
+    if (!wrapped) {
+      return std::nullopt;
+    }
+    auto const result = capture(*wrapped, env, timeout);
+    return result && result->code_ == 0 ? std::optional{trimmed(result->out_)} : std::nullopt;
+  };
+}
+
 /// The root run's own store of worktree states, opened under the root's lock: a bare repository outside the repository
 /// that borrows its objects. Nothing Centurion records of a worktree goes into the repository's git directory.
 auto open_store(scope const& where, options const& settings, roots const& place, std::filesystem::path const& in_repository)
@@ -500,9 +519,7 @@ auto open_store(scope const& where, options const& settings, roots const& place,
   if (!objects) {
     return std::nullopt;
   }
-  return state_store::open([program](std::vector<std::string> const& arguments, state_store::environment const& env,
-                                     std::chrono::milliseconds timeout) { return git(program, arguments, env, timeout); },
-                           git_environment(), place.states_, where.root_run_id_, *objects / "objects");
+  return state_store::open(confined_git(program), git_environment(), place.states_, where.root_run_id_, *objects / "objects");
 }
 
 /// The ref in a root's store that names the state a call left the shared worktree in.
@@ -544,6 +561,29 @@ auto calls_directory(roots const& place, scope const& where) -> std::filesystem:
   return place.worktrees_ / (where.root_run_id_ + ".calls");
 }
 
+/// The file that names the processes of a root's calls that could not be ended. While one of them is still there, no state
+/// of the root's worktrees is recorded: such a process runs under a call's profile and may still write a worktree.
+auto leftover_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".leftover");
+}
+
+/// Whether a process the root's file names is still there. The file is removed once none is.
+auto leftover_present(std::filesystem::path const& file) -> bool {
+  auto in = std::ifstream{file};
+  if (!in) {
+    return false;
+  }
+  auto present = false;
+  for (auto pid = 0; in >> pid;) {
+    present = present || (pid > 0 && ::kill(pid, 0) == 0);
+  }
+  if (!present) {
+    auto error = std::error_code{};
+    std::filesystem::remove(file, error);
+  }
+  return present;
+}
+
 /// A worktree of the call's own, cut from a commit of the root worktree's current state, under the root's lock. The
 /// root's grant bounds how many one root run makes; a call past it is refused before anything runs.
 auto prepare_isolated(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
@@ -555,6 +595,9 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
   auto root = prepare_locked(where, granted, settings, place);
   if (!root) {
     return std::unexpected(root.error());
+  }
+  if (leftover_present(leftover_file(place, where))) {
+    return std::unexpected(reason::worktree_failed);
   }
   auto const calls = calls_directory(place, where);
   auto const path  = calls / where.activity_id_;
@@ -629,11 +672,12 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const env     = git_environment();
   auto const root    = place.worktrees_ / where.root_run_id_;
   auto const locked  = lock_root(where, granted, settings, place, guard);
-  auto const store   = locked ? open_store(where, settings, place, root) : std::nullopt;
-  auto const head    = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
-  auto const state   = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
-                                            *head, space.base_commit_)
-                            : std::nullopt;
+  auto const store =
+      locked && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, root) : std::nullopt;
+  auto const head  = store ? git(program, hardened({"-C", root.string(), "rev-parse", "HEAD"}), env) : std::nullopt;
+  auto const state = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                          *head, space.base_commit_)
+                          : std::nullopt;
   if (state && *state == space.base_commit_) {
     if (git(program, hardened({"-C", root.string(), "worktree", "remove", "--force", space.path_}), env, 120s)) {
       return;
@@ -704,6 +748,26 @@ auto claude_environment(options const& settings, std::filesystem::path const& ca
   }
   out.emplace_back("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1");
   out.insert(out.end(), settings.environment_.begin(), settings.environment_.end());
+  return out;
+}
+
+/// What a Claude call's commands may not read: the state stores' root, and what the worktrees directory holds of any other run
+/// (its root worktree, the worktrees of its isolated calls and its lock), listed when the call starts. What belongs to the
+/// call's own run, whose names begin with its root run's id, is its own.
+auto claude_deny_read(roots const& place, scope const& where) -> std::vector<std::filesystem::path> {
+  auto       out   = std::vector<std::filesystem::path>{};
+  auto       error = std::error_code{};
+  auto const base  = std::filesystem::canonical(place.worktrees_, error);
+  if (!error) {
+    for (auto it = std::filesystem::directory_iterator{base, error}; !error && it != std::filesystem::directory_iterator{};
+         it.increment(error)) {
+      if (!it->path().filename().string().starts_with(where.root_run_id_)) {
+        out.push_back(it->path().lexically_normal());
+      }
+    }
+  }
+  std::ranges::sort(out);
+  out.push_back(states_root(place));
   return out;
 }
 
@@ -989,7 +1053,18 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     bytes.assign(captured_bytes);
     captured = true;
   };
-  auto const ended = session_process::run(request);
+  request.end_group_ = true;
+  auto const ended   = session_process::run(request);
+  // Whatever a command left running ends with the call: the group went with the call, and a process that left it is found by
+  // the profile it still runs under. One that cannot be ended is written down, and no state of the root's worktrees is
+  // recorded while it is there.
+  if (auto const left = call_processes::end({.inside_ = *tmpdir, .outside_ = dir}); !left.empty()) {
+    if (auto file = std::ofstream{leftover_file(*place, where), std::ios::app}) {
+      for (auto const pid : left) {
+        file << pid << '\n';
+      }
+    }
+  }
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1113,10 +1188,10 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_      = agent_contract::argv(
-          claude->string(), call,
-          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings), {states_root(*place)}}
-                  : agent_contract::claude_sandbox_paths{}),
+      .argv_ = agent_contract::argv(claude->string(), call,
+                                    scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings),
+                                                                                   claude_deny_read(*place, where)}
+                                            : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -1127,7 +1202,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     bytes.assign(captured_bytes);
     captured = true;
   };
-  auto const ended = session_process::run(request);
+  // A command of the call may start a process that stays in its group: it ends with the call.
+  request.end_group_ = true;
+  auto const ended   = session_process::run(request);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {

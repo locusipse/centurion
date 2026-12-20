@@ -234,6 +234,35 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(result.recording_->path_ == (f.evidence_ / where.run_id_ / (where.activity_id_ + ".cast")).string());
 }
 
+// What a run keeps in the worktrees directory (its root worktree and the worktrees of its isolated calls) is that run's own:
+// a call's commands read the worktrees of their own run and of no other.
+TEST_CASE("a Claude call's commands may not read another run's worktrees", "[host][agent][commands]") {
+  auto const f     = fixture{};
+  auto const where = fixture::scope();
+  auto const other = uuid();
+  auto const own   = where.root_run_id_;
+  for (auto const& name : {other, other + ".calls", own + ".calls"}) {
+    REQUIRE(std::filesystem::create_directories(f.worktrees_ / name / "act"));
+  }
+  {
+    auto lock = std::ofstream(f.worktrees_ / (other + ".lock"));
+  }
+  auto const result = f.run(where, f.call("stream-commands"));
+  REQUIRE(result.outcome_ == outcome::completed);
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 1);
+  auto const args     = with_prefix(calls.front(), "arg=");
+  auto const settings = *std::next(std::ranges::find(args, "--settings"));
+  auto const denied   = [&](std::filesystem::path const& path) { return settings.contains("\"" + path.string() + "\""); };
+  CHECK(denied(f.worktrees_ / other));
+  CHECK(denied(f.worktrees_ / (other + ".calls")));
+  CHECK(denied(f.worktrees_ / (other + ".lock")));
+  CHECK(denied(f.worktrees_.parent_path() / "states"));
+  // Its own run's are its own.
+  CHECK_FALSE(denied(f.worktrees_ / own));
+  CHECK_FALSE(denied(f.worktrees_ / (own + ".calls")));
+}
+
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {
   // The caches point into the call's directory, so the sandbox must allow writes there; a live run saw `make test`
   // fail with `mkdir: ...: Operation not permitted` without it.

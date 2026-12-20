@@ -17,6 +17,7 @@ import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.host.agent_contract;
+import centurion.host.git_sandbox;
 import centurion.host.session_stdout;
 
 namespace centurion::host::workspace_changes {
@@ -520,6 +521,10 @@ struct reader {
   environment              plain_;   // no private index: the worktree's own, read-only
   environment              private_; // the private index and object directory
   std::vector<std::string> prefix_;
+  /// When set, every command runs under it: it reads the worktree and the repository's git directory, and writes only
+  /// the snapshot's own scratch directory. A worktree that a process of an agent call still writes cannot then make git
+  /// read a file outside it by a link swapped in between git's two looks at a path.
+  std::optional<git_sandbox::confinement> confine_{};
 
   reader(request const& where, std::filesystem::path git) : where_(where), git_(std::move(git)) {
   }
@@ -529,6 +534,13 @@ struct reader {
     auto argv = std::vector<std::string>{git_.string()};
     argv.insert(argv.end(), prefix_.begin(), prefix_.end());
     argv.insert(argv.end(), std::make_move_iterator(arguments.begin()), std::make_move_iterator(arguments.end()));
+    if (confine_) {
+      auto wrapped = git_sandbox::command(std::move(argv), *confine_);
+      if (!wrapped) {
+        return std::nullopt;
+      }
+      return capture(where_, *wrapped, env, limit);
+    }
     return capture(where_, argv, env, limit);
   }
 };
@@ -628,6 +640,8 @@ auto snapshot(request const& where) -> std::string {
     if (!common) {
       return git_failed_json();
     }
+    // From here on git is confined: the worktree and the git directory to read, the scratch directory to write.
+    tool.confine_   = git_sandbox::confinement{.read_ = {*worktree, *common}, .write_ = {scratch.path()}, .files_ = {}};
     auto const head = tool.run({"rev-parse", "HEAD"}, tool.plain_);
     if (!head || head->code_ != 0 || !hex40(trimmed(head->out_))) {
       return git_failed_json();
