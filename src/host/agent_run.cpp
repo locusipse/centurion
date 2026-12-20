@@ -624,13 +624,31 @@ auto leftover_present(std::filesystem::path const& file) -> bool {
   return present;
 }
 
-/// Writes down the processes of a root's call that could not be ended.
-void record_leftover(roots const& place, scope const& where, std::vector<int> const& left) {
-  if (left.empty()) {
+/// The file beside a worktree that says a process of a call that ran in it may still be running, because the id of the call's
+/// leader could not be read and so no process of the call was looked for. Nothing of the worktree is recorded or removed
+/// while it is there; the file is never removed by the host, which cannot know the processes are gone.
+auto unread_marker(std::filesystem::path const& tree) -> std::filesystem::path {
+  return std::filesystem::path{tree.string() + ".unread"};
+}
+
+/// Whether nothing of the worktree at @p tree may be recorded because of an earlier call that ran in it.
+auto unread_present(std::filesystem::path const& tree) -> bool {
+  auto error = std::error_code{};
+  return std::filesystem::exists(std::filesystem::symlink_status(unread_marker(tree), error));
+}
+
+/// Writes down the processes of a root's call that could not be ended, and marks the worktree the call ran in when the
+/// call's leader could not be found.
+void record_leftover(roots const& place, scope const& where, session_process::result const& ended,
+                     std::filesystem::path const& tree) {
+  if (ended.leader_unread_) {
+    auto marker = std::ofstream{unread_marker(tree), std::ios::app};
+  }
+  if (ended.left_.empty()) {
     return;
   }
   if (auto file = std::ofstream{leftover_file(place, where), std::ios::app}) {
-    for (auto const pid : left) {
+    for (auto const pid : ended.left_) {
       file << pid << '\n';
     }
   }
@@ -648,7 +666,7 @@ auto prepare_isolated(scope const& where, agent_contract::limits const& granted,
   if (!root) {
     return std::unexpected(root.error());
   }
-  if (leftover_present(leftover_file(place, where))) {
+  if (leftover_present(leftover_file(place, where)) || unread_present(root->path_)) {
     return std::unexpected(reason::worktree_failed);
   }
   auto const calls = calls_directory(place, where);
@@ -735,13 +753,14 @@ auto finish_isolated(scope const& where, agent_contract::limits const& granted, 
   auto const repo    = std::filesystem::path{granted.repository_};
   // Everything of the repository is asked of the granted repository and its own records, never of a worktree.
   auto const common = locked ? repository_common(program, repo, env) : std::nullopt;
-  auto const store =
-      common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common) : std::nullopt;
-  auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
-  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
-  auto const state = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
-                                          *head, space.base_commit_)
+  auto const store  = common && !leftover_present(leftover_file(place, where)) && !unread_present(space.path_)
+                          ? open_store(where, settings, place, *common)
                           : std::nullopt;
+  auto const admin  = store ? worktree_admin(*common, root) : std::nullopt;
+  auto const head   = admin ? worktree_head(program, *admin, env) : std::nullopt;
+  auto const state  = head ? store->record(space.path_, calls_directory(place, where) / ("." + where.activity_id_ + ".index"),
+                                           *head, space.base_commit_)
+                           : std::nullopt;
   if (state && *state == space.base_commit_) {
     if (remove_worktree(program, *common, space.path_, env)) {
       return;
@@ -1139,7 +1158,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   auto const ended     = session_process::run(request);
   // Whatever a command left running in the call's group or session ended with the call. One that could not be ended is
   // written down, and no state of the root's worktrees is recorded while it is there.
-  record_leftover(*place, where, ended.left_);
+  record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1283,7 +1302,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   request.end_process_ = settings.end_process_;
   request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
-  record_leftover(*place, where, ended.left_);
+  record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {

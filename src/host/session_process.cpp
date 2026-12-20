@@ -295,6 +295,9 @@ auto run(request const& profile) -> result {
     group_leader    = used ? std::optional<pid_t>{static_cast<pid_t>(*used)} : std::nullopt;
   }
   auto result = wait(terminal, launched->session_id_, profile, registration);
+  // Without the leader's id nothing of the call's group is looked for: say so, so a process of the call that is still
+  // running is never taken for gone.
+  result.leader_unread_ = profile.end_group_ && !group_leader;
   registration.reset();
   // The group outlives its leader when a command left a process in it. The leader's pid names the group as long as one
   // member is there; once none is, another process may take the number. So only processes that began before this moment
