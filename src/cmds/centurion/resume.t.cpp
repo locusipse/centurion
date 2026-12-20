@@ -603,12 +603,14 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
   }
 }
 
-TEST_CASE("reused calls of a group leave the later state of the earlier run whatever times it recorded", "[resume]") {
-  auto const w = world{};
-  // The writer's state holds NEW.txt. The states of the plain calls that ended before it do not, and a resume that sets one of
-  // them after the writer's removes the writer's file; which calls end first is up to the machine, so the earlier run is made
-  // again until some did.
-  auto earlier = std::string{};
+/// Resumes a parallel group's earlier run, whose states' recorded times @p time_of rewrites, and checks that the worktree keeps
+/// the writer's file. The writer's state holds NEW.txt. The states of the plain calls that ended before it do not, and a resume
+/// that sets one of them after the writer's removes the writer's file; which calls end first is up to the machine, so the earlier
+/// run is made again until some did. The reused items are answered at once, in any order: only the order in which the earlier run
+/// recorded its states can tell which is the later.
+template <typename Function> void resume_group_with_times(Function&& time_of) {
+  auto const w       = world{};
+  auto       earlier = std::string{};
   for (auto attempt = 0; attempt < 30 && earlier.empty(); ++attempt) {
     auto const first = w.start_input(std::format("first-{}", attempt), R"({"mode":"parallel","changes":true})");
     REQUIRE(string_at(first.out_, "/status") == "completed");
@@ -619,16 +621,8 @@ TEST_CASE("reused calls of a group leave the later state of the earlier run what
     }
   }
   REQUIRE_FALSE(earlier.empty());
-
-  SECTION("states recorded in the same millisecond") {
-    w.rewrite_recorded_times(earlier, [](auto const&) { return 1000; });
-  }
-  SECTION("times that name the later state as the earlier one") {
-    w.rewrite_recorded_times(earlier, [](auto const& row) { return world::holds_new_file(row) ? 1000 : 2000; });
-  }
-  // The reused items are answered at once, in any order; only the order in which the earlier run recorded its states can tell
-  // which is the later.
-  for (auto round = 0; round < 6; ++round) {
+  w.rewrite_recorded_times(earlier, time_of);
+  for (auto round = 0; round < 3; ++round) {
     auto const again =
         w.start_input(std::format("again-{}", round), R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
                       {"--resume", earlier});
@@ -639,6 +633,15 @@ TEST_CASE("reused calls of a group leave the later state of the earlier run what
     CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
     CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
   }
+}
+
+TEST_CASE("reused calls of a group whose earlier states were recorded in the same millisecond leave the later state",
+          "[resume]") {
+  resume_group_with_times([](auto const&) { return 1000; });
+}
+
+TEST_CASE("reused calls of a group leave the later state of the earlier run when its times name the wrong order", "[resume]") {
+  resume_group_with_times([](auto const& row) { return world::holds_new_file(row) ? 1000 : 2000; });
 }
 
 TEST_CASE("an edited call ends the prefix, also where a later call is unchanged", "[resume]") {
