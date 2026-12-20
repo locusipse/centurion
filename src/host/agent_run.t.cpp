@@ -99,7 +99,7 @@ public:
         });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = evidence_;
-    settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
+    settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}, {"FAKE_CLAUDE_PIDS", (_root / "pids").string()}};
   }
   ~fixture() {
     auto error = std::error_code{};
