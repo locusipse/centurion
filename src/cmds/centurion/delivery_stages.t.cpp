@@ -16,6 +16,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.host;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 import centurion.process.install;
 
 namespace {
@@ -206,8 +207,13 @@ public:
     return _root / "state/worktrees" / run;
   }
   [[nodiscard]] auto settings() const -> centurion::host::agent_run::options {
-    auto out            = centurion::host::agent_run::options{};
-    out.claude_         = CENTURION_FAKE_CLAUDE;
+    auto out    = centurion::host::agent_run::options{};
+    out.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    out.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     out.worktrees_root_ = _root / "state/worktrees";
     out.evidence_root_  = _root / "state/evidence";
     // The counters live outside the worktree, so a scenario's state is not in the diff.

@@ -89,4 +89,34 @@ auto end(probe const& what, std::function<bool(int)> const& send) -> std::vector
   return members(what);
 }
 
+auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
+                          std::function<void(int)> refused) -> std::function<bool(int)> {
+  return [recorded = std::move(recorded), since, refused = std::move(refused)](int pid) {
+    auto in    = std::ifstream{recorded};
+    auto known = std::vector<int>{};
+    for (auto id = 0; in >> id;) {
+      known.push_back(id);
+    }
+    // A process id of 0 or 1 or below is no process of a test: `kill` reads 0 as the caller's own group.
+    auto ok = pid > 1 && std::ranges::contains(known, pid);
+#if defined(__APPLE__)
+    if (ok) {
+      auto info = proc_bsdinfo{};
+      ok = ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+           micros(since) <=
+               static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
+    }
+#else
+    static_cast<void>(since);
+#endif
+    if (!ok) {
+      if (refused) {
+        refused(pid);
+      }
+      return false;
+    }
+    return ::kill(pid, SIGKILL) == 0;
+  };
+}
+
 } // namespace centurion::host::call_processes

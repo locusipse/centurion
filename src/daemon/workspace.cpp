@@ -190,17 +190,20 @@ auto path_refused(std::string_view path) -> bool {
 /// A root run's worktree, as the operations see it.
 struct worktree {
   std::string root_run_id_;
-  fs::path    real_; // its real path; empty when there is none
+  fs::path    real_;       // its real path; empty when there is none
+  fs::path    repository_; // the repository the root's grants name; empty when there is none
 };
 
-auto git_request(workspace_reach const& reach, fs::path const& real) -> changes::request {
-  return changes::request{.worktree_ = real, .repository_ = {}, .git_ = reach.git_};
+/// Where git reads: the worktree, and the root's granted repository, which records the worktree and is where git finds it.
+/// The worktree's own `.git` is never read: a process of an agent call can rewrite it.
+auto git_request(workspace_reach const& reach, worktree const& tree) -> changes::request {
+  return changes::request{.worktree_ = tree.real_, .repository_ = tree.repository_, .git_ = reach.git_};
 }
 
 /// Runs a read-only git command in @p tree; none when it could not run, failed, or printed more than @p limit.
 auto git(workspace_reach const& reach, worktree const& tree, std::vector<std::string> arguments,
          std::size_t limit = listing_limit) -> std::optional<changes::git_output> {
-  auto ran = changes::read_git(git_request(reach, tree.real_), std::move(arguments), limit);
+  auto ran = changes::read_git(git_request(reach, tree), std::move(arguments), limit);
   if (!ran || ran->code_ != 0) {
     return std::nullopt;
   }
@@ -208,9 +211,10 @@ auto git(workspace_reach const& reach, worktree const& tree, std::vector<std::st
 }
 
 /// The worktree of the run's root: `<worktrees root>/<root_run_id>` when it is a real directory that is itself the top of a
-/// work tree, else none (`no_worktree`). A link in its place is never followed.
+/// work tree of the root's granted repository, else none (`no_worktree`). A link in its place is never followed, and a root
+/// with no granted repository has no worktree to read.
 auto find_worktree(workspace_reach const& reach, std::string root_run_id) -> worktree {
-  auto       found = worktree{.root_run_id_ = std::move(root_run_id), .real_ = {}};
+  auto       found = worktree{.root_run_id_ = std::move(root_run_id), .real_ = {}, .repository_ = {}};
   auto const where =
       host::agent_run::worktree_path(found.root_run_id_, host::agent_run::options{.worktrees_root_ = reach.worktrees_root_});
   if (!where) {
@@ -225,7 +229,11 @@ auto find_worktree(workspace_reach const& reach, std::string root_run_id) -> wor
   if (error) {
     return found;
   }
-  auto candidate = worktree{.root_run_id_ = found.root_run_id_, .real_ = real};
+  auto granted = reach.repository_of_ ? reach.repository_of_(found.root_run_id_) : std::nullopt;
+  if (!granted) {
+    return found;
+  }
+  auto candidate = worktree{.root_run_id_ = found.root_run_id_, .real_ = real, .repository_ = std::move(*granted)};
   auto top       = git(reach, candidate, {"rev-parse", "--show-toplevel"}, 65'536);
   if (!top) {
     return found;
@@ -828,7 +836,7 @@ auto write_entry(json::writer& out, std::string_view path, watched_entry const& 
 /// the worktree when the last listing is older than the interval. What it keeps is bounded: at most
 /// `workspace_max_entries` entries and `workspace_watch_backlog` change events, each under 2 KiB.
 class root_poller {
-  workspace_reach                                      _reach; // git and the worktrees root only
+  workspace_reach                                      _reach; // git, the worktrees root and the granted repository only
   std::string                                          _root_run_id;
   std::string                                          _key;
   std::chrono::milliseconds                            _interval;
@@ -880,6 +888,7 @@ public:
       : _root_run_id(std::move(root_run_id)), _key(std::move(key)), _interval(interval) {
     _reach.worktrees_root_ = reach.worktrees_root_;
     _reach.git_            = reach.git_;
+    _reach.repository_of_  = reach.repository_of_;
   }
   root_poller(root_poller const&)                    = delete;
   auto operator=(root_poller const&) -> root_poller& = delete;
@@ -1126,6 +1135,33 @@ auto workspace_operation(workspace_reach const& reach, std::string_view operatio
 
 namespace {
 
+/// The repository a root run's grants name: the `repository` of its `agent.run` grant, else of its `workspace.changes` grant,
+/// read from the engine database on a connection of its own. None when the run holds neither, or the database cannot be read.
+auto granted_repository(std::filesystem::path const& database, std::string_view root_run_id) -> std::optional<fs::path> {
+  auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
+  if (!opened) {
+    return std::nullopt;
+  }
+  auto const held = engine::store::workflow_repository{*opened}.grants(root_run_id);
+  if (!held) {
+    return std::nullopt;
+  }
+  for (auto const capability : {std::string_view{"agent.run"}, std::string_view{"workspace.changes"}}) {
+    for (auto const& grant : *held) {
+      if (grant.capability_ != capability) {
+        continue;
+      }
+      auto document = json::document::parse(grant.limits_json_);
+      auto named = document ? document->root().at_key("repository").and_then([](json::value v) { return v.get<std::string>(); })
+                            : std::expected<std::string, json::error>{};
+      if (named && fs::path{*named}.is_absolute()) {
+        return fs::path{*named};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 /// The caller's root of a run, through the consumer operation's context: the run and its root must both
 /// be the caller's; a child's worktree is its root's, shared by the tree.
 auto context_root_of(engine::transport::operation_context const& context) {
@@ -1152,9 +1188,10 @@ auto workspace_operations(std::filesystem::path const& database) -> std::vector<
         .kind_    = engine::transport::operation_kind::read,
         .handler_ = [database, name](engine::transport::operation_context const& context,
                                      std::string_view args_json) -> std::expected<std::string, wire::failure> {
-          auto reach        = workspace_reach{};
-          reach.root_of_    = context_root_of(context);
-          reach.open_store_ = [&database]() -> std::expected<std::optional<store::database>, wire::failure> {
+          auto reach           = workspace_reach{};
+          reach.root_of_       = context_root_of(context);
+          reach.repository_of_ = [database](std::string_view root) { return granted_repository(database, root); };
+          reach.open_store_    = [&database]() -> std::expected<std::optional<store::database>, wire::failure> {
             auto const where = store::environment_location(database);
             if (!where) {
               return std::optional<store::database>{};
@@ -1177,11 +1214,12 @@ auto workspace_operations(std::filesystem::path const& database) -> std::vector<
       .name_    = std::string{workspace_watch_operation},
       .kind_    = engine::transport::operation_kind::stream,
       .handler_ = {},
-      .stream_  = [](engine::transport::operation_context const& context,
-                     std::string_view args_json) -> std::expected<engine::transport::stream_poll, wire::failure> {
-        auto reach     = workspace_reach{};
-        reach.root_of_ = context_root_of(context);
-        auto opened    = open_workspace_watch(reach, args_json);
+      .stream_  = [database](engine::transport::operation_context const& context,
+                             std::string_view args_json) -> std::expected<engine::transport::stream_poll, wire::failure> {
+        auto reach           = workspace_reach{};
+        reach.root_of_       = context_root_of(context);
+        reach.repository_of_ = [database](std::string_view root) { return granted_repository(database, root); };
+        auto opened          = open_workspace_watch(reach, args_json);
         if (!opened) {
           return std::unexpected(std::move(opened.error()));
         }

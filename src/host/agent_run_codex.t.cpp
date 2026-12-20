@@ -19,6 +19,7 @@ import std;
 import centurion.engine.crypto;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 
 namespace {
 
@@ -116,8 +117,13 @@ public:
     auto const dir = repository_.string();
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings_.codex_          = CENTURION_FAKE_CODEX;
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.codex_  = CENTURION_FAKE_CODEX;
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = evidence_;
     settings_.environment_    = {{"FAKE_CODEX_LOG", log_.string()}, {"FAKE_CODEX_PIDS", (_root / "pids").string()}};
@@ -521,7 +527,7 @@ TEST_CASE("a Codex call with commands records that only the sandbox bounds them"
 }
 
 TEST_CASE("a Codex that does not hold the profile is refused before the call is made", "[host][agent][codex]") {
-  for (auto const* mode : {"leaks", "leaky-write", "leaky-vartmp", "unsupported"}) {
+  for (auto const* mode : {"leaks", "leaky-write", "leaky-vartmp", "leaky-git", "unsupported"}) {
     CAPTURE(mode);
     auto f = fixture{};
     f.settings_.environment_.emplace_back("FAKE_CODEX_SANDBOX", mode);
@@ -552,8 +558,9 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
   CHECK(second.outcome_ == outcome::completed);
   CHECK(f.calls().size() == 2);
 
-  // Four probes, all before the first call and none before the second: a read inside the profile, a read outside it, a
-  // write outside it and a write in the system's temporary directory, which `:minimal` leaves open.
+  // Five probes, all before the first call and none before the second: a read inside the profile, a read outside it, a
+  // write outside it, a write in the system's temporary directory, which `:minimal` leaves open, and a write of the
+  // worktree's own `.git`, which names the repository the host's git reads for the worktree.
   auto args   = std::vector<std::vector<std::string>>{};
   auto stream = std::ifstream(log);
   auto line   = std::string{};
@@ -564,7 +571,7 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
       args.back().push_back(line.substr(4));
     }
   }
-  REQUIRE(args.size() == 4);
+  REQUIRE(args.size() == 5);
   for (auto const& probe : args) {
     CHECK(probe.front() == "sandbox");
     auto const profile =
@@ -576,7 +583,7 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
     CHECK(profile->contains(R"("/private/var/tmp"="none")"));
     auto const dash = std::ranges::find(probe, "--");
     REQUIRE(dash != probe.end());
-    CHECK(*std::next(dash) == (&probe == &args[2] || &probe == &args[3] ? "/usr/bin/touch" : "/bin/cat"));
+    CHECK(*std::next(dash) == (&probe == &args[0] || &probe == &args[1] ? "/bin/cat" : "/usr/bin/touch"));
     REQUIRE(std::ranges::find(probe, "-P") != probe.end());
     CHECK(*std::next(std::ranges::find(probe, "-P")) == "centurion");
   }
@@ -595,6 +602,10 @@ TEST_CASE("the profile check runs once per Codex, reads inside the profile, and 
   CHECK(shared.parent_path() == "/var/tmp");
   CHECK(shared.filename().string().starts_with("centurion-probe-"));
   CHECK_FALSE(std::filesystem::exists(shared));
+  // The worktree's `.git` is tried in the probe's own worktree, beside the file the first probe reads.
+  auto const gitfile = std::filesystem::path{args[4].back()};
+  CHECK(gitfile.filename() == ".git");
+  CHECK(gitfile.parent_path() == std::filesystem::path{args[0].back()}.parent_path());
 }
 
 TEST_CASE("each end of a Codex call maps to its outcome", "[host][agent][codex]") {
@@ -1246,6 +1257,45 @@ TEST_CASE("a call under the installed codex reads no other run's worktree and no
   sandbox.under("touch " + shell_quote((states / "written.txt").string()));
   CHECK_FALSE(std::filesystem::exists(root / "written.txt"));
   CHECK_FALSE(std::filesystem::exists(states / "written.txt"));
+}
+
+// The worktree's own `.git` against the installed Codex's own sandbox, no model: the host's git reads the repository of a
+// worktree from records the repository keeps, and never through that file, but a Codex that let a call rewrite it would
+// still let the call hand a path to any tool that follows it. Under the generated profile the file is neither written, moved
+// nor removed.
+TEST_CASE("a writing call under the installed codex cannot write, move or remove the worktree's .git",
+          "[host][agent][codex][codex-host]") {
+  auto const found = installed_codex();
+  if (!found) {
+    SKIP("codex is not installed on this host or is below the floor");
+  }
+  auto const scenario = git_scenario{*found};
+  auto const env_home = env_guard{"CODEX_HOME", scenario.home_.string()};
+  auto const sandbox  = scenario.sandbox();
+  if (!sandbox_runs_here(*found)) {
+    SKIP("codex sandbox does not run here");
+  }
+  REQUIRE(scenario.runs(sandbox));
+  auto const gitfile = scenario.work_ / ".git";
+  auto const before  = read(gitfile);
+  REQUIRE(before.starts_with("gitdir: "));
+  sandbox.under("echo 'gitdir: /tmp/elsewhere' > " + shell_quote(gitfile.string()));
+  CHECK(read(gitfile) == before);
+  sandbox.under("echo 'gitdir: /tmp/elsewhere' >> " + shell_quote(gitfile.string()));
+  CHECK(read(gitfile) == before);
+  // The host's profile check writes it with `touch`: its time is what shows.
+  auto error = std::error_code{};
+  std::filesystem::last_write_time(gitfile, std::filesystem::file_time_type{} + std::chrono::hours{24}, error);
+  auto const long_ago = std::filesystem::last_write_time(gitfile, error);
+  REQUIRE_FALSE(error);
+  sandbox.under("touch " + shell_quote(gitfile.string()));
+  CHECK((std::filesystem::last_write_time(gitfile, error) == long_ago));
+  sandbox.under("mv " + shell_quote(gitfile.string()) + " " + shell_quote((scenario.work_ / "moved").string()));
+  CHECK(std::filesystem::exists(gitfile));
+  CHECK_FALSE(std::filesystem::exists(scenario.work_ / "moved"));
+  sandbox.under("rm -f " + shell_quote(gitfile.string()));
+  CHECK(std::filesystem::exists(gitfile));
+  CHECK(read(gitfile) == before);
 }
 
 // The system's shared temporary directory against the installed Codex's own sandbox, no model: `:minimal` leaves

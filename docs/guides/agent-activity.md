@@ -184,11 +184,12 @@ profile. Codex cannot limit commands to
 prefixes, so a call with commands still needs the grant's `commands.codex`, and
 only the profile bounds them; its result says so with `commands_sandbox_only`.
 Before the first Codex call of a process the host runs `codex sandbox` under the
-same profile, with no model, four times: a file inside the profile must read,
+same profile, with no model, five times: a file inside the profile must read,
 a file outside it must not, a write outside it (`touch`) must fail, and so must
-a write in `/var/tmp`. The files outside lie in a directory of their own beside
+a write in `/var/tmp` and a write of the worktree's own `.git` (a file of the
+check's own, whose time must not change). The files outside lie in a directory of their own beside
 the call's directory, which the host removes, and the host removes its file in
-`/var/tmp`. If any of the four does not hold, because the installed Codex
+`/var/tmp`. If any of the five does not hold, because the installed Codex
 ignores the profile, ignores only its writes or does not take it, every Codex call is a `launch_failure`
 with reason `codex_unbounded` before anything is launched. The finding is kept
 for that Codex installation until the process ends.
@@ -226,6 +227,9 @@ running, under the sandbox it was started with, which still bounds what it
 writes and reads. This is a limit we accept: the host's own git over the call's
 worktree runs under its own profile and finds the repository from the granted
 repository's records, so such a process cannot make it read outside the worktree.
+That profile lets the host's git read the metadata (existence, size and times, never
+the contents) of any path on the machine, a lookup git makes before it opens a
+path; the call's own commands do not get this, and nothing of it reaches the call.
 A process that keeps starting new processes (a fork loop) can outrun the signal
 and the looks made when the call ends, with the same result. The processes are
 looked for when the call ends: one that a surviving process of the call starts
@@ -252,9 +256,18 @@ workflow that builds or tests in a kept worktree, or your own build there,
 runs whatever the call wrote, with none of the call's limits. Treat a kept
 worktree as untrusted input until you have read its changes. The host's own
 git never does this: it adds and removes a call's worktree from the granted
-repository, which no call can write, and reads a worktree's `HEAD` from the
-repository's own record of it, never by finding the repository through the
-worktree's `.git` file, so a replaced `.git` runs nothing there.
+repository, which no call can write, and every read of a worktree (the snapshot,
+and the daemon's reads for the live workspace: the tree, a file, a file at a spec
+version) finds the repository from the repository's own record of the worktree,
+never through the worktree's `.git` file, so a replaced `.git` runs nothing there.
+The daemon asks the root run's grants for the repository (its `agent.run` grant,
+else its `workspace.changes` grant); a root that holds neither has no readable
+worktree, and the daemon reads nothing. Those reads run confined like the
+snapshot, with git forbidden to fetch an object or open a transport. As a second
+line, a Claude call's sandbox may not write the worktree's own `.git`, and the
+check the host makes of Codex before its first call (see above) writes it and must
+see it unchanged; Claude Code's own protections name the git directory's hooks and
+configuration, not that file, and Codex's protection of it is Codex's, not ours.
 
 One known gap: `/usr/bin/perl` does not run inside a Codex call, because the
 profile does not read `/System/Library/Perl`, which dyld needs for it. Commands
@@ -332,7 +345,8 @@ gains no ref and no object. Only its owner can enter the store. Every one of
 those git commands, and the one that reads a worktree for the workspace
 snapshot, which finds the repository from the granted repository's own record of
 the worktree (the `gitdir` file the repository keeps for it) and never through
-the worktree's `.git` file that a process of a call can rewrite, runs under a macOS Seatbelt profile that `sandbox-exec` applies
+the worktree's `.git` file that a process of a call can rewrite, and the daemon's reads of a worktree for the live
+workspace, which find it the same way, run under a macOS Seatbelt profile that `sandbox-exec` applies
 (`/usr/bin/sandbox-exec`, present on every macOS, so the host depends on no
 agent being installed; the profile text is the grant): it reads the worktree
 and the repository's objects, writes the store and its private index, and has

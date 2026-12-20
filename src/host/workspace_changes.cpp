@@ -546,9 +546,9 @@ struct reader {
 };
 
 // The read-only git of a reader: an explicit environment with a private HOME and hooks, the file-system monitor, external
-// diff and the user's attributes off. Its repository is @p admin, the directory the granted repository keeps for the
-// worktree, and its work tree is @p worktree: git never looks at the worktree's own `.git`, which a process of a call can
-// rewrite. With no @p admin (a reader that has no granted repository to ask) git finds the repository from @p worktree.
+// diff and the user's attributes off, no transport allowed and no object fetched from a promisor remote. Its repository is
+// @p admin, the directory the granted repository keeps for the worktree, and its work tree is @p worktree: git never looks
+// at the worktree's own `.git`, which a process of a call can rewrite.
 auto make_tool(request const& where, std::filesystem::path const& home, std::filesystem::path const& admin,
                std::filesystem::path const& worktree) -> reader {
   auto tool    = reader{where, where.git_.empty() ? std::filesystem::path{"/usr/bin/git"} : where.git_};
@@ -560,8 +560,11 @@ auto make_tool(request const& where, std::filesystem::path const& home, std::fil
                   {"GIT_CONFIG_NOSYSTEM", "1"},
                   {"GIT_ATTR_NOSYSTEM", "1"},
                   {"GIT_OPTIONAL_LOCKS", "0"},
-                  {"GIT_TERMINAL_PROMPT", "0"}};
+                  {"GIT_TERMINAL_PROMPT", "0"},
+                  {"GIT_NO_LAZY_FETCH", "1"}};
   tool.prefix_ = {"--no-optional-locks",
+                  "-c",
+                  "protocol.allow=never",
                   "-c",
                   "core.hooksPath=/dev/null",
                   "-c",
@@ -582,10 +585,8 @@ auto make_tool(request const& where, std::filesystem::path const& home, std::fil
                   "color.ui=false",
                   "-C",
                   worktree.string()};
-  if (!admin.empty()) {
-    tool.prefix_.push_back("--git-dir=" + admin.string());
-    tool.prefix_.push_back("--work-tree=" + worktree.string());
-  }
+  tool.prefix_.push_back("--git-dir=" + admin.string());
+  tool.prefix_.push_back("--work-tree=" + worktree.string());
   return tool;
 }
 
@@ -620,6 +621,10 @@ struct located {
 // The repository is the granted one's, asked of it, and the worktree is found in the records the repository keeps of its
 // worktrees; the worktree's `.git` is never read. None when the repository has no record of the worktree.
 auto locate(request const& where, std::filesystem::path const& home) -> std::optional<located> {
+  // git reads an empty `-C` as the current directory, so a request with no repository must not reach it.
+  if (!where.repository_.is_absolute()) {
+    return std::nullopt;
+  }
   auto const worktree = real(where.worktree_.string());
   if (!worktree) {
     return std::nullopt;
@@ -820,8 +825,17 @@ auto read_git(request const& where, std::vector<std::string> arguments, std::siz
     if (error) {
       return std::nullopt;
     }
-    auto const tool = make_tool(where, home, {}, where.worktree_);
-    auto       ran  = tool.run(std::move(arguments), tool.plain_, limit);
+    // The repository is the granted one's, asked of it, and git runs confined as the snapshot's does: it reads the
+    // worktree and the repository, and writes only its scratch directory. A root with no granted repository, or one that
+    // does not record the worktree, is refused.
+    auto const place = locate(where, home);
+    if (!place) {
+      return std::nullopt;
+    }
+    auto tool = make_tool(where, home, place->admin_, place->worktree_);
+    tool.confine_ =
+        git_sandbox::confinement{.read_ = {place->worktree_, place->common_}, .write_ = {scratch.path()}, .files_ = {}};
+    auto ran = tool.run(std::move(arguments), tool.plain_, limit);
     if (!ran) {
       return std::nullopt;
     }

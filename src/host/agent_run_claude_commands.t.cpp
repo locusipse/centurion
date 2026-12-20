@@ -10,6 +10,7 @@ import std;
 import centurion.engine.crypto;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
+import centurion.host.call_processes;
 
 namespace {
 
@@ -76,7 +77,12 @@ public:
     auto const dir = repository_.string();
     REQUIRE(shell("git init -q -b main '" + dir + "' && git -C '" + dir + "' add -A && git -C '" + dir +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
-    settings_.claude_         = CENTURION_FAKE_CLAUDE;
+    settings_.claude_ = CENTURION_FAKE_CLAUDE;
+    // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.end_process_ =
+        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
+          FAIL_CHECK("the host selected a process the test did not record: " << pid);
+        });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = evidence_;
     settings_.environment_    = {{"FAKE_CLAUDE_LOG", log_.string()}};
@@ -186,10 +192,14 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   auto const& lines    = calls.front();
   auto const  call_dir = env_of(lines, "TMPDIR");
   REQUIRE(call_dir);
-  auto expected = contract::argv(CENTURION_FAKE_CLAUDE, input,
-                                 contract::claude_sandbox_paths{*call_dir,
-                                                                {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session"},
-                                                                {f.worktrees_.parent_path() / "states"}});
+  // Its commands may not write the worktree's own `.git`, which names the repository git reads for the worktree.
+  REQUIRE(result.workspace_);
+  auto const worktree_git = std::filesystem::path{result.workspace_->path_} / ".git";
+  auto       expected =
+      contract::argv(CENTURION_FAKE_CLAUDE, input,
+                     contract::claude_sandbox_paths{*call_dir,
+                                                    {f.temp_root_ / "a-scratchpad", f.temp_root_ / "other-session", worktree_git},
+                                                    {f.worktrees_.parent_path() / "states"}});
   expected.erase(expected.begin());
   auto const args = with_prefix(lines, "arg=");
   CHECK(args == expected);
@@ -200,7 +210,7 @@ TEST_CASE("a Claude call with commands runs with Bash, its rules, the sandbox, t
   CHECK(at("--allowedTools").contains("Bash(make test:*)"));
   CHECK(at("--settings")
             .contains(R"("denyWrite":[")" + (f.temp_root_ / "a-scratchpad").string() + R"(",")" +
-                      (f.temp_root_ / "other-session").string() + R"("])"));
+                      (f.temp_root_ / "other-session").string() + R"(",")" + worktree_git.string() + R"("])"));
   // Its commands may not read the root runs' state stores, which hold every run's kept work.
   CHECK(at("--settings").contains(R"("denyRead":[")" + (f.worktrees_.parent_path() / "states").string() + R"("])"));
 
