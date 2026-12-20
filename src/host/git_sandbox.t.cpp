@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 import std;
 import centurion.engine.crypto;
@@ -126,5 +127,20 @@ TEST_CASE("a program that is not an absolute path, or a profile that cannot be m
   CHECK_FALSE(sandbox::command({"git", "status"}, {}));
   CHECK_FALSE(sandbox::command({}, {}));
   CHECK_FALSE(sandbox::command({"/usr/bin/git"}, {.read_ = {"/bad\npath"}, .write_ = {}, .files_ = {}}));
+}
+
+TEST_CASE("a confined git runs Apple's real program, not the shim that looks it up through services a profile denies",
+          "[host][git_sandbox]") {
+  // The shim at /usr/bin/git asks the developer-tools services where the real program is; under a profile that denies
+  // them it waits seconds for each call. The host finds the real program outside the profile and runs that.
+  auto const line = sandbox::command({"/usr/bin/git", "--version"}, {});
+  REQUIRE(line);
+  REQUIRE(line->size() == 5);
+  CHECK(line->at(3) != "/usr/bin/git");
+  CHECK(std::filesystem::path{line->at(3)}.filename() == "git");
+  CHECK(::access(line->at(3).c_str(), X_OK) == 0);
+  auto const started = std::chrono::steady_clock::now();
+  CHECK(status_of(*line) == 0);
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds{3});
 }
 #endif
