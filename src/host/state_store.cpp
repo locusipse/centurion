@@ -159,45 +159,59 @@ auto store::restore(std::filesystem::path const& worktree, std::filesystem::path
   return done;
 }
 
+auto store::lookup_environment() const -> environment {
+  auto out = closed(_base);
+  out.emplace_back("GIT_DIR", _path.string());
+  out.emplace_back("TMPDIR", (_path / "tmp").string());
+  out.emplace_back("xcrun_db", (_path / "tmp" / "xcrun_db").string());
+  out.emplace_back("XDG_CONFIG_HOME", (_path / "tmp" / "config").string());
+  return out;
+}
+
 auto store::point(std::string_view ref, std::string_view commit) const -> bool {
-  auto env = closed(_base);
-  env.emplace_back("GIT_DIR", _path.string());
-  env.emplace_back("TMPDIR", (_path / "tmp").string());
-  env.emplace_back("xcrun_db", (_path / "tmp" / "xcrun_db").string());
-  env.emplace_back("XDG_CONFIG_HOME", (_path / "tmp" / "config").string());
   return commit_id(commit) && ref.starts_with("refs/") &&
-         run({"-C", _path.string(), "update-ref", std::string{ref}, std::string{commit}}, env,
+         run({"-C", _path.string(), "update-ref", std::string{ref}, std::string{commit}}, lookup_environment(),
              confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}});
 }
 
 auto store::resolve(std::string_view ref) const -> std::optional<std::string> {
-  auto env = closed(_base);
-  env.emplace_back("GIT_DIR", _path.string());
   if (!ref.starts_with("refs/")) {
     return std::nullopt;
   }
-  auto found = run({"rev-parse", "--verify", "--quiet", std::format("{}^{{commit}}", ref)}, env, confinement{});
+  auto found = run({"-C", _path.string(), "rev-parse", "--verify", "--quiet", std::format("{}^{{commit}}", ref)},
+                   lookup_environment(), confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}});
   return commit_id(found) ? found : std::nullopt;
 }
 
 auto store::fetch(std::filesystem::path const& from, std::string_view source_ref, std::string_view ref) const -> bool {
-  auto env = closed(_base);
-  env.emplace_back("GIT_DIR", _path.string());
-  return from.is_absolute() && source_ref.starts_with("refs/") && ref.starts_with("refs/") &&
-         run({"fetch", "--quiet", "--no-tags", from.string(), std::format("+{}:{}", source_ref, ref)}, env, confinement{}, 120s)
-             .has_value();
+  if (!from.is_absolute() || !source_ref.starts_with("refs/") || !ref.starts_with("refs/")) {
+    return false;
+  }
+  // The other store is read, and so are the objects it borrows; the pack git writes goes into this store.
+  auto reads = borrowed();
+  reads.push_back(from);
+  if (auto in = std::ifstream{from / "objects" / "info" / "alternates"}) {
+    for (auto line = std::string{}; std::getline(in, line);) {
+      if (std::filesystem::path{line}.is_absolute()) {
+        reads.emplace_back(line);
+      }
+    }
+  }
+  return run({"-C", _path.string(), "fetch", "--quiet", "--no-tags", from.string(), std::format("+{}:{}", source_ref, ref)},
+             lookup_environment(), confinement{.read_ = std::move(reads), .write_ = {_path}, .files_ = {}}, 120s)
+      .has_value();
 }
 
 auto store::repository_has(std::string_view commit) const -> bool {
-  auto in   = std::ifstream{_path / "objects" / "info" / "alternates"};
-  auto line = std::string{};
-  if (!commit_id(commit) || !in || !std::getline(in, line) || line.empty()) {
+  auto const objects = borrowed();
+  if (!commit_id(commit) || objects.empty()) {
     return false;
   }
-  auto env = closed(_base);
-  env.emplace_back("GIT_DIR", _path.string());
-  env.emplace_back("GIT_OBJECT_DIRECTORY", line);
-  return run({"cat-file", "-e", std::format("{}^{{commit}}", commit)}, env, confinement{}).has_value();
+  auto env = lookup_environment();
+  env.emplace_back("GIT_OBJECT_DIRECTORY", objects.front().string());
+  return run({"-C", _path.string(), "cat-file", "-e", std::format("{}^{{commit}}", commit)}, env,
+             confinement{.read_ = objects, .write_ = {_path}, .files_ = {}})
+      .has_value();
 }
 
 auto open(git_runner git, environment base, std::filesystem::path const& states_root, std::string_view root_run_id,

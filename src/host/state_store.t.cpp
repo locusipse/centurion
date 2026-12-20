@@ -430,8 +430,8 @@ TEST_CASE("the store's lookups and copies are confined to the store, the objects
   auto const f       = fixture{};
   auto       watched = watching_git{};
   auto const first   = f.open("root-1");
-  auto const second  = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-2",
-                                    f.repository_ / ".git" / "objects");
+  auto const second  = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_,
+                                    "root-2", f.repository_ / ".git" / "objects");
   REQUIRE(first);
   REQUIRE(second);
   write(f.worktree_ / "edit.txt", "after\n");

@@ -104,6 +104,8 @@ private:
       -> environment;
   [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
                          std::chrono::milliseconds timeout = std::chrono::seconds{30}) const -> std::optional<std::string>;
+  /// The environment of a command that names only the store: its own directory, its scratch and no other configuration.
+  [[nodiscard]] auto lookup_environment() const -> environment;
   /// The objects the store borrows, from its `objects/info/alternates`.
   [[nodiscard]] auto borrowed() const -> std::vector<std::filesystem::path>;
 
