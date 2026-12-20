@@ -18,7 +18,9 @@ namespace centurion::host::call_processes {
 /// What Centurion set on a call's processes.
 export struct probe {
   int                   group_{0}; ///< The call's process group and session, which its leader's id names; 0 for none.
-  std::filesystem::path tmpdir_;   ///< The call's own temporary directory, an existing absolute path made for it alone.
+  std::filesystem::path tmpdir_{};   ///< The call's own temporary directory, an existing absolute path made for it alone.
+  std::chrono::system_clock::time_point started_{}; ///< The moment before the call's leader was started.
+  std::chrono::system_clock::time_point ended_{};   ///< The moment up to which a process counts as the call's.
 };
 
 /// The processes, other than this one, that are in the call's process group or session, or that have the call's temporary

@@ -1,6 +1,8 @@
-// Exercises how an agent call's processes are found by the marks Centurion set on them and ended: a process in the call's
-// group or session, or one that holds the call's own temporary directory, is found; nothing else is, whatever its sandbox
-// allows. Every process here is started by the test, and nothing is signalled that the test did not start.
+// Exercises how an agent call's processes are found by the process group and session the call ran in and by the window
+// between its start and its end, and ended: a process of the owner that is in the call's group or session and began inside
+// the window is found; nothing else is, whatever its sandbox allows, whatever directory it is in and whatever it holds open.
+// Every process here is started by the test, and the test signals a process only after it has checked that the process is one
+// it started, by the start time it recorded then: a process id alone may have been reused.
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
@@ -21,33 +23,26 @@ namespace {
 
 namespace calls = centurion::host::call_processes;
 using namespace std::chrono_literals;
+using clock_type = std::chrono::system_clock;
 
-/// How a test process is started: in its own session or group, in a directory, holding a file, under a sandbox profile.
+/// How a test process is started: in its own session or group or in an existing one, in a directory, holding a file, under a
+/// sandbox profile.
 struct how {
   bool                  session_{false};
   bool                  group_{false};
+  pid_t                 join_{0}; ///< The group to join; the group must exist and be in this test's session.
   std::filesystem::path cwd_{};
   std::filesystem::path hold_{};
   std::string           profile_{};
 };
 
-/// The parent of @p pid, or 0 when it cannot be read.
-auto parent_of(pid_t pid) -> pid_t {
+/// When @p pid began, in microseconds since the epoch, or nothing when it cannot be read or is gone.
+auto began(pid_t pid) -> std::optional<std::int64_t> {
   auto info = proc_bsdinfo{};
-  return ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info)
-             ? static_cast<pid_t>(info.pbi_ppid)
-             : 0;
-}
-
-/// Whether @p pid is this test process's own descendant.
-auto descends(pid_t pid) -> bool {
-  for (auto step = 0; step < 64 && pid > 1; ++step) {
-    pid = parent_of(pid);
-    if (pid == ::getpid()) {
-      return true;
-    }
+  if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) {
+    return std::nullopt;
   }
-  return false;
+  return static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
 }
 
 auto alive(pid_t pid) -> bool {
@@ -58,15 +53,17 @@ auto holds(std::vector<int> const& pids, pid_t pid) -> bool {
   return std::ranges::find(pids, pid) != pids.end();
 }
 
-/// The processes this test started: the only ones it ever signals.
+/// The processes this test started, each with the start time recorded when the test saw it: the only ones it ever signals.
 class started {
-  std::vector<pid_t> _pids;
+  std::vector<std::pair<pid_t, std::int64_t>> _pids;
 
 public:
   started() = default;
   ~started() {
-    for (auto const pid : _pids) {
-      ::kill(pid, SIGKILL);
+    for (auto const& [pid, time] : _pids) {
+      if (began(pid) == time) {
+        ::kill(pid, SIGKILL);
+      }
       ::waitpid(pid, nullptr, WNOHANG);
     }
   }
@@ -74,10 +71,14 @@ public:
   auto operator=(started const&) -> started& = delete;
 
   void add(pid_t pid) {
-    _pids.push_back(pid);
+    auto const time = began(pid);
+    REQUIRE(time);
+    _pids.emplace_back(pid, *time);
   }
-  auto has(pid_t pid) const -> bool {
-    return std::ranges::find(_pids, pid) != _pids.end();
+  /// Whether @p pid is a process this test started, still alive and with the start time recorded for it.
+  auto ours(pid_t pid) const -> bool {
+    auto const found = std::ranges::find_if(_pids, [&](auto const& entry) { return entry.first == pid; });
+    return found != _pids.end() && began(pid) == found->second;
   }
 
   /// A child that sleeps, started as @p mode says.
@@ -94,6 +95,9 @@ public:
       if (mode.group_) {
         ::setpgid(0, 0);
       }
+      if (mode.join_ != 0 && ::setpgid(0, mode.join_) != 0) {
+        ::_exit(125);
+      }
       if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) {
         ::_exit(126);
       }
@@ -106,6 +110,9 @@ public:
         ::execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", profile.c_str(), "/bin/sleep", "60", static_cast<char*>(nullptr));
       }
       ::_exit(127);
+    }
+    if (mode.group_) {
+      ::setpgid(pid, pid); // the child does it too; whichever comes first, the group exists when this returns
     }
     add(pid);
     return pid;
@@ -145,12 +152,12 @@ public:
     return {leader, mates[0], mates[1]};
   }
 
-  /// Signals @p pid only if this test started it, and only if it descends from this process: anything else fails the test and
+  /// Signals @p pid only if this test started it and it still has the start time recorded: anything else fails the test and
   /// is not signalled.
   auto kill_ours(pid_t pid) const -> bool {
-    auto const ours = has(pid) && descends(pid);
-    CHECK(ours);
-    return ours && ::kill(pid, SIGKILL) == 0;
+    auto const mine = ours(pid);
+    CHECK(mine);
+    return mine && ::kill(pid, SIGKILL) == 0;
   }
 };
 
@@ -163,9 +170,8 @@ public:
     _root      = std::filesystem::canonical(std::filesystem::temp_directory_path(), error) /
                  ("centurion-call-processes-" + centurion::engine::crypto::random_hex_token());
     REQUIRE(std::filesystem::create_directories(_root / "call"));
-    REQUIRE(std::filesystem::create_directories(_root / "call-other"));
     REQUIRE(std::filesystem::create_directories(_root / "elsewhere"));
-    for (auto const* name : {"call/held", "call-other/held", "elsewhere/held"}) {
+    for (auto const* name : {"call/held", "elsewhere/held"}) {
       auto out = std::ofstream{_root / name};
       out << "x";
     }
@@ -180,18 +186,13 @@ public:
   auto path(std::string_view name) const -> std::filesystem::path {
     return _root / name;
   }
-  /// The call's own temporary directory.
-  auto call() const -> std::filesystem::path {
-    return path("call");
-  }
 };
 
-/// Every selected process is one this test started and descends from it, checked before anything is signalled.
+/// Every selected process is one this test started, alive with its recorded start time, checked before anything is signalled.
 void require_ours(std::vector<int> const& found, started const& mine) {
   for (auto const pid : found) {
     INFO("selected pid " << pid);
-    REQUIRE(mine.has(pid));
-    REQUIRE(descends(pid));
+    REQUIRE(mine.ours(pid));
   }
 }
 
@@ -210,25 +211,31 @@ void wait_gone(pid_t pid) {
   }
 }
 
+/// The members of @p what once at least @p count are there, or after two seconds.
+auto settled(calls::probe const& what, std::size_t count) -> std::vector<int> {
+  auto found = calls::members(what);
+  for (auto round = 0; round < 40 && found.size() < count; ++round) {
+    std::this_thread::sleep_for(50ms);
+    found = calls::members(what);
+  }
+  return found;
+}
+
 } // namespace
 
-TEST_CASE("the call's group and session are found, and a process with neither mark is not", "[host][call_processes]") {
-  auto const s      = scratch{};
+TEST_CASE("the call's group and session are found, and a process with neither is not", "[host][call_processes]") {
   auto       mine   = started{};
+  auto const before = clock_type::now();
   auto const family = mine.family();
-  // None of these has the call's group, session or directory, though the first can write the whole temporary folder and
-  // is denied the evidence directory, as the system's daemons and the owner's applications are.
+  // None of these is in the call's group or session, though the first can write the whole temporary folder and is denied
+  // the evidence directory, as the system's daemons and the owner's applications are.
   auto const temporary = std::filesystem::canonical(std::filesystem::temp_directory_path()).string();
   auto const sandboxed = mine.spawn({.profile_ = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"" +
                                                  temporary + "\") (subpath \"/dev\"))"});
   auto const plain     = mine.spawn();
   auto const left      = mine.spawn({.session_ = true, .cwd_ = "/"});
-  auto const what      = calls::probe{.group_ = family[0], .tmpdir_ = s.call()};
-  auto       found     = calls::members(what);
-  for (auto round = 0; round < 40 && found.size() < 3; ++round) {
-    std::this_thread::sleep_for(50ms);
-    found = calls::members(what);
-  }
+  auto const what      = calls::probe{.group_ = family[0], .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto const found     = settled(what, 3);
   require_ours(found, mine);
   CHECK(sorted(found) == sorted({family[0], family[1], family[2]}));
   CHECK_FALSE(holds(found, sandboxed));
@@ -243,47 +250,85 @@ TEST_CASE("the call's group and session are found, and a process with neither ma
     CHECK_FALSE(alive(pid));
   }
   // What had neither mark is still running.
-  CHECK(alive(sandboxed));
-  CHECK(alive(plain));
-  CHECK(alive(left));
+  CHECK(mine.ours(sandboxed));
+  CHECK(mine.ours(plain));
+  CHECK(mine.ours(left));
 }
 
-TEST_CASE("a process that left the session and holds the call's temporary directory is found, any other is not",
-          "[host][call_processes]") {
-  auto const s    = scratch{};
-  auto       mine = started{};
-  // Each took itself out of the call's session; two still hold the call's directory, by an open file and as its directory.
-  auto const by_file = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call/held")});
-  auto const by_cwd  = mine.spawn({.session_ = true, .cwd_ = s.call()});
-  // The directory beside it whose name begins with the call's, another directory and nothing at all are not the call's.
-  auto const neighbour = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call-other/held")});
-  auto const away      = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("elsewhere/held")});
-  auto const nothing   = mine.spawn({.session_ = true, .cwd_ = "/"});
-  auto const what      = calls::probe{.tmpdir_ = s.call()};
-  auto       found     = calls::members(what);
-  for (auto round = 0; round < 40 && found.size() < 2; ++round) {
+// A group or session number is its leader's process id, and once the group has no member the number may be taken by any
+// process. A process that began after the call ended is not the call's, whatever group it is in.
+TEST_CASE("a process that joins the call's group after the call ended is not selected", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const leader = mine.spawn({.group_ = true});
+  auto const early  = mine.spawn({.join_ = leader});
+  auto const over   = calls::probe{.group_ = leader, .started_ = before, .ended_ = clock_type::now()};
+  std::this_thread::sleep_for(100ms);
+  auto const late = mine.spawn({.join_ = leader});
+  for (auto round = 0;
+       round < 40 && !holds(calls::members({.group_ = leader, .started_ = before, .ended_ = clock_type::now()}), late); ++round) {
     std::this_thread::sleep_for(50ms);
-    found = calls::members(what);
   }
+  // The late process is in the group: a window that has not closed names it. The call's own window does not.
+  auto const open = calls::members({.group_ = leader, .started_ = before, .ended_ = clock_type::now()});
+  CHECK(holds(open, late));
+  auto const found = calls::members(over);
   require_ours(found, mine);
-  CHECK(sorted(found) == sorted({by_file, by_cwd}));
+  CHECK(sorted(found) == sorted({leader, early}));
+  CHECK_FALSE(holds(found, late));
 
-  CHECK(calls::end(what, [&](int pid) { return mine.kill_ours(pid); }).empty());
-  wait_gone(by_file);
-  wait_gone(by_cwd);
-  CHECK_FALSE(alive(by_file));
-  CHECK_FALSE(alive(by_cwd));
-  CHECK(alive(neighbour));
-  CHECK(alive(away));
-  CHECK(alive(nothing));
+  CHECK(calls::end(over, [&](int pid) { return mine.kill_ours(pid); }).empty());
+  wait_gone(leader);
+  wait_gone(early);
+  CHECK_FALSE(alive(leader));
+  CHECK_FALSE(alive(early));
+  // It was never signalled.
+  CHECK(mine.ours(late));
+  CHECK(alive(late));
 }
 
-// The mark is Centurion's: a profile that lets a process write what a call's does names nothing of the call. The evidence
-// path is outside the temporary folder, as the real one is, and the process can write the whole temporary folder.
-TEST_CASE("a process the test started outside any call is not selected whatever its sandbox allows", "[host][call_processes]") {
-  auto const s    = scratch{};
+TEST_CASE("a process that began before the call is not selected", "[host][call_processes]") {
   auto       mine = started{};
-  auto const home = std::getenv("HOME");
+  auto const old  = mine.spawn({.group_ = true});
+  std::this_thread::sleep_for(100ms);
+  auto const what  = calls::probe{.group_ = old, .started_ = clock_type::now(), .ended_ = clock_type::now() + 1h};
+  auto const found = calls::members(what);
+  CHECK_FALSE(holds(found, old));
+  CHECK(found.empty());
+}
+
+// The call's worktree, a file in it and its temporary directory are no mark: a call can move or link files so that another
+// process appears to hold them, and any process of the owner may work in a directory a call writes.
+TEST_CASE("a process with the call's directory as its own or holding a file of it is not selected", "[host][call_processes]") {
+  auto const s       = scratch{};
+  auto       mine    = started{};
+  auto const before  = clock_type::now();
+  auto const leader  = mine.spawn({.group_ = true});
+  auto const by_cwd  = mine.spawn({.session_ = true, .cwd_ = s.path("call")});
+  auto const by_file = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call/held")});
+  auto const away    = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("elsewhere/held")});
+  auto const what    = calls::probe{.group_ = leader, .started_ = before, .ended_ = clock_type::now() + 1h};
+  std::this_thread::sleep_for(200ms);
+  auto const found = calls::members(what);
+  require_ours(found, mine);
+  CHECK(sorted(found) == sorted({leader}));
+  CHECK_FALSE(holds(found, by_cwd));
+  CHECK_FALSE(holds(found, by_file));
+  CHECK_FALSE(holds(found, away));
+  CHECK(calls::end(what, [&](int pid) { return mine.kill_ours(pid); }).empty());
+  wait_gone(leader);
+  CHECK(mine.ours(by_cwd));
+  CHECK(alive(by_cwd));
+  CHECK(alive(by_file));
+  CHECK(alive(away));
+}
+
+// The mark is Centurion's: a profile that lets a process write what a call's does names nothing of the call.
+TEST_CASE("a process the test started outside any call is not selected whatever its sandbox allows", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const leader = mine.spawn({.group_ = true});
+  auto const home   = std::getenv("HOME");
   REQUIRE(home != nullptr);
   auto const evidence = std::filesystem::path{home} / ".local" / "state" /
                         ("centurion-call-processes-test-" + centurion::engine::crypto::random_hex_token());
@@ -292,7 +337,7 @@ TEST_CASE("a process the test started outside any call is not selected whatever 
   auto const temporary = std::filesystem::canonical(std::filesystem::temp_directory_path(), error).string();
   auto const outsider  = mine.spawn({.profile_ = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"" +
                                                  temporary + "\") (subpath \"/dev\"))"});
-  auto const what      = calls::probe{.group_ = 0, .tmpdir_ = s.call()};
+  auto const what      = calls::probe{.group_ = leader, .started_ = before, .ended_ = clock_type::now() + 1h};
   auto       found     = false;
   for (auto round = 0; round < 20 && !found; ++round) {
     auto const members = calls::members(what);
@@ -302,29 +347,33 @@ TEST_CASE("a process the test started outside any call is not selected whatever 
   }
   std::filesystem::remove_all(evidence, error);
   CHECK_FALSE(found);
-  CHECK(calls::members(what).empty());
 }
 
-TEST_CASE("the host's own group and session are never a call's", "[host][call_processes]") {
-  auto const s = scratch{};
-  CHECK(calls::members({.group_ = static_cast<int>(::getpgrp()), .tmpdir_ = {}}).empty());
-  CHECK(calls::members({.group_ = static_cast<int>(::getsid(0)), .tmpdir_ = {}}).empty());
-  CHECK(calls::members({.group_ = 1, .tmpdir_ = {}}).empty());
-  CHECK(calls::members({.group_ = 0, .tmpdir_ = {}}).empty());
-  CHECK(calls::members({.group_ = 0, .tmpdir_ = "relative"}).empty());
+TEST_CASE("the host's own group and session are never a call's, and a call without a window has no member",
+          "[host][call_processes]") {
+  auto const before = clock_type::now();
+  auto const after  = before + 1h;
+  CHECK(calls::members({.group_ = static_cast<int>(::getpgrp()), .started_ = before, .ended_ = after}).empty());
+  CHECK(calls::members({.group_ = static_cast<int>(::getsid(0)), .started_ = before, .ended_ = after}).empty());
+  CHECK(calls::members({.group_ = 1, .started_ = before, .ended_ = after}).empty());
+  CHECK(calls::members({.group_ = 0, .started_ = before, .ended_ = after}).empty());
+  auto       mine   = started{};
+  auto const leader = mine.spawn({.group_ = true});
+  // No start, or an end before the start: no window.
+  CHECK(calls::members({.group_ = leader, .started_ = {}, .ended_ = after}).empty());
+  CHECK(calls::members({.group_ = leader, .started_ = after, .ended_ = before}).empty());
+  CHECK(calls::members({.group_ = leader}).empty());
+  CHECK(calls::members({.group_ = leader, .started_ = before, .ended_ = after}) == std::vector<int>{leader});
 }
 
 TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]") {
-  auto const s    = scratch{};
-  auto       mine = started{};
-  auto const held = mine.spawn({.session_ = true, .cwd_ = "/", .hold_ = s.path("call/held")});
-  auto const what = calls::probe{.tmpdir_ = s.call()};
-  for (auto round = 0; round < 40 && calls::members(what).empty(); ++round) {
-    std::this_thread::sleep_for(50ms);
-  }
+  auto       mine      = started{};
+  auto const before    = clock_type::now();
+  auto const held      = mine.spawn({.group_ = true});
+  auto const what      = calls::probe{.group_ = held, .started_ = before, .ended_ = clock_type::now() + 1h};
   auto       sent      = 0;
   auto const survivors = calls::end(what, [&](int pid) {
-    REQUIRE(mine.has(pid));
+    REQUIRE(mine.ours(pid));
     ++sent;
     return false;
   });

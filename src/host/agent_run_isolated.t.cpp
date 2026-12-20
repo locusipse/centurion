@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 
 import std;
 import centurion.engine.crypto;
@@ -351,9 +354,28 @@ TEST_CASE("no state of a root's worktrees is recorded while a process of its cal
   CHECK_FALSE(std::filesystem::exists(file));
 }
 
+#ifdef __APPLE__
 TEST_CASE("a process a Claude call left running in its group ends with the call", "[host][agent][isolated]") {
   auto f = fixture{};
   f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const since = std::chrono::system_clock::now();
+  auto const sent  = std::make_shared<std::vector<int>>();
+  // Every process the host selects is checked against the one the fake wrote down, and its program and start, before it is
+  // signalled; any other is not signalled and fails the test.
+  f.settings_.end_process_ = [pids = f.root() / "pids", since, sent](int pid) {
+    sent->push_back(pid);
+    auto in       = std::ifstream{pids};
+    auto recorded = 0;
+    in >> recorded;
+    auto info = proc_bsdinfo{};
+    auto ok   = recorded > 0 && pid == recorded &&
+                ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+                std::string_view{info.pbi_comm}.starts_with("sleep") &&
+                static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+                    std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
+    CHECK(ok);
+    return ok && ::kill(pid, SIGKILL) == 0;
+  };
   auto const result = runner::run(fixture::scope(uuid()), f.call("leave-in-group", false), f.limits(), f.settings_);
   REQUIRE(result);
   CHECK(result->outcome_ == outcome::completed);
@@ -362,8 +384,9 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
   }
   CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
-  ::kill(static_cast<pid_t>(left), SIGKILL);
+  CHECK(*sent == std::vector<int>{static_cast<int>(left)});
 }
+#endif
 
 TEST_CASE("an isolated call past the grant's bound is refused, and an existing path is never reused", "[host][agent][isolated]") {
   auto const f    = fixture{};

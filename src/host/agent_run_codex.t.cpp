@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 
 import std;
 import centurion.engine.crypto;
@@ -191,6 +194,42 @@ auto private_file(std::filesystem::path const& path) -> bool {
 auto alive(int pid) -> bool {
   return ::kill(pid, 0) == 0;
 }
+
+#ifdef __APPLE__
+/// When @p pid began, in microseconds since the epoch, and the name of its program; nothing when it is gone.
+struct seen {
+  std::int64_t began_;
+  std::string  name_;
+};
+auto look(int pid) -> std::optional<seen> {
+  auto info = proc_bsdinfo{};
+  if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) {
+    return std::nullopt;
+  }
+  return seen{static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec),
+              info.pbi_comm};
+}
+
+/// A hook for `options::end_process_` that signals only a process the fake wrote down in @p pids, and only if it began after
+/// @p since and, when @p program is not empty, runs a program whose name begins with it. Every process the host selected is
+/// listed in @p sent first; any other is not signalled and fails the test.
+auto only_recorded(std::filesystem::path const& pids, std::chrono::system_clock::time_point since, std::string program,
+                   std::shared_ptr<std::vector<int>> sent) -> std::function<bool(int)> {
+  return [pids, since, program = std::move(program), sent = std::move(sent)](int pid) {
+    sent->push_back(pid);
+    auto in       = std::ifstream{pids};
+    auto recorded = std::vector<int>{};
+    for (auto id = 0; in >> id;) {
+      recorded.push_back(id);
+    }
+    auto const now = look(pid);
+    auto const ok  = pid > 0 && std::ranges::find(recorded, pid) != recorded.end() && now && now->name_.starts_with(program) &&
+                     now->began_ >= std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
+    CHECK(ok);
+    return ok && ::kill(pid, SIGKILL) == 0;
+  };
+}
+#endif
 
 /// The profile paths the runner names for the call the fake logged: the call's TMPDIR (gone by now, so its real parent
 /// and its name), the repository's git directory and the directory of the fake codex.
@@ -629,8 +668,13 @@ TEST_CASE("a Codex call's commands are recorded from its stream, read-only or wr
 }
 
 TEST_CASE("a Codex call past its deadline is stopped with its process group", "[host][agent][codex]") {
-  auto const f      = fixture{};
-  auto const start  = std::chrono::steady_clock::now();
+  auto       f     = fixture{};
+  auto const start = std::chrono::steady_clock::now();
+#ifdef __APPLE__
+  // The host ends the call's group: only the fake and its child, which it wrote down, may be selected.
+  auto const sent          = std::make_shared<std::vector<int>>();
+  f.settings_.end_process_ = only_recorded(f.root() / "pids", std::chrono::system_clock::now() - 1s, "", sent);
+#endif
   auto const result = f.run(fixture::scope(uuid()), f.call("sleep", "", 1000));
   CHECK(result.outcome_ == outcome::timed_out);
   CHECK(std::chrono::steady_clock::now() - start < 20s);
@@ -643,38 +687,54 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
   CHECK_FALSE(alive(kid));
 }
 
-// A command of a call can start a process that outlives it: `nohup` keeps it in the call's process group, `setsid` takes it
-// out of it. When the call ends, the group is ended with the call, and a process that left it but holds the call's own
-// temporary directory is ended too. One that left and holds nothing of the call has no mark of the call's, and stays.
-TEST_CASE("a process a Codex call left running ends with the call when a mark of the call names it", "[host][agent][codex]") {
-  auto const f = fixture{};
-  for (auto const* mode : {"leave-in-group", "leave-held"}) {
-    CAPTURE(mode);
-    auto const result = f.run(fixture::scope(uuid()), f.call(mode, R"(,"commands":true)"));
-    CHECK(result.outcome_ == outcome::completed);
-    auto pids = std::istringstream{read(f.root() / "pids")};
-    auto left = 0;
-    REQUIRE(pids >> left);
-    for (auto wait = 0; wait < 60 && alive(left); ++wait) {
-      std::this_thread::sleep_for(50ms);
-    }
-    CHECK_FALSE(alive(left));
-    // The id is one the fake codex of this test wrote down; it is the only one signalled.
-    ::kill(left, SIGKILL);
-  }
-}
-
-TEST_CASE("a process that left the call and holds nothing of it is not ended", "[host][agent][codex]") {
-  auto const f      = fixture{};
-  auto const result = f.run(fixture::scope(uuid()), f.call("leave-clean", R"(,"commands":true)"));
+#ifdef __APPLE__
+// A command of a call can start a process that outlives it. `nohup` keeps it in the call's process group, and when the call
+// ends the host ends it; the test checks each process the host selects is the one the fake wrote down, and no other, before
+// it is signalled.
+TEST_CASE("a process a Codex call left running in its group ends with the call", "[host][agent][codex]") {
+  auto       f             = fixture{};
+  auto const since         = std::chrono::system_clock::now();
+  auto const sent          = std::make_shared<std::vector<int>>();
+  f.settings_.end_process_ = only_recorded(f.root() / "pids", since, "sleep", sent);
+  auto const result        = f.run(fixture::scope(uuid()), f.call("leave-in-group", R"(,"commands":true)"));
   CHECK(result.outcome_ == outcome::completed);
   auto pids = std::istringstream{read(f.root() / "pids")};
   auto left = 0;
   REQUIRE(pids >> left);
-  std::this_thread::sleep_for(500ms);
-  CHECK(alive(left));
-  ::kill(left, SIGKILL);
+  for (auto wait = 0; wait < 60 && alive(left); ++wait) {
+    std::this_thread::sleep_for(50ms);
+  }
+  CHECK_FALSE(alive(left));
+  CHECK(*sent == std::vector<int>{left});
 }
+
+// A process that left the call's group and session is not found, whatever it holds: the call's own sandbox still binds it.
+TEST_CASE("a process that left the call's group and session is not ended, whatever it holds", "[host][agent][codex]") {
+  for (auto const* mode : {"leave-held", "leave-clean"}) {
+    CAPTURE(mode);
+    auto       f             = fixture{};
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
+    f.settings_.end_process_ = only_recorded(f.root() / "pids", since, "perl", sent);
+    auto const result        = f.run(fixture::scope(uuid()), f.call(mode, R"(,"commands":true)"));
+    CHECK(result.outcome_ == outcome::completed);
+    auto pids = std::istringstream{read(f.root() / "pids")};
+    auto left = 0;
+    REQUIRE(pids >> left);
+    std::this_thread::sleep_for(500ms);
+    CHECK(alive(left));
+    CHECK(sent->empty());
+    // The test's own process, checked by its program and by when it began before it is signalled.
+    auto const seen = look(left);
+    REQUIRE(seen);
+    CHECK(seen->name_.starts_with("perl"));
+    CHECK(seen->began_ >= std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count());
+    if (seen->name_.starts_with("perl")) {
+      ::kill(left, SIGKILL);
+    }
+  }
+}
+#endif
 
 TEST_CASE("a missing codex or one below the floor never launches", "[host][agent][codex]") {
   SECTION("codex_not_found") {
