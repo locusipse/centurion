@@ -360,4 +360,55 @@ TEST_CASE("an isolated call past the grant's bound is refused, and an existing p
   REQUIRE(named);
   CHECK(named->reason_ == contract::launch_reason::worktree_failed);
 }
+
+// The same holds for the root's shared worktree: a process the root's earlier calls left may still write it, so its state is
+// neither recorded after a call nor set from an earlier run's while the process is there.
+TEST_CASE("no state of the shared worktree is recorded or set while a process of the root's calls could not be ended",
+          "[host][agent][isolated]") {
+  auto const f     = fixture{};
+  auto const first = fixture::scope(uuid());
+  auto const root  = first.root_run_id_;
+  auto const alive = [&](std::string const& which) {
+    auto out = std::ofstream(f.worktrees_ / (which + ".leftover"));
+    out << ::getpid() << '\n';
+  };
+  auto const gone = [&](std::string const& which) {
+    auto out = std::ofstream(f.worktrees_ / (which + ".leftover"));
+    out << std::stol(output("/bin/sh -c 'echo $$'")) << '\n';
+  };
+
+  auto const earlier = runner::run(first, f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(earlier);
+  REQUIRE(earlier->workspace_);
+  REQUIRE(earlier->workspace_->state_commit_.size() == 40);
+
+  // A call that completes while a process of its root is left records no state; the result stands.
+  alive(root);
+  auto const held = runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(held);
+  CHECK(held->outcome_ == outcome::completed);
+  CHECK(held->workspace_->state_commit_.empty());
+  CHECK(std::filesystem::exists(f.worktrees_ / (root + ".leftover")));
+  gone(root);
+  auto const free = runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(free);
+  CHECK(free->workspace_->state_commit_.size() == 40);
+
+  // A resumed run's worktree is not set to the earlier run's state while a process of the resumed root is left.
+  auto const source  = runner::source_state{.store_        = earlier->workspace_->state_store_,
+                                            .state_ref_    = "refs/centurion/states/" + first.activity_id_,
+                                            .state_commit_ = earlier->workspace_->state_commit_};
+  auto const resumed = uuid();
+  alive(resumed);
+  auto const refused =
+      runner::advance(fixture::scope(resumed), f.limits(), f.settings_, earlier->workspace_->base_commit_, source);
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().kind_ == runner::advance_failure::failed);
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / resumed / "NEW.txt"));
+  gone(resumed);
+  auto const set = runner::advance(fixture::scope(resumed), f.limits(), f.settings_, earlier->workspace_->base_commit_, source);
+  REQUIRE(set);
+  CHECK(set->state_commit_ == earlier->workspace_->state_commit_);
+  CHECK(std::filesystem::exists(f.worktrees_ / resumed / "NEW.txt"));
+}
 #endif
