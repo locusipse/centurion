@@ -178,7 +178,7 @@ TEST_CASE("The argv opens each read directory for reading only", "[host][agent_c
   CHECK(allowed.contains("Read(//work/reference/**)"));
   CHECK(allowed.contains("Read(//opt/docs/**)"));
   CHECK_FALSE(allowed.contains("Edit(//work/reference/**)"));
-  CHECK(after(args, "--disallowedTools") == "Edit(//work/reference/**),Edit(//opt/docs/**)");
+  CHECK(after(args, "--disallowedTools") == "Edit(./.git),Edit(./.git/**),Edit(//work/reference/**),Edit(//opt/docs/**)");
   // The options come before the prompt.
   CHECK(std::ranges::find(args, std::string{"--disallowedTools"}) < std::ranges::find(args, std::string{"--"}));
 
@@ -188,7 +188,7 @@ TEST_CASE("The argv opens each read directory for reading only", "[host][agent_c
   REQUIRE(plain);
   auto const bare = contract::argv("claude", *contract::validate_input(call_text("look"), *plain), {});
   CHECK_FALSE(has(bare, "--add-dir"));
-  CHECK_FALSE(has(bare, "--disallowedTools"));
+  CHECK(after(bare, "--disallowedTools") == "Edit(./.git),Edit(./.git/**)");
 }
 
 TEST_CASE("A call with commands denies the read directories to its commands' writes", "[host][agent_contract][read_dirs]") {
