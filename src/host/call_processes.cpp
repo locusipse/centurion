@@ -74,12 +74,16 @@ auto members(probe const& what) -> std::vector<int> {
   return out;
 }
 
-auto end(probe const& what, std::function<bool(int)> const& send) -> std::vector<int> {
+auto end(probe const& what, std::function<bool(int)> const& send, std::function<void()> const& after_selection)
+    -> std::vector<int> {
   auto const signal = send ? send : [](int pid) { return ::kill(pid, SIGKILL) == 0; };
   for (auto round = 1; round <= 5; ++round) {
     auto const found = members(what);
     if (found.empty()) {
       return {};
+    }
+    if (after_selection) {
+      after_selection();
     }
     for (auto const pid : found) {
       static_cast<void>(signal(pid));
