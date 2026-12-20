@@ -19,6 +19,7 @@ import centurion.host;
 import centurion.host.agent_run;
 import centurion.host.call_processes;
 import centurion.host.resume;
+import centurion.process.install;
 import centurion.store;
 
 namespace {
@@ -83,6 +84,7 @@ class world {
   std::shared_ptr<engine::extension::registry> _registry;
   engine::runtime::runtime_options             _options;
   centurion::host::agent_run::options          _agent;
+  bool                                         _with_exec{false};
 
   void compose() {
     _options = centurion::host::runtime_options(database(), _registry, _agent);
@@ -90,10 +92,18 @@ class world {
                                                 .store_file_      = centurion::store::environment_location(database()),
                                                 .identity_        = centurion::store::identity_of(database()),
                                                 .agent_           = _agent});
+    if (_with_exec) {
+      // The command capability and its check activity, as the daemon adds them after the resume wrapper.
+      REQUIRE(centurion::process::install(*_registry, _options,
+                                          {.worktree_for_root_run_ = centurion::host::worktree_resolver(_agent)})
+                  .has_value());
+    }
   }
 
 public:
-  world() {
+  /// @param with_exec Whether `process.exec` and `centurion.check@1` are installed. They are registered once, so such a world
+  ///        is never restarted.
+  explicit world(bool with_exec = false) : _with_exec{with_exec} {
     auto pattern = (fs::temp_directory_path() / "centurion-resume-XXXXXX").string();
     REQUIRE(::mkdtemp(pattern.data()) != nullptr);
     _root = fs::canonical(pattern);
@@ -125,6 +135,9 @@ public:
     compose();
     install_child();
     install_flow("flow", 1, R"(["haiku","sonnet"])");
+    if (_with_exec) {
+      install_exec_flow();
+    }
   }
   world(world const&)                    = delete;
   auto operator=(world const&) -> world& = delete;
@@ -459,6 +472,67 @@ return workflow.complete(json.encode(out))
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
+  }
+
+  /// Installs the bundle `exec-flow`, which needs a world made with `process.exec`: a first agent call makes the root's
+  /// worktree, then a group of two items runs the child bundle `exec-child`, whose item is either a shell command that runs in
+  /// that worktree (the input's `command`, when set) or an agent call asking `p1`; the second item asks `p2`.
+  void install_exec_flow() const {
+    auto const child = _root / "exec-child";
+    write(child / "bundle.json",
+          R"({"schema_version":1,"name":"exec-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+          R"("required":{}},"authorized_principals":["local","mallory"]})");
+    write(child / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local request = json.decode(workflow.input())
+if request.command == nil then return wf.run_child(2) end
+local body, error_json = workflow.try_activity("call", "centurion.check@1",
+  json.encode({ argv = { "/bin/sh", "-c", request.command }, name = "writer" }), { retry = { max_attempts = 1 } })
+if body == nil then
+  return workflow.fail(json.encode({ code = "command_failed", message = tostring(error_json), retryable = false }))
+end
+return workflow.complete(body)
+)lua");
+    auto const flow = _root / "exec-flow";
+    write(flow / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"exec-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[)"
+                      R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
+                      R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
+                      R"("max_budget_usd":1,"max_deadline_ms":120000}}}},)"
+                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":"{}"}},)"
+                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+                      repository().string(), repository().string()));
+    write(flow / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local input = json.decode(workflow.input())
+
+local function request(prompt)
+  return { vendor = "claude", prompt = prompt, model = "haiku", effort = "low", deadline_ms = 60000, max_budget_usd = 0.5,
+           tools = { "Read", "Edit", "Write" } }
+end
+
+-- The root's worktree is made by its first agent call, which a command needs.
+wf.agent("Summarise README.md. ok-text", { vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.5,
+  deadline_ms = 60000, tools = { "Read", "Edit", "Write" } })
+local first = input.command and { command = input.command } or request(input.p1 or "Summarise README.md. ok-text")
+workflow.children("writers", {
+  workflow = "exec-child@1",
+  items = { { key = "item-1", input = json.encode(first) },
+            { key = "item-2", input = json.encode(request(input.p2 or "Summarise NOTES.md. ok-text pause-text")) } },
+  concurrency = 2,
+  on_failure = "collect_all",
+  grants = { "agent.run", "process.exec" },
+})
+return workflow.complete("{}")
+)lua");
+    for (auto const& each : {child, flow}) {
+      auto const installed = cli({"bundle", "install", each.string()});
+      INFO(installed.out_ << installed.err_);
+      REQUIRE(installed.code_ == 0);
+    }
   }
 
 private:
@@ -958,6 +1032,29 @@ TEST_CASE("a shared-worktree item is not reused when a sibling that failed left 
   CHECK(std::ranges::count(w.misses(run), "group_sibling_state") >= 1);
   CHECK_FALSE(fs::exists(w.worktree(run) / "PARTIAL.txt"));
   CHECK(read(w.worktree(run) / "NOTES.md") == "notes\n");
+}
+
+TEST_CASE("a shared-worktree item is not reused when a sibling ran a command in the shared worktree", "[resume]") {
+  auto const w = world{true};
+  // Item 1 is a command that writes a file in the root's worktree. Item 2 only reads and ends after it, so the state it was
+  // left in holds the file.
+  auto const first = w.start_input("first", R"({"command":"echo partial > PARTIAL.txt"})", {}, "exec-flow");
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(fs::exists(w.worktree(first_run) / "PARTIAL.txt"));
+  auto const left = w.state_of(first_run, "pause-text");
+  REQUIRE(left.has_value());
+  REQUIRE(world::holds_file(*left, "PARTIAL.txt"));
+
+  // Item 1 is an agent call that writes nothing. Item 2 is unchanged, but the state it was left in holds the command's file,
+  // which this run never writes.
+  auto const again = w.start_input("again", "{}", {"--resume", first_run}, "exec-flow");
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(std::ranges::count(w.misses(run), "group_sibling_state") >= 1);
+  CHECK_FALSE(fs::exists(w.worktree(run) / "PARTIAL.txt"));
 }
 
 TEST_CASE("the items of a parallel group that each run in a worktree of their own are reused as before", "[resume]") {
