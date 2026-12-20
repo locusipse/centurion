@@ -11,7 +11,7 @@ What changed in each tagged release of this repository, newest first.
   smaller: 12,959,360 bytes stripped, from
   18,441,504 (about 30 per cent), with its `__DATA_CONST` segment at 2.3 MB
   instead of 7.8 MB; `centuriond` goes from 9,521,248 to 9,438,880 bytes
-  stripped. The engine pin moves to `6174fe3` ([docs/engine.md](docs/engine.md)).
+  stripped. The engine pin moves to `dbbf4a9` ([docs/engine.md](docs/engine.md)).
 
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
