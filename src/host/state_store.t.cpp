@@ -425,6 +425,47 @@ TEST_CASE("every git command of the store is given the confinement it needs and 
   CHECK(merges == 1);
 }
 
+TEST_CASE("every git command of the store allows no transport and fetches no object from a promisor remote",
+          "[host][state_store]") {
+  auto const f     = fixture{};
+  auto       calls = std::vector<std::pair<std::vector<std::string>, states::environment>>{};
+  auto const git   = [&](std::vector<std::string> const& arguments, states::environment const& env,
+                       std::chrono::milliseconds timeout, states::confinement const& allowed) {
+    calls.emplace_back(arguments, env);
+    return real_git(arguments, env, timeout, allowed);
+  };
+  auto const first  = f.open("root-1");
+  auto const second = states::open(git, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-2",
+                                   f.repository_ / ".git" / "objects");
+  REQUIRE(first);
+  REQUIRE(second);
+  write(f.worktree_ / "edit.txt", "after\n");
+  auto const state = second->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(state);
+  REQUIRE(second->point("refs/centurion/states/a", *state));
+  REQUIRE(second->resolve("refs/centurion/states/a") == state);
+  REQUIRE(first->record(f.worktree_, f.index(), f.head_, f.head_) == state);
+  REQUIRE(first->point("refs/centurion/states/b", *state));
+  REQUIRE(second->fetch(first->path(), "refs/centurion/states/b", "refs/centurion/states/c"));
+  REQUIRE(second->repository_has(f.head_));
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  REQUIRE(second->restore(other, f.index(), f.head_, *state));
+
+  REQUIRE(calls.size() >= 6);
+  for (auto const& [arguments, env] : calls) {
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    CAPTURE(text);
+    auto const pair = std::ranges::adjacent_find(arguments, [](auto const& a, auto const& b) {
+      return a == "-c" && b == "protocol.allow=never";
+    });
+    CHECK(pair != arguments.end());
+    CHECK(std::ranges::find(env, std::pair<std::string, std::string>{"GIT_NO_LAZY_FETCH", "1"}) != env.end());
+  }
+}
+
 TEST_CASE("the store's lookups and copies are confined to the store, the objects it borrows and the store it copies from",
           "[host][state_store]") {
   auto const f       = fixture{};
