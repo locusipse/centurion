@@ -114,8 +114,10 @@ export struct source_state {
   std::string           state_ref_{};    ///< The ref in it that names the state; empty when the worktree is not set.
   std::string           state_commit_{}; ///< The state the ref names.
   std::string           kept_ref_{}; ///< An isolated call's kept ref in it, to copy into this run's store under the same name.
-  bool                  keep_current_{
-      false}; ///< The worktree already holds a later state: it is left as it is, and this call's state ref names it.
+  /// Where the earlier run recorded this state among its own, 0 when the state is not one of a shared call. `advance` keeps the
+  /// largest one it has set for the root, in a file under the root's lock: a state with a lower place than one already set
+  /// leaves the worktree as it is, whichever process asks, and this call's state ref names the worktree's state.
+  std::uint64_t source_sequence_{};
 };
 
 /// What `advance` made of a resumed run's worktree.
@@ -157,14 +159,6 @@ export struct advance_error {
 export [[nodiscard]] auto advance(scope const& where, agent_contract::limits const& granted, options const& settings,
                                   std::string_view base, std::optional<source_state> const& source)
     -> std::expected<advanced, advance_error>;
-
-/// Whether the repository itself still holds a commit.
-/// @param settings Host settings: the `git` to run.
-/// @param repository The repository's path.
-/// @param commit A commit id.
-/// @return True when `commit` is an object of the repository, which a commit that only a state store holds is not.
-export [[nodiscard]] auto holds_commit(options const& settings, std::filesystem::path const& repository, std::string_view commit)
-    -> bool;
 
 /// Reads the version `codex --version` prints.
 /// @param text Such as "codex-cli 0.175.0".

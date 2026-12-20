@@ -609,6 +609,12 @@ auto sequence_file(roots const& place, scope const& where) -> std::filesystem::p
   return place.worktrees_ / (where.root_run_id_ + ".sequence");
 }
 
+/// The file that keeps the largest place, in the earlier run's own order, of the states a resumed run has set the root's worktree
+/// to.
+auto reused_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".reused");
+}
+
 /// How many states the root's worktree has had so far; none when the file is not there.
 auto sequence_now(std::filesystem::path const& file) -> std::uint64_t {
   auto in    = std::ifstream{file};
@@ -1629,25 +1635,6 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
 #endif
 }
 
-auto holds_commit(options const& settings, std::filesystem::path const& repository, std::string_view commit) -> bool {
-#ifdef CENTURION_IMPULSOR_SESSION
-  auto const program = git_program(settings);
-  if (!program.is_absolute() || !repository.is_absolute() || !commit_id(std::optional{std::string{commit}})) {
-    return false;
-  }
-  auto const common =
-      git(program, {"-C", repository.string(), "rev-parse", "--path-format=absolute", "--git-common-dir"}, git_environment());
-  return common &&
-         git(program, hardened({"--git-dir", *common, "cat-file", "-e", std::format("{}^{{commit}}", commit)}), git_environment())
-             .has_value();
-#else
-  static_cast<void>(settings);
-  static_cast<void>(repository);
-  static_cast<void>(commit);
-  return false;
-#endif
-}
-
 auto advance(scope const& where, agent_contract::limits const& granted, options const& settings, std::string_view base,
              std::optional<source_state> const& source) -> std::expected<advanced, advance_error> {
   using failure   = advance_failure;
@@ -1689,9 +1676,11 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   if (!source) {
     return out;
   }
-  if (source->keep_current_ && !source->state_ref_.empty()) {
-    // A sibling of the same parallel group that the earlier run finished later has set the worktree already; going back to this
-    // call's state would remove that sibling's edits. The call's state is the worktree's.
+  auto const reused_at = reused_file(*place, where);
+  if (source->source_sequence_ != 0 && !source->state_ref_.empty() && source->source_sequence_ < sequence_now(reused_at)) {
+    // A state the earlier run recorded later has set the worktree already, in this process or another: a sibling of the same
+    // parallel group that it finished later, or a call this process answers again. Going back to this call's state would remove
+    // that later call's edits. The call's state is the worktree's.
     if (auto const current = store->resolve(worktree_ref); current && store->point(state_ref(where.activity_id_), *current)) {
       out.state_commit_ = *current;
       out.sequence_     = sequence_now(sequence_file(*place, where));
@@ -1722,6 +1711,13 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   auto const sequence = sequence_next(sequence_file(*place, where));
   if (!sequence) {
     return fail(failure::failed, "the place of the state the worktree was set to could not be recorded");
+  }
+  if (source->source_sequence_ != 0 && source->source_sequence_ > sequence_now(reused_at)) {
+    auto kept = std::ofstream{reused_at, std::ios::trunc};
+    kept << source->source_sequence_ << '\n';
+    if (!kept.flush()) {
+      return fail(failure::failed, "the place of the state the worktree was set to could not be kept");
+    }
   }
   out.state_commit_ = source->state_commit_;
   out.sequence_     = *sequence;

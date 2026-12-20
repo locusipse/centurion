@@ -88,18 +88,9 @@ template <typename T> auto text_of(std::expected<T, st::error> const& result) ->
   return std::string{result.error().message()};
 }
 
-/// The place of a call in its run tree: each group of an ancestor run with the item the child came from, then the activity's
-/// command key and the call's place in its attempt.
-auto position_of(view& v, cap::capability_context const& context) -> std::expected<position, std::string> {
-  auto const activity = v.activities_.find(context.activity_id_);
-  if (!activity) {
-    return std::unexpected(text_of(activity));
-  }
-  if (!*activity) {
-    return std::unexpected("the calling activity is not recorded");
-  }
-  auto out = position{{(*activity)->command_key_, std::to_string(context.position_), false}};
-  auto run = context.run_id_;
+/// The groups of the ancestor runs of @p run, outermost first, each with the item the child came from.
+auto groups_of(view& v, std::string run) -> std::expected<position, std::string> {
+  auto out = position{};
   while (true) {
     auto const found = v.workflows_.run(run);
     if (!found) {
@@ -123,6 +114,23 @@ auto position_of(view& v, cap::capability_context const& context) -> std::expect
     }
     out.insert(out.begin(), segment{*group, item->item_key_, true});
     run = *parent;
+  }
+  return out;
+}
+
+/// The place of a call in its run tree: each group of an ancestor run with the item the child came from, then the activity's
+/// command key and the call's place in its attempt.
+auto position_of(view& v, cap::capability_context const& context) -> std::expected<position, std::string> {
+  auto const activity = v.activities_.find(context.activity_id_);
+  if (!activity) {
+    return std::unexpected(text_of(activity));
+  }
+  if (!*activity) {
+    return std::unexpected("the calling activity is not recorded");
+  }
+  auto out = groups_of(v, context.run_id_);
+  if (out) {
+    out->push_back(segment{(*activity)->command_key_, std::to_string(context.position_), false});
   }
   return out;
 }
@@ -176,8 +184,10 @@ struct plan {
   std::string                        base_;       ///< The commit the earlier run's worktree started from, if it recorded one.
   std::vector<position>              misses_;     ///< The places of the calls that ended the prefix, from the notes.
   bool                               set_{false}; ///< A reused call has set the worktree to a state in this process.
-  std::uint64_t set_sequence_{0}; ///< Where the earlier run recorded the latest state a reused call has set, among its states.
-  std::map<std::string, run_calls, std::less<>> calls_;
+  /// The calls of the earlier run, as its run and calling activity, that this run answered: from the metrics rows.
+  std::set<std::pair<std::string, std::string>>           reused_;
+  std::map<std::pair<std::string, std::string>, position> state_places_; ///< Where the earlier states' calls stood.
+  std::map<std::string, run_calls, std::less<>>           calls_;
 };
 
 /// A place in the run tree as the text a miss note keeps: an array of `[key, item, group]`.
@@ -219,7 +229,8 @@ auto decode(std::string_view text) -> std::optional<position> {
     }
     out.push_back(segment{*key, *item, *group});
   }
-  return out.empty() ? std::nullopt : std::optional{std::move(out)};
+  // An empty place is the place of a miss that could not be read: it exempts no call.
+  return std::optional{std::move(out)};
 }
 
 auto owner_and_bundle(view& v, std::string const& root) -> std::expected<std::pair<std::string, std::string>, std::string> {
@@ -277,6 +288,13 @@ class resuming final : public cap::capability {
     }
   }
 
+  /// The plan this process has made for a root run, if any.
+  auto known_plan(std::string const& root) -> std::shared_ptr<plan> {
+    auto const lock  = std::scoped_lock{_mutex};
+    auto const found = _plans.find(root);
+    return found == _plans.end() ? nullptr : found->second;
+  }
+
   /// The plan for the call's root run: made on its first call.
   auto plan_of(view& v, cap::capability_context const& context, store::start_choices_row const& chosen)
       -> std::expected<std::shared_ptr<plan>, std::string> {
@@ -309,8 +327,15 @@ class resuming final : public cap::capability {
             made->base_ = made->states_.front().base_commit_;
           }
         }
-        // A process that continues this run has none of the earlier decisions in memory: the misses it recorded say where the
-        // first one was.
+        // A process that continues this run has none of the earlier decisions in memory: the calls it answered are in its
+        // metrics, and the misses it recorded say where the first one was.
+        if (auto answered = store::model_calls((*opened)->connection_, context.root_run_id_)) {
+          for (auto const& each : *answered) {
+            if (each.implementation_ == "reuse" && each.source_run_id_ && each.source_activity_id_) {
+              made->reused_.emplace(*each.source_run_id_, *each.source_activity_id_);
+            }
+          }
+        }
         if (auto notes = store::resume_notes((*opened)->connection_, context.root_run_id_)) {
           for (auto const& each : *notes) {
             if (each.kind_ == "miss" && each.reason_ != "after_earlier_miss") {
@@ -383,9 +408,50 @@ class resuming final : public cap::capability {
     return &made.calls_.emplace(run, std::move(out)).first->second;
   }
 
+  /// Where the call that left a state of the earlier run stood in the earlier run's tree: its groups, then its command key.
+  static auto state_place_of(view& v, plan& made, store::call_state_row const& state) -> std::expected<position, std::string> {
+    auto const key = std::pair{state.run_id_, state.activity_id_};
+    if (auto const found = made.state_places_.find(key); found != made.state_places_.end()) {
+      return found->second;
+    }
+    auto out = groups_of(v, state.run_id_);
+    if (!out) {
+      return out;
+    }
+    auto const activity = v.activities_.find(state.activity_id_);
+    if (!activity) {
+      return std::unexpected(text_of(activity));
+    }
+    if (!*activity) {
+      return std::unexpected("a call of the earlier run is not recorded");
+    }
+    out->push_back(segment{(*activity)->command_key_, {}, false});
+    return made.state_places_.emplace(key, std::move(*out)).first->second;
+  }
+
+  /// A miss when a state of the earlier run recorded before @p state has no call of this run that answered it, other than the
+  /// calls of the group @p where is in; nothing when every one was answered.
+  static auto skipped_before(view& v, plan& made, store::call_state_row const& state, position const& where)
+      -> std::optional<miss> {
+    for (auto const& earlier : made.states_) {
+      if (earlier.sequence_ >= state.sequence_ || made.reused_.contains({earlier.run_id_, earlier.activity_id_})) {
+        continue;
+      }
+      auto const place = state_place_of(v, made, earlier);
+      if (!place) {
+        return miss{"source_unreadable", place.error()};
+      }
+      if (!exempt(*place, where)) {
+        return miss{"earlier_call_skipped",
+                    "a call of the earlier run before this one was not made again, so its edits are not in this run"};
+      }
+    }
+    return std::nullopt;
+  }
+
   /// Whether the call at @p where can be answered from the earlier run, and with what; else why not.
   auto decide(view& v, plan& made, cap::capability_context const& context, position const& where, std::string const& digest,
-              bool needs_state, std::string const& repository) -> std::variant<hit, miss> {
+              bool needs_state) -> std::variant<hit, miss> {
     if (made.refused_) {
       return *made.refused_;
     }
@@ -442,8 +508,10 @@ class resuming final : public cap::capability {
       if (state == made.states_.end()) {
         return miss{"worktree_state_missing", "the earlier run recorded no worktree state after this call"};
       }
-      if (!agent_run::holds_commit(_settings.agent_, repository, state->base_commit_)) {
-        return miss{"resume_base_missing", "the repository no longer has the commit the earlier run's worktree started from"};
+      // The state stands on every edit the earlier run made before it: a call of it that this run did not answer, outside the
+      // call's own group, means those edits were not made here.
+      if (auto skipped = skipped_before(v, made, *state, where)) {
+        return *skipped;
       }
       reused.state_ = *state;
     } else if (name() == "agent.run") {
@@ -570,7 +638,9 @@ public:
 
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
-    if (context.caller_.origin_ != st::workflow_origin::file) {
+    // Admission as the capability checks it: for the run's code and for whoever fixed its grants. A call the capability would
+    // refuse is never answered from the earlier run.
+    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
       co_return co_await _inner->call(std::move(context), input, limits);
     }
     auto const chosen = _choices->of_run(context.root_run_id_);
@@ -616,19 +686,25 @@ public:
           // answered as if nothing had happened.
           decided = miss{"input_refused", "the call is refused by its grant or its input, so no earlier call answers it"};
         } else if (digest) {
-          decided =
-              decide(**engine, *made, context, *where, *digest, agent && !isolated, grant ? grant->repository_ : std::string{});
+          decided = decide(**engine, *made, context, *where, *digest, agent && !isolated);
         }
       }
     }
-    // A miss ends the prefix: remembered here, and in a note that a process which continues the run reads.
+    // A miss ends the prefix: remembered here, and in a note that a process which continues the run reads. A miss whose place
+    // could not be read is kept with an empty one, which no later call is exempt from.
     auto const miss_here = [&](miss const& why) {
-      if (made && where && !made->refused_ && why.reason_ != "after_earlier_miss") {
-        auto const lock = std::scoped_lock{made->mutex_};
-        made->misses_.push_back(*where);
+      auto text = std::string{};
+      if (why.reason_ != "after_earlier_miss") {
+        auto const held = made ? made : known_plan(context.root_run_id_);
+        if (!held) {
+          text = encode({});
+        } else if (!held->refused_) {
+          auto const lock = std::scoped_lock{held->mutex_};
+          held->misses_.push_back(where && made ? *where : position{});
+          text = encode(held->misses_.back());
+        }
       }
-      note(context, "miss", why.reason_, why.detail_,
-           where && why.reason_ != "after_earlier_miss" && made && !made->refused_ ? encode(*where) : std::string{});
+      note(context, "miss", why.reason_, why.detail_, std::move(text));
     };
 
     auto const grouped = where && std::ranges::any_of(*where, [](segment const& each) { return each.group_; });
@@ -639,15 +715,16 @@ public:
       if (agent && grant) {
         // The worktree is set to the state the reused call left, under the root's lock, before anything reads it. A hit that
         // cannot set it is a miss, so the call runs on the worktree as it is.
-        // Reused calls of one group are answered at once, in any order: the worktree takes the state the earlier run recorded
-        // last, whichever of them comes first. The lock covers the decision and the setting.
+        // Reused calls of one group are answered at once, in any order, and a process that continues the run answers the rest:
+        // the worktree takes the state the earlier run recorded last, whichever of them comes first. `advance` decides that under
+        // the root's lock from what it has kept, and the lock here covers the decision and the setting.
         auto const lock   = std::scoped_lock{made->mutex_};
         auto       source = std::optional<agent_run::source_state>{};
         if (reused->state_) {
           source = agent_run::source_state{.store_        = reused->state_->store_path_,
                                            .state_ref_    = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
                                            .state_commit_ = reused->state_->state_commit_,
-                                           .keep_current_ = made->set_ && reused->state_->sequence_ < made->set_sequence_};
+                                           .source_sequence_ = reused->state_->sequence_};
         }
         if (!reused->kept_ref_.empty()) {
           source = agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
@@ -678,12 +755,15 @@ public:
               note(context, "mixed_state", "live_sibling",
                    "the worktree may hold the edits a sibling in the same parallel group made while this state was set");
             }
-            made->set_          = true;
-            made->set_sequence_ = std::max(made->set_sequence_, reused->state_->sequence_);
+            made->set_ = true;
           }
         }
       }
       if (!failure) {
+        {
+          auto const lock = std::scoped_lock{made->mutex_};
+          made->reused_.emplace(reused->source_run_, reused->source_activity_);
+        }
         record_reuse(context, *effective, *reused);
         auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);

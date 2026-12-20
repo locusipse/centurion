@@ -643,8 +643,8 @@ TEST_CASE("a call made again at the place of a miss keeps the first miss on reco
 }
 
 TEST_CASE("a miss that records no place, or one that cannot be read, ends reuse for the process that continues", "[resume]") {
-  auto w     = world{};
-  auto first = run_of(w.start("first", "Summarise src."));
+  auto       w      = world{};
+  auto       first  = run_of(w.start("first", "Summarise src."));
   auto const second = run_of(w.start("second", "Summarise src.", {"--resume", first}));
   REQUIRE(w.vendor_calls() == 3);
   REQUIRE(w.reused(second) == 3);
@@ -955,6 +955,17 @@ TEST_CASE("a reused call still has to pass the new bundle's grant", "[resume]") 
   CHECK(w.reused(run_of(again)) == 0);
   // The refused call ends the prefix like any other miss, so a script that goes on past it has nothing answered.
   CHECK(w.misses(run_of(again)) == std::vector<std::string>{"input_refused"});
+  CHECK(w.vendor_calls() == 3);
+}
+
+TEST_CASE("a call whose grants were not fixed by an installed bundle is refused, not answered from the earlier run", "[resume]") {
+  auto const w      = world{};
+  auto const first  = run_of(w.start("first", "Summarise src."));
+  auto const second = run_of(w.start("second", "Summarise src.", {"--resume", first}));
+  REQUIRE(w.reused(second) == 3);
+  auto const refused = w.call_again(second, "Summarise src.", st::workflow_origin::generated);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == "agent_admission_refused");
   CHECK(w.vendor_calls() == 3);
 }
 
