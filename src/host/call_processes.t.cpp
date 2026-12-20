@@ -380,6 +380,55 @@ TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]"
   CHECK(holds(survivors, held));
   CHECK(sent == 5);
 }
+
+// Every test that runs a real call gives its settings this hook, so a process the test did not start is never signalled.
+TEST_CASE("the hook for a test signals only a process the test recorded, and only one that began after it did",
+          "[host][call_processes]") {
+  auto       mine  = started{};
+  auto const since = clock_type::now() - 1s;
+  auto const dir =
+      std::filesystem::temp_directory_path() / ("centurion-recorded-" + centurion::engine::crypto::random_hex_token());
+  auto const pids    = dir / "pids";
+  auto       refused = std::vector<int>{};
+  REQUIRE(std::filesystem::create_directories(dir));
+  auto const recorded_one = mine.spawn();
+  auto const other        = mine.spawn();
+  {
+    auto out = std::ofstream{pids};
+    out << recorded_one << '\n';
+  }
+  auto const hook = calls::signal_only_recorded(pids, since, [&](int pid) { refused.push_back(pid); });
+  REQUIRE(hook);
+  // A process that was not recorded is refused and left alone.
+  CHECK_FALSE(hook(other));
+  CHECK(refused == std::vector<int>{other});
+  CHECK(alive(other));
+  // A process the host selects that is not a process at all, or not a real one, is refused too.
+  CHECK_FALSE(hook(0));
+  CHECK_FALSE(hook(1));
+  CHECK(alive(other));
+  // The recorded one is signalled.
+  CHECK(hook(recorded_one));
+  for (auto wait = 0; wait < 60 && alive(recorded_one) && !::waitpid(recorded_one, nullptr, WNOHANG); ++wait) {
+    std::this_thread::sleep_for(50ms);
+  }
+  CHECK(refused.size() == 3);
+  // One that began before the test did is refused although it is recorded.
+  auto const late      = clock_type::now() + 1h;
+  auto const hook_late = calls::signal_only_recorded(pids, late, [&](int pid) { refused.push_back(pid); });
+  auto       again     = mine.spawn();
+  {
+    auto out = std::ofstream{pids, std::ios::app};
+    out << again << '\n';
+  }
+  CHECK_FALSE(hook_late(again));
+  CHECK(alive(again));
+  // No file records nothing.
+  auto const none = calls::signal_only_recorded(dir / "absent", since, [&](int pid) { refused.push_back(pid); });
+  CHECK_FALSE(none(again));
+  CHECK(alive(again));
+  std::filesystem::remove_all(dir);
+}
 #else
 TEST_CASE("no process of a call is found where no mark names one", "[host][call_processes]") {
   CHECK(centurion::host::call_processes::members({}).empty());

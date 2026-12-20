@@ -43,4 +43,15 @@ export [[nodiscard]] auto members(probe const& what) -> std::vector<int>;
 /// @return The processes that are still there.
 export [[nodiscard]] auto end(probe const& what, std::function<bool(int)> const& send = {}) -> std::vector<int>;
 
+/// The `send` of `end` for a test that runs a real call: it signals a process (with SIGKILL) only when the test recorded it,
+/// and when it began at or after @p since. Any other process is not signalled, and @p refused is told its id, so the test
+/// fails instead of ending a process it did not start.
+/// @param recorded A file of the process ids the test's fakes wrote down, whitespace-separated; read at each signal. A file
+///                 that is not there records nothing.
+/// @param since The moment the test began.
+/// @param refused Told the id of each process that was selected and is not the test's.
+/// @return The hook, for `agent_run::options::end_process_`.
+export [[nodiscard]] auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
+                                               std::function<void(int)> refused) -> std::function<bool(int)>;
+
 } // namespace centurion::host::call_processes

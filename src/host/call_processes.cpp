@@ -89,4 +89,13 @@ auto end(probe const& what, std::function<bool(int)> const& send) -> std::vector
   return members(what);
 }
 
+auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
+                          std::function<void(int)> refused) -> std::function<bool(int)> {
+  static_cast<void>(recorded);
+  static_cast<void>(since);
+  static_cast<void>(refused);
+  // Not written yet: it signals nothing.
+  return [](int) { return true; };
+}
+
 } // namespace centurion::host::call_processes
