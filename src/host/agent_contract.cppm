@@ -455,6 +455,9 @@ export struct workspace_info {
   /// an isolated call and for one whose state could not be recorded. The host records it; it is never part of the encoded result.
   std::string state_commit_{};
   std::string state_store_{}; ///< The root run's store that holds `state_commit_`.
+  /// The place of `state_commit_` among the root's states, given under the root's lock as it was recorded: the later state has
+  /// the higher number, and no two are equal.
+  std::uint64_t state_sequence_{};
 };
 
 /// The bytes a denial's target keeps, cut on a character boundary.

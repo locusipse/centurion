@@ -5587,6 +5587,9 @@ auto put_call_state(database& target, call_state_row const& row) -> std::expecte
   if (row.store_path_.size() > 4096 || !row.store_path_.starts_with('/') || !sqlite::valid_utf8(row.store_path_)) {
     return invalid("store path must be an absolute path of at most 4096 bytes");
   }
+  if (row.sequence_ == 0 || row.sequence_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return invalid("sequence must be at least 1");
+  }
   auto const connection = handle_of(target);
   if (!connection) {
     return std::unexpected(connection.error());
@@ -5610,10 +5613,10 @@ auto put_call_state(database& target, call_state_row const& row) -> std::expecte
   if (auto inserted =
           execute(*connection,
                   "insert into call_states (root_run_id, run_id, activity_id, base_commit, state_commit, store_path, "
-                  "recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                  "sequence, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                   {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
                    std::string_view{row.base_commit_}, std::string_view{row.state_commit_}, std::string_view{row.store_path_},
-                   row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
+                   static_cast<std::int64_t>(row.sequence_), row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
                   "record a call state");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -5631,8 +5634,8 @@ auto call_states(database& source, std::string_view root_run_id) -> std::expecte
   }
   return query_rows_in<call_state_row>(
       *connection, "call_states",
-      "select root_run_id, run_id, activity_id, base_commit, state_commit, store_path, recorded_at_ms from call_states "
-      "where root_run_id = ?1 order by recorded_at_ms, run_id, activity_id",
+      "select root_run_id, run_id, activity_id, base_commit, state_commit, store_path, sequence, recorded_at_ms from "
+      "call_states where root_run_id = ?1 order by sequence, run_id, activity_id",
       {root_run_id}, "read the call states of a run", [](sqlite3_stmt* row) -> std::expected<call_state_row, error> {
         return call_state_row{.root_run_id_    = column_text(row, 0),
                               .run_id_         = column_text(row, 1),
@@ -5640,7 +5643,8 @@ auto call_states(database& source, std::string_view root_run_id) -> std::expecte
                               .base_commit_    = column_text(row, 3),
                               .state_commit_   = column_text(row, 4),
                               .store_path_     = column_text(row, 5),
-                              .recorded_at_ms_ = sqlite3_column_int64(row, 6)};
+                              .sequence_       = static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
+                              .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
       });
 }
 

@@ -605,6 +605,27 @@ auto leftover_present(std::filesystem::path const& file) -> bool {
   return present;
 }
 
+/// The file that counts the states of a root's shared worktree, in the order they were recorded or set.
+auto sequence_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".sequence");
+}
+
+/// How many states the root's worktree has had so far; none when the file is not there.
+auto sequence_now(std::filesystem::path const& file) -> std::uint64_t {
+  auto in    = std::ifstream{file};
+  auto count = std::uint64_t{};
+  return in >> count ? count : 0;
+}
+
+/// The next place in the order of the root's states, taken under the root's lock, so two states never share one and the order is
+/// that of the worktree's own changes.
+auto sequence_next(std::filesystem::path const& file) -> std::optional<std::uint64_t> {
+  auto const next = sequence_now(file) + 1;
+  auto       out  = std::ofstream{file, std::ios::trunc};
+  out << next << '\n';
+  return out.flush() ? std::optional{next} : std::nullopt;
+}
+
 /// After a call that completed in the root's shared worktree: the worktree's state is committed in the root's own store and
 /// named by `refs/centurion/states/<activity>`, under the root's lock. A state that could not be recorded leaves the result's
 /// state empty; the result stands, and a run that resumes from this one finds no state after the call.
@@ -620,15 +641,18 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   // recorded then, and the result stands without one.
   auto const env    = git_environment();
   auto const common = locked ? repository_common(program, std::filesystem::path{granted.repository_}, env) : std::nullopt;
-  auto const store  = common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common)
-                                                                               : std::nullopt;
+  auto const store =
+      common && !leftover_present(leftover_file(place, where)) ? open_store(where, settings, place, *common) : std::nullopt;
   // The worktree's commit is read from the repository's own record of it, never through the worktree's `.git`.
   auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
   auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
   auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
   if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
-    space.state_commit_ = *state;
-    space.state_store_  = store->path().string();
+    if (auto const sequence = sequence_next(sequence_file(place, where))) {
+      space.state_commit_   = *state;
+      space.state_store_    = store->path().string();
+      space.state_sequence_ = *sequence;
+    }
   }
 }
 
@@ -1641,6 +1665,7 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
     // call's state would remove that sibling's edits. The call's state is the worktree's.
     if (auto const current = store->resolve(worktree_ref); current && store->point(state_ref(where.activity_id_), *current)) {
       out.state_commit_ = *current;
+      out.sequence_     = sequence_now(sequence_file(*place, where));
       return out;
     }
   }
@@ -1665,7 +1690,12 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   if (!store->point(worktree_ref, source->state_commit_)) {
     return fail(failure::failed, "the state the worktree was set to could not be recorded");
   }
+  auto const sequence = sequence_next(sequence_file(*place, where));
+  if (!sequence) {
+    return fail(failure::failed, "the place of the state the worktree was set to could not be recorded");
+  }
   out.state_commit_ = source->state_commit_;
+  out.sequence_     = *sequence;
   return out;
 #else
   static_cast<void>(base);

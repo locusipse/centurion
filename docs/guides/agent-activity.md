@@ -457,7 +457,11 @@ workspace changes, the spec capability, a call that runs live and a run whose
 calls were all reused. A reused call's result names the new run's worktree
 (`workspace.path`), and a reused isolated call's `workspace.store` names the
 new run's store, which holds a copy of the kept commit under the same ref.
-The edits of a call that failed in `RUN` are never in it.
+The edits of a call that failed in `RUN` are never in it. The calls of a parallel
+group are answered at once and in any order; the worktree takes the state that
+`RUN` recorded last, which each row in `call_states` says by a sequence number
+given under the root's lock as the state was recorded, never by its time, so two
+states recorded in the same millisecond keep their order.
 
 It needs the commit the earlier worktree started from: if the repository no
 longer has it, nothing is reused (`resume_base_missing`) and the worktree is

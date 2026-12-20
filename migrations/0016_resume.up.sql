@@ -22,7 +22,9 @@ create table start_choices (
 -- digits) on top of base_commit, the commit the worktree stands at (also 40 digits). The
 -- commit is kept in a bare repository of the root run's own, never in the repository
 -- the worktree is cut from: store_path names that repository, and the state is its ref
--- refs/centurion/states/<activity>. run_id is the run that made the call and activity_id the
+-- refs/centurion/states/<activity>. sequence is the place of the state among the root run's
+-- states, given under the root's lock as each was recorded or set: it never ties, which the
+-- time (recorded_at_ms, a millisecond) can. run_id is the run that made the call and activity_id the
 -- calling activity. The root run leads the key, so a run's rows are one range.
 create table call_states (
     root_run_id text not null check (length(root_run_id) between 1 and 128),
@@ -31,6 +33,7 @@ create table call_states (
     base_commit text not null check (length(base_commit) = 40),
     state_commit text not null check (length(state_commit) = 40),
     store_path text not null check (length(cast(store_path as blob)) between 1 and 4096),
+    sequence integer not null check (sequence >= 1),
     recorded_at_ms integer not null,
     primary key (root_run_id, run_id, activity_id)
 ) without rowid;

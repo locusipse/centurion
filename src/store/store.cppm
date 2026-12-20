@@ -735,13 +735,16 @@ export [[nodiscard]] auto find_start_choices(database& source, std::string_view 
 
 /// The state of the root run's shared worktree right after one agent call, as a commit in a store of the run's own.
 export struct call_state_row {
-  std::string  root_run_id_;      ///< The root run of the tree.
-  std::string  run_id_;           ///< The run that made the call.
-  std::string  activity_id_;      ///< The calling activity.
-  std::string  base_commit_;      ///< The commit the worktree stands at: 40 lowercase hexadecimal digits.
-  std::string  state_commit_;     ///< The state commit: 40 lowercase hexadecimal digits.
-  std::string  store_path_;       ///< The bare repository that keeps the state, an absolute path of at most 4096 bytes.
-  std::int64_t recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
+  std::string root_run_id_;  ///< The root run of the tree.
+  std::string run_id_;       ///< The run that made the call.
+  std::string activity_id_;  ///< The calling activity.
+  std::string base_commit_;  ///< The commit the worktree stands at: 40 lowercase hexadecimal digits.
+  std::string state_commit_; ///< The state commit: 40 lowercase hexadecimal digits.
+  std::string store_path_;   ///< The bare repository that keeps the state, an absolute path of at most 4096 bytes.
+  /// The place of the state among the root run's states: 1 for the first, given as each was recorded or set, never equal for
+  /// two states of one root. A state with a higher sequence is the later; the time below can tie.
+  std::uint64_t sequence_{};
+  std::int64_t  recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
 };
 
 /// Records a call's worktree state. The same state again changes nothing; another under the same key is `record_conflict`.
@@ -750,7 +753,7 @@ export struct call_state_row {
 /// @return Success, or `invalid_input`, `record_conflict` or `storage`.
 export [[nodiscard]] auto put_call_state(database& target, call_state_row const& row) -> std::expected<void, error>;
 
-/// The recorded states of a root run's calls, oldest first. A store written before migration 0016 has none.
+/// The recorded states of a root run's calls, in the order of their sequence. A store written before migration 0016 has none.
 /// @param source An open connection.
 /// @param root_run_id The root run.
 /// @return The states, or `invalid_input` or `storage`.

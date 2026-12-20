@@ -3732,7 +3732,8 @@ TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones 
                                       .activity_id_  = "act-1",
                                       .base_commit_  = std::string(40, 'b'),
                                       .state_commit_ = std::string(40, 'a'),
-                                      .store_path_   = "/states/root-1.git"})
+                                      .store_path_   = "/states/root-1.git",
+                                      .sequence_     = 1})
               .has_value());
 
   auto const set = migrator_for(owned_scripts());
@@ -3845,36 +3846,40 @@ TEST_CASE("a start's choices are recorded once under its principal and key and r
   }
 }
 
-TEST_CASE("a call's worktree state is recorded once and read back oldest first", "[store][resume]") {
+TEST_CASE("a call's worktree state is recorded once and read back in the order of its sequence", "[store][resume]") {
   directory const dir;
   auto            db = store::open_writer(dir.path(), identity);
   REQUIRE(db.has_value());
 
-  auto const state = [](std::string_view activity, char digit, std::int64_t at) {
+  auto const state = [](std::string_view activity, char digit, std::uint64_t sequence, std::int64_t at) {
     return store::call_state_row{.root_run_id_    = "root-1",
                                  .run_id_         = "run-1",
                                  .activity_id_    = std::string{activity},
                                  .base_commit_    = std::string(40, 'b'),
                                  .state_commit_   = std::string(40, digit),
                                  .store_path_     = "/states/root-1.git",
+                                 .sequence_       = sequence,
                                  .recorded_at_ms_ = at};
   };
-  REQUIRE(store::put_call_state(*db, state("act-2", 'd', 200)).has_value());
-  REQUIRE(store::put_call_state(*db, state("act-1", 'a', 100)).has_value());
-  CHECK(store::put_call_state(*db, state("act-1", 'a', 100)).has_value());
-  CHECK(store::put_call_state(*db, state("act-1", 'c', 100)).error().code() == store::error_code::record_conflict);
-  auto bad          = state("act-3", 'd', 300);
+  // Two states recorded in the same millisecond, the later one first: the sequence tells them apart.
+  REQUIRE(store::put_call_state(*db, state("act-2", 'd', 2, 100)).has_value());
+  REQUIRE(store::put_call_state(*db, state("act-1", 'a', 1, 100)).has_value());
+  CHECK(store::put_call_state(*db, state("act-1", 'a', 1, 100)).has_value());
+  CHECK(store::put_call_state(*db, state("act-1", 'c', 1, 100)).error().code() == store::error_code::record_conflict);
+  auto bad          = state("act-3", 'd', 3, 300);
   bad.state_commit_ = "HEAD";
   CHECK(store::put_call_state(*db, bad).error().code() == store::error_code::invalid_input);
-  bad             = state("act-3", 'd', 300);
+  bad             = state("act-3", 'd', 3, 300);
   bad.store_path_ = "relative/store.git";
   CHECK(store::put_call_state(*db, bad).error().code() == store::error_code::invalid_input);
+  CHECK(store::put_call_state(*db, state("act-3", 'd', 0, 300)).error().code() == store::error_code::invalid_input);
 
   auto rows = store::call_states(*db, "root-1");
   REQUIRE(rows.has_value());
   REQUIRE(rows->size() == 2);
   CHECK(rows->at(0).activity_id_ == "act-1");
   CHECK(rows->at(0).store_path_ == "/states/root-1.git");
+  CHECK(rows->at(0).sequence_ == 1);
   CHECK(rows->at(1).activity_id_ == "act-2");
   CHECK(store::call_states(*db, "root-2")->empty());
 }

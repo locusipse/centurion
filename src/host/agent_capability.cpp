@@ -102,7 +102,8 @@ public:
                                                                 .activity_id_  = context.activity_id_,
                                                                 .base_commit_  = space.base_commit_,
                                                                 .state_commit_ = space.state_commit_,
-                                                                .store_path_   = space.state_store_});
+                                                                .store_path_   = space.state_store_,
+                                                                .sequence_     = space.state_sequence_});
     if (!put) {
       fail(put.error().message());
     }

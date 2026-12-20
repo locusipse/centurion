@@ -119,6 +119,7 @@ export struct source_state {
 export struct advanced {
   std::string           base_commit_;  ///< The commit the worktree stands at.
   std::string           state_commit_; ///< The state it was set to; empty when none was asked for.
+  std::uint64_t         sequence_{};   ///< Where that state stands among this run's states, given under the root's lock.
   std::filesystem::path store_;        ///< The root run's own store.
   std::filesystem::path worktree_;     ///< The root's worktree.
 };

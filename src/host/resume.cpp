@@ -173,10 +173,10 @@ struct plan {
   store::start_models                models_;
   store::start_models                source_models_;
   std::vector<store::call_state_row> states_;
-  std::string                        base_;         ///< The commit the earlier run's worktree started from, if it recorded one.
-  std::vector<position>              misses_;       ///< The places of the calls that ended the prefix, from the notes.
-  bool                               set_{false};   ///< A reused call has set the worktree to a state in this process.
-  std::int64_t                       set_at_ms_{0}; ///< When the earlier run recorded the latest state a reused call has set.
+  std::string                        base_;       ///< The commit the earlier run's worktree started from, if it recorded one.
+  std::vector<position>              misses_;     ///< The places of the calls that ended the prefix, from the notes.
+  bool                               set_{false}; ///< A reused call has set the worktree to a state in this process.
+  std::uint64_t set_sequence_{0}; ///< Where the earlier run recorded the latest state a reused call has set, among its states.
   std::map<std::string, run_calls, std::less<>> calls_;
 };
 
@@ -515,7 +515,8 @@ class resuming final : public cap::capability {
                                                                        .activity_id_  = context.activity_id_,
                                                                        .base_commit_  = set.base_commit_,
                                                                        .state_commit_ = set.state_commit_,
-                                                                       .store_path_   = set.store_.string()});
+                                                                       .store_path_   = set.store_.string(),
+                                                                       .sequence_     = set.sequence_});
     if (!put) {
       resume_log.warn("the state of a reused call could not be recorded", {{"reason", std::string{put.error().message()}}});
     }
@@ -646,7 +647,7 @@ public:
           source = agent_run::source_state{.store_        = reused->state_->store_path_,
                                            .state_ref_    = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
                                            .state_commit_ = reused->state_->state_commit_,
-                                           .keep_current_ = made->set_ && reused->state_->recorded_at_ms_ < made->set_at_ms_};
+                                           .keep_current_ = made->set_ && reused->state_->sequence_ < made->set_sequence_};
         }
         if (!reused->kept_ref_.empty()) {
           source = agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
@@ -677,8 +678,8 @@ public:
               note(context, "mixed_state", "live_sibling",
                    "the worktree may hold the edits a sibling in the same parallel group made while this state was set");
             }
-            made->set_       = true;
-            made->set_at_ms_ = std::max(made->set_at_ms_, reused->state_->recorded_at_ms_);
+            made->set_          = true;
+            made->set_sequence_ = std::max(made->set_sequence_, reused->state_->sequence_);
           }
         }
       }
