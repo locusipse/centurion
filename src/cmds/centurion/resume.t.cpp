@@ -365,7 +365,8 @@ public:
   /// second answers, the third asks the input's `third`), `gated` (a gate between the first and the second call) or
   /// `parallel` (three items as a parallel group, whose questions are the input's `p1`, `p2` and `p3`, the third by default a
   /// writer, then the call that asks `third`).
-  /// Other input keys change what a call asks: `model`, `budget`, `deadline`, `tools` (`read`) and `schema` (a property name).
+  /// Other input keys change what a call asks: `model`, `budget`, `deadline`, `tools` (`read`), `schema` (a property name) and
+  /// `isolation` (the items of a parallel group each run in a worktree of their own).
   /// With `changes` set, the run ends by reading the shared worktree's changes.
   void install_flow(std::string const& name, int version, std::string const& models) const {
     auto const bundle = _root / (name + "-" + std::to_string(version));
@@ -375,7 +376,7 @@ public:
                       R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[)"
                       R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
                       R"("models":{{"claude":{}}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
-                      R"("max_budget_usd":1,"max_deadline_ms":120000}}}},)"
+                      R"("max_budget_usd":1,"max_deadline_ms":120000,"isolated_worktrees":4}}}},)"
                       R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}},)"
                       R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
                       R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
@@ -402,10 +403,15 @@ local third = (input.third or "Summarise src.") .. (input.schema and " ok-schema
 local answers = {}
 
 if mode == "parallel" then
+  local function item_options()
+    local out = options()
+    if input.isolation then out.isolation = "worktree" end
+    return out
+  end
   local results = wf.parallel({
-    function() return input.p1 or "Summarise README.md. ok-text", options() end,
-    function() return input.p2 or "Summarise NOTES.md. ok-text", options() end,
-    function() return input.p3 or "Edit the notes. edit-files", options() end,
+    function() return input.p1 or "Summarise README.md. ok-text", item_options() end,
+    function() return input.p2 or "Summarise NOTES.md. ok-text", item_options() end,
+    function() return input.p3 or "Edit the notes. edit-files", item_options() end,
   })
   answers[1] = results[1]
   answers[2] = results[2]
@@ -435,16 +441,19 @@ return workflow.complete(json.encode(out))
   }
 
 private:
-  /// The library's child bundle, which a parallel group runs once per item.
+  /// The library's child bundles, which a parallel group runs once per item: version 2's, and version 3's for the items that
+  /// run in a worktree of their own.
   void install_child() const {
-    auto const child = _root / "agent-call";
-    fs::create_directories(child);
-    for (auto const* file : {"bundle.json", "main.lua"}) {
-      fs::copy_file(fs::path{CENTURION_AGENT_CALL} / file, child / file);
+    for (auto const* library : {"agent-call", "agent-call-v3"}) {
+      auto const child = _root / library;
+      fs::create_directories(child);
+      for (auto const* file : {"bundle.json", "main.lua"}) {
+        fs::copy_file(fs::path{CENTURION_AGENT_CALL} / ".." / library / file, child / file);
+      }
+      auto const installed = cli({"bundle", "install", child.string()});
+      INFO(installed.out_ << installed.err_);
+      REQUIRE(installed.code_ == 0);
     }
-    auto const installed = cli({"bundle", "install", child.string()});
-    INFO(installed.out_ << installed.err_);
-    REQUIRE(installed.code_ == 0);
   }
 };
 
@@ -672,19 +681,20 @@ TEST_CASE("a miss that records no place, or one that cannot be read, ends reuse 
 
 TEST_CASE("a process that continues the run never sets the worktree to an older state than one already set", "[resume]") {
   auto w = world{};
-  // The writer is recorded last among the group's states, then the call after the group.
-  constexpr auto input = R"({"mode":"parallel","p3":"Edit the notes. edit-files edit-late","changes":true})";
+  // The writer is the last call: its state is recorded after the two before it, which do not hold its file.
+  constexpr auto input = R"({"first":"Summarise lib. ok-text","third":"Edit the notes. edit-files","changes":true})";
   auto const     first = run_of(w.start_input("first", input));
-  REQUIRE(w.vendor_calls() == 4);
+  REQUIRE(w.vendor_calls() == 3);
   auto const second = run_of(w.start_input("second", input, {"--resume", first}));
-  REQUIRE(w.vendor_calls() == 4);
-  REQUIRE(w.reused(second) == 4);
+  REQUIRE(w.vendor_calls() == 3);
+  REQUIRE(w.reused(second) == 3);
   REQUIRE(read(w.worktree(second) / "NEW.txt") == "a new file\n");
-  // Another process answers an item whose state the earlier run recorded before the writer's: the worktree stays as it is.
+  // Another process answers the first call, whose state the earlier run recorded before the writer's: the worktree stays as it
+  // is.
   w.restart();
-  auto const again = w.call_again(second, "Summarise README.md");
+  auto const again = w.call_again(second, "Summarise lib");
   REQUIRE(again.has_value());
-  CHECK(w.vendor_calls() == 4);
+  CHECK(w.vendor_calls() == 3);
   CHECK(read(w.worktree(second) / "NEW.txt") == "a new file\n");
 }
 
@@ -741,63 +751,58 @@ TEST_CASE("the worktree is as the last reused call left it before anything reads
     CHECK(string_at(again.out_, "/result/changes/diff") == diff);
   }
 
-  SECTION("a group's item that is reused after a sibling's miss still brings its edits") {
-    // The writer is the group's last item, unchanged; item 2 changed.
-    auto const first = w.start_input("first", R"({"mode":"parallel","changes":true})");
+  SECTION("a chain whose last call writes keeps its file each time the earlier run is resumed") {
+    auto const first = w.start_input("first", R"({"first":"Summarise lib. ok-text","third":"Edit the notes. edit-files"})");
     REQUIRE(string_at(first.out_, "/status") == "completed");
-    REQUIRE(w.vendor_calls() == 4);
-    // The reused items finish in any order, and the worktree takes the later state of the earlier run whichever comes first:
-    // the same earlier run is resumed several times.
-    for (auto round = 0; round < 4; ++round) {
+    REQUIRE(w.vendor_calls() == 3);
+    for (auto round = 0; round < 3; ++round) {
       auto const again =
-          w.start_input(std::format("again-{}", round), R"({"mode":"parallel","p2":"Summarise doc. ok-text","changes":true})",
+          w.start_input(std::format("again-{}", round),
+                        R"({"first":"Summarise lib. ok-text","third":"Edit the notes. edit-files","changes":true})",
                         {"--resume", run_of(first)});
       INFO("round " << round << ": " << again.out_ << again.err_);
       REQUIRE(string_at(again.out_, "/status") == "completed");
       auto const run = run_of(again);
-      CHECK(w.reused(run) == 2);
+      CHECK(w.reused(run) == 3);
       CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
       CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
-      CHECK(w.has_note(run, "mixed_state"));
     }
   }
 }
 
-/// Resumes a parallel group's earlier run, whose states' recorded times @p time_of rewrites, and checks that the worktree keeps
-/// the writer's file. The writer waits, so the states of the plain calls are recorded before it makes NEW.txt and do not hold it:
-/// a resume that sets one of them after the writer's removes the writer's file. The reused items are answered at once, in any
-/// order; only the order in which the earlier run recorded its states can tell which is the later.
-template <typename Function> void resume_group_with_times(Function&& time_of) {
-  constexpr auto input = R"({"mode":"parallel","p3":"Edit the notes. edit-files edit-late","changes":true})";
-  constexpr auto again_input =
-      R"({"mode":"parallel","p2":"Summarise doc. ok-text","p3":"Edit the notes. edit-files edit-late","changes":true})";
-  auto const w     = world{};
-  auto const first = w.start_input("first", input);
+/// Resumes a chain's earlier run, whose states' recorded times @p time_of rewrites, and checks that the worktree keeps the
+/// writer's file when a call before the writer is answered again afterwards. The plain calls come before the writer, so their
+/// states do not hold its file: a resume that sets one of them after the writer's removes it. Only the order in which the earlier
+/// run recorded its states can tell which is the later.
+template <typename Function> void resume_chain_with_times(Function&& time_of) {
+  constexpr auto input = R"({"first":"Summarise lib. ok-text","third":"Edit the notes. edit-files","changes":true})";
+  auto           w     = world{};
+  auto const     first = w.start_input("first", input);
   REQUIRE(string_at(first.out_, "/status") == "completed");
   auto const earlier = run_of(first);
   auto const states  = w.call_states(earlier);
-  REQUIRE(states.size() == 4);
+  REQUIRE(states.size() == 3);
   REQUIRE(std::ranges::any_of(states, [](auto const& row) { return !world::holds_new_file(row); }));
   REQUIRE(std::ranges::any_of(states, [](auto const& row) { return world::holds_new_file(row); }));
   w.rewrite_recorded_times(earlier, time_of);
-  for (auto round = 0; round < 2; ++round) {
-    auto const again = w.start_input(std::format("again-{}", round), again_input, {"--resume", earlier});
-    INFO("round " << round << ": " << again.out_ << again.err_);
-    REQUIRE(string_at(again.out_, "/status") == "completed");
-    auto const run = run_of(again);
-    CHECK(w.reused(run) == 2);
-    CHECK(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
-    CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
-  }
+  auto const again = w.start_input("again", input, {"--resume", earlier});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 3);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+  // Another process answers the first call again: the worktree keeps the writer's file whatever the times say.
+  w.restart();
+  REQUIRE(w.call_again(run, "Summarise lib").has_value());
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
 }
 
-TEST_CASE("reused calls of a group whose earlier states were recorded in the same millisecond leave the later state",
-          "[resume]") {
-  resume_group_with_times([](auto const&) { return 1000; });
+TEST_CASE("reused calls whose earlier states were recorded in the same millisecond leave the later state", "[resume]") {
+  resume_chain_with_times([](auto const&) { return 1000; });
 }
 
-TEST_CASE("reused calls of a group leave the later state of the earlier run when its times name the wrong order", "[resume]") {
-  resume_group_with_times([](auto const& row) { return world::holds_new_file(row) ? 1000 : 2000; });
+TEST_CASE("reused calls leave the later state of the earlier run when its times name the wrong order", "[resume]") {
+  resume_chain_with_times([](auto const& row) { return world::holds_new_file(row) ? 1000 : 2000; });
 }
 
 TEST_CASE("an edited call ends the prefix, also where a later call is unchanged", "[resume]") {
@@ -856,22 +861,66 @@ TEST_CASE("a call's budget and deadline alone do not change it, its model, schem
   }
 }
 
-TEST_CASE("in a parallel group where item 2 changed, items 1 and 3 are reused and every call after the group runs live",
-          "[resume]") {
+TEST_CASE("in a parallel group of shared-worktree calls no item is reused, and the calls after the group run live", "[resume]") {
   auto const w     = world{};
   auto const first = run_of(w.start_input("first", R"({"mode":"parallel"})"));
   REQUIRE(w.vendor_calls() == 4);
+  // Item 2 changed. Items 1 and 3 are unchanged, but each left a worktree state beside the states of its siblings, and which of
+  // the siblings this run reaches cannot be known when an item is answered.
   auto const again = w.start_input("again", R"({"mode":"parallel","p2":"Summarise doc. ok-text"})", {"--resume", first});
   INFO(again.out_ << again.err_);
   REQUIRE(string_at(again.out_, "/status") == "completed");
   auto const run = run_of(again);
-  CHECK(w.reused(run) == 2);
-  // Item 2 and the call after the group are made.
-  CHECK(w.vendor_calls() == 6);
+  CHECK(w.reused(run) == 0);
+  CHECK(w.vendor_calls() == 8);
   auto const missed = w.misses(run);
+  CHECK(std::ranges::count(missed, "group_sibling_state") == 2);
   CHECK(std::ranges::count(missed, "input_changed") == 1);
   CHECK(std::ranges::count(missed, "after_earlier_miss") == 1);
-  CHECK(missed.size() == 2);
+  CHECK(missed.size() == 4);
+}
+
+TEST_CASE("a shared-worktree item whose sibling in the earlier group is not made again is not reused", "[resume]") {
+  auto const w = world{};
+  // The writer is item 1 and ends at once; item 2 waits, so its state holds the writer's file. The third item reads only.
+  constexpr auto input = R"({"mode":"parallel","p1":"Edit the notes. edit-files","p2":"Summarise NOTES.md. ok-text pause-text",)"
+                         R"("p3":"Summarise src. ok-text","changes":true})";
+  auto const     first = w.start_input("first", input);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  REQUIRE(w.vendor_calls() == 4);
+  auto const states = w.call_states(run_of(first));
+  REQUIRE(std::ranges::any_of(states, [](auto const& row) { return world::holds_new_file(row); }));
+
+  // This run's item 1 no longer writes. Item 2 is unchanged, but the state it was left in holds item 1's edits, which this run
+  // never makes: it must run live, and the worktree must not hold the file.
+  auto const again =
+      w.start_input("again",
+                    R"({"mode":"parallel","p1":"Summarise README.md. ok-text",)"
+                    R"("p2":"Summarise NOTES.md. ok-text pause-text","p3":"Summarise src. ok-text","changes":true})",
+                    {"--resume", run_of(first)});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 0);
+  CHECK(std::ranges::count(w.misses(run), "group_sibling_state") >= 1);
+  CHECK_FALSE(fs::exists(w.worktree(run) / "NEW.txt"));
+  CHECK_FALSE(string_at(again.out_, "/result/changes/diff").contains("+a new file"));
+}
+
+TEST_CASE("the items of a parallel group that each run in a worktree of their own are reused as before", "[resume]") {
+  auto const w     = world{};
+  auto const first = w.start_input("first", R"({"mode":"parallel","isolation":true})");
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  REQUIRE(w.vendor_calls() == 4);
+  auto const again = w.start_input("again", R"({"mode":"parallel","isolation":true,"p2":"Summarise doc. ok-text"})",
+                                   {"--resume", run_of(first)});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 2);
+  CHECK(w.vendor_calls() == 6);
+  CHECK(std::ranges::count(w.misses(run), "group_sibling_state") == 0);
 }
 
 TEST_CASE("a resumed run's worktree holds what a reused writer made, not what a failed call began", "[resume]") {

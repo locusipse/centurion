@@ -83,7 +83,7 @@ bundle.
   as the last reused call left it for everything that reads it, and the edits
   of a call that failed in `RUN` are not there. A resumed run can itself be
   resumed. A call for which nothing was reused has a note saying why (for
-  example `input_changed`, `input_refused`, `after_earlier_miss`,
+  example `input_changed`, `input_refused`, `after_earlier_miss`, `group_sibling_state`,
   `source_failed`, `worktree_state_missing` or `resume_base_missing`), which
   `centurion run metrics RUN` prints.
 

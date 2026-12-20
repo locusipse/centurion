@@ -597,4 +597,76 @@ TEST_CASE("no state of the shared worktree is recorded or set while a process of
   CHECK(set->state_commit_ == earlier->workspace_->state_commit_);
   CHECK(std::filesystem::exists(f.worktrees_ / resumed / "NEW.txt"));
 }
+
+// The marker that says a call's leader id could not be read: a process of the call may still write the worktree, so the state
+// of the worktree is not recorded after a call while the marker is there, and is again once it is gone.
+TEST_CASE("no state of the shared worktree is recorded while the marker of an unread leader is beside it",
+          "[host][agent][isolated]") {
+  auto const f      = fixture{};
+  auto const first  = fixture::scope(uuid());
+  auto const root   = first.root_run_id_;
+  auto const marker = f.worktrees_ / (root + ".unread");
+
+  auto const earlier = runner::run(first, f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(earlier);
+  REQUIRE(earlier->workspace_);
+  CHECK(earlier->workspace_->state_commit_.size() == 40);
+
+  {
+    auto const out = std::ofstream{marker};
+    REQUIRE(out.good());
+  }
+  auto const held = runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(held);
+  CHECK(held->outcome_ == outcome::completed);
+  CHECK(held->workspace_->state_commit_.empty());
+  CHECK(held->workspace_->state_store_.empty());
+  CHECK(held->workspace_->state_sequence_ == 0);
+  // The host never removes the marker.
+  CHECK(std::filesystem::exists(marker));
+
+  std::filesystem::remove(marker);
+  auto const free = runner::run(fixture::scope(root), f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(free);
+  CHECK(free->workspace_->state_commit_.size() == 40);
+  CHECK(free->workspace_->state_sequence_ > earlier->workspace_->state_sequence_);
+}
+
+// The place of the last state a resumed run has set is kept whole, whatever the process does next: written beside the file and
+// renamed over it, so no half-written file is ever read and no temporary one is left.
+TEST_CASE("the place of the states a resumed run has set is kept by replacing the file", "[host][agent][isolated]") {
+  auto const f       = fixture{};
+  auto const first   = fixture::scope(uuid());
+  auto const earlier = runner::run(first, f.call("edit-files", false), f.limits(), f.settings_);
+  REQUIRE(earlier);
+  REQUIRE(earlier->workspace_);
+  auto const resumed = uuid();
+  auto const source  = runner::source_state{.store_           = earlier->workspace_->state_store_,
+                                            .state_ref_       = "refs/centurion/states/" + first.activity_id_,
+                                            .state_commit_    = earlier->workspace_->state_commit_,
+                                            .source_sequence_ = 7};
+  auto const set = runner::advance(fixture::scope(resumed), f.limits(), f.settings_, earlier->workspace_->base_commit_, source);
+  REQUIRE(set);
+  auto const kept = f.worktrees_ / (resumed + ".reused");
+  REQUIRE(std::filesystem::exists(kept));
+  auto in    = std::ifstream{kept};
+  auto place = std::uint64_t{};
+  REQUIRE(static_cast<bool>(in >> place));
+  CHECK(place == 7);
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / (resumed + ".reused.tmp")));
+
+  // A state the earlier run recorded before the kept place does not set the worktree back.
+  auto const older = runner::source_state{.store_           = earlier->workspace_->state_store_,
+                                          .state_ref_       = "refs/centurion/states/" + first.activity_id_,
+                                          .state_commit_    = earlier->workspace_->state_commit_,
+                                          .source_sequence_ = 3};
+  auto const kept_state =
+      runner::advance(fixture::scope(resumed), f.limits(), f.settings_, earlier->workspace_->base_commit_, older);
+  REQUIRE(kept_state);
+  CHECK(kept_state->sequence_ == set->sequence_);
+  auto again = std::ifstream{kept};
+  place      = 0;
+  REQUIRE(static_cast<bool>(again >> place));
+  CHECK(place == 7);
+}
 #endif

@@ -508,6 +508,22 @@ class resuming final : public cap::capability {
       if (state == made.states_.end()) {
         return miss{"worktree_state_missing", "the earlier run recorded no worktree state after this call"};
       }
+      // A state of another item of the call's parallel group may hold edits that this run never makes, and which of the group's
+      // calls this run reaches cannot be told when this one is answered: the state would stand on them silently.
+      for (auto const& sibling : made.states_) {
+        if (&sibling == &*state) {
+          continue;
+        }
+        auto const place = state_place_of(v, made, sibling);
+        if (!place) {
+          return miss{"source_unreadable", place.error()};
+        }
+        if (exempt(*place, where)) {
+          return miss{
+              "group_sibling_state",
+              "a sibling in the same parallel group left a worktree state in the earlier run, which this run may not make"};
+        }
+      }
       // The state stands on every edit the earlier run made before it: a call of it that this run did not answer, outside the
       // call's own group, means those edits were not made here.
       if (auto skipped = skipped_before(v, made, *state, where)) {

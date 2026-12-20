@@ -663,6 +663,39 @@ auto reused_file(roots const& place, scope const& where) -> std::filesystem::pat
   return place.worktrees_ / (where.root_run_id_ + ".reused");
 }
 
+/// Replaces the file at @p path with @p bytes so that a reader finds the old bytes or the new ones, never a part: written to a
+/// temporary file in the same directory, flushed to disk, then renamed over the file. Taken under the root's lock, which is
+/// the only writer of the names it uses.
+auto replace_file(std::filesystem::path const& path, std::string_view bytes) -> bool {
+  auto const temporary = std::filesystem::path{path.string() + ".tmp"};
+  auto const fd        = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd == -1) {
+    return false;
+  }
+  auto healthy = true;
+  while (healthy && !bytes.empty()) {
+    auto const count = ::write(fd, bytes.data(), bytes.size());
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    healthy = count > 0;
+    if (healthy) {
+      bytes.remove_prefix(static_cast<std::size_t>(count));
+    }
+  }
+  healthy    = healthy && ::fsync(fd) == 0;
+  healthy    = ::close(fd) == 0 && healthy;
+  auto error = std::error_code{};
+  if (healthy) {
+    std::filesystem::rename(temporary, path, error);
+  }
+  if (!healthy || error) {
+    std::filesystem::remove(temporary, error);
+    return false;
+  }
+  return true;
+}
+
 /// How many states the root's worktree has had so far; none when the file is not there.
 auto sequence_now(std::filesystem::path const& file) -> std::uint64_t {
   auto in    = std::ifstream{file};
@@ -1738,11 +1771,15 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
     // A state the earlier run recorded later has set the worktree already, in this process or another: a sibling of the same
     // parallel group that it finished later, or a call this process answers again. Going back to this call's state would remove
     // that later call's edits. The call's state is the worktree's.
-    if (auto const current = store->resolve(worktree_ref); current && store->point(state_ref(where.activity_id_), *current)) {
-      out.state_commit_ = *current;
-      out.sequence_     = sequence_now(sequence_file(*place, where));
-      return out;
+    // When the current state cannot be read or named, the call fails: going back to the older state would remove the later call's
+    // edits.
+    auto const current = store->resolve(worktree_ref);
+    if (!current || !store->point(state_ref(where.activity_id_), *current)) {
+      return fail(failure::failed, "the state the worktree already holds could not be read or named");
     }
+    out.state_commit_ = *current;
+    out.sequence_     = sequence_now(sequence_file(*place, where));
+    return out;
   }
   if (!source->kept_ref_.empty() && !store->fetch(source->store_, source->kept_ref_, source->kept_ref_)) {
     return fail(failure::source_missing, "the earlier run's kept worktree cannot be copied");
@@ -1770,9 +1807,7 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
     return fail(failure::failed, "the place of the state the worktree was set to could not be recorded");
   }
   if (source->source_sequence_ != 0 && source->source_sequence_ > sequence_now(reused_at)) {
-    auto kept = std::ofstream{reused_at, std::ios::trunc};
-    kept << source->source_sequence_ << '\n';
-    if (!kept.flush()) {
+    if (!replace_file(reused_at, std::format("{}\n", source->source_sequence_))) {
       return fail(failure::failed, "the place of the state the worktree was set to could not be kept");
     }
   }

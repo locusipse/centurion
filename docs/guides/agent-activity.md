@@ -496,18 +496,27 @@ workspace changes, the spec capability, a call that runs live and a run whose
 calls were all reused. A reused call's result names the new run's worktree
 (`workspace.path`), and a reused isolated call's `workspace.store` names the
 new run's store, which holds a copy of the kept commit under the same ref.
-The edits of a call that failed in `RUN` are never in it. The calls of a parallel
-group are answered at once and in any order; the worktree takes the state that
-`RUN` recorded last, which each row in `call_states` says by a sequence number
-given under the root's lock as the state was recorded, never by its time, so two
-states recorded in the same millisecond keep their order. The largest of those numbers
-that a resumed run has set is kept in a file beside the root's worktree, under the same
-lock, and `advance` decides from it: a process that continues the run never sets an
-older state than one already set. A call is reused from a state only when every state
-`RUN` recorded before it, outside the call's own parallel group, was answered in this
-run too (`earlier_call_skipped` otherwise): a call that this run no longer makes, or
-makes as another kind of call, leaves its edits out of the worktree, and a later call
-must not stand on them.
+The edits of a call that failed in `RUN` are never in it. The worktree takes
+the state that `RUN` recorded last, which each row in `call_states` says by a
+sequence number given under the root's lock as the state was recorded, never by its
+time, so two states recorded in the same millisecond keep their order. The largest of
+those numbers that a resumed run has set is kept in a file beside the root's worktree,
+replaced whole under the same lock, and `advance` decides from it: a process that
+continues the run never sets an older state than one already set, and a call fails
+when the state the worktree already holds cannot be read, instead of going back to
+an older one. A call is reused from a state only when every state `RUN` recorded
+before it was answered in this run too (`earlier_call_skipped` otherwise): a call that
+this run no longer makes, or makes as another kind of call, leaves its edits out of
+the worktree, and a later call must not stand on them.
+
+A shared-worktree call inside a parallel group is reused only when the group of
+`RUN` held no worktree state of another item (`group_sibling_state` otherwise). The
+items of a group are answered at once and in any order, so when one is answered it
+cannot be known whether this run reaches the others, and a state taken after a
+sibling's edits would hold them silently. This gives up some reuse for correctness:
+a group of shared-worktree calls that made states is made again whole. Items that run
+with `isolation: 'worktree'` have no state in the shared worktree and are reused as
+before.
 
 It needs the commit the earlier worktree started from: if the repository no
 longer has it, nothing is reused (`resume_base_missing`) and the worktree is
