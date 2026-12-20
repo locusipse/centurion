@@ -39,7 +39,15 @@ What changed in each tagged release of this repository, newest first.
   worktree. A Claude call's sandbox may not write the worktree's `.git`. A call's process group is ended when the call ends,
   whatever the outcome, and a process of a Codex call that left the group is
   found by the profile it runs under and ended; one that cannot be ended stops
-  the recording of its root's worktrees until it is gone. A Claude call's commands may not read
+  the recording of its root's worktrees until it is gone. The host's removal of an
+  unchanged isolated worktree, the hash of a blob id and the merge that sets a
+  worktree to a state run under the same profile (the removal writes only the
+  worktree and the repository's records of worktrees; the merge writes only the
+  worktree and the store's temporary files), each selected process is looked at
+  again right before it is signalled, a Claude call that can edit files is denied
+  `Edit(./.git)` and `Edit(./.git/**)`, and a call whose leader's id could not be
+  read leaves a `<worktree>.unread` file that stops the recording and removal of
+  its worktree. A Claude call's commands may not read
   another run's worktrees, as well as the state stores. The guide records the
   limits: the repository's `config` is readable to a call, Darwin
   notifications cross profiles, and a Claude command's escaped process is not found.
