@@ -636,7 +636,8 @@ auto serve_stop(engine::commands::context& invocation, serve_stop_values const& 
 
 /// `serve`, `serve status` and `serve stop`, for a tree's root, in the capacity profile @p Caps: the commands of `centuriond`
 /// and, as an alias, of `centurion`. Their handlers are `serve_handlers`.
-/// @tparam Caps The capacity profile of the tree; its `max_text_` holds `serve`'s help, 192 characters.
+/// @tparam Caps The capacity profile of the tree; its `max_text_` holds `serve`'s help, 192 characters, and its `max_name_`
+/// the longest name or value, `CENTURION_DATABASE` (18 characters).
 /// @return The subtree.
 export template <etcli::capacities Caps> [[nodiscard]] consteval auto serve_family() -> etcli::command_tree<Caps> {
   using profile = etcli::declaration_profile<Caps>;
@@ -693,8 +694,10 @@ export [[nodiscard]] inline auto serve_handlers(engine::commands::session& host)
   };
 }
 
-/// `centuriond`'s capacity profile: the root, `serve`, `serve status` and `serve stop`, with `serve`'s help whole.
-export inline constexpr etcli::capacities command_capacities{.max_text_          = 200,
+/// `centuriond`'s capacity profile: the root, `serve`, `serve status` and `serve stop`, with `serve`'s help whole in
+/// `max_text_`. `max_name_` holds the longest name or value, the variable `CENTURION_DATABASE` (18 characters).
+export inline constexpr etcli::capacities command_capacities{.max_name_          = 18,
+                                                             .max_text_          = 200,
                                                              .max_aliases_       = 1,
                                                              .max_candidates_    = 3,
                                                              .max_options_       = 5,

@@ -4,9 +4,9 @@
 /// The tree holds the engine's families (`db`, `bundle`, `script`, `definition`, `interaction`, and `run` with `run watch` and
 /// `run metrics` placed in its group), Centurion's `serve` commands (`centurion.daemon`'s, the same `centuriond` runs) and
 /// Centurion's own commands. The help of each command is the text it has always had, whole: `capacities.max_text_` is sized
-/// for the longest. `application.cpp` builds the handler table that goes with the tree; `command-surface.txt` is the list of
-/// every command path, positional, option and environment variable taken before the move, and a test compares it with this
-/// constant.
+/// for the longest, and `capacities.max_name_` for the longest name or value. `application.cpp` builds the handler table that
+/// goes with the tree; `command-surface.txt` is the list of every command path, positional, option and environment variable
+/// taken before the move, and a test compares it with this constant.
 export module centurion.cmd.centurion.tree;
 
 import std;
@@ -20,8 +20,10 @@ namespace centurion::cmd::centurion {
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
 /// claude-print`, `colours codex-exec` and `colours codex-interactive`; 79 without them), 24 subcommands of the root, eight
 /// options of `script run`, `eval` and `colours run-reviewed`, the four positionals of `colours run-reviewed`, one alias, and
-/// four choices (the `--kind` of `annotate add`). `max_text_` holds the longest help text, `eval`'s, whole.
-export inline constexpr etcli::capacities capacities{.max_text_          = 288,
+/// four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
+/// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
+export inline constexpr etcli::capacities capacities{.max_name_          = 22,
+                                                     .max_text_          = 288,
                                                      .max_aliases_       = 1,
                                                      .max_candidates_    = 4,
                                                      .max_options_       = 8,
