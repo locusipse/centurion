@@ -314,6 +314,10 @@ cannot read for a regular file of the same size and make an unconfined git
 store that file's bytes as the worktree's; under the profile the open fails, the
 recording fails, and the call's worktree is kept with no ref. The host must not
 run inside a Seatbelt profile itself, as one cannot be applied inside another.
+The profile runs Apple's real git program, found once outside the profile through
+`xcode-select`, and not the `/usr/bin/git` shim: the shim asks the
+developer-tools services for that program, the profile denies them, and each call
+would wait seconds.
 The
 call's working directory, its `Read(./**)` and `Edit(./**)` rules, its command
 sandbox and Codex's `--cd` are that worktree. A path that already exists is
