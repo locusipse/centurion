@@ -136,12 +136,9 @@ Register every new README or spec in this table or from a linked document.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
-- `src/host/`: `centurion.host`, Centurion's composition of the engine: the
-  registry of its activities and its runtime options. `store_capability` is the
-  `store.put` capability behind `centurion.store@1`; the runtime
-  options derive the store's file from the database path and `CENTURION_STORE`,
-  and each binary's `main.cpp` resolves `--database` first so the binaries and the test
-  fixtures name the same file. `spec_capability` is `store.document` behind
+- `src/capabilities/`: `centurion.capabilities`, the capabilities Centurion serves to a workflow
+  and what they stand on; nothing here imports `centurion.host`, which registers them. `store_capability` is the
+  `store.put` capability behind `centurion.store@1`. `spec_capability` is `store.document` behind
   `centurion.store-document@1`: it writes each spec version to the store and
   reads a stored comment batch, over the same store options.
   `agent_run` runs the agent activity's calls: `claude -p`; for every version 2
@@ -150,7 +147,7 @@ Register every new README or spec in this table or from a linked document.
   under the grant's prefixes and Claude Code's sandbox
   (`agent.run/claude-headless@2`),
   read by `session_stdout::read_claude_stream`; and, for a
-  version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`), whose fake is `testdata/fake-codex`, under a
+  version 2 Codex call, `codex exec --json` (`agent.run/codex-exec@1`), whose fake is `src/host/testdata/fake-codex`, under a
   permission profile the host writes for each call (`agent_contract::codex_profile_config`; the repository's git directory
   is read-only in it) that `codex sandbox` checks once per process, with no model; `state_store` is the bare
   repository of worktree states for each root run, `states/<root run id>.git`, the only place Centurion commits a
@@ -162,23 +159,7 @@ Register every new README or spec in this table or from a linked document.
   before it launches. `model_call_record` builds the `model_calls` row of a
   finished call, from a turn's result or an agent call's receipt, and writes it
   (a failed write is logged and never fails the call); `agent_capability` and
-  `turn_capability` call it when a call ends, each attempt writing its own row. `recording` holds the key a turn is matched by (the SHA-256 of
-  its input as canonical JSON, without `max_budget_usd` and `deadline_ms`),
-  the recordings file (JSON lines, sorted and unique) and the export of an
-  effect log's turns, and `replay` the substitutes of the replay backend: a
-  `turn.call` labelled `replay` that answers from a recordings file and
-  fails `not_recorded` on a miss, and `agent.run` and `session.run`
-  substitutes that fail `not_replayable`; `host::replay_runtime_options`
-  swaps them into a runtime of its own, never `centuriond`'s.
-  `model_override` wraps `turn.call` so a live eval's `--model VENDOR=MODEL`
-  rewrites the model of that vendor's turns before the real capability sees
-  them; any other turn passes unchanged. `start_choices` reads what a
-  `delivery start` chose (models, a run to resume from) from the store under
-  the run's request key, and `resume` wraps `agent.run` and `turn.call` to
-  answer an unchanged call from that run's recorded result: it keeps each miss
-  with its place in `resume_notes`, sets the root's worktree through
-  `agent_run::advance` (under the root's lock, through `state_store`) at every
-  reused call, and writes the `call_states` and `model_calls` rows.
+  `turn_capability` call it when a call ends, each attempt writing its own row.
   `turn_contract` and `turn_capability` are `turn.call`
   behind `centurion.turn@1`: one turn with no vendor tool, run by
   `agent_run::run_turn` in an empty directory under `centurion.supervisor`,
@@ -208,6 +189,32 @@ Register every new README or spec in this table or from a linked document.
   span names the calling activity's type, a
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.
+- `src/host/`: `centurion.host`, Centurion's composition of the engine: the
+  registry of its activities and its runtime options, which register the
+  capabilities of `src/capabilities/` (it imports them; none imports it). The runtime
+  options derive the store's file from the database path and `CENTURION_STORE`,
+  and each binary's `main.cpp` resolves `--database` first so the binaries and the test
+  fixtures name the same file. The fakes, bundles and fixtures the tests of both folders
+  share are in `src/host/testdata/`. `session_run` and `colours_session` (with `colours_live` on a
+  build with the Impulsor session library) start the private session runtime and drive the
+  `session.run` capabilities through it, so they stay with the composition they build on.
+  `recording` holds the key a turn is matched by (the SHA-256 of
+  its input as canonical JSON, without `max_budget_usd` and `deadline_ms`),
+  the recordings file (JSON lines, sorted and unique) and the export of an
+  effect log's turns, and `replay` the substitutes of the replay backend: a
+  `turn.call` labelled `replay` that answers from a recordings file and
+  fails `not_recorded` on a miss, and `agent.run` and `session.run`
+  substitutes that fail `not_replayable`; `host::replay_runtime_options`
+  swaps them into a runtime of its own, never `centuriond`'s.
+  `model_override` wraps `turn.call` so a live eval's `--model VENDOR=MODEL`
+  rewrites the model of that vendor's turns before the real capability sees
+  them; any other turn passes unchanged. `start_choices` reads what a
+  `delivery start` chose (models, a run to resume from) from the store under
+  the run's request key, and `resume` wraps `agent.run` and `turn.call` to
+  answer an unchanged call from that run's recorded result: it keeps each miss
+  with its place in `resume_notes`, sets the root's worktree through
+  `agent_run::advance` (under the root's lock, through `state_store`) at every
+  reused call, and writes the `call_states` and `model_calls` rows.
 - `src/daemon/`: `centurion.daemon`, `centuriond`'s composition: the
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,
@@ -351,7 +358,7 @@ design documents are answered in the issue.
   `scripts/check-boundary.py` fails when the store or its migrations name
   `ATTACH`, the engine's migrator or an engine table, when a registration the
   engine sees (an activity, capability, signal or interaction prompt in
-  `host.cpp`, the capability files of `src/host` and `src/daemon` or `lua/workflow.lua`, or an activity-key
+  `host.cpp`, the capability files of `src/capabilities`, `src/host` and `src/daemon` or `lua/workflow.lua`, or an activity-key
   template in `lua/*.lua`) or a key or child group name in the delivery bundles
   (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
   words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
@@ -389,8 +396,8 @@ design documents are answered in the issue.
   or git sources for third-party dependencies. First-party Impulsor is
   pinned as a library-only source submodule ([docs/impulsor.md](docs/impulsor.md)).
   One exception: the system's libcurl, 7.85.0 or later with HTTPS, found by
-  [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the host
-  library, whose `centurion.host.https` is the only code that includes curl's
+  [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the capabilities
+  library, whose `centurion.capabilities.https` is the only code that includes curl's
   headers ([docs/engine.md](docs/engine.md#the-systems-libcurl)).
 - **Docs** change in the same commit as what they describe. The design
   documents (spec, architecture, ADRs) are the maintainers', kept privately,
@@ -441,7 +448,7 @@ The migration tests are the `[store]` cases in `src/store/store.t.cpp`: fresh
 initialization, a repeated and a racing migrate, revert and reapply, a tampered
 applied script and an unknown applied version, readers that write nothing (an
 unmigrated file, a store that is behind, one that is ahead), the spec record's
-write rules, and a grep that the store names no engine table. The `[store]` cases in `src/host/store_capability.t.cpp` cover the
+write rules, and a grep that the store names no engine table. The `[store]` cases in `src/capabilities/store_capability.t.cpp` cover the
 capability (write, retry past the commit, replay and resume, conflict, refusals, location)
 and the one in `src/cmds/centurion/centurion.t.cpp` checks that `main`'s
 database resolution agrees with the engine's. They run in both presets. SQLFluff must be installed (`sqlfluff` on the

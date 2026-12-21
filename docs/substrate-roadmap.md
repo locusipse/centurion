@@ -149,7 +149,7 @@ the workflow finished after detaching the TUI.
 
 The [guest image recipe](../src/host/testdata/colours-guest/Dockerfile)
 pins the client versions. The first test harness pins the exact local image
-ID recorded in [the guest verifier](../src/host/session_docker.cpp).
+ID recorded in [the guest verifier](../src/capabilities/session_docker.cpp).
 Rebuilding the recipe can produce a different image ID. The verifier
 rejects that image until its identity has been reviewed and pinned.
 

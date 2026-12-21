@@ -4,7 +4,7 @@
 -- The cases are written for a real model: a plain question, a choice among values the schema lists, and a request to use a
 -- tool. The scorers check structure (the choice is one the schema allows, the tool and its input are well formed) and a fact
 -- (the sky is blue), never exact wording. Replies that only a fake can produce on demand, such as an empty reply or a vendor
--- that runs a shell of its own, are tested in the C++ suite (src/host/turn.t.cpp, src/cmds/centurion/tool_loop.t.cpp), not here.
+-- that runs a shell of its own, are tested in the C++ suite (src/capabilities/turn.t.cpp, src/cmds/centurion/tool_loop.t.cpp), not here.
 --
 -- Run it replayed (no login, no key, no network), from the repository root:
 --   centurion eval ./lua

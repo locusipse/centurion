@@ -4,6 +4,11 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The host module is two: `centurion.capabilities` (`src/capabilities/`) holds the
+  capabilities and what they stand on, and `centurion.host` (`src/host/`) keeps
+  the composition that registers them. The moved modules are renamed
+  `centurion.capabilities.<name>`, in the namespace `centurion::capabilities`.
+  Nothing a caller sees changes. The boundary check scans both folders.
 - Every capability stands on one base, `centurion.capability`, which owns who
   may call it (declared, with no default), the reading of a grant's limits, the
   refusal helper, the lazily started worker pool and the start-time check of a
