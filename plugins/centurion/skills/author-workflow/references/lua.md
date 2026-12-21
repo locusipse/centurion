@@ -46,6 +46,20 @@ Child runs inherit grants from the parent. On v11 and newer, a child can
 narrow the inherited set where supported. For Impulsor work, see the
 [session admission boundary](validation.md#hand-off-for-submission).
 
+**Which capabilities refuse a script run.** Every capability declares who may
+call it. `agent.run`, `turn.call`, `workspace.read`, `workspace.changes`,
+`store.put`, `store.read`, `store.document` and `spec.review` admit an
+installed bundle only: a call from a `script run`, or from a run whose grants a
+script fixed, fails with that capability's own admission code (for example
+`agent_admission_refused`, `read_admission_refused`, `workspace_admission_refused`,
+`store_admission_refused`, `spec_admission_refused`, `turn_admission_refused`,
+`review_admission_refused`). `process.exec` and `clock` are open: they check
+no origin, so a script run that holds their grant is not refused at admission
+and the grant alone limits the call. Nobody has decided that they should stay
+open; do not rely on it, and author as if a script run were refused by
+every capability. `session.run` is open too, but only the host's controlled
+session workflow can hold it.
+
 ## Start a long run with `centurion delivery start`
 
 A run that waits at gates for hours needs more than the default budget of 30

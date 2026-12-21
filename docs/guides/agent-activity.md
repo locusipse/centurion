@@ -30,6 +30,9 @@ closes the models, efforts, tools (Read, Grep, Glob, Edit, Write), a budget of
 at most 20 USD and a deadline of at most 1,500,000 ms. Each call must lie
 within it. Only an installed bundle is admitted: a `script run` that asks for
 the grant starts and then fails at the call with `agent_admission_refused`.
+Most capabilities refuse a script run this way, each with its own code;
+`process.exec` and `clock` do not check the origin, and whether they should is
+undecided, so do not rely on a script run being served by them.
 
 **Run.** Install the bundle and start it with its input. `--local` runs it in
 this process, so no daemon is needed. A start that waits in-process runs the
@@ -94,7 +97,15 @@ the same way. Its result's `tools` lists each tool use other than Bash (at most
 `Grep`'s and `Glob`'s pattern and path, cut at 512 bytes) and `ran`, `failed`
 or `denied`. Telemetry gets only tool names: an `agent tool denied` record for
 each refusal, `tool_uses` and `tool_denials` on `agent run exited`, the counter
-`centurion.agent.tool_denials`, and the call's `position` on its span.
+`centurion.agent.tool_denials`, and the call's `position` on its span. A
+refused Bash command counts like a refused tool, though it is listed in
+`commands` and not in `permission_denials`, and so does a command Codex
+declined. Each refusal names the `layer` that refused it: `permission_rule`
+for Claude Code's permission rules (which carry the grant's command prefixes
+and read directories) and `sandbox` for a Codex command its permission profile
+does not allow. A command the operating system's sandbox stopped inside an
+allowed call is `failed`, not refused: telemetry never reads command output,
+so it names no layer for it.
 
 **What else runs, and what the agent is told.** Besides the prefixes, Claude
 Code runs its own read-only commands (`ls`, `cat`, `head`, `tail`, `grep`,
@@ -215,7 +226,14 @@ signalled. A process's sandbox profile, its working directory and the files it
 holds open are never used to pick it: the system's daemons and the helpers of
 your applications run under profiles that let them write what a call's does, and
 a call can move or link files so that another process of yours seems to hold
-them. If a process cannot be ended, its id is written to
+them. When a call ends, the log says what was done to these processes:
+`agent call processes ended` gives how many were `found`, how many `ended`
+and how many are `left`, the ids of those left in `left_pids`, and whether the
+`.leftover` file or the `.unread` marker below was written; it is a warning
+when any process is left or the leader could not be read. The counter
+`centurion.agent.call_processes` counts them by vendor and `state` (`found`,
+`ended`, `left`). A call that found none says `found` 0, as when the terminal
+ended the group first. If a process cannot be ended, its id is written to
 `<worktrees root>/<root run id>.leftover`, and while any process listed there is
 alive no state of that root's worktrees is recorded: an isolated call of the
 root is refused `worktree_failed`, and a kept worktree is kept with no ref. The
@@ -334,7 +352,9 @@ The result holds the build's answer, the review's `verdict` and `findings`,
 `commands` (each command the build ran, with its exit code, or `denied`) and
 `vendors` `["claude","codex"]`. `run watch` and `run history` name each
 call's vendor, and `run effects` its implementation,
-`agent.run/claude-headless@2` or `agent.run/codex-exec@1`. The test suite
+`agent.run/claude-headless@2` or `agent.run/codex-exec@1` (a version 1 call
+shows `agent.run/claude-headless@1`; a reused call shows the implementation
+that produced the result it returns). The test suite
 runs the example against both fakes
 (`src/cmds/centurion/centurion.t.cpp`, tag `[example]`).
 
@@ -535,7 +555,16 @@ prefix for every later call. In a
 parallel group, a call whose state was set while a sibling ran live, or that
 ran live after a sibling's state was set, has a `mixed_state` note.
 `centurion run metrics` counts a reused call apart from a real one, with no
-tokens, cost or latency, and lists the notes of a resumed run.
+tokens, cost or latency, and lists the notes of a resumed run. Telemetry
+tells them apart too: a reused call's span has `reused` true and
+`reuse_source_run`, the log has one `agent call reused` record and no
+`agent run started` or `agent run exited`, and the counter
+`centurion.agent.calls_reused` counts it, while `centurion.agent.tokens`,
+`centurion.agent.cost` and `centurion.agent.duration` count only calls that ran
+(the recorded result of a reused call still carries the earlier call's usage).
+A call that ran live in a resumed run has `reused` false and `resume_miss`, the
+reason's name (such as `input_changed`), on its span and its `agent run exited`
+record; `agent run started` is logged when the process is about to launch.
 
 Limits that stay. The resume wrapper's plans, and the reader of the start's choices, keep one entry for
 each root run they have seen until the process ends: a daemon that lives long holds one entry per
