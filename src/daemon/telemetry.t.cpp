@@ -366,6 +366,34 @@ public:
   }
 };
 
+/// An `agent.run` stand-in that answers with the given result text, which may name a command's text.
+class scripted_agent final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  std::string                _text;
+
+public:
+  explicit scripted_agent(std::string text) : _text(std::move(text)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    auto value  = json::document::parse(_text);
+    auto record = json::document::parse(_text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "scripted_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
 /// An `agent.run` stand-in whose receipt ends as given: its outcome and, when set, its exit code.
 class ended_agent final : public cap::capability {
   cap::capability_descriptor _descriptor{.name_                 = "agent.run",
@@ -650,6 +678,58 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
     }
   }
   CHECK(metrics.contains("centurion.agent.tool_denials"));
+}
+
+// A command the vendor refused is a refusal like a refused tool: the result lists it in `commands` as `denied`, not in
+// `permission_denials`, and it was never counted. Each is logged and counted with the layer that refused it, and its text
+// is never exported.
+TEST_CASE("a refused command is logged and counted with the layer that refused it, and its text is not exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const claude    = host::observe(std::make_shared<scripted_agent>(std::format(
+        R"({{"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
+        R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}},)"
+        R"({{"command":"make test","exit_code":0,"status":"ran"}}],"commands_truncated":false,"tools":[]}})",
+        planted)));
+    auto const codex     = host::observe(std::make_shared<scripted_agent>(std::format(
+        R"({{"outcome":"completed","vendor":"codex","model":"codex-test","permission_denials":[],)"
+        R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}}],"commands_truncated":false}})",
+        planted)));
+    REQUIRE(call_agent(*claude, "", 1).has_value());
+    REQUIRE(call_agent(*codex, "", 2).has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+    CHECK_FALSE(request.body_.contains("/tmp/"));
+  }
+  auto const  logs   = items_of(requests, "/v1/logs");
+  auto const* bash   = find_item(logs, "agent tool denied", "tool", "Bash");
+  auto const* sandbx = find_item(logs, "agent tool denied", "tool", "command");
+  REQUIRE(bash != nullptr);
+  REQUIRE(sandbx != nullptr);
+  CHECK(bash->attributes_.at("layer") == "permission_rule");
+  CHECK(bash->attributes_.at("vendor") == "claude");
+  CHECK(sandbx->attributes_.at("layer") == "sandbox");
+  CHECK(sandbx->attributes_.at("vendor") == "codex");
+  auto const* exited = find_item(logs, "agent run exited", "vendor", "claude");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("tool_uses") == "2");
+  CHECK(exited->attributes_.at("tool_denials") == "1");
+  CHECK(bash->span_id_ == exited->span_id_);
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.tool_denials"));
+  CHECK(metrics.contains("permission_rule"));
+  CHECK(metrics.contains("sandbox"));
 }
 
 // How an agent's process ended is on its log record and its span: the exit code, the signal when one ended it, who ended
