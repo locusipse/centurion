@@ -561,6 +561,31 @@ TEST_CASE("a claude older than the minimum is refused before any launch", "[host
   CHECK_FALSE(std::filesystem::exists(f.worktrees_));
 }
 
+TEST_CASE("the launch is announced once, right before the process starts, and never for a call refused before it",
+          "[host][agent]") {
+  auto const f      = fixture{};
+  auto       starts = 0;
+  auto       where  = fixture::scope(uuid());
+  where.launching_  = [&] { ++starts; };
+  SECTION("a call that launches") {
+    CHECK(run_ok(f, where, fixture::call("ok-text")).outcome_ == outcome::completed);
+    CHECK(starts == 1);
+    CHECK(f.calls().size() == 1);
+  }
+  SECTION("a call cancelled before it starts") {
+    auto done = std::stop_source{};
+    done.request_stop();
+    where.stop_ = done.get_token();
+    CHECK(run_ok(f, where, fixture::call("ok-text")).outcome_ == outcome::cancelled);
+    CHECK(starts == 0);
+  }
+  SECTION("a call with an unsafe evidence id") {
+    where.activity_id_ = "../escape";
+    CHECK(run_ok(f, where, fixture::call("ok-text")).outcome_ == outcome::evidence_failure);
+    CHECK(starts == 0);
+  }
+}
+
 TEST_CASE("an unsafe evidence id is refused before launch", "[host][agent]") {
   auto const f       = fixture{};
   auto       where   = fixture::scope(uuid());

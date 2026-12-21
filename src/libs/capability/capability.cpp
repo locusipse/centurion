@@ -27,6 +27,10 @@ public:
     return _inner->descriptor();
   }
 
+  [[nodiscard]] auto implementation_of(engine::json::value input) const -> std::string override {
+    return _inner->implementation_of(input);
+  }
+
   [[nodiscard]] auto admission_policy() const -> admission const& override {
     return _policy;
   }
@@ -91,6 +95,10 @@ auto forwarding::descriptor() const -> cap::capability_descriptor const& {
   return _inner->descriptor();
 }
 
+auto forwarding::implementation_of(engine::json::value input) const -> std::string {
+  return _inner->implementation_of(input);
+}
+
 auto forwarding::admission_policy() const -> admission const& {
   return _inner->admission_policy();
 }
@@ -106,6 +114,17 @@ auto declare(std::shared_ptr<engine::capability::capability> implementation, adm
 
 auto as_declared(std::shared_ptr<engine::capability::capability> const& implementation) -> std::shared_ptr<declared_capability> {
   return std::dynamic_pointer_cast<declared_capability>(implementation);
+}
+
+auto require_declared(std::shared_ptr<engine::capability::capability> const& implementation)
+    -> std::expected<std::shared_ptr<declared_capability>, std::string> {
+  if (!implementation) {
+    return std::unexpected("a capability is missing");
+  }
+  if (auto declared = as_declared(implementation)) {
+    return declared;
+  }
+  return std::unexpected(std::format("the capability {} declares no admission", implementation->descriptor().name_));
 }
 
 auto install(engine::runtime::runtime_options& options, std::vector<std::shared_ptr<declared_capability>> capabilities,

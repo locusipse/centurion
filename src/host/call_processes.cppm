@@ -35,6 +35,12 @@ export struct probe {
 /// @return Their ids.
 export [[nodiscard]] auto members(probe const& what) -> std::vector<int>;
 
+/// What ending a call's processes found and left.
+export struct ending {
+  std::vector<int> found_; ///< Every process a round selected, once each, in the order they were first seen.
+  std::vector<int> left_;  ///< Those still there after the last round.
+};
+
 /// Signals each process of @p what's call with SIGKILL and looks again, up to five times. Only the processes `members`
 /// names are signalled, and each is looked at again right before its signal: one that has ended, left the call's group and
 /// session, or began outside the window since is not signalled.
@@ -46,6 +52,14 @@ export [[nodiscard]] auto members(probe const& what) -> std::vector<int>;
 /// @return The processes that are still there.
 export [[nodiscard]] auto end(probe const& what, std::function<bool(int)> const& send = {},
                               std::function<void()> const& after_selection = {}) -> std::vector<int>;
+
+/// Ends the call's processes as `end` does, and also says which it found.
+/// @param what The call's marks.
+/// @param send As for `end`.
+/// @param after_selection As for `end`.
+/// @return The processes found and the processes still there.
+export [[nodiscard]] auto end_counted(probe const& what, std::function<bool(int)> const& send = {},
+                                      std::function<void()> const& after_selection = {}) -> ending;
 
 /// The `send` of `end` for a test that runs a real call: it signals a process (with SIGKILL) only when the test recorded it,
 /// and when it began at or after @p since. Any other process is not signalled, and @p refused is told its id, so the test

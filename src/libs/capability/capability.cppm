@@ -165,6 +165,12 @@ public:
   /// @return The descriptor.
   [[nodiscard]] auto descriptor() const -> engine::capability::capability_descriptor const& override;
 
+  /// Names the implementation as the wrapped capability does, so the effect row of a call through a wrapper is the
+  /// wrapped capability's.
+  /// @param input The call's input.
+  /// @return The implementation's name.
+  [[nodiscard]] auto implementation_of(engine::json::value input) const -> std::string override;
+
   /// Returns the wrapped capability's admission.
   /// @return The declaration.
   [[nodiscard]] auto admission_policy() const -> admission const& override;
@@ -189,6 +195,13 @@ export [[nodiscard]] auto declare(std::shared_ptr<engine::capability::capability
 /// @return The declared capability, or null when it is not one.
 export [[nodiscard]] auto as_declared(std::shared_ptr<engine::capability::capability> const& implementation)
     -> std::shared_ptr<declared_capability>;
+
+/// Returns @p implementation as a declared capability, or the refusal that names it. A wrapper or a composition that
+/// meets a capability which declares no admission refuses it, in place of passing it over.
+/// @param implementation Any capability, such as an element of `runtime_options::capabilities_`.
+/// @return The declared capability, or the message that says which capability declares nothing.
+export [[nodiscard]] auto require_declared(std::shared_ptr<engine::capability::capability> const& implementation)
+    -> std::expected<std::shared_ptr<declared_capability>, std::string>;
 
 /// How the limits of a grant are read at each call: from JSON text.
 template <class D>
@@ -237,6 +250,8 @@ concept runs_with_pool = has_pool<D> && requires(D& d, engine::capability::capab
 ///   place of parsing the limits (which gives "<name> limits refused: <why>").
 /// - `verify_grant(limits const&)`: a check of the parsed limits that only a start makes, such as that a directory exists;
 ///   its refusal reads "<name> limits refused: <why>" too.
+/// - `implementation_of(input)`, a const member returning `std::string`: the implementation that answers a call with
+///   this input, for the effect log, where one name has several implementations. Without it, the descriptor's label.
 /// - `before_admission(context)`: a refusal, as `std::optional<capability_failure>`, that comes before admission.
 export template <class D>
 concept definition = requires(D const& d) {
@@ -315,6 +330,17 @@ public:
   /// @return The descriptor.
   [[nodiscard]] auto descriptor() const -> engine::capability::capability_descriptor const& override {
     return _definition.descriptor();
+  }
+
+  /// Names the implementation that answers a call: the definition's, when it has several, else the descriptor's label.
+  /// @param input The call's input.
+  /// @return The implementation's name.
+  [[nodiscard]] auto implementation_of(engine::json::value input) const -> std::string override {
+    if constexpr (requires { _definition.implementation_of(input); }) {
+      return _definition.implementation_of(input);
+    } else {
+      return _definition.descriptor().implementation_;
+    }
   }
 
   /// Returns the definition's declared admission.

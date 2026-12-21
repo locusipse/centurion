@@ -585,9 +585,12 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
     // The models a start chose, and the run it resumes from, apply to every call of a run's tree.
     auto const where = store::environment_location(database);
-    host::resume::install(
-        composed.options_,
-        {.engine_database_ = database, .store_file_ = where, .identity_ = store::identity_of(database), .agent_ = agent});
+    if (auto installed = host::resume::install(
+            composed.options_,
+            {.engine_database_ = database, .store_file_ = where, .identity_ = store::identity_of(database), .agent_ = agent});
+        !installed) {
+      return std::unexpected(std::move(installed.error()));
+    }
   } else {
     // An eval's store is its own file, never the one `CENTURION_STORE` names.
     auto store      = host::store_capability::options{};
@@ -608,9 +611,14 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
       composed.options_ = host::runtime_options(database, composed.extensions_, agent, store, anthropic_settings());
       if (!eval->models_.empty()) {
         for (auto& each : composed.options_.capabilities_) {
-          if (auto declared = capability::as_declared(each); declared && declared->descriptor().name_ == "turn.call") {
-            each = host::model_override::wrap(std::move(declared), eval->models_);
+          if (each->descriptor().name_ != "turn.call") {
+            continue;
           }
+          auto declared = capability::require_declared(each);
+          if (!declared) {
+            return std::unexpected(std::move(declared.error()));
+          }
+          each = host::model_override::wrap(std::move(*declared), eval->models_);
         }
       }
     }
@@ -626,7 +634,9 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     return std::unexpected(std::move(added.error()));
   }
   // Every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
-  host::telemetry::observe_all(composed.options_.capabilities_);
+  if (auto observed = host::telemetry::observe_all(composed.options_.capabilities_); !observed) {
+    return std::unexpected(std::move(observed.error()));
+  }
   return composed;
 }
 

@@ -15,6 +15,7 @@ import centurion.host.agent_run;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.start_choices;
+import centurion.host.telemetry;
 import centurion.host.turn_contract;
 import centurion.store;
 
@@ -760,6 +761,7 @@ public:
     // A miss ends the prefix: remembered here, and in a note that a process which continues the run reads. A miss whose place
     // could not be read is kept with an empty one, which no later call is exempt from.
     auto const miss_here = [&](miss const& why) {
+      telemetry::missed(context, why.reason_);
       auto text = std::string{};
       if (why.reason_ != "after_earlier_miss") {
         auto const held = made ? made : known_plan(context.root_run_id_);
@@ -832,6 +834,7 @@ public:
           made->reused_.emplace(reused->source_run_, reused->source_activity_);
         }
         record_reuse(context, *effective, *reused);
+        telemetry::reused(context, reused->source_run_);
         auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);
         auto       recorded = json::document::parse(text);
@@ -871,7 +874,7 @@ public:
 
 } // namespace
 
-void install(engine::runtime::runtime_options& options, configuration settings) {
+auto install(engine::runtime::runtime_options& options, configuration settings) -> std::expected<void, std::string> {
   auto const source = start_choices::where{
       .engine_database_ = settings.engine_database_, .store_file_ = settings.store_file_, .identity_ = settings.identity_};
   auto const choices = std::make_shared<start_choices::reader>(source);
@@ -880,13 +883,13 @@ void install(engine::runtime::runtime_options& options, configuration settings) 
     if (name != "agent.run" && name != "turn.call") {
       continue;
     }
-    // Only a declared capability can be wrapped, and every capability this host composes is one.
-    auto declared = capability::as_declared(each);
+    // A capability that declares no admission is refused, not passed over.
+    auto declared = capability::require_declared(each);
     if (!declared) {
-      continue;
+      return std::unexpected(declared.error());
     }
     auto models = model_override::wrap_chosen(
-        std::move(declared),
+        std::move(*declared),
         [choices](cap::capability_context const& context) -> std::expected<std::optional<store::start_models>, std::string> {
           auto const found = choices->of_run(context.root_run_id_);
           if (!found) {
@@ -899,6 +902,7 @@ void install(engine::runtime::runtime_options& options, configuration settings) 
         });
     each = std::make_shared<resuming>(std::move(models), choices, settings);
   }
+  return {};
 }
 
 } // namespace centurion::host::resume

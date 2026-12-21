@@ -7,6 +7,7 @@
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.host.git_sandbox;
 import centurion.host.workspace_changes;
 
 namespace {
@@ -61,6 +62,14 @@ auto listed(json::document const& document) -> std::vector<std::string> {
 
 auto has(std::vector<std::string> const& values, std::string_view wanted) -> bool {
   return std::ranges::find(values, wanted) != values.end();
+}
+
+// The git program a wrapper script runs, quoted for the shell. On macOS /usr/bin/git is a shim that asks the developer-tools
+// services where the real program is, which the confined git is not allowed to reach: it then waits seconds on each call.
+// The host runs the real program for that reason, and a wrapper that runs it too is as confined and many times faster.
+auto git_to_exec() -> std::string {
+  auto const line = centurion::host::git_sandbox::command({"/usr/bin/git"}, {});
+  return "'" + (line ? line->back() : std::string{"/usr/bin/git"}) + "'";
 }
 
 // A repository with two tracked files and a .gitignore, and a detached worktree of it, as the agent activity makes one.
@@ -303,7 +312,7 @@ TEST_CASE("the git that adds a worktree's files for a snapshot reads nothing out
   // A git that, whenever it adds every file, also reads the secret as it would after a link swapped in between its looks.
   auto const wrapper = tree.root() / "bin" / "reading-git";
   write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" add -A \"*) cat '" + secret.string() + "' >'" + leak.string() +
-                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+                     "' 2>/dev/null ;; esac\nexec " + git_to_exec() + " \"$@\"\n");
   std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
   write(tree.worktree_ / "NOTES.md", "changed\n");
   auto request   = tree.request();
@@ -322,7 +331,7 @@ TEST_CASE("the git that hashes bytes for a blob id reads nothing outside the wor
   write(secret, "SECRET OF ANOTHER RUN\n");
   auto const wrapper = tree.root() / "bin" / "reading-git";
   write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" hash-object \"*) cat '" + secret.string() + "' >'" + leak.string() +
-                     "' 2>/dev/null ;; esac\nexec /usr/bin/git \"$@\"\n");
+                     "' 2>/dev/null ;; esac\nexec " + git_to_exec() + " \"$@\"\n");
   std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
   auto request = tree.request();
   request.git_ = wrapper;
@@ -668,7 +677,7 @@ constexpr auto missing_commit = std::string_view{"1234567890abcdef1234567890abcd
 auto wrapping_git(bench const& tree, std::string_view name, std::string_view before) -> std::filesystem::path {
   auto const wrapper = tree.root() / "bin" / name;
   write(wrapper, "#!/bin/sh\ncase \" $* \" in *\" --git-common-dir \"*) exec /usr/bin/git \"$@\" ;; esac\n" +
-                     std::string{before} + "\nexec /usr/bin/git \"$@\"\n");
+                     std::string{before} + "\nexec " + git_to_exec() + " \"$@\"\n");
   std::filesystem::permissions(wrapper, std::filesystem::perms::owner_all);
   return wrapper;
 }
