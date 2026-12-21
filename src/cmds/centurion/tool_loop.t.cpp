@@ -677,8 +677,9 @@ TEST_CASE("a Codex turn, and one that ran a command of its own, each write one r
   for (auto const& row : rows) {
     CHECK(row.kind_ == "model");
     CHECK(row.vendor_ == "codex");
-    CHECK(row.billing_ == "tokens_only");
-    CHECK_FALSE(row.cost_usd_.has_value());
+    // Codex reports tokens and no cost: the row carries an estimate from the list prices.
+    CHECK(row.billing_ == "codex_list_price_estimate");
+    CHECK(row.cost_usd_.value_or(0.0) > 0.0);
     CHECK(row.input_tokens_ == 300);
   }
   // Each outcome is the turn's own, the failed one included: its call reached the vendor.
@@ -686,7 +687,9 @@ TEST_CASE("a Codex turn, and one that ran a command of its own, each write one r
   CHECK(std::ranges::count(rows, "vendor_action_used", &centurion::store::model_call_row::outcome_) == 1);
   auto const metrics = parse(space.cli({"--json", "run", "metrics", text_at(result, "/id")}).out_);
   CHECK(text_at(metrics, "/models/0/calls") == "2");
-  CHECK(text_at(metrics, "/models/0/unpriced_calls") == "2");
-  CHECK(text_at(metrics, "/models/0/cost_usd") == "0");
+  CHECK(text_at(metrics, "/models/0/unpriced_calls") == "0");
+  CHECK(std::stod(text_at(metrics, "/models/0/cost_usd")) > 0.0);
+  CHECK(text_at(metrics, "/models/0/cost_estimated_usd") == text_at(metrics, "/models/0/cost_usd"));
+  CHECK(text_at(metrics, "/models/0/subscription_calls") == "0");
 #endif
 }

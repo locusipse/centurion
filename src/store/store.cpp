@@ -2329,8 +2329,13 @@ auto turn_progress(database& source, std::string_view run_id) -> std::expected<s
 namespace {
 
 constexpr auto call_kinds    = std::array{std::string_view{"model"}, std::string_view{"agent"}};
-constexpr auto call_billings = std::array{std::string_view{"cli_reported"}, std::string_view{"tokens_only"},
-                                          std::string_view{"api_list_price"}, std::string_view{"api_unpriced"}};
+constexpr auto call_billings = std::array{std::string_view{"cli_reported"},
+                                          std::string_view{"tokens_only"},
+                                          std::string_view{"api_list_price"},
+                                          std::string_view{"api_unpriced"},
+                                          std::string_view{"codex_list_price_estimate"},
+                                          std::string_view{"codex_unpriced"},
+                                          std::string_view{"subscription"}};
 constexpr auto call_origins  = std::array{std::string_view{"real"}, std::string_view{"replay"}, std::string_view{"reuse"}};
 
 auto model_call_problem(model_call_row const& row) -> std::optional<std::string> {
@@ -2348,7 +2353,7 @@ auto model_call_problem(model_call_row const& row) -> std::optional<std::string>
     return std::format("outcome {}", *problem);
   }
   if (row.billing_ && !in(call_billings, *row.billing_)) {
-    return "billing is not cli_reported, tokens_only, api_list_price or api_unpriced";
+    return "billing is not one of the recorded billing values";
   }
   if (!in(call_origins, row.implementation_)) {
     return "implementation is not real, replay or reuse";
@@ -2521,8 +2526,14 @@ void tally(group_tally& into, model_call_row const& row) {
   add_count(totals.cache_write_tokens_, row.cache_write_tokens_);
   if (row.cost_usd_) {
     totals.cost_usd_ += *row.cost_usd_;
+    if (row.billing_ == std::optional<std::string>{"codex_list_price_estimate"}) {
+      totals.cost_estimated_usd_ += *row.cost_usd_;
+    }
   } else {
     ++totals.unpriced_calls_;
+  }
+  if (row.billing_ == std::optional<std::string>{"subscription"}) {
+    ++totals.subscription_calls_;
   }
   into.latencies_.push_back(row.latency_ms_);
 }

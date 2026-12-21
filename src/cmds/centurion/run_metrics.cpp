@@ -82,8 +82,17 @@ void write_block(engine::commands::context& invocation, std::string_view heading
     outcomes += std::format("{}{} {}", outcomes.empty() ? "" : ", ", display(name), count);
   }
   invocation.out_ << std::format("    outcomes: {}\n    tokens: {}\n", outcomes, tokens_text(totals));
-  invocation.out_ << std::format("    cost: {:.6f} USD ({} unpriced call{})\n", totals.cost_usd_, totals.unpriced_calls_,
+  // A Codex call is priced from OpenAI's list prices, an estimate (a lower bound), so it is said apart.
+  auto cost = std::format("{:.6f} USD", totals.cost_usd_);
+  if (totals.cost_estimated_usd_ > 0.0) {
+    cost += std::format(", of which {:.6f} estimated", totals.cost_estimated_usd_);
+  }
+  invocation.out_ << std::format("    cost: {} ({} unpriced call{}", cost, totals.unpriced_calls_,
                                  totals.unpriced_calls_ == 1 ? "" : "s");
+  if (totals.subscription_calls_ > 0) {
+    invocation.out_ << std::format(", {} on a subscription at no cost per token", totals.subscription_calls_);
+  }
+  invocation.out_ << ")\n";
   invocation.out_ << std::format("    latency: p50 {} ms, p95 {} ms\n", totals.latency_p50_ms_.value_or(0),
                                  totals.latency_p95_ms_.value_or(0));
 }
@@ -138,6 +147,7 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
   write_count(out, "cache_read", totals.cache_read_tokens_);
   write_count(out, "cache_write", totals.cache_write_tokens_);
   out.end_object().key("cost_usd").value(totals.cost_usd_).key("unpriced_calls").value(totals.unpriced_calls_);
+  out.key("cost_estimated_usd").value(totals.cost_estimated_usd_).key("subscription_calls").value(totals.subscription_calls_);
   out.key("latency_ms").begin_object();
   write_count(out, "p50", totals.latency_p50_ms_);
   write_count(out, "p95", totals.latency_p95_ms_);

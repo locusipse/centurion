@@ -98,7 +98,12 @@ auto of_agent(cap::capability_context const& context, agent_contract::input cons
     row.cache_write_tokens_ = ran.usage_->cache_write_tokens_;
   }
   row.cost_usd_ = ran.cost_usd_;
-  row.billing_  = call.vendor_ == "codex" ? "tokens_only" : "cli_reported";
+  row.billing_  = "cli_reported";
+  if (call.vendor_ == "codex") {
+    // Codex reports tokens and no cost: the host's estimate, or none, says what the call cost.
+    row.cost_usd_ = ran.billed_ ? ran.billed_->cost_usd_ : std::nullopt;
+    row.billing_  = ran.billed_ ? ran.billed_->billing_ : std::string{"codex_unpriced"};
+  }
   return row;
 }
 

@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0016_resume).
-constexpr auto migration_count = 16;
+/// How many migrations the store has (0001_plan to 0017_codex_billing).
+constexpr auto migration_count = 17;
 
 /// A directory that exists for one test.
 class directory {
@@ -505,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0017_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0017_later.down.sql", "drop table later;");
+    scripts.emplace_back("0018_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0018_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -956,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0017_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0017_later.down.sql", "drop table later;");
+      scripts.emplace_back("0018_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0018_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2981,7 +2981,7 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
              script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014") ||
-             script.first.starts_with("0015") || script.first.starts_with("0016");
+             script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3177,7 +3177,8 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
-             script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016");
+             script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
+             script.first.starts_with("0017");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3289,7 +3290,7 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015") ||
-             script.first.starts_with("0016");
+             script.first.starts_with("0016") || script.first.starts_with("0017");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3340,13 +3341,14 @@ TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0016 first
+  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  REQUIRE(set.revert(*db).has_value()); // then 0016
   REQUIRE(set.revert(*db).has_value()); // then 0015
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 2);
+  CHECK(out->value_or(0) == migration_count - 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
-  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 3);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 4);
 
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
@@ -3436,7 +3438,8 @@ TEST_CASE("a store from before migration 0014 has recorded no model call", "[sto
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016");
+      return script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
+             script.first.starts_with("0017");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3558,10 +3561,11 @@ TEST_CASE("migration 0015 goes down and up again, and its tables start empty", "
   CHECK(scalar(*db, "select count(*) from eval_cases") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0016 first
+  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  REQUIRE(set.revert(*db).has_value()); // then 0016
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 1);
+  CHECK(out->value_or(0) == migration_count - 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('eval_cases', 'eval_summaries')") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -3698,8 +3702,9 @@ TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][ev
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0015") || script.first.starts_with("0016"); });
+    std::erase_if(scripts, [](auto const& script) {
+      return script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017");
+    });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3737,9 +3742,10 @@ TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones 
               .has_value());
 
   auto const set = migrator_for(owned_scripts());
-  auto       out = set.revert(*db);
+  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count);
+  CHECK(out->value_or(0) == migration_count - 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('start_choices', 'call_states', 'resume_notes')") == 0);
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
@@ -3749,6 +3755,42 @@ TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones 
   CHECK(scalar(*db, "select count(*) from start_choices") == 0);
   CHECK(scalar(*db, "select count(*) from call_states") == 0);
   CHECK(scalar(*db, "select count(*) from resume_notes") == 0);
+}
+
+TEST_CASE("migration 0017 keeps every model call going up, and a Codex row of the new billing goes back to tokens only",
+          "[store][migrate][model_calls]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto claude      = call_of("root-1", "act-1", "claude", "sonnet", "completed", 10);
+  claude.billing_  = "cli_reported";
+  claude.cost_usd_ = 0.25;
+  REQUIRE(store::put_model_call(*db, claude).has_value());
+  for (auto const* billing : {"codex_list_price_estimate", "codex_unpriced", "subscription"}) {
+    auto row      = call_of("root-1", std::string{"act-"} + billing, "codex", "gpt-6-luna", "completed", 10);
+    row.billing_  = billing;
+    row.cost_usd_ = std::string_view{billing} == "codex_unpriced" ? std::nullopt : std::optional{0.5};
+    REQUIRE(store::put_model_call(*db, row).has_value());
+  }
+  auto bad     = call_of("root-1", "act-bad", "codex", "gpt-6-luna", "completed", 10);
+  bad.billing_ = "invented";
+  CHECK_FALSE(store::put_model_call(*db, bad).has_value());
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == migration_count);
+  CHECK(scalar(*db, "select count(*) from model_calls") == 4);
+  CHECK(scalar(*db, "select count(*) from model_calls where billing = 'tokens_only' and cost_usd is null") == 3);
+  CHECK(scalar(*db, "select count(*) from model_calls where billing = 'cli_reported' and cost_usd = 0.25") == 1);
+
+  REQUIRE(store::migrate(*db).has_value());
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
+  CHECK(scalar(*db, "select count(*) from model_calls") == 4);
+  auto subscription      = call_of("root-1", "act-new", "codex", "gpt-6-luna", "completed", 10);
+  subscription.billing_  = "subscription";
+  subscription.cost_usd_ = 0.0;
+  REQUIRE(store::put_model_call(*db, subscription).has_value());
 }
 
 TEST_CASE("a reused call names the call that answered it, and no other call does", "[store][model_calls][resume]") {
@@ -3994,7 +4036,8 @@ TEST_CASE("a store from before migration 0016 has no start choices, call states 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0016"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0016") || script.first.starts_with("0017"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());

@@ -453,6 +453,12 @@ export struct usage_counts {
   std::optional<std::uint64_t> cache_write_tokens_{}; ///< Input written to cache.
 };
 
+/// How the host billed a call: what Codex's cost estimate decided. It is not part of an agent call's receipt.
+export struct billing_note {
+  std::string           billing_;  ///< `codex_list_price_estimate`, `codex_unpriced` or `subscription`.
+  std::optional<double> cost_usd_; ///< The estimated cost; none for an unpriced model or a call that reported no usage.
+};
+
 /// The worktree a call ran in.
 export struct workspace_info {
   std::string path_;            ///< The worktree directory.
@@ -558,6 +564,9 @@ export struct result {
   std::vector<std::string> tool_directories_{};
   /// What ending the call's processes found, when the runner looked. Not encoded: it is for telemetry.
   std::optional<ended_processes> processes_{};
+  /// How the host billed a Codex call that reached its vendor. Not encoded in an agent call's receipt: it is for the
+  /// `model_calls` row, the turn's `model_calls` entry and telemetry.
+  std::optional<billing_note> billed_{};
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

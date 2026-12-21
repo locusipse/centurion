@@ -1586,9 +1586,10 @@ auto parse_codex(std::string_view stdout_bytes, bool had_schema, std::optional<i
   }
 
   if (turn.outcome_ == session_stdout::outcome::completed) {
-    out.usage_ = usage_counts{.input_tokens_      = turn.usage_.input_tokens_,
-                              .output_tokens_     = turn.usage_.output_tokens_,
-                              .cache_read_tokens_ = turn.usage_.cache_read_tokens_};
+    out.usage_ = usage_counts{.input_tokens_       = turn.usage_.input_tokens_,
+                              .output_tokens_      = turn.usage_.output_tokens_,
+                              .cache_read_tokens_  = turn.usage_.cache_read_tokens_,
+                              .cache_write_tokens_ = turn.usage_.cache_write_tokens_};
     if (had_schema) {
       auto const object = turn.message_ ? session_stdout::strict_object(*turn.message_) : std::nullopt;
       auto       text   = std::optional<std::string>{};

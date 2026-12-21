@@ -8,6 +8,7 @@ export module centurion.capabilities.agent_run;
 
 import std;
 import centurion.capabilities.agent_contract;
+import centurion.capabilities.codex_cost;
 import centurion.capabilities.session_stdout;
 
 namespace centurion::capabilities::agent_run {
@@ -40,6 +41,9 @@ export struct options {
   /// Replaces the process id of a call's leader as it was read; a test passes one that returns nothing, as a failed read
   /// does. Absent, the id is used as read.
   std::function<std::optional<int>(std::optional<int>)> leader_{};
+  /// What `config.toml` says about Codex cost: rates that replace or add to the pinned table, and the sign-in when it need not be
+  /// asked.
+  codex_cost::settings codex_cost_{};
 };
 
 /// A refusal before anything ran. It is an activity failure, not a result.

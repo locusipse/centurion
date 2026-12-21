@@ -28,6 +28,7 @@ import centurion.engine.wire;
 import centurion.host;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
+import centurion.capabilities.codex_cost;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.resume;
@@ -448,6 +449,41 @@ auto load_settings() -> std::expected<settings, std::string> {
       loaded.anthropic_ca_bundle_ = (home / found->string_).string();
     }
   }
+  // `[codex] billing` says how Codex is signed in, so that `codex login status` is not asked; `[codex_price."MODEL"]` replaces
+  // or adds a model's rates, in US dollars per million tokens.
+  if (auto const* found = document->find("codex", "billing")) {
+    if (found->kind_ != config::value_kind::string || (found->string_ != "api" && found->string_ != "subscription")) {
+      return std::unexpected(std::format("{}:{}: [codex] billing is \"api\" or \"subscription\"", path.string(), found->line_));
+    }
+    loaded.codex_.billing_ =
+        found->string_ == "api" ? capabilities::codex_cost::sign_in::api : capabilities::codex_cost::sign_in::subscription;
+  }
+  for (auto const& model : document->names_under("codex_price")) {
+    auto rates = capabilities::codex_cost::rates{};
+    for (auto const& [key, slot] : {std::pair{"input", &rates.input_}, std::pair{"cached_input", &rates.cached_input_},
+                                    std::pair{"output", &rates.output_}}) {
+      auto const* found = document->find_under("codex_price", model, key);
+      if (found == nullptr) {
+        return std::unexpected(std::format("{}: [codex_price.\"{}\"] has no {}", path.string(), model, key));
+      }
+      auto const number = found->kind_ == config::value_kind::decimal   ? found->decimal_
+                          : found->kind_ == config::value_kind::integer ? static_cast<double>(found->integer_)
+                                                                        : -1.0;
+      if (!(number >= 0.0)) {
+        return std::unexpected(
+            std::format("{}:{}: [codex_price.\"{}\"] {} is a non-negative number of US dollars per million tokens", path.string(),
+                        found->line_, model, key));
+      }
+      *slot = number;
+    }
+    if (auto const* day = document->find_under("codex_price", model, "as_of")) {
+      if (day->kind_ != config::value_kind::string) {
+        return std::unexpected(std::format("{}:{}: [codex_price.\"{}\"] as_of is a string", path.string(), day->line_, model));
+      }
+      rates.as_of_ = day->string_;
+    }
+    loaded.codex_.prices_.insert_or_assign(model, std::move(rates));
+  }
   return loaded;
 }
 
@@ -580,7 +616,8 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
   // name one directory. The store's file is derived from @p database.
-  auto const agent = capabilities::agent_run::options{};
+  auto agent        = capabilities::agent_run::options{};
+  agent.codex_cost_ = settings_or_standard().codex_;
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
     // The models a start chose, and the run it resumes from, apply to every call of a run's tree.

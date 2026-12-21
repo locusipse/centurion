@@ -2,6 +2,7 @@
 // git repository: resolution and the version floor, the exact argv and the closed environment, the schema file and the
 // stream evidence, and every outcome. No model is called; the companion check reads the
 // installed `codex` (`features list`, `exec --help`) where there is one.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <arpa/inet.h>
@@ -20,6 +21,7 @@ import centurion.engine.crypto;
 import centurion.capabilities.agent_contract;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
+import centurion.capabilities.codex_cost;
 
 namespace {
 
@@ -99,6 +101,7 @@ public:
   std::filesystem::path evidence_;
   std::filesystem::path log_;
   runner::options       settings_;
+  std::string           codex_model_{"gpt-6.2-astra"}; ///< The one Codex model the grant allows and the calls name.
 
   fixture() {
     auto error = std::error_code{};
@@ -139,16 +142,17 @@ public:
   }
 
   auto limits() const -> contract::limits {
-    auto checked = contract::validate_limits(R"({"repository":")" + repository_.string() + grant_tail);
+    auto tail = std::string{grant_tail};
+    tail.replace(tail.find("gpt-6.2-astra"), 13, codex_model_);
+    auto checked = contract::validate_limits(R"({"repository":")" + repository_.string() + tail);
     REQUIRE(checked.has_value());
     return *checked;
   }
 
   auto call(std::string const& prompt, std::string_view extra = "", std::uint64_t deadline_ms = 600'000) const
       -> contract::input {
-    auto const text    = R"({"contract":2,"vendor":"codex","prompt":")" + prompt +
-                         R"(","model":"gpt-6.2-astra","effort":"low","deadline_ms":)" + std::to_string(deadline_ms) +
-                         std::string{extra} + "}";
+    auto const text    = R"({"contract":2,"vendor":"codex","prompt":")" + prompt + R"(","model":")" + codex_model_ +
+                         R"(","effort":"low","deadline_ms":)" + std::to_string(deadline_ms) + std::string{extra} + "}";
     auto       checked = contract::validate_input(text, limits());
     INFO(text << (checked ? std::string{} : checked.error()));
     REQUIRE(checked.has_value());
@@ -1333,4 +1337,99 @@ TEST_CASE("a call under the installed codex neither writes nor reads the shared 
       std::filesystem::remove(path, ignored);
     }
   }
+}
+
+namespace {
+
+namespace cost = centurion::capabilities::codex_cost;
+
+/// How many times the fake was asked `codex login status`.
+auto login_probes(std::filesystem::path const& log) -> std::size_t {
+  auto count = std::size_t{};
+  auto file  = std::ifstream{log};
+  auto line  = std::string{};
+  while (std::getline(file, line)) {
+    count += line == "login" ? 1 : 0;
+  }
+  return count;
+}
+
+} // namespace
+
+TEST_CASE("a Codex call signed in with an API key is billed as an estimate from the list prices",
+          "[host][agent][codex][billing]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN", "api");
+  auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  REQUIRE(result.billed_);
+  CHECK(result.billed_->billing_ == "codex_list_price_estimate");
+  // 200 uncached at 8.00, 100 cached at 0.40 and 50 output at 40.00, per million tokens.
+  REQUIRE(result.billed_->cost_usd_);
+  CHECK(*result.billed_->cost_usd_ == Catch::Approx(0.00364));
+  // The receipt is unchanged: it names no cost for a Codex call.
+  CHECK_FALSE(result.cost_usd_);
+}
+
+TEST_CASE("a Codex call that reports cache writes prices them at 1.25 times the input rate", "[host][agent][codex][billing]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN", "api");
+  auto const result = f.run(fixture::scope(uuid()), f.call("cache-write"));
+  REQUIRE(result.usage_);
+  CHECK(result.usage_->cache_write_tokens_ == 50U);
+  REQUIRE((result.billed_ && result.billed_->cost_usd_));
+  // 150 uncached at 8.00, 100 cached at 0.40, 50 written at 10.00 and 50 output at 40.00.
+  CHECK(*result.billed_->cost_usd_ == Catch::Approx(0.00374));
+}
+
+TEST_CASE("a Codex call on a model the table lacks is unpriced, and a configured rate prices it",
+          "[host][agent][codex][billing]") {
+  auto f         = fixture{};
+  f.codex_model_ = "gpt-6.3-terra";
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN", "api");
+  auto const unpriced = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  REQUIRE(unpriced.billed_);
+  CHECK(unpriced.billed_->billing_ == "codex_unpriced");
+  CHECK_FALSE(unpriced.billed_->cost_usd_);
+
+  f.settings_.codex_cost_.prices_["gpt-6.3-terra"] =
+      cost::rates{.input_ = 1.0, .cached_input_ = 0.5, .output_ = 2.0, .as_of_ = "2026-12-21"};
+  auto const priced = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  REQUIRE((priced.billed_ && priced.billed_->cost_usd_));
+  CHECK(priced.billed_->billing_ == "codex_list_price_estimate");
+  CHECK(*priced.billed_->cost_usd_ == Catch::Approx((200 * 1.0 + 100 * 0.5 + 50 * 2.0) / 1e6));
+}
+
+TEST_CASE("a Codex call signed in with a ChatGPT plan is a subscription at no cost, and the sign-in is asked once",
+          "[host][agent][codex][billing]") {
+  auto       f      = fixture{};
+  auto const probes = f.root() / "login.log";
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN", "chatgpt");
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN_LOG", probes.string());
+  for (auto call = 0; call < 2; ++call) {
+    auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+    REQUIRE((result.billed_ && result.billed_->cost_usd_));
+    CHECK(result.billed_->billing_ == "subscription");
+    CHECK(*result.billed_->cost_usd_ == 0.0);
+  }
+  CHECK(login_probes(probes) == 1);
+}
+
+TEST_CASE("a configured billing skips the sign-in check", "[host][agent][codex][billing]") {
+  auto       f      = fixture{};
+  auto const probes = f.root() / "login.log";
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN", "chatgpt");
+  f.settings_.environment_.emplace_back("FAKE_CODEX_LOGIN_LOG", probes.string());
+  f.settings_.codex_cost_.billing_ = cost::sign_in::api;
+  auto const result                = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  REQUIRE(result.billed_);
+  CHECK(result.billed_->billing_ == "codex_list_price_estimate");
+  CHECK(login_probes(probes) == 0);
+}
+
+TEST_CASE("a Codex call that never launched has no billing", "[host][agent][codex][billing]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.1.0");
+  auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
+  CHECK(result.outcome_ == outcome::launch_failure);
+  CHECK_FALSE(result.billed_);
 }

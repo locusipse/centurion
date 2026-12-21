@@ -190,6 +190,7 @@ TEST_CASE("run metrics sums a root run's calls by vendor and model, with replays
       at(doc, "/models/0") ==
       R"({"vendor":"claude","model":"sonnet","calls":3,"replayed_calls":1,"reused_calls":0,"outcomes":{"completed":2,"vendor_failed":1},)"
       R"("tokens":{"input":30,"output":15,"cache_read":null,"cache_write":null},"cost_usd":1,"unpriced_calls":0,)"
+      R"("cost_estimated_usd":0,"subscription_calls":0,)"
       R"("latency_ms":{"p50":200,"p95":300}})");
   CHECK(at(doc, "/models/1/vendor") == "codex");
   CHECK(at(doc, "/models/1/unpriced_calls") == "1");
@@ -207,12 +208,41 @@ TEST_CASE("run metrics sums a root run's calls by vendor and model, with replays
   CHECK(text.out_.contains("codex gpt: 1 call\n"));
 }
 
+TEST_CASE("run metrics tells an estimated cost and a subscription's calls from the vendor's own", "[run_metrics]") {
+  auto const space  = bench{};
+  auto       opened = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
+  REQUIRE(opened.has_value());
+  auto estimated     = call("root-1", "a1", "codex", "gpt-6-luna", "completed", 100, 0.25, 10);
+  estimated.billing_ = "codex_list_price_estimate";
+  REQUIRE(store::put_model_call(*opened, estimated));
+  auto plan     = call("root-1", "a2", "codex", "gpt-6-luna", "completed", 100, 0.0, 10);
+  plan.billing_ = "subscription";
+  REQUIRE(store::put_model_call(*opened, plan));
+  auto unpriced     = call("root-1", "a3", "codex", "gpt-6-luna", "completed", 100, std::nullopt, 10);
+  unpriced.billing_ = "codex_unpriced";
+  REQUIRE(store::put_model_call(*opened, unpriced));
+
+  auto const shown = space.cli({"--json", "run", "metrics", "root-1"});
+  REQUIRE(shown.code_ == 0);
+  auto const doc = parse(shown.out_);
+  CHECK(at(doc, "/models/0/cost_usd") == "0.25");
+  CHECK(at(doc, "/models/0/cost_estimated_usd") == "0.25");
+  CHECK(at(doc, "/models/0/subscription_calls") == "1");
+  CHECK(at(doc, "/models/0/unpriced_calls") == "1");
+
+  auto const text = space.cli({"run", "metrics", "root-1"});
+  REQUIRE(text.code_ == 0);
+  CHECK(text.out_.contains("of which 0.250000 estimated"));
+  CHECK(text.out_.contains("1 on a subscription at no cost per token"));
+}
+
 TEST_CASE("run metrics reads a store from before the table as having no call, and leaves it as it is", "[run_metrics]") {
   auto const space = bench{};
   {
     auto scripts = std::vector<sqlite::migration_file>{};
     for (auto const& file : store::migration_files()) {
-      if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015") && !file.name_.starts_with("0016")) {
+      if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015") && !file.name_.starts_with("0016") &&
+          !file.name_.starts_with("0017")) {
         scripts.push_back(file);
       }
     }

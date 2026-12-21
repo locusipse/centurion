@@ -856,8 +856,11 @@ local result = wf.tool_loop({
   and returns its reply: `outcome`, `content`, `stop_reason` (`end_turn` or
   `tool_use`), `structured` (the answer when `response_schema` is given) and
   `model_calls`, a list of `{kind="model", vendor, model, usage, cost_usd,
-  billing, latency_ms, backend_version}`. Codex reports no cost: its
-  `cost_usd` is null and `billing` is `tokens_only`. Each finished turn, and
+  billing, latency_ms, backend_version}`. Codex reports no cost, so
+  Centurion estimates it: `billing` is `codex_list_price_estimate` with the
+  `cost_usd` from the pinned list prices, `subscription` with a `cost_usd` of
+  0 when Codex is signed in with a ChatGPT plan, or `codex_unpriced` with a null
+  `cost_usd` for a model the table lacks (`tokens_only` in older rows). Each finished turn, and
   each agent call, is also a row in Centurion's store, whatever the workflow
   does with the reply; `centurion run metrics RUN` sums them by vendor and
   model (calls, outcomes, tokens, cost, p50 and p95 latency).

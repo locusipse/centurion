@@ -1,6 +1,7 @@
 // The model turn of `centurion.turn@1`: the grant, the content
 // blocks and their pairing, the transcript byte for byte, the forced reply schema, the result, and one turn of each
 // vendor against the fake `claude` and `codex`. No model is called.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <stdlib.h>
@@ -401,7 +402,9 @@ TEST_CASE("a Codex turn runs read-only in an empty directory, and one that ran a
     CHECK(at(result, "/outcome") == "completed");
     CHECK(at(result, "/structured/colour") == "teal");
     CHECK(at(result, "/model_calls/0/vendor") == "codex");
-    CHECK(at(result, "/model_calls/0/cost_usd") == "null");
+    // The turn's cost is the estimate from the list prices, with the billing that says so.
+    CHECK(at(result, "/model_calls/0/billing") == "codex_list_price_estimate");
+    CHECK(std::stod(at(result, "/model_calls/0/cost_usd")) == Catch::Approx(0.00364));
     CHECK(at(result, "/model_calls/0/usage/input_tokens") == "300");
     auto const calls = f.calls();
     REQUIRE(calls.size() == 1);
