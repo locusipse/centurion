@@ -78,6 +78,12 @@ public:
 [[nodiscard]] auto install(engine::telemetry::environment const& lookup, std::string_view service, stderr_logs logs,
                            engine::telemetry::diagnostic report = {}) -> host_telemetry;
 
+/// Sends what the installed pipeline has queued and waits until the exporter has returned, or @p timeout passes. For a host
+/// that is about to exit without running destructors, which would otherwise lose the queue.
+/// @param timeout The longest wait.
+/// @return Whether everything was sent in time; true when nothing is installed.
+auto flush(std::chrono::milliseconds timeout) -> bool;
+
 /// The stderr sink a host uses for @p logs.
 /// @param logs Which records go to stderr.
 /// @param base The sink that writes them; the engine's stderr sink by default.
@@ -147,6 +153,17 @@ struct sandbox_note {
   std::size_t read_dirs_{};    ///< How many directories the grant let the call read besides its worktree.
   std::size_t deny_read_{};    ///< How many directories its commands were denied to read.
 };
+
+/// The note of a finished agent call. A call's commands never get the network: the Claude sandbox allows no domain and the
+/// Codex profile names none, so `network_` is false for every call, and a Claude call that was granted no commands (it ran
+/// under no sandbox, for it has no command to confine) has no command that could reach it either.
+/// @param vendor `claude` or `codex`.
+/// @param commands_granted Whether the call's input granted commands.
+/// @param read_dirs How many directories the grant let the call read.
+/// @param deny_read How many directories its commands were denied to read.
+/// @return The note.
+[[nodiscard]] auto agent_sandbox(std::string_view vendor, bool commands_granted, std::size_t read_dirs, std::size_t deny_read)
+    -> sandbox_note;
 
 /// Tells `observe`, from inside the capability it wraps, which sandbox the call ran under: it becomes attributes of the
 /// call's span and `centurion.sandbox.calls`. Without a wrapper around the call this does nothing.

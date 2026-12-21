@@ -24,6 +24,8 @@ import centurion.engine.telemetry;
 import centurion.engine.wire;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.state_store;
 import centurion.capabilities.model_call_record;
 import centurion.capabilities.store_capability;
 import centurion.capabilities.telemetry;
@@ -1608,7 +1610,7 @@ TEST_CASE("an agent call's sandbox is on its span and counted, as counts and nam
         })));
     auto const bare =
         tel::observe(as_open(std::make_shared<canned>("agent.run", claude_receipt, [](cap::capability_context const& context) {
-          tel::sandboxed(context, {.sandbox_ = "none", .network_ = true, .read_dirs_ = 0, .deny_read_ = 0});
+          tel::sandboxed(context, {.sandbox_ = "none", .network_ = false, .read_dirs_ = 0, .deny_read_ = 0});
         })));
     REQUIRE(call_agent(*claude, "", 0, "", "delivery").has_value());
     REQUIRE(call_agent(*bare, "", 1).has_value());
@@ -1626,7 +1628,7 @@ TEST_CASE("an agent call's sandbox is on its span and counted, as counts and nam
   CHECK(span->attributes_.at("grant") == "delivery");
   auto const* none = find_item(spans, std::string{tel::capability_span}, "sandbox", "none");
   REQUIRE(none != nullptr);
-  CHECK(none->attributes_.at("network") == "true");
+  CHECK(none->attributes_.at("network") == "false");
 
   auto const points = points_of(requests);
   CHECK(has_point(points, "centurion.sandbox.calls", {{"vendor", "claude"}, {"sandbox", "claude_sandbox"}}));
@@ -1769,4 +1771,89 @@ TEST_CASE("a gate's wait, a daemon's start and its retirement are counted with c
     CHECK(has_point(points, "centurion.daemon.retirements", {{"reason", why}}));
   }
   check_label_sets(points);
+}
+
+TEST_CASE("a retiring daemon logs a reason from the closed set, and a flush sends what is queued while it is installed",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  auto const     installed = exporting_to(collector);
+  for (auto const* why : {"idle", "stop", "signal", "error"}) {
+    daemon::log_daemon_retiring(why);
+  }
+  daemon::log_daemon_retiring(planted);
+  // As a daemon that did not drain does before it exits without running destructors: nothing waits for the pipeline's end.
+  REQUIRE(tel::flush(std::chrono::seconds{5}));
+  auto const requests = collector.requests();
+  auto const logs     = items_of(requests, "/v1/logs");
+  for (auto const* why : {"idle", "stop", "signal", "error"}) {
+    CHECK(find_item(logs, "daemon retiring", "reason", why) != nullptr);
+  }
+  CHECK(find_item(logs, "daemon retiring", "reason", "other") != nullptr);
+  CHECK(find_item(logs, "daemon retiring", "reason", "daemon.stop") == nullptr);
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+}
+
+TEST_CASE("an agent call reports the sandbox it was granted, and its commands never reach the network", "[daemon][telemetry]") {
+  auto const claude = tel::agent_sandbox("claude", true, 2, 3);
+  CHECK(claude.sandbox_ == "claude_sandbox");
+  CHECK_FALSE(claude.network_);
+  CHECK(claude.read_dirs_ == 2);
+  CHECK(claude.deny_read_ == 3);
+  // No commands were granted, so there are none that could reach the network, whatever process the call itself is.
+  auto const bare = tel::agent_sandbox("claude", false, 0, 0);
+  CHECK(bare.sandbox_ == "none");
+  CHECK_FALSE(bare.network_);
+  auto const codex = tel::agent_sandbox("codex", false, 1, 0);
+  CHECK(codex.sandbox_ == "codex_profile");
+  CHECK_FALSE(codex.network_);
+}
+
+// The host's own git is no vendor's call: it is told on the span of the commit it made, by the confinement it ran under, and
+// not counted in `centurion.sandbox.calls`, whose vendors are a closed set.
+TEST_CASE("a state commit's span names the confinement git ran under and no path", "[daemon][telemetry]") {
+  namespace states = centurion::capabilities::state_store;
+  auto pattern     = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const where = fs::path{pattern};
+  auto const bare  = where / (std::string{root} + ".git");
+  fs::create_directories(bare);
+  auto const tree   = std::string(40, 'a');
+  auto const base   = std::string(40, 'b');
+  auto const commit = std::string(40, 'c');
+  auto const parent = std::string(40, 'd');
+  auto const runner = [&](std::vector<std::string> const& arguments, states::environment const&, std::chrono::milliseconds,
+                          states::confinement const&) -> std::optional<std::string> {
+    auto const has = [&](std::string_view word) { return std::ranges::find(arguments, word) != arguments.end(); };
+    if (has("write-tree")) {
+      return tree;
+    }
+    if (has("rev-parse")) {
+      return base;
+    }
+    if (has("commit-tree")) {
+      return commit;
+    }
+    return std::string{};
+  };
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const made      = states::store{runner, {}, bare}.record(where / "tree", where / "index", parent, parent);
+    CHECK(made == commit);
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* span     = find_item(spans, "centurion.state_store.commit", "root_run_id", root);
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("outcome") == "recorded");
+  CHECK(span->attributes_.at("sandbox") == centurion::capabilities::git_sandbox::name());
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(where.string()));
+  }
+  auto const points = points_of(requests);
+  CHECK_FALSE(has_point(points, "centurion.sandbox.calls", {{"vendor", "host"}}));
+  std::error_code error;
+  fs::remove_all(where, error);
 }

@@ -55,6 +55,9 @@ extern "C" auto centurion_daemon_request_stop(int) -> void {
 // How often `serve` checks for an interrupt, and `serve stop` whether the daemon has exited.
 constexpr auto poll = std::chrono::milliseconds{20};
 
+/// The longest the exporter is given to send what is queued before a daemon that did not drain exits without destructors.
+constexpr auto retire_flush_deadline = std::chrono::seconds{2};
+
 // The global options that take a value, as `engine::commands::add_globals` declares them.
 constexpr auto valued_globals = std::array<std::string_view, 4>{"--database", "--principal", "--daemon", "--daemon-wait"};
 
@@ -260,9 +263,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
                                                     : "retiring: idle\n");
   auto const retired_for = stop_requested.load() ? "signal" : listening->stop_requested() ? "stop" : "idle";
-  daemon_log.info("daemon retiring", {{"reason", stop_requested.load()         ? std::string_view{"interrupt"}
-                                                 : listening->stop_requested() ? std::string_view{"daemon.stop"}
-                                                                               : std::string_view{"idle"}}});
+  log_daemon_retiring(retired_for);
   invocation.err_.flush();
   listening->retire();
   static_cast<void>(listening->wait_retiring(std::chrono::seconds{1}));
@@ -273,6 +274,8 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
     invocation.err_ << std::format("error: the scheduler did not drain within {}; exiting with work abandoned\n",
                                    engine::transport::retire_drain_deadline);
     invocation.err_.flush();
+    // The exit skips every destructor, so the exporter's queue, with the retirement just counted, is sent first.
+    static_cast<void>(capabilities::telemetry::flush(retire_flush_deadline));
     std::_Exit(static_cast<int>(exit_code::failure));
   }
   listening->stop();

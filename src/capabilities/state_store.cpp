@@ -4,6 +4,7 @@ module centurion.capabilities.state_store;
 
 import std;
 import centurion.engine.telemetry;
+import centurion.capabilities.git_sandbox;
 
 namespace centurion::capabilities::state_store {
 
@@ -125,7 +126,9 @@ auto store::record(std::filesystem::path const& worktree, std::filesystem::path 
         .status_         = made ? otel::span_status::unset : otel::span_status::error,
         .attributes_ = {otel::attribute{.key_ = "root_run_id", .value_ = root},
                         otel::attribute{.key_   = "outcome",
-                                        .value_ = std::string{!made ? "failed" : (*made == parent ? "unchanged" : "recorded")}}},
+                                        .value_ = std::string{!made ? "failed" : (*made == parent ? "unchanged" : "recorded")}},
+                        // Every git command of the store runs through the runner under the confinement it names.
+                        otel::attribute{.key_ = "sandbox", .value_ = std::string{git_sandbox::name()}}},
         .links_      = {}});
   }
   return made;

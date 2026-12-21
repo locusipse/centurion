@@ -8,7 +8,6 @@ module;
 module centurion.capabilities.git_sandbox;
 
 import std;
-import centurion.engine.telemetry;
 
 namespace centurion::capabilities::git_sandbox {
 namespace {
@@ -175,21 +174,18 @@ auto command(std::vector<std::string> argv, confinement const& allowed) -> std::
   }
   auto out = std::vector<std::string>{std::string{sandbox_exec}, "-p", *text};
   out.insert(out.end(), std::make_move_iterator(argv.begin()), std::make_move_iterator(argv.end()));
-  // The host's own git, not a vendor's call: counted with the sandboxes of calls, under the vendor `host`.
-  if (engine::telemetry::installed()) {
-    engine::telemetry::emit(
-        engine::telemetry::metric_point{.name_       = "centurion.sandbox.calls",
-                                        .unit_       = "{call}",
-                                        .instrument_ = engine::telemetry::instrument::counter,
-                                        .value_      = 1,
-                                        .attributes_ = {{.key_ = "vendor", .value_ = std::string{"host"}},
-                                                        {.key_ = "sandbox", .value_ = std::string{"seatbelt_git"}}},
-                                        .time_       = std::chrono::system_clock::now()});
-  }
   return out;
 #else
   static_cast<void>(allowed);
   return argv;
+#endif
+}
+
+auto name() -> std::string_view {
+#if defined(__APPLE__)
+  return "seatbelt_git";
+#else
+  return "none";
 #endif
 }
 

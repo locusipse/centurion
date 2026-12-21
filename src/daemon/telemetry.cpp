@@ -30,6 +30,7 @@ constexpr log::logger operation_log{"centurion.operation"};
 constexpr log::logger gate_log{"centurion.gate"};
 constexpr log::logger steer_log{"centurion.steer"};
 constexpr log::logger spec_log{"centurion.spec"};
+constexpr log::logger daemon_log{"centurion.daemon"};
 
 /// What the operation call on this thread resolved, as its handler noted it.
 struct call_note {
@@ -228,6 +229,12 @@ auto count_daemon_start(std::string_view mode) -> void {
 
 auto count_daemon_retirement(std::string_view reason) -> void {
   count("centurion.daemon.retirements", "{retirement}", "reason", reason, {"idle", "stop", "signal", "error"});
+}
+
+auto log_daemon_retiring(std::string_view reason) -> void {
+  constexpr auto allowed = std::array<std::string_view, 4>{"idle", "stop", "signal", "error"};
+  daemon_log.info("daemon retiring",
+                  {{"reason", std::ranges::find(allowed, reason) != allowed.end() ? reason : std::string_view{"other"}}});
 }
 
 auto observed_call(std::string_view operation, std::string_view args_json,

@@ -740,8 +740,18 @@ public:
 
 } // namespace
 
+namespace {
+
+/// The pipeline `flush` sends, set by the installation that holds it.
+std::mutex                                 flushable_mutex;
+std::weak_ptr<engine::telemetry::pipeline> flushable;
+
+} // namespace
+
 host_telemetry::host_telemetry(std::shared_ptr<engine::telemetry::pipeline> pipeline, bool sink) noexcept
     : _pipeline(std::move(pipeline)), _sink(sink) {
+  std::scoped_lock const lock{flushable_mutex};
+  flushable = _pipeline;
 }
 
 host_telemetry::~host_telemetry() {
@@ -750,8 +760,20 @@ host_telemetry::~host_telemetry() {
   }
   if (_pipeline) {
     otel::install({});
+    {
+      std::scoped_lock const lock{flushable_mutex};
+      flushable.reset();
+    }
     _pipeline->shutdown();
   }
+}
+
+auto flush(std::chrono::milliseconds timeout) -> bool {
+  auto const active = [] {
+    std::scoped_lock const lock{flushable_mutex};
+    return flushable.lock();
+  }();
+  return !active || active->flush(timeout);
 }
 
 host_telemetry::host_telemetry(host_telemetry&& other) noexcept
@@ -864,16 +886,27 @@ void billed(engine::capability::capability_context const& context, std::string_v
   });
 }
 
+auto agent_sandbox(std::string_view vendor, bool commands_granted, std::size_t read_dirs, std::size_t deny_read) -> sandbox_note {
+  return {.sandbox_   = vendor == "codex" ? "codex_profile" : (commands_granted ? "claude_sandbox" : "none"),
+          .network_   = false,
+          .read_dirs_ = read_dirs,
+          .deny_read_ = deny_read};
+}
+
 void sandboxed(engine::capability::capability_context const& context, sandbox_note note) {
   with_mark(context, [&](call_mark& mark) { mark.sandbox_ = std::move(note); });
 }
 
 void admission_refused(engine::capability::capability_context const& context, admission_refusal const& refused) {
-  auto fields = std::vector<log::field>{{"run_id", context.run_id_},
-                                        {"attempt_id", context.attempt_id_},
-                                        {"vendor", refused.vendor_},
-                                        {"refusal", refused.refusal_},
-                                        {"error_code", refused.error_code_}};
+  // The vendor comes from the call's input, so the log names it from the closed sets as the metric does.
+  auto const vendor  = vendor_label(refused.vendor_);
+  auto const refusal = closed(refused.refusal_, {"vendor", "model", "effort", "tools", "budget", "deadline", "commands",
+                                                 "run_tokens", "isolated_worktrees", "read_dirs"});
+  auto       fields  = std::vector<log::field>{{"run_id", context.run_id_},
+                                               {"attempt_id", context.attempt_id_},
+                                               {"vendor", vendor},
+                                               {"refusal", refusal},
+                                               {"error_code", refused.error_code_}};
   if (refused.run_tokens_used_) {
     fields.emplace_back("run_tokens_used", *refused.run_tokens_used_);
   }
@@ -882,11 +915,8 @@ void admission_refused(engine::capability::capability_context const& context, ad
   }
   log::emit(log::level::warn, agent_log.component(), "agent admission refused", fields, trace_of(context));
   if (otel::installed()) {
-    otel::emit(
-        metric("centurion.agent.admission_refusals", "{refusal}", otel::instrument::counter, 1,
-               {text("vendor", vendor_label(refused.vendor_)),
-                text("refusal", closed(refused.refusal_, {"vendor", "model", "effort", "tools", "budget", "deadline", "commands",
-                                                          "run_tokens", "isolated_worktrees", "read_dirs"}))}));
+    otel::emit(metric("centurion.agent.admission_refusals", "{refusal}", otel::instrument::counter, 1,
+                      {text("vendor", vendor), text("refusal", refusal)}));
   }
 }
 

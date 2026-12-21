@@ -222,12 +222,8 @@ public:
       if (call_input->vendor_ == "codex") {
         telemetry::billed(context, row.billing_.value_or(""), row.cost_usd_);
       }
-      telemetry::sandboxed(
-          context,
-          {.sandbox_   = call_input->vendor_ == "codex" ? "codex_profile" : (call_input->commands_ ? "claude_sandbox" : "none"),
-           .network_   = call_input->vendor_ != "codex" && !call_input->commands_,
-           .read_dirs_ = call_input->read_dirs_.size(),
-           .deny_read_ = ran->denied_reads_});
+      telemetry::sandboxed(context, telemetry::agent_sandbox(call_input->vendor_, call_input->commands_,
+                                                             call_input->read_dirs_.size(), ran->denied_reads_));
     }
     if (ran->workspace_ && ran->workspace_->isolated_) {
       telemetry::worktree("created");

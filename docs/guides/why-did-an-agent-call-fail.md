@@ -100,11 +100,11 @@ commands were denied (`deny_read`) and the grant's workflow (`grant`); and
 `error_code` when the call failed. It is a child of the attempt's span, so the
 trace shows the attempt, its call and the effect in one tree. A snapshot's
 span has `files_changed` and `bytes_changed`, and each commit of a worktree's
-state is the span `centurion.state_store.commit`. `centurion.sandbox.calls`
-counts calls by vendor and sandbox (the host's own git runs under a profile too,
-counted as vendor `host`, sandbox `seatbelt_git`), `centurion.worktrees` counts
-worktrees `created`, `removed` and `kept`, and `centurion.exec.failures` counts
-every failed `process.exec` by activity type and `reason` (`exit`, `signal` or
+state is the span `centurion.state_store.commit`, whose `sandbox` is
+`seatbelt_git`, the profile the host's own git ran under. `centurion.sandbox.calls`
+counts calls by vendor and sandbox, `centurion.worktrees` counts the isolated
+worktrees of calls, counted when the call ends, as `created`, `removed` and
+`kept`, and `centurion.exec.failures` counts every failed `process.exec` by activity type and `reason` (`exit`, `signal` or
 `timeout`; `centurion.check.failures` stays for checks). Together these name one row of the effect log. The span id is
 derived from the same three values, so a link from Explorer and a record in
 Loki lead to the same call.

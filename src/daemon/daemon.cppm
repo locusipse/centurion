@@ -604,6 +604,10 @@ export auto count_daemon_start(std::string_view mode) -> void;
 /// @param reason `idle`, `stop`, `signal` or `error`.
 export auto count_daemon_retirement(std::string_view reason) -> void;
 
+/// Logs that the daemon is retiring, with the reason from the same closed set as the counter.
+/// @param reason `idle`, `stop`, `signal` or `error`; anything else is logged as `other`.
+export auto log_daemon_retiring(std::string_view reason) -> void;
+
 /// Logs what an accepted write operation did: a gate answered, steering sent, a spec batch sent, a
 /// ready verdict recorded, with ids only. Module-internal.
 /// @param operation The write operation.
