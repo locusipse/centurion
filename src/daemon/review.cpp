@@ -10,6 +10,7 @@
 module centurion.daemon;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
@@ -52,10 +53,7 @@ constexpr auto ops = std::array<review_op, 3>{
     review_op{"answer", gate_answer_operation, {"target", "gate", "decision", "reason", ""}},
 };
 
-auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
-  return std::unexpected(
-      cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable});
-}
+using capability::refuse;
 
 auto result_of(std::string const& text) -> cap::call_outcome {
   auto value    = json::document::parse(text);
@@ -128,6 +126,9 @@ auto args_of(json::value input, std::string_view request_key) -> std::expected<c
   return checked_call{.operation_ = op->operation_, .args_json_ = std::move(*text)};
 }
 
+/// What a reviewer workflow's grant carries: nothing.
+struct none {};
+
 /// Whether a grant's limits are none: absent, or an empty object.
 auto no_limits(std::string_view limits_json) -> bool {
   if (limits_json.empty()) {
@@ -141,7 +142,7 @@ auto no_limits(std::string_view limits_json) -> bool {
   return members && members->size() == 0;
 }
 
-class review_capability final : public cap::capability {
+class reviewer {
   cap::capability_descriptor             _descriptor{.name_                 = std::string{review_capability_name},
                                                      .version_              = 1,
                                                      .input_schema_digest_  = engine::crypto::sha256_hex(input_schema),
@@ -185,11 +186,27 @@ class review_capability final : public cap::capability {
   }
 
 public:
-  review_capability(std::optional<std::filesystem::path> store_file, std::string identity)
+  // A workflow actor is an installed bundle, and its grants were fixed by one. A script run, or a run whose grants a script
+  // fixed, is no workflow actor.
+  static constexpr auto admission_policy = capability::admission::installed_bundles_only(
+      "review_admission_refused", "only an installed bundle acts as a reviewer workflow");
+  static constexpr auto bad_grant_message = std::string_view{"the spec.review grant takes no limits"};
+  using limits                            = none;
+
+  // The grant takes no limits: what a reviewer workflow may do is its action grants in the store, never a run's grant,
+  // which whoever starts the run writes.
+  static auto parse_limits(std::string_view text) -> std::expected<none, std::string> {
+    if (!no_limits(text)) {
+      return std::unexpected("the grant takes no limits");
+    }
+    return none{};
+  }
+
+  reviewer(std::optional<std::filesystem::path> store_file, std::string identity)
       : _store_file(std::move(store_file)), _identity(std::move(identity)) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
@@ -205,16 +222,7 @@ public:
     _host.compare_exchange_strong(expected, nullptr);
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: a workflow actor is an installed bundle, and its grants were fixed by one. A script
-    // run, or a run whose grants a script fixed, is no workflow actor.
-    if (context.caller_.origin_ != engine::store::workflow_origin::file ||
-        context.granted_by_.origin_ != engine::store::workflow_origin::file) {
-      co_return refuse("review_admission_refused", "only an installed bundle acts as a reviewer workflow");
-    }
-    if (auto const text = json::minify(limits); !text || !no_limits(*text)) {
-      co_return refuse("review_admission_refused", "the spec.review grant takes no limits");
-    }
+  auto run(cap::capability_context context, json::value input, none const& /*granted*/) -> async::task<cap::call_outcome> {
     // The request key is the activity's and the call's place in it, so a retried activity makes the same request and the
     // engine and the store replay it.
     auto const key =
@@ -263,33 +271,22 @@ auto add_review(engine::extension::registry& registry, engine::runtime::runtime_
   }
   // The store beside the database, as the host's capabilities name it.
   auto const database = std::filesystem::path{options.database_.path_};
-  options.capabilities_.push_back(
-      std::make_shared<review_capability>(store::environment_location(database), store::identity_of(database)));
-  // The grant takes no limits: what a reviewer workflow may do is its action grants in the store,
-  // never a run's grant, which whoever starts the run writes.
-  options.grant_policy_ = [inner = std::move(options.grant_policy_)](
-                              std::string_view                                 principal,
-                              std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
-    for (auto const& grant : grants) {
-      if (grant.capability_ == review_capability_name && !no_limits(grant.limits_json_)) {
-        return std::unexpected("spec.review limits refused: the grant takes no limits");
-      }
-    }
-    return inner ? inner(principal, grants) : std::expected<void, std::string>{};
-  };
+  // Its grant is checked before the others', as it always was.
+  capability::install(options, {capability::make<reviewer>(store::environment_location(database), store::identity_of(database))},
+                      {.order_ = capability::check_order::before, .reserved_ = {}});
   return {};
 }
 
 auto bind_review(engine::runtime::runtime& host) -> std::expected<review_binding, std::string> {
-  auto const found =
-      std::dynamic_pointer_cast<review_capability>(host::telemetry::unwrap(host.capabilities().find(review_capability_name)));
+  auto const found = std::dynamic_pointer_cast<capability::declared<reviewer>>(
+      host::telemetry::unwrap(host.capabilities().find(review_capability_name)));
   if (!found) {
     return review_binding{};
   }
-  if (!found->bind(host)) {
+  if (!found->get().bind(host)) {
     return std::unexpected("spec.review is already bound to a runtime");
   }
-  return review_binding{[found, &host] { found->release(host); }};
+  return review_binding{[found, &host] { found->get().release(host); }};
 }
 
 } // namespace centurion::daemon
