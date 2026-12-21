@@ -34,10 +34,30 @@ function(centurion_allow_domain_dependency from to)
   set_property(GLOBAL APPEND PROPERTY CENTURION_ALLOWED_DOMAIN_EDGES "${from}->${to}")
 endfunction()
 
+# The name a link was written with, resolved to the target it stands for:
+# consumers link the alias centurion::<name>, but targets are registered under
+# their own name, centurion_<name>.
+function(_hp_resolve_alias name out_var)
+  if(TARGET "${name}")
+    get_target_property(aliased "${name}" ALIASED_TARGET)
+    if(aliased)
+      set(name "${aliased}")
+    endif()
+  endif()
+  set(${out_var} "${name}" PARENT_SCOPE)
+endfunction()
+
 # Direct first-party dependencies of <target>, from both its link and usage
 # requirements. Fails on generator expressions naming first-party targets,
 # because they cannot be evaluated reliably at configure time.
 function(_hp_direct_deps target registered tests out_var)
+  # A generator expression may name a target by its alias as well.
+  set(spellings "${registered}" "${tests}")
+  foreach(candidate IN LISTS registered)
+    if(candidate MATCHES "^centurion_(.+)$" AND TARGET "centurion::${CMAKE_MATCH_1}")
+      list(APPEND spellings "centurion::${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
   get_target_property(link "${target}" LINK_LIBRARIES)
   get_target_property(iface "${target}" INTERFACE_LINK_LIBRARIES)
   set(result "")
@@ -51,13 +71,14 @@ function(_hp_direct_deps target registered tests out_var)
       set(dep "${CMAKE_MATCH_1}")
     endif()
     if(dep MATCHES "\\$<")
-      foreach(candidate IN LISTS registered tests)
+      foreach(candidate IN LISTS spellings)
         if(dep MATCHES "(^|[^A-Za-z0-9_])${candidate}([^A-Za-z0-9_]|$)")
           message(FATAL_ERROR "Architecture: ${target} links '${dep}'. Generator expressions on first-party targets cannot be checked; link the target directly.")
         endif()
       endforeach()
       continue()
     endif()
+    _hp_resolve_alias("${dep}" dep)
     if(dep IN_LIST tests)
       message(FATAL_ERROR "Architecture: production target ${target} depends on test target ${dep}.")
     endif()
