@@ -25,6 +25,7 @@ namespace log  = engine::log;
 namespace otel = engine::telemetry;
 
 constexpr log::logger agent_log{"centurion.agent"};
+constexpr log::logger model_log{"centurion.model"};
 constexpr log::logger session_log{"centurion.session"};
 constexpr log::logger workspace_log{"centurion.workspace"};
 constexpr log::logger check_log{"centurion.check"};
@@ -32,11 +33,14 @@ constexpr log::logger check_log{"centurion.check"};
 constexpr std::string_view check_activity = "centurion.check@";
 
 /// What a capability's calls are, for the logs and metrics only some of them get.
-enum class call_kind : std::uint8_t { agent, session, snapshot, exec, other };
+enum class call_kind : std::uint8_t { agent, turn, session, snapshot, exec, other };
 
 auto kind_of(std::string_view name) -> call_kind {
   if (name == "agent.run") {
     return call_kind::agent;
+  }
+  if (name == "turn.call") {
+    return call_kind::turn;
   }
   if (name == "session.run") {
     return call_kind::session;
@@ -90,28 +94,189 @@ struct settled {
   std::string outcome_;
 };
 
-/// The model-usage metrics of an agent call's receipt, by vendor and model.
-auto agent_metrics(json::value result, std::string const& vendor, std::string const& model, double milliseconds) -> void {
-  auto const series = [&](std::optional<std::string> direction) {
-    auto attributes = otel::attributes{text("vendor", vendor), text("model", model)};
+/// A closed label: @p value when it is one of @p allowed, else `other`.
+auto closed(std::string_view value, std::initializer_list<std::string_view> allowed) -> std::string {
+  return std::ranges::find(allowed, value) != allowed.end() ? std::string{value} : std::string{"other"};
+}
+
+auto vendor_label(std::string_view vendor) -> std::string {
+  return closed(vendor, {"claude", "codex", "anthropic"});
+}
+
+/// A model's name as a label: `unknown` when the call named none, else bounded by the engine's guard.
+auto model_label(std::string_view model) -> std::string {
+  return model.empty() ? std::string{"unknown"} : otel::bounded_label("centurion.agent", "model", model);
+}
+
+/// The outcomes of an agent call and of a turn; anything else, such as a failure's code, is `other`.
+auto outcome_label(std::string_view outcome) -> std::string {
+  return closed(outcome,
+                {"completed", "blocked", "vendor_failed", "schema_unmet", "invalid_stdout", "output_limit", "answer_limit",
+                 "nonzero_exit", "timed_out", "cancelled", "evidence_failure", "launch_failure", "refused", "backend_unavailable",
+                 "rate_limited", "budget_exceeded", "invalid_output", "vendor_action_used", "deadline_exceeded"});
+}
+
+auto billing_label(std::string_view billing) -> std::string {
+  return closed(billing, {"cli_reported", "tokens_only", "api_list_price", "api_unpriced", "codex_list_price_estimate",
+                          "codex_unpriced", "subscription"});
+}
+
+/// The tool of a refusal as a label: Claude Code's own tools as they are, any MCP tool as `mcp`, anything else `other`.
+auto tool_label(std::string_view tool) -> std::string {
+  if (tool.starts_with("mcp__")) {
+    return "mcp";
+  }
+  return closed(tool, {"Bash", "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch",
+                       "Task", "TodoWrite", "command", "unknown"});
+}
+
+/// What a model call used and cost, read from an agent call's receipt or a turn's result: counts, a cost, a billing and the
+/// vendor's own ids. Never any text.
+struct model_usage {
+  std::string           vendor_;
+  std::string           model_;
+  std::string           billing_{};
+  std::string           implementation_{};
+  std::string           session_{};
+  std::string           stop_reason_{};
+  std::optional<double> input_{};
+  std::optional<double> output_{};
+  std::optional<double> cache_read_{};
+  std::optional<double> cache_write_{};
+  std::optional<double> cost_{};
+  std::optional<double> turns_{};
+
+  [[nodiscard]] auto any_tokens() const -> bool {
+    return input_ || output_ || cache_read_ || cache_write_;
+  }
+};
+
+auto usage_of(call_kind kind, json::value result, std::string const& vendor, std::string const& model) -> model_usage {
+  auto out    = model_usage{.vendor_ = vendor, .model_ = model};
+  auto source = result;
+  if (kind == call_kind::turn) {
+    out.stop_reason_ = text_at(result, "stop_reason").value_or("");
+    auto entry       = std::optional<json::value>{};
+    if (auto calls = result.at_key("model_calls").and_then([](json::value v) { return v.get_array(); })) {
+      for (auto const call : *calls) {
+        entry = call;
+        break;
+      }
+    }
+    if (!entry) {
+      return out;
+    }
+    source       = *entry;
+    out.billing_ = text_at(source, "billing").value_or("");
+  } else {
+    out.implementation_ = text_at(result, "implementation").value_or("");
+    out.session_        = text_at(result, "session_id").value_or("");
+    out.turns_          = number_at(result, "num_turns");
+  }
+  out.vendor_ = text_at(source, "vendor").value_or(out.vendor_);
+  if (auto const served = text_at(source, "model"); served && !served->empty()) {
+    out.model_ = *served;
+  }
+  if (auto usage = source.at_key("usage"); usage && usage->type() == json::value_type::object) {
+    out.input_       = number_at(*usage, "input_tokens");
+    out.output_      = number_at(*usage, "output_tokens");
+    out.cache_read_  = number_at(*usage, "cache_read_tokens");
+    out.cache_write_ = number_at(*usage, "cache_write_tokens");
+  }
+  out.cost_ = number_at(source, "cost_usd");
+  return out;
+}
+
+/// The model-usage metrics of a finished model call, by vendor, model and kind: tokens and cost carry the billing, the
+/// duration the outcome.
+auto model_metrics(call_kind kind, model_usage const& used, std::string const& outcome, double milliseconds) -> void {
+  auto const kind_name = std::string{kind == call_kind::turn ? "turn" : "agent"};
+  auto const billing   = billing_label(used.billing_);
+  auto const series    = [&](std::optional<std::string> direction, bool billed) {
+    auto attributes = otel::attributes{text("vendor", vendor_label(used.vendor_)), text("model", model_label(used.model_)),
+                                       text("kind", kind_name)};
+    if (billed) {
+      attributes.push_back(text("billing", billing));
+    }
     if (direction) {
       attributes.push_back(text("direction", *direction));
     }
     return attributes;
   };
-  if (auto usage = result.at_key("usage"); usage && usage->type() == json::value_type::object) {
-    for (auto const& [key, direction] :
-         {std::pair{"input_tokens", "input"}, std::pair{"output_tokens", "output"}, std::pair{"cache_read_tokens", "cache_read"},
-          std::pair{"cache_write_tokens", "cache_write"}}) {
-      if (auto const count = number_at(*usage, key)) {
-        otel::emit(metric("centurion.agent.tokens", "{token}", otel::instrument::counter, *count, series(direction)));
-      }
+  for (auto const& [value, direction] :
+       {std::pair{used.input_, "input"}, std::pair{used.output_, "output"}, std::pair{used.cache_read_, "cache_read"},
+        std::pair{used.cache_write_, "cache_write"}}) {
+    if (value) {
+      otel::emit(metric("centurion.agent.tokens", "{token}", otel::instrument::counter, *value, series(direction, true)));
     }
   }
-  if (auto const cost = number_at(result, "cost_usd")) {
-    otel::emit(metric("centurion.agent.cost", "USD", otel::instrument::counter, *cost, series(std::nullopt)));
+  if (used.cost_) {
+    otel::emit(metric("centurion.agent.cost", "USD", otel::instrument::counter, *used.cost_, series(std::nullopt, true)));
   }
-  otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, milliseconds, series(std::nullopt)));
+  auto duration = series(std::nullopt, false);
+  duration.push_back(text("outcome", outcome_label(outcome)));
+  otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, milliseconds, std::move(duration)));
+}
+
+/// The usage a span or a log record carries, under OpenTelemetry's names for it.
+auto usage_attributes(model_usage const& used) -> otel::attributes {
+  auto       out   = otel::attributes{};
+  auto const count = [&](std::string name, std::optional<double> const& value) {
+    if (value) {
+      out.push_back(otel::attribute{.key_ = std::move(name), .value_ = static_cast<std::int64_t>(*value)});
+    }
+  };
+  count("gen_ai.usage.input_tokens", used.input_);
+  count("gen_ai.usage.output_tokens", used.output_);
+  count("gen_ai.usage.cache_read.input_tokens", used.cache_read_);
+  count("gen_ai.usage.cache_creation.input_tokens", used.cache_write_);
+  if (used.cost_) {
+    out.push_back(otel::attribute{.key_ = "cost_usd", .value_ = *used.cost_});
+  }
+  if (!used.billing_.empty()) {
+    out.push_back(text("billing", used.billing_));
+  }
+  count("num_turns", used.turns_);
+  if (!used.implementation_.empty()) {
+    out.push_back(text("implementation", used.implementation_));
+  }
+  if (!used.session_.empty()) {
+    out.push_back(text("vendor_session_id", used.session_));
+  }
+  if (!used.stop_reason_.empty()) {
+    out.push_back(text("stop_reason", used.stop_reason_));
+  }
+  return out;
+}
+
+/// The same facts as log fields, as strings and integers; @p keep holds the strings the fields view.
+auto usage_fields(model_usage const& used, std::vector<std::string>& keep) -> std::vector<log::field> {
+  keep.reserve(16);
+  auto       out   = std::vector<log::field>{};
+  auto const count = [&](std::string_view key, std::optional<double> const& value) {
+    if (value) {
+      out.emplace_back(key, static_cast<std::int64_t>(*value));
+    }
+  };
+  count("gen_ai.usage.input_tokens", used.input_);
+  count("gen_ai.usage.output_tokens", used.output_);
+  count("gen_ai.usage.cache_read.input_tokens", used.cache_read_);
+  count("gen_ai.usage.cache_creation.input_tokens", used.cache_write_);
+  if (used.cost_) {
+    keep.push_back(std::format("{:.6f}", *used.cost_));
+    out.emplace_back("cost_usd", keep.back());
+  }
+  if (!used.billing_.empty()) {
+    out.emplace_back("billing", used.billing_);
+  }
+  count("num_turns", used.turns_);
+  if (!used.implementation_.empty()) {
+    out.emplace_back("implementation", used.implementation_);
+  }
+  if (!used.session_.empty()) {
+    out.emplace_back("vendor_session_id", used.session_);
+  }
+  return out;
 }
 
 /// One refusal an agent call's result reports: the tool, and the layer that refused it where that is known. Claude Code
@@ -161,6 +326,11 @@ struct call_mark {
   std::string           source_run_;
   std::string           miss_;
   std::function<void()> on_launch_;
+  /// How the host billed the call and what it cost, when the capability tells (a Codex call's receipt carries neither).
+  std::string           billing_;
+  std::optional<double> cost_;
+  /// The sandbox the call ran under, when the capability tells.
+  std::optional<sandbox_note> sandbox_;
 };
 
 std::mutex                       marks_mutex;
@@ -260,10 +430,12 @@ public:
     auto const trace_id  = otel::trace_id_of(root_id);
     auto const span_id   = otel::span_id_of(attempt.empty() ? run_id : attempt, context.position_ + 1);
     auto const in_span   = log::trace_context{.trace_id_ = trace_id, .span_id_ = span_id};
-    auto const vendor_in = kind == call_kind::agent ? text_at(input, "vendor").value_or("claude") : std::string{};
-    auto const model_in  = kind == call_kind::agent ? text_at(input, "model").value_or("") : std::string{};
+    auto const is_model  = kind == call_kind::agent || kind == call_kind::turn;
+    auto const vendor_in = is_model ? text_at(input, "vendor").value_or("claude") : std::string{};
+    auto const model_in  = is_model ? text_at(input, "model").value_or("") : std::string{};
     // The activity that makes the call. A check is a process.exec call of centurion.check@1.
     auto const activity_type = context.activity_type_;
+    auto const granted_by    = context.granted_by_.name_;
     auto const is_check      = kind == call_kind::exec && activity_type.starts_with(check_activity);
 
     // An agent call's start is logged when its process is about to launch, and only then: a call refused or cancelled before
@@ -274,6 +446,11 @@ public:
       if (kind == call_kind::agent) {
         mark.on_launch_ = [=] {
           agent_log.in(in_span).info("agent run started",
+                                     {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor_in}, {"model", model_in}});
+        };
+      } else if (kind == call_kind::turn) {
+        mark.on_launch_ = [=] {
+          model_log.in(in_span).info("model turn started",
                                      {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor_in}, {"model", model_in}});
         };
       }
@@ -313,6 +490,21 @@ public:
       vendor = text_at(outcome->value_.root(), "vendor").value_or(vendor);
       model  = text_at(outcome->value_.root(), "model").value_or(model);
     }
+    // What the call used and cost: from the receipt or the turn's result, with the billing and the cost the capability
+    // told when the result carries none (Codex).
+    auto used = model_usage{.vendor_ = vendor, .model_ = model};
+    if (is_model && outcome && !answered) {
+      used = usage_of(kind, outcome->value_.root(), vendor, model);
+      if (!mark.billing_.empty()) {
+        used.billing_ = mark.billing_;
+        used.cost_    = mark.cost_;
+      }
+      if (used.billing_.empty() && (used.cost_ || used.any_tokens())) {
+        used.billing_ = used.vendor_ == "codex" ? "codex_unpriced" : "cli_reported";
+      }
+      vendor = used.vendor_;
+      model  = used.model_;
+    }
 
     auto const live     = kind == call_kind::agent && outcome && !answered;
     auto const tools    = live ? tools_of(outcome->value_.root(), vendor) : tool_counts{};
@@ -339,9 +531,12 @@ public:
                                                          {"layer", refused.layer_}});
       }
       if (result.failed_) {
-        agent_log.in(in_span).error(
-            "agent run failed",
-            {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"code", result.outcome_}});
+        agent_log.in(in_span).error("agent run failed", {{"run_id", run_id},
+                                                         {"attempt_id", attempt},
+                                                         {"vendor", vendor},
+                                                         {"model", model},
+                                                         {"code", result.outcome_},
+                                                         {"error_code", result.outcome_}});
       } else {
         // How the process ended and which process ran it: a call stopped by the host names the host's pid, so a call
         // that another process's runtime claimed and stopped can be told apart.
@@ -361,7 +556,30 @@ public:
         if (!mark.miss_.empty()) {
           fields.emplace_back("resume_miss", mark.miss_);
         }
+        auto keep = std::vector<std::string>{};
+        for (auto const& each : usage_fields(used, keep)) {
+          fields.push_back(each);
+        }
         log::emit(log::level::info, agent_log.component(), "agent run exited", fields, in_span);
+      }
+      break;
+    case call_kind::turn:
+      if (result.failed_) {
+        model_log.in(in_span).error(
+            "model turn failed",
+            {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"error_code", result.outcome_}});
+      } else {
+        auto keep   = std::vector<std::string>{};
+        auto fields = std::vector<log::field>{
+            {"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"model", model}, {"outcome", result.outcome_}};
+        if (!used.stop_reason_.empty()) {
+          fields.emplace_back("stop_reason", used.stop_reason_);
+        }
+        for (auto const& each : usage_fields(used, keep)) {
+          fields.push_back(each);
+        }
+        fields.emplace_back("latency_ms", static_cast<std::int64_t>(elapsed));
+        log::emit(log::level::info, model_log.component(), "model turn exited", fields, in_span);
       }
       break;
     case call_kind::session:
@@ -411,9 +629,26 @@ public:
       auto attributes = otel::attributes{text("capability", name), text("outcome", result.outcome_), text("run_id", run_id),
                                          text("attempt_id", attempt),
                                          otel::attribute{.key_ = "position", .value_ = static_cast<std::int64_t>(position)}};
-      if (kind == call_kind::agent) {
+      if (result.failed_) {
+        attributes.push_back(text("error_code", result.outcome_));
+      }
+      if (is_model) {
         attributes.push_back(text("vendor", vendor));
         attributes.push_back(text("model", model));
+        for (auto& each : usage_attributes(used)) {
+          attributes.push_back(std::move(each));
+        }
+      }
+      if (kind == call_kind::agent) {
+        if (live && mark.sandbox_) {
+          attributes.push_back(text("sandbox", mark.sandbox_->sandbox_));
+          attributes.push_back(otel::attribute{.key_ = "network", .value_ = mark.sandbox_->network_});
+          attributes.push_back(
+              otel::attribute{.key_ = "read_dirs", .value_ = static_cast<std::int64_t>(mark.sandbox_->read_dirs_)});
+          attributes.push_back(
+              otel::attribute{.key_ = "deny_read", .value_ = static_cast<std::int64_t>(mark.sandbox_->deny_read_)});
+          attributes.push_back(text("grant", granted_by));
+        }
         if (live) {
           if (end.exit_code_) {
             attributes.push_back(otel::attribute{.key_ = "exit_code", .value_ = *end.exit_code_});
@@ -442,12 +677,22 @@ public:
         }
         attributes.push_back(otel::attribute{.key_ = "timed_out", .value_ = ended->timed_out_});
       }
+      if (kind == call_kind::snapshot && outcome) {
+        // How big the snapshot is: the files it lists and the bytes of its diff, never either.
+        auto const root = outcome->value_.root();
+        if (auto files = root.at_key("files").and_then([](json::value v) { return v.get_array(); })) {
+          attributes.push_back(otel::attribute{.key_ = "files_changed", .value_ = static_cast<std::int64_t>(files->size())});
+        }
+        if (auto diff = root.at_key("diff").and_then([](json::value v) { return v.get<std::string_view>(); })) {
+          attributes.push_back(otel::attribute{.key_ = "bytes_changed", .value_ = static_cast<std::int64_t>(diff->size())});
+        }
+      }
       if (!activity_type.empty()) {
         attributes.push_back(text("activity_type", activity_type));
       }
       otel::emit(otel::span{.trace_id_       = trace_id,
                             .span_id_        = span_id,
-                            .parent_span_id_ = otel::span_id_of(run_id, 0),
+                            .parent_span_id_ = otel::span_id_of(attempt.empty() ? run_id : attempt, 0),
                             .name_           = std::string{capability_span},
                             .kind_           = otel::span_kind::internal,
                             .start_          = started_at,
@@ -457,21 +702,30 @@ public:
                             .links_          = {}});
       for (auto const& refused : tools.denied_) {
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
-                          {text("vendor", vendor), text("tool", refused.tool_), text("layer", std::string{refused.layer_})}));
+                          {text("vendor", vendor_label(vendor)), text("tool", tool_label(refused.tool_)),
+                           text("layer", std::string{refused.layer_})}));
+      }
+      if (ended && !ended->passed()) {
+        otel::emit(metric("centurion.exec.failures", "{failure}", otel::instrument::counter, 1,
+                          {text("activity_type", activity_type.empty() ? std::string{"unknown"}
+                                                                       : otel::bounded_label("centurion.exec.failures",
+                                                                                             "activity_type", activity_type)),
+                           text("reason", ended->reason())}));
       }
       if (ended && is_check && !ended->passed()) {
         otel::emit(
             metric("centurion.check.failures", "{failure}", otel::instrument::counter, 1, {text("reason", ended->reason())}));
       }
+      if (live && mark.sandbox_) {
+        otel::emit(metric("centurion.sandbox.calls", "{call}", otel::instrument::counter, 1,
+                          {text("vendor", vendor_label(vendor)), text("sandbox", mark.sandbox_->sandbox_)}));
+      }
       if (kind == call_kind::agent && answered) {
         // Counted apart: the earlier call spent the tokens and the money, and this one took no time.
         otel::emit(metric("centurion.agent.calls_reused", "{call}", otel::instrument::counter, 1,
-                          {text("vendor", vendor), text("model", model)}));
-      } else if (kind == call_kind::agent && outcome) {
-        agent_metrics(outcome->value_.root(), vendor, model, elapsed);
-      } else if (kind == call_kind::agent) {
-        otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, elapsed,
-                          {text("vendor", vendor), text("model", model)}));
+                          {text("vendor", vendor_label(vendor)), text("model", model_label(model))}));
+      } else if (is_model) {
+        model_metrics(kind, used, result.outcome_, elapsed);
       } else if (kind == call_kind::session) {
         otel::emit(
             metric("centurion.session.duration", "ms", otel::instrument::histogram, elapsed, {text("outcome", result.outcome_)}));
@@ -601,6 +855,46 @@ void reused(engine::capability::capability_context const& context, std::string_v
 
 void missed(engine::capability::capability_context const& context, std::string_view reason) {
   with_mark(context, [reason](call_mark& mark) { mark.miss_ = std::string{reason}; });
+}
+
+void billed(engine::capability::capability_context const& context, std::string_view billing, std::optional<double> cost_usd) {
+  with_mark(context, [&](call_mark& mark) {
+    mark.billing_ = std::string{billing};
+    mark.cost_    = cost_usd;
+  });
+}
+
+void sandboxed(engine::capability::capability_context const& context, sandbox_note note) {
+  with_mark(context, [&](call_mark& mark) { mark.sandbox_ = std::move(note); });
+}
+
+void admission_refused(engine::capability::capability_context const& context, admission_refusal const& refused) {
+  auto fields = std::vector<log::field>{{"run_id", context.run_id_},
+                                        {"attempt_id", context.attempt_id_},
+                                        {"vendor", refused.vendor_},
+                                        {"refusal", refused.refusal_},
+                                        {"error_code", refused.error_code_}};
+  if (refused.run_tokens_used_) {
+    fields.emplace_back("run_tokens_used", *refused.run_tokens_used_);
+  }
+  if (refused.run_tokens_limit_) {
+    fields.emplace_back("run_tokens_limit", *refused.run_tokens_limit_);
+  }
+  log::emit(log::level::warn, agent_log.component(), "agent admission refused", fields, trace_of(context));
+  if (otel::installed()) {
+    otel::emit(
+        metric("centurion.agent.admission_refusals", "{refusal}", otel::instrument::counter, 1,
+               {text("vendor", vendor_label(refused.vendor_)),
+                text("refusal", closed(refused.refusal_, {"vendor", "model", "effort", "tools", "budget", "deadline", "commands",
+                                                          "run_tokens", "isolated_worktrees", "read_dirs"}))}));
+  }
+}
+
+void worktree(std::string_view action) {
+  if (otel::installed()) {
+    otel::emit(metric("centurion.worktrees", "{worktree}", otel::instrument::counter, 1,
+                      {text("action", closed(action, {"created", "removed", "kept"}))}));
+  }
 }
 
 void call_processes_ended(engine::capability::capability_context const& context, processes_end const& end) {

@@ -258,6 +258,13 @@ export struct input {
   std::vector<std::string> read_dirs_{};
 };
 
+/// Names what an agent call's admission refused, from the refusal's reason: `vendor`, `model`, `effort`, `tools`, `budget`,
+/// `deadline`, `commands`, `run_tokens`, `isolated_worktrees` or `read_dirs`, and `other` for a reason about the input's
+/// shape (its fields, prompt, schema or system text). A name, never the reason's text, is what telemetry keeps.
+/// @param reason A refusal's reason, as `validate_input` or the runner gives it.
+/// @return The name.
+export [[nodiscard]] auto refusal_of(std::string_view reason) -> std::string_view;
+
 /// Checks the lexical form of a grant's repository path: a non-empty UTF-8 string of at most 4,096 bytes without control
 /// characters, absolute, normalized and naming a directory (no `.` or `..` part, no trailing slash). It never touches the
 /// filesystem. `agent.run` and `workspace.changes` grants share it.
@@ -567,6 +574,9 @@ export struct result {
   /// How the host billed a Codex call that reached its vendor. Not encoded in an agent call's receipt: it is for the
   /// `model_calls` row, the turn's `model_calls` entry and telemetry.
   std::optional<billing_note> billed_{};
+  /// How many directories a Claude call's commands were denied to read, apart from the paths themselves. Not encoded: it is
+  /// for telemetry.
+  std::size_t denied_reads_{};
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

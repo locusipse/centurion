@@ -1444,16 +1444,17 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     return out;
   }
 
-  auto bytes   = std::string{};
-  auto request = session_process::request{
+  auto bytes        = std::string{};
+  auto denied_reads = scratch ? claude_deny_read(*place, where) : std::vector<std::filesystem::path>{};
+  out.denied_reads_ = denied_reads.size();
+  auto request      = session_process::request{
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_      = agent_contract::argv(claude->string(), call,
-                                         scratch ? agent_contract::claude_sandbox_paths{scratch->path(),
-                                                                                        claude_deny_write(settings, tree->path_),
-                                                                                        claude_deny_read(*place, where)}
-                                                 : agent_contract::claude_sandbox_paths{}),
+      .argv_      = agent_contract::argv(
+          claude->string(), call,
+          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings, tree->path_), denied_reads}
+                  : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -1665,6 +1666,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
         on_progress(codex ? codexes.progress() : claude.progress());
       }
     };
+  }
+  if (where.launching_) {
+    where.launching_();
   }
   auto const started = std::chrono::steady_clock::now();
   auto const ended   = supervisor::run({.executable_   = *program,

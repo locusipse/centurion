@@ -924,6 +924,31 @@ auto strict_schema_violation(std::string_view schema_json) -> std::optional<std:
   return strict_violation(document->root(), std::string{}, true);
 }
 
+auto refusal_of(std::string_view reason) -> std::string_view {
+  constexpr auto names = std::array<std::pair<std::string_view, std::string_view>, 14>{{
+      {"vendor ", "vendor"},
+      {"model ", "model"},
+      {"effort ", "effort"},
+      {"tools ", "tools"},
+      {"a tool ", "tools"},
+      {"Edit or Write", "tools"},
+      {"max_budget_usd", "budget"},
+      {"deadline_ms", "deadline"},
+      {"commands ", "commands"},
+      {"isolation ", "isolated_worktrees"},
+      {"the run's isolated worktrees", "isolated_worktrees"},
+      {"the run's Codex token ceiling", "run_tokens"},
+      {"a read directory", "read_dirs"},
+      {"the Codex token ceiling", "run_tokens"},
+  }};
+  for (auto const& [prefix, name] : names) {
+    if (reason.starts_with(prefix)) {
+      return name;
+    }
+  }
+  return "other";
+}
+
 auto validate_input(std::string_view input_json, limits const& granted) -> std::expected<input, std::string> {
   if (input_json.empty() || input_json.size() > 8 * max_input_bytes) {
     return fixed("input is empty or too large");

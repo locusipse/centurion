@@ -100,6 +100,8 @@ public:
   [[nodiscard]] auto repository_has(std::string_view commit) const -> bool;
 
 private:
+  [[nodiscard]] auto commit_state(std::filesystem::path const& worktree, std::filesystem::path const& index,
+                                  std::string_view head, std::string_view parent) const -> std::optional<std::string>;
   [[nodiscard]] auto environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const
       -> environment;
   [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
