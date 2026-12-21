@@ -341,8 +341,8 @@ class exec_runner {
   }
 
 public:
-  static constexpr auto admission_policy =
-      capability::admission::installed_bundles_only("exec_admission_refused", "only an installed bundle may run granted commands");
+  static constexpr auto admission_policy = capability::admission::installed_bundles_only(
+      "exec_admission_refused", "only an installed bundle may run granted commands");
   /// A grant the capability cannot read keeps the code the contract gave it, and the parser's text.
   static constexpr auto bad_grant_code = std::string_view{"invalid_grant"};
   using limits                         = grants::exec_limits;

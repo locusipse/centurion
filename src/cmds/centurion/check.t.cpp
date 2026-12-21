@@ -188,8 +188,7 @@ TEST_CASE("an installed bundle runs centurion.check twice under a process.exec g
   REQUIRE(installed.code_ == 0);
 
   auto const input = std::format(R"({{"fixture":{}}})", quote(fixture));
-  auto const ran =
-      space.cli({"--json", "run", "start", "check-twice", "--input", input, "--wait", "--timeout", "30", "--local"});
+  auto const ran = space.cli({"--json", "run", "start", "check-twice", "--input", input, "--wait", "--timeout", "30", "--local"});
   INFO(ran.out_ << ran.err_);
   REQUIRE(ran.code_ == 0);
   auto const result = parse(ran.out_);

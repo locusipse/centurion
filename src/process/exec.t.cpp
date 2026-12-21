@@ -91,9 +91,9 @@ struct observed {
 
 /// A call from an installed bundle: the capability admits nothing else.
 auto installed_context() -> cap::capability_context {
-  auto context                 = cap::capability_context{};
-  context.caller_.origin_      = centurion::engine::store::workflow_origin::file;
-  context.granted_by_.origin_  = centurion::engine::store::workflow_origin::file;
+  auto context                = cap::capability_context{};
+  context.caller_.origin_     = centurion::engine::store::workflow_origin::file;
+  context.granted_by_.origin_ = centurion::engine::store::workflow_origin::file;
   return context;
 }
 
@@ -207,17 +207,16 @@ TEST_CASE("a call from a generated workflow is refused before its grant is read"
   auto scope   = async::task_scope{caller};
   // Code or grants proposed in a script are each refused, as is a context nobody filled.
   auto const origin_of = [](bool code_installed, bool grants_installed) {
-    auto context                = installed_context();
-    context.caller_.origin_     = code_installed ? centurion::engine::store::workflow_origin::file
-                                                 : centurion::engine::store::workflow_origin::generated;
-    context.granted_by_.origin_ = grants_installed ? centurion::engine::store::workflow_origin::file
-                                                   : centurion::engine::store::workflow_origin::generated;
+    auto context = installed_context();
+    context.caller_.origin_ =
+        code_installed ? centurion::engine::store::workflow_origin::file : centurion::engine::store::workflow_origin::generated;
+    context.granted_by_.origin_ =
+        grants_installed ? centurion::engine::store::workflow_origin::file : centurion::engine::store::workflow_origin::generated;
     return context;
   };
-  for (auto const& context : {origin_of(false, false), origin_of(false, true), origin_of(true, false), cap::capability_context{}}) {
-    auto consume = [&]() -> async::task<void> {
-      outcome = co_await capability->call(context, data->root(), limits->root());
-    };
+  for (auto const& context :
+       {origin_of(false, false), origin_of(false, true), origin_of(true, false), cap::capability_context{}}) {
+    auto consume = [&]() -> async::task<void> { outcome = co_await capability->call(context, data->root(), limits->root()); };
     REQUIRE(scope.spawn(consume()));
     REQUIRE(scope.join().failures_.empty());
     REQUIRE(outcome.has_value());
