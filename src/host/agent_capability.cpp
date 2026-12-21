@@ -13,6 +13,7 @@ import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.model_call_record;
 import centurion.host.store_capability;
+import centurion.host.telemetry;
 import centurion.store;
 
 namespace centurion::host::agent_capability {
@@ -113,6 +114,15 @@ public:
     return _descriptor;
   }
 
+  /// One capability serves two vendors and three contracts: the effect row names the one that answers this input, as the
+  /// result does.
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
+    auto const contract = input.at_key("contract").and_then([](json::value v) { return v.get<std::int64_t>(); });
+    auto const vendor   = input.at_key("vendor").and_then([](json::value v) { return v.get<std::string>(); });
+    return std::string{policy::implementation_label(contract && *contract > 0 ? static_cast<std::uint64_t>(*contract) : 1,
+                                                    vendor.value_or("claude"))};
+  }
+
   auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
     // Admission: an allowlist of the installed bundle, for the run's code and for whoever fixed its grants.
     if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
@@ -173,7 +183,15 @@ public:
                                         .stop_        = context.cancellation_};
     auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(pool());
+    telemetry::launching(context);
     auto ran = agent_run::run(where, *call_input, *granted, _settings);
+    if (ran && ran->processes_) {
+      telemetry::call_processes_ended(context, {.vendor_          = call_input->vendor_,
+                                                .found_           = ran->processes_->found_,
+                                                .left_            = ran->processes_->left_,
+                                                .leftover_marked_ = ran->processes_->leftover_marked_,
+                                                .unread_marked_   = ran->processes_->unread_marked_});
+    }
     if (ledger) {
       // Every end of a launched Codex call finishes its row; a call that reported no usage counts 0 tokens.
       auto const usage = ran && ran->usage_ ? *ran->usage_ : agent_contract::usage_counts{};

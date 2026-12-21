@@ -745,19 +745,23 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
 
 /// Writes down the processes of a root's call that could not be ended, and marks the worktree the call ran in when the
 /// call's leader could not be found.
-void record_leftover(roots const& place, scope const& where, session_process::result const& ended,
-                     std::filesystem::path const& tree) {
+auto record_leftover(roots const& place, scope const& where, session_process::result const& ended,
+                     std::filesystem::path const& tree) -> agent_contract::ended_processes {
+  auto report = agent_contract::ended_processes{.found_ = ended.found_.size(), .left_ = ended.left_};
   if (ended.leader_unread_) {
-    auto marker = std::ofstream{unread_marker(tree), std::ios::app};
+    auto marker           = std::ofstream{unread_marker(tree), std::ios::app};
+    report.unread_marked_ = marker.is_open();
   }
   if (ended.left_.empty()) {
-    return;
+    return report;
   }
   if (auto file = std::ofstream{leftover_file(place, where), std::ios::app}) {
     for (auto const pid : ended.left_) {
       file << pid << '\n';
     }
+    report.leftover_marked_ = true;
   }
+  return report;
 }
 
 /// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
@@ -1269,7 +1273,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   auto const ended     = session_process::run(request);
   // Whatever a command left running in the call's group or session ended with the call. One that could not be ended is
   // written down, and no state of the root's worktrees is recorded while it is there.
-  record_leftover(*place, where, ended, tree->path_);
+  auto const processes = record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1305,6 +1309,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   }
   }
   out.exit_code_ = ended.exit_code_;
+  out.processes_ = processes;
   // Codex cannot limit commands to prefixes: the profile is all that bounds them.
   out.commands_sandbox_only_ = call.commands_;
   out.tool_directories_.assign(agent_contract::codex_tool_directories.begin(), agent_contract::codex_tool_directories.end());
@@ -1413,7 +1418,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   request.end_process_ = settings.end_process_;
   request.leader_      = settings.leader_;
   auto const ended     = session_process::run(request);
-  record_leftover(*place, where, ended, tree->path_);
+  auto const processes = record_leftover(*place, where, ended, tree->path_);
 
   using lifecycle = session_process::outcome;
   switch (ended.outcome_) {
@@ -1451,6 +1456,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   }
   }
   out.exit_code_ = ended.exit_code_;
+  out.processes_ = processes;
   if (ended.recording_sha256_) {
     out.recording_ = agent_contract::recording_info{cast.string(), *ended.recording_sha256_};
   }

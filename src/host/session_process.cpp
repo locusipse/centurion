@@ -303,8 +303,10 @@ auto run(request const& profile) -> result {
   // member is there; once none is, another process may take the number. So only processes that began before this moment
   // are ended, and a process that began after it is never signalled.
   if (group_leader) {
-    result.left_ = call_processes::end(
+    auto ending = call_processes::end_counted(
         {.group_ = *group_leader, .started_ = call_began, .ended_ = std::chrono::system_clock::now()}, profile.end_process_);
+    result.found_ = std::move(ending.found_);
+    result.left_  = std::move(ending.left_);
   }
   if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
     // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.

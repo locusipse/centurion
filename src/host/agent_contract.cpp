@@ -1660,7 +1660,7 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
     }
   }
   auto const vendor = v2 ? std::string_view{value.vendor_} : std::string_view{"claude"};
-  auto const label  = !v2 ? implementation : vendor == "codex" ? codex_implementation : claude_implementation_v2;
+  auto const label  = implementation_label(v2 ? value.contract_ : 1, vendor);
   for (auto attempt = 0; attempt < 2; ++attempt) {
     auto w = json::writer{};
     w.begin_object().key("outcome").value(name(value.outcome_));

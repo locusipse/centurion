@@ -104,6 +104,47 @@ public:
 /// @param capabilities The capabilities a runtime will serve.
 auto observe_all(std::vector<std::shared_ptr<engine::capability::capability>>& capabilities) -> void;
 
+/// The trace and span ids of the `centurion.capability` span of the call @p context describes: the ids `observe` gives its
+/// span, so a record written from inside a capability lands in the call's span.
+/// @param context The call.
+/// @return The ids.
+[[nodiscard]] auto trace_of(engine::capability::capability_context const& context) -> engine::log::trace_context;
+
+/// Tells `observe`, from inside the capability it wraps, that the call's process is about to launch: only then is
+/// `agent run started` logged. Without a wrapper around the call this does nothing.
+/// @param context The call.
+void launching(engine::capability::capability_context const& context);
+
+/// Tells `observe`, from inside the capability it wraps, that the call is answered from the earlier run @p source_run and
+/// launches nothing: its span says `reused`, `agent call reused` is logged in place of the start and exit records, and its
+/// usage and cost are not added again. Without a wrapper around the call this does nothing.
+/// @param context The call.
+/// @param source_run The earlier run that answered it.
+void reused(engine::capability::capability_context const& context, std::string_view source_run);
+
+/// Tells `observe`, from inside the capability it wraps, that the call runs live in a resumed run and why: its span says
+/// `reused` is false with the reason, and its exit record names it. Only the reason's name is kept, never its detail.
+/// Without a wrapper around the call this does nothing.
+/// @param context The call.
+/// @param reason The reason's name, such as `input_changed`.
+void missed(engine::capability::capability_context const& context, std::string_view reason);
+
+/// What ending an agent call's processes found.
+struct processes_end {
+  std::string      vendor_;                 ///< The call's vendor.
+  std::size_t      found_{};                ///< The processes of the call that were found, once each.
+  std::vector<int> left_{};                 ///< The ids of those still there after they were signalled.
+  bool             leftover_marked_{false}; ///< The root's `.leftover` file was written.
+  bool             unread_marked_{false};   ///< The worktree's `.unread` marker was written.
+};
+
+/// Logs `agent call processes ended` in the call's span, with how many processes were found, ended and left over, the ids of
+/// those left over and the markers written (a warning when any is left over or the leader could not be read), and counts
+/// them in `centurion.agent.call_processes` by vendor and state.
+/// @param context The call.
+/// @param end What ending found.
+void call_processes_ended(engine::capability::capability_context const& context, processes_end const& end);
+
 /// Returns the SHA-256 of @p path as 64 lowercase hexadecimal digits: what a span or a log record carries in place of a
 /// path.
 /// @param path The path.

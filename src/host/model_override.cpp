@@ -27,6 +27,10 @@ public:
     return _inner->descriptor();
   }
 
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
+    return _inner->implementation_of(input);
+  }
+
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
     auto const chosen = _models(context);

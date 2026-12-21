@@ -1835,7 +1835,8 @@ TEST_CASE("an agent call's effect row names the implementation that answered it"
   for (auto const& [row, result] : answered) {
     CHECK(row == result);
   }
-  CHECK(std::ranges::contains(answered, std::pair<std::string, std::string>{"agent.run/claude-headless@2", "agent.run/claude-headless@2"}));
+  CHECK(std::ranges::contains(answered,
+                              std::pair<std::string, std::string>{"agent.run/claude-headless@2", "agent.run/claude-headless@2"}));
   CHECK(std::ranges::contains(answered, std::pair<std::string, std::string>{"agent.run/codex-exec@1", "agent.run/codex-exec@1"}));
 #endif
 }

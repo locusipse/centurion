@@ -84,6 +84,9 @@ export struct result {
   /// The processes of the call's group or session that were still there after they were signalled, when the request asked
   /// to end the group.
   std::vector<int> left_{};
+  /// The processes of the call's group or session that were found when the request asked to end the group, each once: those
+  /// ended are the ones not in `left_`.
+  std::vector<int> found_{};
   /// Set when the request asked to end the group and the id of the call's leader could not be read: nothing of the call was
   /// looked for, so a process of it may still be running.
   bool leader_unread_{false};

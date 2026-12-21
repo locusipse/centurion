@@ -464,6 +464,11 @@ TEST_CASE("a call whose leader's id could not be read leaves its isolated worktr
   CHECK(done->workspace_->ref_.empty());
   CHECK(done->workspace_->head_commit_.empty());
   CHECK(std::filesystem::is_directory(done->workspace_->path_));
+  // The result says nothing of it, and the host's log does: nothing was looked for, and the marker was written.
+  REQUIRE(done->processes_);
+  CHECK(done->processes_->found_ == 0);
+  CHECK(done->processes_->unread_marked_);
+  CHECK_FALSE(done->processes_->leftover_marked_);
 }
 
 TEST_CASE("a call whose leader's id could not be read stops the recording of the worktree it ran in", "[host][agent][isolated]") {
@@ -521,6 +526,38 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
   CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
   // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only the two.
   CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
+}
+
+// What ending a call's processes found is reported with the result, for the host's log: how many it found, which it could not
+// end and whether it wrote the marker that holds the root's worktrees. Here nothing is signalled, so what the call left is
+// left; the terminal may have ended the group itself first, so the report is checked against what it says, not for a count.
+TEST_CASE("a call's report says which processes could not be ended and that the marker was written", "[host][agent][isolated]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const since         = std::chrono::system_clock::now();
+  f.settings_.end_process_ = [](int) { return false; };
+  auto const root          = uuid();
+  auto const result        = runner::run(fixture::scope(root), f.call("leave-in-group", false), f.limits(), f.settings_);
+  REQUIRE(result);
+  REQUIRE(result->processes_);
+  auto pids = std::ifstream{f.root() / "pids"};
+  auto left = 0;
+  auto self = 0;
+  REQUIRE((pids >> left >> self));
+  auto const& report = *result->processes_;
+  CHECK(report.found_ <= 2);
+  CHECK(report.left_.size() <= report.found_);
+  CHECK(std::ranges::all_of(report.left_, [&](int pid) { return pid == left || pid == self; }));
+  CHECK(report.leftover_marked_ == !report.left_.empty());
+  CHECK(std::filesystem::exists(f.worktrees_ / (root + ".leftover")) == !report.left_.empty());
+  CHECK_FALSE(report.unread_marked_);
+  // The process the fake left is the test's own: end it, once it is shown to have begun after the test did.
+  auto info = proc_bsdinfo{};
+  if (::proc_pidinfo(left, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+      static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+          std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
+    ::kill(static_cast<pid_t>(left), SIGKILL);
+  }
 }
 #endif
 
