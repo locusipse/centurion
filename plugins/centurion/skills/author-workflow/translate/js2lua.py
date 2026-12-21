@@ -3,7 +3,7 @@
 
     js2lua.py SCRIPT.js --out DIR --repository ABSOLUTE_PATH [--name NAME] [--version N] [--json]
                 [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex]
-                [--command-prefix "make test" ...] [--strict]
+                [--allow-model VENDOR=MODEL ...] [--command-prefix "make test" ...] [--strict]
     js2lua.py --catalogue DIR [--default-model MODEL] [--default-effort EFFORT] [--repository PATH] [--json] ...
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
@@ -33,6 +33,7 @@ JavaScript that workflow scripts use.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -51,6 +52,17 @@ class ParseError(Exception):
         super().__init__(message)
         self.line = line
 
+
+# The version of this translator's output form, written in each main.lua header beside the script's SHA-256: a bundle
+# says which script, read by which translator, made it. Raise it when the text a script translates to changes.
+TRANSLATOR_VERSION = 1
+# A schema's greatest size once minified: the host refuses a larger one for either vendor.
+MAX_SCHEMA_BYTES = 16384
+# The keywords of the strict subset of JSON Schema that Codex accepts, as the host's `strict_schema_violation` has them.
+STRICT_KEYWORDS = ("type", "properties", "required", "additionalProperties", "items", "enum", "const", "anyOf",
+                   "description", "$defs", "$ref")
+# The most versions the install walk of `--run` tries before it gives up.
+MAX_VERSION_TRIES = 1000
 
 # --- Names --------------------------------------------------------------------------------------------------------------
 
@@ -113,6 +125,8 @@ MAX_COMMAND_TOKENS = 8
 MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 BUNDLE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-]")
+# A `schema_not_strict` name ends in a JSON pointer, which also uses `/`, `~` and the `$` of `$defs`.
+POINTER_NAME_CHARS = re.compile(r"[^A-Za-z0-9_:.\-/~$]")
 NAME_LIMIT = 80
 HEADER_LIMIT = 120
 # Operator names in the report: words, so that the safe character set of a name keeps them readable.
@@ -140,8 +154,11 @@ PARENT_RE = re.compile(r"(?<![\w.])\.\./")
 
 def safe_name(text) -> str:
     """A construct name that is safe in the report, in --json and in a comment: only `[A-Za-z0-9_:.-]`, at most 80
-    characters. Every other character, control characters and non-ASCII text included, becomes `_`."""
-    return UNSAFE_NAME_CHARS.sub("_", str(text))[:NAME_LIMIT]
+    characters. Every other character, control characters and non-ASCII text included, becomes `_`. The pointer of a
+    `schema_not_strict:` name may also hold `/`, `~` and `$`."""
+    text = str(text)
+    chars = POINTER_NAME_CHARS if text.startswith("schema_not_strict:") else UNSAFE_NAME_CHARS
+    return chars.sub("_", text)[:NAME_LIMIT]
 
 
 def header_text(text: str) -> str:
@@ -561,14 +578,14 @@ class Parser:
         kind = self.next().value
         decls = []
         while True:
-            pattern = self.binding()
+            pattern = self.binding(array_ok=True)
             init = self.assignment() if self.eat("=") else None
             decls.append((pattern, init))
             if not self.eat(","):
                 break
         return {"k": "var", "kind": kind, "decls": decls, "line": line}
 
-    def binding(self):
+    def binding(self, array_ok=False):
         tok = self.peek()
         if tok.kind == "id":
             self.next()
@@ -603,10 +620,46 @@ class Parser:
             self.expect("}")
             return ("bad",) if bad else ("obj", entries)
         if self.at("["):
+            if array_ok:
+                return self.array_pattern()
             self.skip_group()
             self.problem("array_destructuring", tok.line)
             return ("bad",)
         self.fail("expected a name")
+
+    def array_pattern(self):
+        """`[a, , b]`: plain names and holes, as `("arr", [name or None, ...])`. A rest element, a default and a nested
+        pattern are named and refused; the pattern is then `("bad",)`."""
+        line = self.expect("[").line
+        entries = []
+        bad = False
+        while not self.at("]"):
+            if self.at(","):
+                self.next()
+                entries.append(None)
+                continue
+            if self.at("..."):
+                self.next()
+                self.problem("rest_pattern", line)
+                bad = True
+                self.binding(array_ok=True)
+            elif self.at("[") or self.at("{"):
+                self.problem("nested_destructuring", line)
+                bad = True
+                if self.at("["):
+                    self.skip_group()
+                else:
+                    self.binding()
+            else:
+                entries.append(self.binding()[1])
+            if self.eat("="):
+                self.problem("destructuring_default", line)
+                self.assignment()
+                bad = True
+            if not self.eat(","):
+                break
+        self.expect("]")
+        return ("bad",) if bad else ("arr", entries)
 
     def params(self):
         self.expect("(")
@@ -1386,6 +1439,8 @@ SCRIPT_CHECK_HELPERS = ("js_spread", "js_flatMap", "js_set_new", "js_set_add", "
 # The calls whose side effects a child run must not repeat, and the calls that fan out.
 EFFECT_CALLS = ("agent", "parallel", "pipeline", "phase", "log")
 FAN_OUT_CALLS = ("parallel", "pipeline")
+# Array methods whose answer is always a list.
+LIST_METHODS = ("map", "filter", "slice", "split", "concat", "flat", "flatMap", "sort", "reverse")
 # The bundle a library `parallel` runs each item through: a child bundle may not take its name.
 AGENT_CALL_BUNDLE = "centurion-agent-call"
 
@@ -2025,6 +2080,42 @@ class Translator:
                     target = lua_name(name)
                     self.emit(f"{target} = {temp}[{lua_quote(key)}]" if top
                               else f"local {target} = {temp}[{lua_quote(key)}]")
+            elif pattern[0] == "arr":
+                if init is None:
+                    self.problem("destructuring_without_value", st["line"])
+                    continue
+                self.taint(pattern_names(pattern), init)
+                if not self.is_list_value(init, set()):
+                    self.meaning_change("array_pattern_on_list", st["line"])
+                # One evaluation of the value, then an indexed read per name; a hole reads nothing.
+                temp = self.fresh("_d")
+                self.emit(f"local {temp} = {self.expr(init)}")
+                for index, name in enumerate(pattern[1]):
+                    if name is not None:
+                        target = lua_name(name)
+                        self.emit(f"{target} = {temp}[{index + 1}]" if top else f"local {target} = {temp}[{index + 1}]")
+
+    def is_list_value(self, node, active):
+        """Whether `node` is known to be an array: a literal, the answer of `parallel` or `pipeline`, a method that
+        returns one, or a `const` bound to one. JavaScript's array pattern also reads a string's characters and a Set's
+        elements; the bundle reads positions of a list only."""
+        node = unwrap_await(node)
+        k = node["k"]
+        if k == "array":
+            return True
+        if k == "call":
+            callee = node["callee"]
+            if callee["k"] == "id":
+                return callee["name"] in FAN_OUT_CALLS and not self.lookup(callee["name"])
+            if callee["k"] == "member":
+                return callee["name"] in LIST_METHODS or (
+                    callee["name"] in ("keys", "entries") and callee["obj"]["k"] == "id" and callee["obj"]["name"] == "Object")
+            return False
+        if k == "id" and self.script is not None and node["name"] not in active:
+            places = self.script_bindings().get(node["name"], [])
+            if len(places) == 1 and places[0][0] == "var" and places[0][1] == "const" and places[0][2] is not None:
+                return self.is_list_value(places[0][2], active | {node["name"]})
+        return False
 
     def fundecl(self, st, top):
         name = lua_name(st["name"])
@@ -2879,6 +2970,7 @@ class Translator:
             self.problem("dynamic_option:tools", line)
         info["tools"], info["commands"], info["implicit"] = outcomes[0]
         info["system"] = next((values["system"] for values in variants if "system" in values), None)
+        schema = self.check_schemas(variants, line)
         # One call reports each problem and meaning change once, however many option sets it can see.
         self.problems[problems_before:] = list(dict.fromkeys(self.problems[problems_before:]))
         self.meaning[meaning_before:] = list(dict.fromkeys(self.meaning[meaning_before:]))
@@ -2888,6 +2980,14 @@ class Translator:
             props = list(emit["props"])
         else:
             props = [("spread", emit)]
+        if schema is not None:
+            # The strict form of the Codex call's schema, written last: it is the one the call gets.
+            index = max((i for i, prop in enumerate(props) if prop[0] == "prop" and prop[1] == "schema"), default=None)
+            prop = ("prop", "schema", schema, line)
+            if index is None:
+                props.append(prop)
+            else:
+                props[index] = prop
         if info["implicit"]:
             # The default is written into the call, so the library's own default never stands in for it.
             items = [{"k": "str", "value": tool, "line": line} for tool in info["tools"]]
@@ -2938,6 +3038,111 @@ class Translator:
         # goes on after one. Written last, so the script cannot turn it off.
         props.append(("prop", "on_refusal", {"k": "str", "value": "return", "line": line}, line))
         return self.expr({"k": "object", "props": props, "line": line}), info
+
+    def check_schemas(self, variants, line):
+        """Checks the literal schemas of one call's option sets and returns the node to write as the call's schema, or
+        None when the call keeps the script's own.
+
+        A schema over 16384 bytes is refused for either vendor, as the host refuses it. On a Codex call a literal schema
+        is made strict (`schema_made_strict`) or, when a keyword outside the strict subset remains, refused as
+        `schema_not_strict:<pointer>`, the host's own reason. A Codex schema the translator cannot read as a literal
+        (`schema_unchecked`), or that differs between the option sets, is left to the host's check."""
+        replaced = []
+        unchecked = False
+        for values in variants:
+            node = values.get("schema")
+            if node is None:
+                continue
+            vline = node.get("line", line)
+            vendor = self.variant_vendor(values)
+            codex = vendor == "codex"
+            ok, value = self.schema_literal(node)
+            if not ok:
+                unchecked = unchecked or codex or vendor is None
+                continue
+            if vendor is None:
+                # The vendor is unknown, so whether the schema must be strict is too: the host's check at the call stands.
+                unchecked = True
+            changed = False
+            if codex:
+                value, changed = make_strict(value)
+                pointer = strict_violation(value)
+                if pointer is not None:
+                    self.problem("schema_not_strict:" + pointer, vline)
+                    continue
+            if minified_size(value) > MAX_SCHEMA_BYTES:
+                self.problem("schema_too_large", vline)
+            elif codex and changed:
+                replaced.append((value, vline))
+        every = all("schema" in values and self.variant_vendor(values) == "codex" for values in variants)
+        if replaced and (len(variants) == 1 or (every and len(replaced) == len(variants)
+                                                and all(value == replaced[0][0] for value, _ in replaced))):
+            self.meaning_change("schema_made_strict", replaced[0][1])
+            return json_node(replaced[0][0], replaced[0][1])
+        if unchecked or replaced:
+            self.meaning_change("schema_unchecked", line)
+        return None
+
+    def variant_vendor(self, values):
+        """The vendor of a call with these options: its literal `vendor`, else `--default-vendor`, else Claude; None when
+        `vendor` is not a literal, which the call's other checks refuse and a schema check must not guess."""
+        node = values.get("vendor")
+        if node is None:
+            return self.default_vendor or "claude"
+        return node["value"] if node["k"] == "str" else None
+
+    def schema_literal(self, node):
+        """(True, the JSON value) when `node` is a literal the translator can read at translate time: strings, numbers,
+        booleans, null, arrays and objects of them, or a top-level `const` that holds one; else (False, None)."""
+        return self.json_literal(node, set())
+
+    def json_literal(self, node, active):
+        k = node["k"]
+        if k == "str":
+            return True, node["value"]
+        if k == "bool":
+            return True, node["value"]
+        if k == "null":
+            return True, None
+        if k == "num":
+            text = node["text"].replace("_", "")
+            if re.fullmatch(r"\d+", text):
+                return True, int(text)
+            if re.fullmatch(r"0[xX][0-9a-fA-F]+", text):
+                return True, int(text, 16)
+            try:
+                return (True, float(text)) if re.fullmatch(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", text) else (False, None)
+            except ValueError:
+                return False, None
+        if k == "unary" and node["op"] == "-" and node["e"]["k"] == "num":
+            ok, value = self.json_literal(node["e"], active)
+            return (True, -value) if ok else (False, None)
+        if k == "array":
+            items = []
+            for item in node["items"]:
+                if item["k"] == "spread":
+                    return False, None
+                ok, value = self.json_literal(item, active)
+                if not ok:
+                    return False, None
+                items.append(value)
+            return True, items
+        if k == "object":
+            fields = {}
+            for prop in node["props"]:
+                if prop[0] != "prop":
+                    return False, None
+                ok, value = self.json_literal(prop[2], active)
+                if not ok:
+                    return False, None
+                fields[str(prop[1])] = value
+            return True, fields
+        if k == "id" and self.script is not None and node["name"] not in active:
+            places = self.script_bindings().get(node["name"], [])
+            if len(places) == 1 and places[0][0] == "var" and places[0][1] == "const" and places[0][2] is not None \
+                    and node["name"] not in mutated_names(self.script):
+                return self.json_literal(places[0][2], active | {node["name"]})
+        return False, None
 
     # options built in a variable
     def resolve_options(self, node, line):
@@ -3461,6 +3666,8 @@ def pattern_names(pattern):
         return [pattern[1]]
     if pattern[0] == "obj":
         return [name for _, name in pattern[1]]
+    if pattern[0] == "arr":
+        return [name for name in pattern[1] if name is not None]
     return []
 
 
@@ -3682,6 +3889,146 @@ def number_text(text, line, problem):
         return "nil"
 
 
+# --- Codex schemas ------------------------------------------------------------------------------------------------------
+# The host refuses a Codex call whose schema is outside the strict subset (`strict_schema_violation` in
+# src/host/agent_contract.cpp). `strict_violation` is the same rule; the two are kept in step by the vectors in
+# src/host/testdata/strict-schema-vectors.json, which the tests of both read.
+
+def pointer_step(base, token):
+    """`base` with one more JSON pointer token (RFC 6901: `~` is `~0`, `/` is `~1`)."""
+    return base + "/" + str(token).replace("~", "~0").replace("/", "~1")
+
+
+def names_object(node):
+    """Whether a schema node describes an object: its `type` is or lists `object`, or it has no `type` and has `properties`."""
+    kind = node.get("type")
+    if "type" not in node:
+        return "properties" in node
+    if kind == "object":
+        return True
+    return isinstance(kind, list) and "object" in kind
+
+
+def strict_violation(node, at="", root=True):
+    """The JSON pointer of the first place under `node` (at pointer `at`) that is outside the strict subset, or None."""
+    if not isinstance(node, dict):
+        return at
+    for key in node:
+        if key not in STRICT_KEYWORDS:
+            return pointer_step(at, key)
+    if "const" in node and "type" not in node:
+        return pointer_step(at, "type")
+    is_object = names_object(node)
+    if root and (not is_object or node.get("type") != "object"):
+        return pointer_step(at, "type")
+    if is_object:
+        fields = node.get("properties")
+        if "properties" in node and not isinstance(fields, dict):
+            return pointer_step(at, "properties")
+        if node.get("additionalProperties", None) is not False:
+            return pointer_step(at, "additionalProperties")
+        listed = []
+        if "required" in node:
+            required = node["required"]
+            if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+                return pointer_step(at, "required")
+            listed = required
+        if fields:
+            if any(name not in listed for name in fields):
+                return pointer_step(at, "required")
+            base = pointer_step(at, "properties")
+            for name, child in fields.items():
+                found = strict_violation(child, pointer_step(base, name), False)
+                if found is not None:
+                    return found
+    if "items" in node:
+        found = strict_violation(node["items"], pointer_step(at, "items"), False)
+        if found is not None:
+            return found
+    if "anyOf" in node:
+        branches = node["anyOf"]
+        if not isinstance(branches, list) or not branches:
+            return pointer_step(at, "anyOf")
+        base = pointer_step(at, "anyOf")
+        for index, branch in enumerate(branches):
+            found = strict_violation(branch, pointer_step(base, index), False)
+            if found is not None:
+                return found
+    if "$defs" in node:
+        entries = node["$defs"]
+        if not isinstance(entries, dict):
+            return pointer_step(at, "$defs")
+        base = pointer_step(at, "$defs")
+        for name, child in entries.items():
+            found = strict_violation(child, pointer_step(base, name), False)
+            if found is not None:
+                return found
+    return None
+
+
+def make_strict(node):
+    """`node` with `additionalProperties: false` and every property in `required` on each object schema, and whether
+    anything changed. The strict form only narrows the schema. Only the places `strict_violation` walks are changed,
+    and a value it would refuse anyway (a `required` that is not a list of names, an `additionalProperties` that is a
+    schema) is left as it is."""
+    if not isinstance(node, dict):
+        return node, False
+    out = dict(node)
+    changed = False
+    if names_object(out):
+        if "additionalProperties" not in out or out["additionalProperties"] is True:
+            out["additionalProperties"] = False
+            changed = True
+        fields = out.get("properties")
+        required = out.get("required", [])
+        if isinstance(fields, dict) and fields and isinstance(required, list) \
+                and all(isinstance(name, str) for name in required):
+            missing = [name for name in fields if name not in required]
+            if missing:
+                out["required"] = list(required) + missing
+                changed = True
+        if isinstance(fields, dict):
+            made = {}
+            for name, child in fields.items():
+                made[name], was = make_strict(child)
+                changed = changed or was
+            out["properties"] = made
+    if "items" in out:
+        out["items"], was = make_strict(out["items"])
+        changed = changed or was
+    if isinstance(out.get("anyOf"), list):
+        branches = [make_strict(branch) for branch in out["anyOf"]]
+        out["anyOf"] = [branch for branch, _ in branches]
+        changed = changed or any(was for _, was in branches)
+    if isinstance(out.get("$defs"), dict):
+        entries = {name: make_strict(child) for name, child in out["$defs"].items()}
+        out["$defs"] = {name: child for name, (child, _) in entries.items()}
+        changed = changed or any(was for _, was in entries.values())
+    return out, changed
+
+
+def minified_size(value):
+    """The bytes of `value` as compact JSON, which is how the host measures a schema."""
+    return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def json_node(value, line):
+    """A syntax node for the JSON value `value`, as the parser would have made it."""
+    if value is None:
+        return {"k": "null", "line": line}
+    if isinstance(value, bool):
+        return {"k": "bool", "value": value, "line": line}
+    if isinstance(value, (int, float)):
+        node = {"k": "num", "text": repr(abs(value)) if isinstance(value, float) else str(abs(value)), "line": line}
+        return {"k": "unary", "op": "-", "e": node, "line": line} if value < 0 else node
+    if isinstance(value, str):
+        return {"k": "str", "value": value, "line": line}
+    if isinstance(value, list):
+        return {"k": "array", "items": [json_node(item, line) for item in value], "line": line}
+    return {"k": "object", "props": [("prop", key, json_node(item, line), line) for key, item in value.items()],
+            "line": line}
+
+
 # --- Assembly -----------------------------------------------------------------------------------------------------------
 
 def named(items):
@@ -3689,11 +4036,13 @@ def named(items):
     return list(dict.fromkeys((safe_name(construct), line) for construct, line in items))
 
 
-def header_lines(meta, meaning):
+def header_lines(meta, meaning, script_sha256):
     description = header_text(meta.get("description") or "")
     lines = [
         "-- Generated by plugins/centurion/skills/author-workflow/translate/js2lua.py from a Claude Code",
         f"-- workflow script{': ' + description if description else ''}.",
+        f"-- Script SHA-256: {script_sha256}",
+        f"-- Translator version: {TRANSLATOR_VERSION}",
         "-- Do not edit by hand: change the script and translate it again.",
         "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel, and the",
         "-- child bundles the translator wrote beside it when it fans out to a helper or runs a pipeline.",
@@ -3805,12 +4154,19 @@ def manifest_text(name, version, grants):
 def translate(src: str, name: str | None, version: int, repository: str | None, default_model: str | None = None,
               default_effort: str | None = None, strict: bool = False, default_vendor: str | None = None,
               command_prefixes: list | None = None, max_run_usd: float = DEFAULT_MAX_RUN_USD,
-              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES, read_dirs: list | None = None):
+              isolated_worktrees: int = DEFAULT_ISOLATED_WORKTREES, read_dirs: list | None = None,
+              script_sha256: str | None = None, allow_models: list | None = None):
     """Translate a script. Returns a dict: `problems` (construct, line), `meaning_changes` (name, line), and `files`
     (name to text) when there are no problems. With `strict`, a meaning change blocks like a problem.
     `default_vendor` is the vendor of a call that names none (Claude without it); `command_prefixes`, a list of argv
     prefixes, turns a call's `Bash` tool into commands under the grant; `read_dirs`, absolute real paths checked by
-    `read_dir_error`, are directories every Claude call may read and never write (the grant's `read_dirs`)."""
+    `read_dir_error`, are directories every call may read and never write (the grant's `read_dirs`; a Codex call reads them through its
+    permission profile).
+    `script_sha256` is the hash of the script's bytes, written in the header; without it, the hash of `src`.
+    `allow_models` is a list of (vendor, model) the grant allows besides the models the script names, for a start that
+    chooses another model; the vendor must be one the script calls."""
+    if script_sha256 is None:
+        script_sha256 = hashlib.sha256(src.encode("utf-8")).hexdigest()
     problems: list = []
     try:
         program = parse(src, problems)
@@ -3830,9 +4186,6 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
     bundle_name = name or meta.get("name")
     if bundle_name and not BUNDLE_NAME_RE.match(bundle_name):
         problems.append(("invalid_bundle_name", 0))
-    if read_dirs and "codex" in translator.vendors:
-        # Codex has no read-only directory of its own that has been checked: the host refuses its calls under one.
-        problems.append(("read_dirs_codex", 0))
     if translator.agent_calls or translator.parallel_calls:
         # Claude Code has no dollar ceiling: a run that reaches this one ends where the script would have gone on.
         translator.meaning_change("run_cost_ceiling", 0)
@@ -3849,7 +4202,7 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         return {"ok": False, "error": None, "problems": [], "meaning_changes": meaning, "blocked_by_strict": True,
                 "agent_calls": translator.agent_calls, "parallel_calls": translator.parallel_calls}
 
-    main_text = assemble_main(translator, header_lines(meta, meaning), body)
+    main_text = assemble_main(translator, header_lines(meta, meaning, script_sha256), body)
     grants = None
     calls = translator.agent_calls + translator.parallel_calls
     if calls:
@@ -3859,6 +4212,12 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
         # agent.run's version 2 limits: each vendor used, with its models and efforts, and a
         # budget only when Claude is used.
         vendors = [vendor for vendor in VENDORS if vendor in translator.vendors]
+        for vendor, model in allow_models or []:
+            if vendor not in vendors:
+                return {"ok": False, "error": f"--allow-model {vendor}={model}: the script has no call on {vendor}; "
+                                              "choose the vendor with --default-vendor or a call's vendor option",
+                        "problems": [], "meaning_changes": meaning}
+            translator.models[vendor].add(model)
         limits = {
             "repository": repository,
             "vendors": vendors,
@@ -3933,11 +4292,14 @@ def option_error(args) -> str | None:
         return "--default-effort must be one of " + ", ".join(EFFORTS)
     if args.default_vendor is not None and args.default_vendor not in VENDORS:
         return "--default-vendor must be one of " + ", ".join(VENDORS)
+    if allow_models(args.allow_model) is None:
+        return ("--allow-model must be VENDOR=MODEL: a vendor of " + ", ".join(VENDORS) + " and a model of 1 to 64 "
+                "characters of A-Z, a-z, 0-9, '.', '_' and '-'")
     prefixes = command_prefixes(args.command_prefix)
     if prefixes is None:
         return (f"--command-prefix must be 1 to {MAX_COMMAND_PREFIXES} prefixes of 1 to {MAX_COMMAND_TOKENS} words, "
                 "each 1 to 128 characters of A-Z, a-z, 0-9 and ._/=:@+-")
-    if args.version < 1:
+    if args.version is not None and args.version < 1:
         return "--version must be 1 or more"
     if not (0 < args.max_run_usd <= MAX_RUN_USD_LIMIT) or args.max_run_usd != args.max_run_usd:
         return f"--max-run-usd must be more than 0 and at most {MAX_RUN_USD_LIMIT}"
@@ -3960,6 +4322,19 @@ def option_error(args) -> str | None:
         except ValueError:
             return "--input must be a JSON object"
     return None
+
+
+def allow_models(values):
+    """The `--allow-model` values as (vendor, model) pairs, without repeats and in their order, or None when one is not
+    VENDOR=MODEL with a vendor the grant knows and a model the host accepts."""
+    pairs = []
+    for value in values or []:
+        vendor, separator, model = value.partition("=")
+        if not separator or vendor not in VENDORS or not MODEL_RE.match(model):
+            return None
+        if (vendor, model) not in pairs:
+            pairs.append((vendor, model))
+    return pairs
 
 
 def read_dir_error(value, repository):
@@ -4118,6 +4493,14 @@ def write_bundle(result, out: Path):
     return folders
 
 
+def read_script(path):
+    """The script's text, read as JavaScript reads line ends, and the SHA-256 of its bytes, which the bundle's header
+    records."""
+    data = Path(path).read_bytes()
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return text, hashlib.sha256(data).hexdigest()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Translate a Claude Code workflow script into a Centurion bundle.")
     parser.add_argument("script", type=Path, nargs="?")
@@ -4126,12 +4509,18 @@ def main(argv=None):
                              "translated or its unsupported constructs, and the totals per construct; installs nothing")
     parser.add_argument("--out", type=Path, help="bundle directory to write (only when nothing is unsupported)")
     parser.add_argument("--name", help="bundle name (default: meta.name)")
-    parser.add_argument("--version", type=int, default=1)
+    parser.add_argument("--version", type=int, default=None,
+                        help="the bundle version to write and, with --run, to install (it is refused when installed "
+                             "with other text). Without it, a file is written as version 1 and --run installs the "
+                             "first version that is new or unchanged: 1, 2, ...")
     parser.add_argument("--repository", help="absolute path of the repository the agent grant names")
     parser.add_argument("--default-model", help="the model for a call that names none (recorded as default_model:M)")
     parser.add_argument("--default-effort", help="the effort for a call that names none (recorded as default_effort:E)")
     parser.add_argument("--default-vendor", help="the vendor for a call that names none, claude (the default) or codex "
                                                  "(each Codex call is recorded as vendor:codex)")
+    parser.add_argument("--allow-model", action="append", metavar="VENDOR=MODEL",
+                        help="a model the grant allows besides the ones the script names, for a vendor the script "
+                             "calls (claude or codex); repeatable. The grant is shown before --run installs anything")
     parser.add_argument("--command-prefix", action="append", metavar="PREFIX",
                         help="a command a call with the Bash tool may run, as words (\"make test\"); repeatable. "
                              "Bash becomes commands under the grant (recorded as commands_prefixes)")
@@ -4141,7 +4530,7 @@ def main(argv=None):
                         help="the run cost ceiling the bundle enforces: once its calls' recorded cost reaches it, no "
                              f"further call starts and the run ends with run_cost_ceiling (default {DEFAULT_MAX_RUN_USD})")
     parser.add_argument("--read-dir", action="append", metavar="PATH",
-                        help="a directory beside the repository that every Claude call may read (Read, Grep, Glob) and "
+                        help="a directory beside the repository that every call may read (Claude: Read, Grep, Glob) and "
                              "never write or run commands in; repeatable, at most "
                              f"{MAX_READ_DIRS}. Absolute and existing; the grant's read_dirs, shown before the run")
     parser.add_argument("--isolated-worktrees", type=int, default=DEFAULT_ISOLATED_WORKTREES, metavar="N",
@@ -4173,13 +4562,13 @@ def main(argv=None):
     if args.run:
         return main_run(args)
     try:
-        src = args.script.read_text(encoding="utf-8")
+        src, sha256 = read_script(args.script)
     except (OSError, UnicodeDecodeError) as error:
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
-    result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
+    result = translate(src, args.name, args.version or 1, args.repository, args.default_model, args.default_effort,
                        args.strict, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                       args.isolated_worktrees, read_dirs(args.read_dir))
+                       args.isolated_worktrees, read_dirs(args.read_dir), sha256, allow_models(args.allow_model))
     problems = [{"construct": c, "line": l} for c, l in result.get("problems", [])]
     meaning = [{"construct": c, "line": l} for c, l in result.get("meaning_changes", [])]
     blocked = bool(result.get("blocked_by_strict"))
@@ -4237,17 +4626,22 @@ def centurion_binary(args):
 
 def main_run(args):
     """`--run`: translate, show the grant and the meaning changes, install, start with the delivery profile, wait.
+    Without `--version` the bundle is installed at the first version that is new or unchanged (see `install_bundles`).
     The run is started under a fresh idempotency key without waiting, so its id is printed before it is waited on; the
     second start with the same key attaches to that run. Exit 0 when the run completed, centurion's exit code when it
     did not, 1 when a step before the start failed, and 2 when the script does not translate."""
     try:
-        src = args.script.read_text(encoding="utf-8")
+        src, sha256 = read_script(args.script)
     except (OSError, UnicodeDecodeError) as error:
         print(f"error: cannot read {args.script}: {type(error).__name__}")
         return 1
-    result = translate(src, args.name, args.version, args.repository, args.default_model, args.default_effort,
-                       False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
-                       args.isolated_worktrees, read_dirs(args.read_dir))
+
+    def translated(version):
+        return translate(src, args.name, version, args.repository, args.default_model, args.default_effort,
+                         False, args.default_vendor, command_prefixes(args.command_prefix), args.max_run_usd,
+                         args.isolated_worktrees, read_dirs(args.read_dir), sha256, allow_models(args.allow_model))
+
+    result = translated(args.version or 1)
     if not result["ok"]:
         if result.get("error"):
             print(f"error: {result['error']}")
@@ -4259,15 +4653,12 @@ def main_run(args):
         print(f"error: no centurion binary at {binary}: pass --centurion")
         return 1
     manifest = json.loads(result["files"]["bundle.json"])
-    print(f"bundle: {result['name']}@{args.version}")
     print("grant (read it before the run starts):")
     for grant in manifest.get("grants", []):
         print(f"  {grant['capability']}: {json.dumps(grant['limits'], sort_keys=True)}")
     note = codex_grant_note(manifest)
     if note:
         print(note)
-    for name in result["children"]:
-        print(f"child bundle: {name}@{args.version} (holds the bundle's grant)")
     print(f"run cost ceiling: {number_lua(args.max_run_usd)} USD")
     for construct, line in result["meaning_changes"]:
         print(f"meaning change: {construct}" + (f" (line {line})" if line else ""))
@@ -4286,18 +4677,11 @@ def main_run(args):
 
     with tempfile.TemporaryDirectory(prefix="js2lua-run-") as scratch:
         out = args.out if args.out is not None else Path(scratch) / "bundle"
-        folders = write_bundle(result, out)
-        for folder in [AGENT_CALL_LIBRARY, AGENT_CALL_LIBRARY_V3] + folders + [out]:
-            installed = centurion("bundle", "install", str(folder))
-            if installed.returncode != 0:
-                print(f"error: bundle install {folder.name} failed: {installed.stdout.strip()} {installed.stderr.strip()}")
-                if "redefined" in installed.stderr:
-                    print("  a bundle of this name and version is installed with other text: pass --version "
-                          f"{args.version + 1} (or a later one)")
-                return 1
-            print(installed.stdout.strip())
+        version = install_bundles(args, translated, centurion, out)
+        if version is None:
+            return 1
     key = "js2lua-" + uuid.uuid4().hex
-    ref = f"{result['name']}@{args.version}"
+    ref = f"{result['name']}@{version}"
     started = centurion("delivery", "start", ref, "--input", args.input, "--key", key, *local)
     if started.returncode != 0 or not started.stdout.strip():
         print(f"error: delivery start failed: {started.stdout.strip()} {started.stderr.strip()}")
@@ -4311,6 +4695,67 @@ def main_run(args):
         if line.startswith("error"):
             print(line)
     return waited.returncode
+
+
+def install_bundles(args, translated, centurion, out):
+    """Installs the library bundles, then the translation's child bundles and the bundle, and returns the version.
+
+    With `--version N` that version is installed, and a bundle already installed with other text is an error. Without
+    it the walk tries version 1, 2, ... and stops at the first whose bundles are all `installed` (new) or `unchanged`
+    (the same text): an unchanged script reuses its version, a changed one gets the next free one, and a script
+    changed back reuses the older one. A bundle installed with other text moves the walk to the next version. The
+    answers of a version are printed only when it is accepted; a child bundle installed at a version the walk then gave
+    up stays installed and is named in a note. Prints the error and returns None when an install fails for another
+    reason."""
+    for folder in [AGENT_CALL_LIBRARY, AGENT_CALL_LIBRARY_V3]:
+        status, text = install_one(centurion, folder)
+        if status != "ok":
+            print(f"error: bundle install {folder.name} failed: {text}")
+            return None
+        print(text)
+    pinned = args.version is not None
+    left = []  # (version, name) of child bundles this walk installed at a version it then gave up
+    for version in ([args.version] if pinned else range(1, MAX_VERSION_TRIES + 1)):
+        result = translated(version)
+        answers = []  # printed only for the version that is accepted
+        names = []
+        for folder in write_bundle(result, out) + [out]:
+            status, text = install_one(centurion, folder)
+            if status != "ok":
+                break
+            answers.append(text)
+            if folder != out and text.startswith("installed "):
+                names.append(folder.name)
+        else:
+            for text in answers:
+                print(text)
+            for given_up, name in left:
+                print(f"note: child bundle {name}@{given_up} was installed before the walk found the bundle's version "
+                      f"{given_up} taken; nothing uses it and it is left installed")
+            print(f"bundle: {result['name']}@{version}")
+            for name in result["children"]:
+                print(f"child bundle: {name}@{version} (holds the bundle's grant)")
+            return version
+        if status == "conflict" and not pinned:
+            left.extend((version, name) for name in names)
+            continue
+        print(f"error: bundle install {folder.name} failed: {text}")
+        if status == "conflict":
+            print("  a bundle of this name and version is installed with other text: pass --version "
+                  f"{version + 1} (or a later one), or leave --version out")
+        return None
+    print(f"error: no version of the bundle up to {MAX_VERSION_TRIES} is new or unchanged")
+    return None
+
+
+def install_one(centurion, folder):
+    """Installs one bundle folder: ("ok", centurion's answer), ("conflict", the reason) when a bundle of that name and
+    version is installed with other text, or ("error", the reason)."""
+    installed = centurion("bundle", "install", str(folder))
+    if installed.returncode == 0:
+        return "ok", installed.stdout.strip()
+    reason = f"{installed.stdout.strip()} {installed.stderr.strip()}".strip()
+    return ("conflict" if "redefined" in installed.stderr else "error"), reason
 
 
 def main_catalogue(args):

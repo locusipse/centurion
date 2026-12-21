@@ -16,13 +16,15 @@ translating needs `python3` and nothing else.
 ```sh
 python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   --out DIR --repository /abs/path/to/repository [--name NAME] [--version N] \
-  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] \
+  [--default-model MODEL] [--default-effort EFFORT] [--default-vendor claude|codex] [--allow-model VENDOR=MODEL ...] \
   [--command-prefix "make test" ...] [--max-run-usd USD] [--read-dir /abs/dir ...] [--strict] [--json]
 ```
 
 - `--repository` is required when the script calls `agent` or `parallel`: the grant names it, and it must be a
   real, non-bare git work tree.
 - `--name` defaults to `meta.name`.
+- `--version N` is the bundle version written to `bundle.json` (and, with `--run`, installed). Without it a written
+  bundle is version 1, and `--run` installs [the first free or unchanged version](#bundle-versions).
 - `--name` must be 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter; anything else is the
   unsupported construct `invalid_bundle_name`.
 - `--default-model M` and `--default-effort E` give a call that names no `model` or `effort` that value (see
@@ -30,12 +32,17 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
   characters of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`. An invalid value exits 1.
 - `--default-vendor V` gives a call that names no `vendor` the vendor `V`, `claude` or `codex`; without it the
   vendor is `claude` (see [Vendor](#vendor)). Any other value exits 1.
+- `--allow-model VENDOR=MODEL`, repeatable, adds `MODEL` to the grant's models for `VENDOR` (`claude` or `codex`)
+  besides the ones the script names, so a later start can run the workflow on that model. The calls keep the
+  script's models; `--run` prints the grant before it installs anything. The script must call that vendor (a
+  vendor the grant does not list is refused: choose it with `--default-vendor` or a call's `vendor` option). An invalid
+  value exits 1.
 - `--command-prefix "make test"`, repeatable, lets a call whose `tools` hold `Bash` run commands under the grant
   (see [Commands](#commands)). Each value is 1 to 8 words, each 1 to 128 characters of `A-Z`, `a-z`, `0-9` and
   `._/=:@+-`, and at most 32 values are given; anything else (a shell metacharacter, a glob, quoting) exits 1.
 - `--max-run-usd USD` is the bundle's [run cost ceiling](#the-run-cost-ceiling), more than 0 and at most 10000;
   the default is 5.
-- `--read-dir PATH`, repeatable up to 8 times, names a directory beside the repository that every Claude call may
+- `--read-dir PATH`, repeatable up to 8 times, names a directory beside the repository that every call may
   read and never write (see [Read directories](#read-directories)). Each must be an absolute path to an existing
   directory, neither inside the repository nor holding it; anything else exits 1.
 - `--isolated-worktrees N` is the grant's `isolated_worktrees`, 1 to 64, default 16: how many worktrees of their own
@@ -49,7 +56,7 @@ is listed with its line), and 1 when the file is not readable JavaScript or an o
 whole answer: the translator never drops a construct silently.
 
 Text from the script never becomes code in the bundle. A construct name in the report is limited to
-`[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`); the `main.lua` header carries only the
+`[A-Za-z0-9_:.-]` and 80 characters (anything else becomes `_`; a `schema_not_strict` name's pointer may also hold `/`, `~` and `$`); the `main.lua` header carries only the
 description as one line of printable ASCII and the meaning-change names; a string literal escapes every byte
 outside printable ASCII; and no path appears in `main.lua` (the grant's `repository` is in `bundle.json`).
 
@@ -80,8 +87,24 @@ reads that `--input` does not give. The run still starts: the script reads each 
 and the meaning changes before the run starts: `--run` is for a script you would run in Claude Code as it is.
 
 The exit status is 0 when the run completed, centurion's own when it did not (3 when it failed), 2 when the script does
-not translate and 1 when an option is invalid or a step before the start failed. A bundle of the same name and version
-with other text is not reinstalled: pass the next `--version`.
+not translate and 1 when an option is invalid or a step before the start failed. With `--version N`, a bundle of that
+name and version installed with other text is not reinstalled: pass the next `--version`, or leave it out.
+
+### Bundle versions
+
+Without `--version`, `--run` installs the bundle and its child bundles at version 1, 2, ... and stops at the first
+version where every install answers `installed` (new) or `unchanged` (the same text); an install refused because the
+version holds other text moves on to the next. So the same script, translated with the same options, reuses its
+installed version; an edited script gets the next free one; and an edit reverted reuses the older one. A child bundle is installed before the bundle itself, so when the bundle's
+version turns out to hold other text, the child bundles already installed at that version stay installed, unused;
+`--run` names each in a note and prints the answers only of the version it accepts. The walk is
+part of `--run`: a translation written with `--out` is version 1 unless `--version` says otherwise. At most 1000
+versions are tried.
+
+Every `main.lua` header records the SHA-256 of the script's bytes and the translator's version
+(`-- Script SHA-256: ...`, `-- Translator version: N`). The header is frozen with the bundle, so the installed source
+(`centurion run export RUN`) says which script made it. The script's path is not recorded, and an option that changes
+the translation (a default model, a command prefix) is a different text of the same script, so a new version.
 
 ### The run cost ceiling
 
@@ -111,7 +134,7 @@ Codex call gets the deadline and no budget, as Codex has none.
 
 ### Read directories
 
-`--read-dir PATH` gives every Claude call a directory to read beside the repository: a reference checkout, a
+`--read-dir PATH` gives every call a directory to read beside the repository: a reference checkout, a
 specification, another project's sources. The grant gains `read_dirs`, the real paths in the order given, and `--run`
 prints it with the rest of the grant before anything is installed. Claude Code has no read-only flag for an extra
 directory, so a call gets each one as a working directory (`--add-dir PATH`), where `Read`, `Grep` and `Glob` read
@@ -119,9 +142,10 @@ without a prompt, plus a deny rule `Edit(//PATH/**)` (`--disallowedTools`), whic
 and wins over any allow rule. A call with commands also has each directory in its sandbox's `denyWrite`, and runs no
 command there beyond the granted prefixes. Before the call starts, the host checks that each directory exists, is
 named by its own real path and lies apart from the worktrees, the evidence and the state stores; a call outside that is refused `agent_input_refused`.
-A Codex call under such a grant is refused: the translator reports `read_dirs_codex`, as Codex's equivalent has not
-been checked. A write there is refused like any other, and with the meaning change `refusals_not_fatal` the call goes
-on with its answer and the refusal is listed in the run's result.
+A Codex call gets the same directories as read entries of the permission profile the host writes for it, and the host
+makes the same checks of each directory; this needs a host that bounds Codex calls by that profile. A write there is
+refused like any other, and with the meaning change `refusals_not_fatal` the call goes on with its answer and the
+refusal is listed in the run's result.
 
 ### The live comparison check
 
@@ -188,7 +212,7 @@ with Codex calls the fake `codex` too (`CENTURION_CODEX` set to `src/host/testda
 | Script | Bundle |
 |---|---|
 | `export const meta = { name, description }` | the bundle name (`--name` overrides) and a header comment |
-| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`) | `local` declarations |
+| `const`, `let`, `var`, object destructuring of a name (`const { a } = args`), flat array destructuring (`const [a, , b] = await parallel(...)`) | `local` declarations; an array pattern evaluates its value once and reads `value[1]`, `value[3]`, ... for the names, none for a hole. Only a list is destructured: a string gives nil where JavaScript gives its characters, so a value not known to be a list (see `array_pattern_on_list`) is named |
 | `function f(...)`, `async function`, arrows, function expressions | Lua functions; `await` is dropped (`agent()` is synchronous in a bundle) |
 | `args.x` | the input's field `x` (`args` is the decoded input) |
 | `agent(prompt, opts)`, `await agent(...)` | `wf.agent(prompt, opts)`; `opts` keys are `vendor` (a Centurion extension, see [Vendor](#vendor)), `model`, `effort`, `tools`, `system`, `schema`, `max_budget_usd`, `deadline_ms`, and `label` and `phase` (logged, not sent) |
@@ -415,6 +439,30 @@ names `max_budget_usd` is `invalid_option_value:max_budget_usd`, and the grant's
 A Codex call that can `Edit` or `Write` runs in Codex's `workspace-write` sandbox, so the grant gets
 `commands.codex` (`{"any_in_sandbox": true}`): in that sandbox Codex can run any command that writes in the worktree.
 
+### Schemas
+
+Codex accepts only a strict subset of JSON Schema, and the host refuses a Codex call outside it with
+`schema_not_strict:<pointer>` when the call starts, after the calls before it have been paid for. The translator
+checks a Codex call's schema when it translates, for a literal object or a top-level `const` that holds one:
+
+- It sets `additionalProperties: false` on each object schema and lists every property in `required`. The strict form
+  only narrows the schema, so every answer still satisfies the script's own; a property that was optional becomes
+  required. A change is the meaning change `schema_made_strict`; a schema already strict changes nothing.
+- A keyword outside the subset (`minLength`, `pattern`, `oneOf`, `minimum`, ...), a root that is not an object, or an
+  `additionalProperties` that is a schema is the unsupported construct `schema_not_strict:<pointer>`, the host's own
+  reason, with the JSON pointer of the first place (such as `schema_not_strict:/properties/a/minLength`). Take the
+  keyword out, or keep the call on Claude, whose schema is passed on unchanged.
+- A schema the translator cannot read as a literal (built from `args`, a function's result, a spread) on a Codex call is
+  the meaning change `schema_unchecked`: the host's check at the call stands. So is a schema chosen at run time, even
+  between two constants that are strict or not: `schema: args.deep ? DEEP : SHALLOW` stays as written, and a constant
+  that is not strict fails at the call; choose the schema in a `const` that holds one literal, or make each constant
+  strict yourself. The same holds when the call's `vendor` is not a literal (which the call refuses anyway).
+- A literal schema of more than 16384 bytes as compact JSON is `schema_too_large`, for both vendors; a Codex schema is
+  measured after it is made strict.
+
+The translator's rule and the host's follow the same vectors, `src/host/testdata/strict-schema-vectors.json`, which the
+tests of both read.
+
 ### Tools
 
 A literal tool must be one of `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` under `--command-prefix`. Any
@@ -495,6 +543,9 @@ Each is listed with its line in the text report, in `--json` as `meaning_changes
 | `json_format` | `JSON.stringify` writes the encoder's text, not JavaScript's (key order, number format): a script that parses the text back or compares it is affected |
 | `key_order` | `Object.keys` and `Object.entries` return the keys sorted, not in insertion order |
 | `string_order` | `.sort()` compares bytes, not UTF-16 code units: the same for ASCII, different past the first Unicode plane |
+| `schema_made_strict` | A Codex call's literal schema got `additionalProperties: false` and every property in `required`; a property that was optional is now required (see [Schemas](#schemas)) |
+| `schema_unchecked` | A Codex call's schema is not a literal the translator can read, so the host's strict check at the call stands (see [Schemas](#schemas)) |
+| `array_pattern_on_list` | An array pattern's value is not known to be a list (a literal, the answer of `parallel` or `pipeline`, a list method, or a `const` bound to one is known): a string would be read by its characters in JavaScript and gives nil here |
 | `refusals_not_fatal` | A refused tool use does not end the call or the run: the call returns its answer and the refusals are listed in the run's result (see [Results](#results)) |
 | `run_cost_ceiling` | The bundle stops calling agents once their recorded cost reaches `--max-run-usd` (see [The run cost ceiling](#the-run-cost-ceiling)); Claude Code has no such bound |
 | `helper_phase_in_child` | A `phase()` inside a helper or a pipeline stage is local to its child run; the parent's phase does not change (see [Helper fan-out and pipeline](#helper-fan-out-and-pipeline)) |
@@ -520,7 +571,7 @@ to write the same thing:
 | `parallel_item_not_thunk`, `parallel_item_not_agent_call` | An item must be a function of no parameters; a list the translator cannot see (a spread, a variable) is not one | write the thunks in the `parallel` call |
 | `unsupported_option:agentType` | The library cannot honour it | remove the option; the call runs the default agent |
 | `unsupported_option:isolation` | `isolation` other than the literal `'worktree'` | write `isolation: 'worktree'`, or remove it |
-| `read_dirs_codex` | `--read-dir` with a call on Codex, whose read-only equivalent has not been checked | run those calls on Claude, or drop `--read-dir` |
+| `schema_not_strict:POINTER`, `schema_too_large` | A Codex call's schema has a keyword outside the strict subset at that JSON pointer, or a schema is over 16384 bytes (see [Schemas](#schemas)) | remove the keyword, or run the call on Claude; shorten the schema |
 | `implicit_model`, `implicit_effort` | The call leaves the value to the session | name it, or pass `--default-model` / `--default-effort` |
 | `unsupported_tool:NAME`, `invalid_option_value:KEY`, `invalid_bundle_name` | The host would refuse the grant or the bundle name (`invalid_option_value:max_budget_usd` is a budget on a Codex call) | use `Read`, `Grep`, `Glob`, `Edit`, `Write`, or `Bash` with `--command-prefix`; a valid vendor, model, effort and name; no budget for Codex |
 | `dynamic_option:model` (and `vendor`, `effort`, `tools`, `system`, `max_budget_usd`, `deadline_ms`, `isolation`) | The grant must be closed and known at install (see [Options built in a variable](#options-built-in-a-variable)) | write the literal value, in the call or in a `const` object |
@@ -529,7 +580,8 @@ to write the same thing:
 | `json_replacer`, `global_call:JSON.stringify` (no argument, or more than three) | Only `JSON.stringify(x)` and `JSON.stringify(x, null, indent)` translate | write the pieces out |
 | `new_expression` | Only `new Error(msg)` and `new Set(...)` are translated | build the value with the subset |
 | `set_used_as_value`, `set_method:NAME`, `set_of_non_primitive` | A Set is read only through the [shapes above](#json-text-sets-and-sorting) and holds only strings, numbers and booleans | read it through one of them, or keep an array |
-| `array_destructuring`, `array_hole`, `spread_argument` | Not translated | index the array or use `push` |
+| `array_destructuring`, `array_hole`, `spread_argument` | An array pattern in a parameter, a `for...of` or a `catch`; a hole in an array literal; a spread as an argument. A pattern in a `const`, `let` or `var` of plain names and holes translates | index the array or use `push` |
+| `rest_pattern`, `destructuring_default`, `nested_destructuring` | A rest element, a default value or a nested pattern inside `[...]` or `{...}` | bind the whole value and index it |
 | `method:sort` (with a comparator), `method:flat`, `global_call:Object.values` | Not translated | `xs.flatMap(x => x)` flattens one level |
 | `regex_literal`, `method:replace`, `method:test`, `method:replaceAll` | No regular expressions in the bundle | `split`/`includes`/`startsWith` |
 | `unknown_identifier:NAME`, `unknown_function:NAME`, `global_value:NAME` | Not a name the library provides | define it in the script or pass it as `args` |

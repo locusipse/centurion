@@ -272,58 +272,37 @@ TEST_CASE("A version 1 input keeps version 1's rules under any grant", "[host][a
   CHECK(reason(with(v1_call, "model", R"("gpt-6.2-astra")"), both()) == "model is not granted");
 }
 
-TEST_CASE("A Codex schema must be within the strict subset", "[host][agent_contract][v2]") {
-  constexpr auto strict =
-      R"({"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string","description":"path"},"severity":{"enum":["low","high"]},"note":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["file","severity","note"],"additionalProperties":false}},"verdict":{"$ref":"#/$defs/verdict"}},"required":["findings","verdict"],"additionalProperties":false,"$defs":{"verdict":{"type":"string","enum":["pass","fail"]}}})";
-  CHECK_FALSE(contract::strict_schema_violation(strict));
-  CHECK(contract::validate_input(with(codex_call, "schema", strict), both()));
+auto read_file(std::string const& path) -> std::string {
+  auto in = std::ifstream{path, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
 
-  struct case_t {
-    std::string_view schema_;
-    std::string_view pointer_;
-  };
-  auto const cases = std::array{
-      // A property missing from `required`.
-      case_t{
-          R"({"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a"],"additionalProperties":false})",
-          "/required"},
-      // `additionalProperties` missing, and true.
-      case_t{R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]})", "/additionalProperties"},
-      case_t{R"({"type":"object","properties":{},"additionalProperties":true})", "/additionalProperties"},
-      // A keyword outside the list, at the root and nested.
-      case_t{R"({"type":"object","properties":{},"additionalProperties":false,"minProperties":1})", "/minProperties"},
-      case_t{
-          R"({"type":"object","properties":{"a":{"type":"string","pattern":"^x"}},"required":["a"],"additionalProperties":false})",
-          "/properties/a/pattern"},
-      // Nested objects follow the same rules; a key with `/` or `~` is escaped.
-      case_t{
-          R"({"type":"object","properties":{"a/b":{"type":"object","properties":{"c":{"type":"string"}},"required":[],"additionalProperties":false}},"required":["a/b"],"additionalProperties":false})",
-          "/properties/a~1b/required"},
-      case_t{
-          R"({"type":"object","properties":{"x":{"type":"array","items":{"type":"object","properties":{"y~":{"type":"integer","minimum":0}},"required":["y~"],"additionalProperties":false}}},"required":["x"],"additionalProperties":false})",
-          "/properties/x/items/properties/y~0/minimum"},
-      case_t{
-          R"({"type":"object","properties":{"v":{"anyOf":[{"type":"string"},{"oneOf":[]}]}},"required":["v"],"additionalProperties":false})",
-          "/properties/v/anyOf/1/oneOf"},
-      case_t{R"({"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object","properties":{}}}})",
-             "/$defs/d/additionalProperties"},
-      // OpenAI's strict mode wants a `type` beside every `const`.
-      case_t{R"({"type":"object","properties":{"mode":{"const":"fast"}},"required":["mode"],"additionalProperties":false})",
-             "/properties/mode/type"},
-      case_t{
-          R"({"type":"object","properties":{"v":{"anyOf":[{"type":"string","const":"a"},{"const":"b"}]}},"required":["v"],"additionalProperties":false})",
-          "/properties/v/anyOf/1/type"},
-      // The root is an object schema.
-      case_t{R"({"type":"string"})", "/type"},
-      case_t{R"({"properties":{},"additionalProperties":false})", "/type"},
-  };
-  for (auto const& each : cases) {
-    CAPTURE(each.schema_);
-    CHECK(contract::strict_schema_violation(each.schema_) == std::optional<std::string>{each.pointer_});
-    CHECK(reason(with(codex_call, "schema", each.schema_), both()) == std::format("schema_not_strict:{}", each.pointer_));
+// The vectors the translator's tests read too: each schema and the pointer of its first violation, or null.
+TEST_CASE("A Codex schema must be within the strict subset", "[host][agent_contract][v2]") {
+  auto const text     = read_file(CENTURION_STRICT_SCHEMA_VECTORS);
+  auto const document = json::document::parse(text);
+  REQUIRE(document);
+  auto const vectors = document->root().at_key("vectors").and_then([](json::value v) { return v.get_array(); });
+  REQUIRE(vectors);
+  auto count = std::size_t{0};
+  for (auto const each : *vectors) {
+    ++count;
+    auto const name    = each.at_key("name")->get<std::string_view>();
+    auto const schema  = json::minify(*each.at_key("schema"));
+    auto const pointer = each.at_key("pointer")->get<std::string_view>();
+    REQUIRE(schema);
+    CAPTURE(*name, *schema);
+    if (!pointer) {
+      CHECK_FALSE(contract::strict_schema_violation(*schema));
+      CHECK(contract::validate_input(with(codex_call, "schema", *schema), both()));
+      continue;
+    }
+    CHECK(contract::strict_schema_violation(*schema) == std::optional<std::string>{std::string{*pointer}});
+    CHECK(reason(with(codex_call, "schema", *schema), both()) == std::format("schema_not_strict:{}", *pointer));
     // The same schema on a Claude call is accepted: Claude's --json-schema takes more of JSON Schema.
-    CHECK(contract::validate_input(with(claude_call, "schema", each.schema_), both()));
+    CHECK(contract::validate_input(with(claude_call, "schema", *schema), both()));
   }
+  CHECK(count >= 20);
 }
 
 TEST_CASE("A version 2 result names its vendor's implementation and carries commands", "[host][agent_contract][v2]") {
