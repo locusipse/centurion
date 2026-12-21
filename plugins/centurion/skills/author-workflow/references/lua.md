@@ -151,9 +151,11 @@ end
 killed by a signal or hits its deadline still returns normally, so the
 workflow decides what that means. Check `passed` (or `timed_out` and
 `exit_status`) before the workflow goes on. A raised failure means the call
-itself could not run: `exec_admission_refused` (a script run, not an installed bundle), `invalid_input`, `invalid_grant`, `program_not_granted`,
+itself could not run: `exec_admission_refused` (a script run, not an
+installed bundle), `invalid_input`, `invalid_grant`, `program_not_granted`,
 `cwd_outside_worktree`, `env_not_granted`, `deadline_over_ceiling`,
-`worktree_missing`, `worktree_mismatch`, `spawn_failed`, `termination_unconfirmed`, `supervisor_error` or `cancelled`.
+`worktree_missing`, `worktree_mismatch`, `spawn_failed`,
+`termination_unconfirmed`, `supervisor_error` or `cancelled`.
 Every one of them has `retryable = false` except `cancelled`. Use
 `workflow.try_activity` to handle a raised failure as a value.
 
