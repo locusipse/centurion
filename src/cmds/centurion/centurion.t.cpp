@@ -1809,6 +1809,37 @@ TEST_CASE("the library runs the worked example: Claude builds and runs make test
 #endif
 }
 
+// The effect row's implementation column is what answered the call: the row of a Claude call says Claude's, the row of a
+// Codex call says Codex's, and each equals the implementation its own result names.
+TEST_CASE("an agent call's effect row names the implementation that answered it", "[centurion][agent][library][mixed]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_vendors_test(bench);
+  auto const ran = bench.start("workflow-vendors", R"({"mode":"worked-example"})");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  auto const effects = bench.cli({"--json", "run", "effects", text_field(doc, "/id")});
+  INFO(effects.out_ << effects.err_);
+  REQUIRE(effects.code_ == 0);
+  auto const rows = engine::json::document::parse(effects.out_);
+  REQUIRE(rows.has_value());
+  auto answered = std::vector<std::pair<std::string, std::string>>{};
+  for (auto const row : rows->root().get_array().value()) {
+    if (row.at_key("capability").value().get<std::string>().value() == "agent.run") {
+      answered.emplace_back(row.at_key("implementation").value().get<std::string>().value(),
+                            row.at_pointer("/output/implementation").value().get<std::string>().value());
+    }
+  }
+  REQUIRE(answered.size() == 2);
+  for (auto const& [row, result] : answered) {
+    CHECK(row == result);
+  }
+  CHECK(std::ranges::contains(answered, std::pair<std::string, std::string>{"agent.run/claude-headless@2", "agent.run/claude-headless@2"}));
+  CHECK(std::ranges::contains(answered, std::pair<std::string, std::string>{"agent.run/codex-exec@1", "agent.run/codex-exec@1"}));
+#endif
+}
+
 // A parallel's items may name either vendor: each is a child run of centurion-agent-call@2, and a Codex item's cost is 0.
 TEST_CASE("a parallel of one Claude and one Codex item completes with both", "[centurion][agent][library][mixed]") {
 #ifdef CENTURION_IMPULSOR_SESSION
