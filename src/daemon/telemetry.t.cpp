@@ -439,6 +439,38 @@ public:
   }
 };
 
+/// An `agent.run` stand-in whose call fails before its process could launch: refused outright, or marked as answered from an
+/// earlier run and then failing to return that answer.
+class unlaunched_agent final : public cap::capability {
+public:
+  enum class how : std::uint8_t { refused, reuse_fails };
+
+private:
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  how                        _how;
+
+public:
+  explicit unlaunched_agent(how given) : _how(given) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    if (_how == how::reuse_fails) {
+      host::reused(context, "earlier-run");
+    }
+    co_return std::unexpected(
+        cap::capability_failure{.code_ = "agent_input_refused", .message_ = "the call was refused", .retryable_ = false});
+  }
+};
+
 /// An `agent.run` stand-in whose receipt ends as given: its outcome and, when set, its exit code.
 class ended_agent final : public cap::capability {
   cap::capability_descriptor _descriptor{.name_                 = "agent.run",
@@ -848,6 +880,21 @@ TEST_CASE("a call that missed in a resumed run is marked as not reused with the 
   }
   CHECK(metrics.contains("centurion.agent.cost"));
   CHECK_FALSE(metrics.contains("centurion.agent.calls_reused"));
+}
+
+// `agent run started` says a process was launched. A call that ends before that point, refused or cancelled or failing to
+// return an answer it was marked to reuse, logs no start.
+TEST_CASE("a call that ends before its process launches logs no agent run started", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const refused   = host::observe(std::make_shared<unlaunched_agent>(unlaunched_agent::how::refused));
+    auto const failed    = host::observe(std::make_shared<unlaunched_agent>(unlaunched_agent::how::reuse_fails));
+    CHECK_FALSE(call_agent(*refused, "", 6).has_value());
+    CHECK_FALSE(call_agent(*failed, "", 7).has_value());
+  }
+  auto const logs = items_of(collector.requests(), "/v1/logs");
+  CHECK(find_item(logs, "agent run started", "run_id", root) == nullptr);
 }
 
 // Ending a call's processes is on the call's span: how many were found, ended and left over, which are left (their ids are
