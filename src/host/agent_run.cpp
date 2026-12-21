@@ -485,9 +485,10 @@ auto worktree_head(std::filesystem::path const& program, std::filesystem::path c
   return git(program, hardened({"--git-dir=" + admin.string(), "rev-parse", "HEAD"}), env);
 }
 
-/// The root's worktree, with the root's lock already held: created on first use, verified on later ones.
-auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place)
-    -> std::expected<worktree, reason> {
+/// The root's worktree, with the root's lock already held: created on first use at @p base, or at `HEAD` when that is empty,
+/// and verified on later ones.
+auto prepare_locked(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                    std::string_view base = {}) -> std::expected<worktree, reason> {
   auto const program       = git_program(settings);
   auto const env           = git_environment();
   auto const path          = place.worktrees_ / where.root_run_id_;
@@ -509,7 +510,7 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
     }
   } else if (!git(program,
                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", repo.string(), "worktree", "add",
-                   "--detach", path.string(), "HEAD"},
+                   "--detach", path.string(), base.empty() ? std::string{"HEAD"} : std::string{base}},
                   env, 120s)) {
     return std::unexpected(reason::worktree_failed);
   } else {
@@ -602,9 +603,17 @@ auto open_store(scope const& where, options const& settings, roots const& place,
                            common / "objects");
 }
 
-/// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
-auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
-  return place.worktrees_ / (where.root_run_id_ + ".calls");
+/// The ref in a root's store that names the state a call left the shared worktree in.
+auto state_ref(std::string_view activity_id) -> std::string {
+  return std::format("refs/centurion/states/{}", activity_id);
+}
+
+/// The ref in a root's store that names the state the shared worktree was last recorded or set to.
+constexpr auto worktree_ref = std::string_view{"refs/centurion/worktree"};
+
+/// The private index a state of the shared worktree is recorded or set through: a file in the store, which only its owner reads.
+auto state_index(state_store::store const& store, std::string_view activity_id) -> std::filesystem::path {
+  return store.path() / std::format("centurion-index-{}", activity_id);
 }
 
 /// The file that names the processes of a root's calls that could not be ended. While one of them is still there, no state
@@ -643,6 +652,97 @@ auto unread_present(std::filesystem::path const& tree) -> bool {
   return std::filesystem::exists(std::filesystem::symlink_status(unread_marker(tree), error));
 }
 
+/// The file that counts the states of a root's shared worktree, in the order they were recorded or set.
+auto sequence_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".sequence");
+}
+
+/// The file that keeps the largest place, in the earlier run's own order, of the states a resumed run has set the root's worktree
+/// to.
+auto reused_file(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".reused");
+}
+
+/// Replaces the file at @p path with @p bytes so that a reader finds the old bytes or the new ones, never a part: written to a
+/// temporary file in the same directory, flushed to disk, then renamed over the file. Taken under the root's lock, which is
+/// the only writer of the names it uses.
+auto replace_file(std::filesystem::path const& path, std::string_view bytes) -> bool {
+  auto const temporary = std::filesystem::path{path.string() + ".tmp"};
+  auto const fd        = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd == -1) {
+    return false;
+  }
+  auto healthy = true;
+  while (healthy && !bytes.empty()) {
+    auto const count = ::write(fd, bytes.data(), bytes.size());
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    healthy = count > 0;
+    if (healthy) {
+      bytes.remove_prefix(static_cast<std::size_t>(count));
+    }
+  }
+  healthy    = healthy && ::fsync(fd) == 0;
+  healthy    = ::close(fd) == 0 && healthy;
+  auto error = std::error_code{};
+  if (healthy) {
+    std::filesystem::rename(temporary, path, error);
+  }
+  if (!healthy || error) {
+    std::filesystem::remove(temporary, error);
+    return false;
+  }
+  return true;
+}
+
+/// How many states the root's worktree has had so far; none when the file is not there.
+auto sequence_now(std::filesystem::path const& file) -> std::uint64_t {
+  auto in    = std::ifstream{file};
+  auto count = std::uint64_t{};
+  return in >> count ? count : 0;
+}
+
+/// The next place in the order of the root's states, taken under the root's lock, so two states never share one and the order is
+/// that of the worktree's own changes.
+auto sequence_next(std::filesystem::path const& file) -> std::optional<std::uint64_t> {
+  auto const next = sequence_now(file) + 1;
+  auto       out  = std::ofstream{file, std::ios::trunc};
+  out << next << '\n';
+  return out.flush() ? std::optional{next} : std::nullopt;
+}
+
+/// After a call that completed in the root's shared worktree: the worktree's state is committed in the root's own store and
+/// named by `refs/centurion/states/<activity>`, under the root's lock. A state that could not be recorded leaves the result's
+/// state empty; the result stands, and a run that resumes from this one finds no state after the call.
+auto finish_shared(scope const& where, agent_contract::limits const& granted, options const& settings, roots const& place,
+                   agent_contract::result& out) -> void {
+  auto&      space   = *out.workspace_;
+  auto       guard   = lock{};
+  auto const program = git_program(settings);
+  auto const root    = place.worktrees_ / where.root_run_id_;
+  auto const locked  = path_safe(where.activity_id_) && lock_root(where, granted, settings, place, guard);
+  // The store is found from the repository, never by asking the worktree again: the call's profile and this path name one git
+  // directory. While a process of an earlier call of the root could not be ended it may still write the worktree: no state is
+  // recorded then, and the result stands without one.
+  auto const env    = git_environment();
+  auto const common = locked ? repository_common(program, std::filesystem::path{granted.repository_}, env) : std::nullopt;
+  auto const store  = common && !leftover_present(leftover_file(place, where)) && !unread_present(root)
+                          ? open_store(where, settings, place, *common)
+                          : std::nullopt;
+  // The worktree's commit is read from the repository's own record of it, never through the worktree's `.git`.
+  auto const admin = store ? worktree_admin(*common, root) : std::nullopt;
+  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
+  auto const state = head ? store->record(root, state_index(*store, where.activity_id_), *head, *head) : std::nullopt;
+  if (state && store->point(state_ref(where.activity_id_), *state) && store->point(worktree_ref, *state)) {
+    if (auto const sequence = sequence_next(sequence_file(place, where))) {
+      space.state_commit_   = *state;
+      space.state_store_    = store->path().string();
+      space.state_sequence_ = *sequence;
+    }
+  }
+}
+
 /// Writes down the processes of a root's call that could not be ended, and marks the worktree the call ran in when the
 /// call's leader could not be found.
 void record_leftover(roots const& place, scope const& where, session_process::result const& ended,
@@ -658,6 +758,11 @@ void record_leftover(roots const& place, scope const& where, session_process::re
       file << pid << '\n';
     }
   }
+}
+
+/// The directory of a root's isolated worktrees, and the file that counts the ones it has made.
+auto calls_directory(roots const& place, scope const& where) -> std::filesystem::path {
+  return place.worktrees_ / (where.root_run_id_ + ".calls");
 }
 
 /// A worktree of the call's own, cut from a commit of the root worktree's current state, under the root's lock. The
@@ -1605,6 +1710,11 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
     } else {
       out->workspace_->kept_ = true;
     }
+  } else if (out && out->workspace_ && out->outcome_ == agent_contract::outcome::completed) {
+    // A call that completed in the shared worktree: its state is what a resumed run sets its own worktree to.
+    if (auto const place = resolve_roots(settings)) {
+      finish_shared(where, granted, settings, *place, *out);
+    }
   }
   return out;
 #else
@@ -1612,6 +1722,104 @@ auto run(scope const& where, agent_contract::input const& call, agent_contract::
   static_cast<void>(granted);
   static_cast<void>(settings);
   return early(reason::profile_unavailable);
+#endif
+}
+
+auto advance(scope const& where, agent_contract::limits const& granted, options const& settings, std::string_view base,
+             std::optional<source_state> const& source) -> std::expected<advanced, advance_error> {
+  using failure   = advance_failure;
+  auto const fail = [](failure kind, std::string detail) {
+    return std::unexpected(advance_error{.kind_ = kind, .detail_ = std::move(detail)});
+  };
+  if (where.origin_ != "file") {
+    return fail(failure::failed, "only an installed bundle may run the agent activity");
+  }
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const place = resolve_roots(settings);
+  if (!place) {
+    return fail(failure::failed, "the root run's worktree has no place");
+  }
+  // Only a store of Centurion's own is read from: a path a recorded result names is not trusted to be one.
+  if (source && source->store_.lexically_normal().parent_path() != place->states_.lexically_normal()) {
+    return fail(failure::source_missing, "the earlier run's store is not one of Centurion's");
+  }
+  auto guard = lock{};
+  if (!path_safe(where.activity_id_) || !lock_root(where, granted, settings, *place, guard)) {
+    return fail(failure::failed, "the root run's lock could not be taken");
+  }
+  auto const common = repository_common(git_program(settings), std::filesystem::path{granted.repository_}, git_environment());
+  auto const store  = common ? open_store(where, settings, *place, *common) : std::nullopt;
+  if (!store) {
+    return fail(failure::failed, "the root run's state store could not be opened");
+  }
+  // A base the repository no longer has is no base for a worktree that stands for the earlier run's: a resume that needs it
+  // says so, and a worktree that only has to be there is cut at the repository's HEAD instead.
+  auto const usable = base.empty() || store->repository_has(base);
+  if (!usable && source) {
+    return fail(failure::base_missing, "the repository no longer has the commit the earlier run's worktree started from");
+  }
+  auto const tree = prepare_locked(where, granted, settings, *place, usable ? base : std::string_view{});
+  if (!tree) {
+    return fail(failure::failed, "the root run's worktree could not be made");
+  }
+  auto out = advanced{.base_commit_ = tree->base_commit_, .state_commit_ = {}, .store_ = store->path(), .worktree_ = tree->path_};
+  if (!source) {
+    return out;
+  }
+  auto const reused_at = reused_file(*place, where);
+  if (source->source_sequence_ != 0 && !source->state_ref_.empty() && source->source_sequence_ < sequence_now(reused_at)) {
+    // A state the earlier run recorded later has set the worktree already, in this process or another: a sibling of the same
+    // parallel group that it finished later, or a call this process answers again. Going back to this call's state would remove
+    // that later call's edits. The call's state is the worktree's.
+    // When the current state cannot be read or named, the call fails: going back to the older state would remove the later call's
+    // edits.
+    auto const current = store->resolve(worktree_ref);
+    if (!current || !store->point(state_ref(where.activity_id_), *current)) {
+      return fail(failure::failed, "the state the worktree already holds could not be read or named");
+    }
+    out.state_commit_ = *current;
+    out.sequence_     = sequence_now(sequence_file(*place, where));
+    return out;
+  }
+  if (!source->kept_ref_.empty() && !store->fetch(source->store_, source->kept_ref_, source->kept_ref_)) {
+    return fail(failure::source_missing, "the earlier run's kept worktree cannot be copied");
+  }
+  if (source->state_ref_.empty()) {
+    return out;
+  }
+  auto const ref = state_ref(where.activity_id_);
+  if (!store->fetch(source->store_, source->state_ref_, ref) || store->resolve(ref) != std::optional{source->state_commit_}) {
+    return fail(failure::source_missing, "the earlier run's worktree state cannot be copied");
+  }
+  // The restore writes the worktree: a process of an earlier call that could not be ended may be writing it too.
+  if (leftover_present(leftover_file(*place, where))) {
+    return fail(failure::failed, "a process of an earlier call of the run is still running, so its worktree is not set");
+  }
+  auto const from = store->resolve(worktree_ref).value_or(tree->base_commit_);
+  if (!store->restore(tree->path_, state_index(*store, where.activity_id_), from, source->state_commit_)) {
+    return fail(failure::conflict, "the worktree holds changes that the earlier run's state cannot replace");
+  }
+  if (!store->point(worktree_ref, source->state_commit_)) {
+    return fail(failure::failed, "the state the worktree was set to could not be recorded");
+  }
+  auto const sequence = sequence_next(sequence_file(*place, where));
+  if (!sequence) {
+    return fail(failure::failed, "the place of the state the worktree was set to could not be recorded");
+  }
+  if (source->source_sequence_ != 0 && source->source_sequence_ > sequence_now(reused_at)) {
+    if (!replace_file(reused_at, std::format("{}\n", source->source_sequence_))) {
+      return fail(failure::failed, "the place of the state the worktree was set to could not be kept");
+    }
+  }
+  out.state_commit_ = source->state_commit_;
+  out.sequence_     = *sequence;
+  return out;
+#else
+  static_cast<void>(base);
+  static_cast<void>(source);
+  static_cast<void>(granted);
+  static_cast<void>(settings);
+  return fail(failure::failed, "the agent runner is not built");
 #endif
 }
 /// @endcond

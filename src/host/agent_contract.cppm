@@ -451,6 +451,13 @@ export struct workspace_info {
   std::string head_commit_{};   ///< Version 3, when kept: the commit of its state.
   std::string ref_{};           ///< Version 3, when kept: `refs/centurion/calls/<activity_id>`, a ref of the store.
   std::string store_{};         ///< Version 3, when kept: the root run's own store, a bare repository that holds the commit.
+  /// The state the root's shared worktree was in right after a call that completed in it, a commit of `state_store_`. Empty for
+  /// an isolated call and for one whose state could not be recorded. The host records it; it is never part of the encoded result.
+  std::string state_commit_{};
+  std::string state_store_{}; ///< The root run's store that holds `state_commit_`.
+  /// The place of `state_commit_` among the root's states, given under the root's lock as it was recorded: the later state has
+  /// the higher number, and no two are equal.
+  std::uint64_t state_sequence_{};
 };
 
 /// The bytes a denial's target keeps, cut on a character boundary.

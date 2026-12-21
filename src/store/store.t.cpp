@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0015_eval_records).
-constexpr auto migration_count = 15;
+/// How many migrations the store has (0001_plan to 0016_resume).
+constexpr auto migration_count = 16;
 
 /// A directory that exists for one test.
 class directory {
@@ -260,7 +260,7 @@ TEST_CASE("a fresh store is migrated under its own version table", "[store][migr
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('actors', 'action_grants')") == 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name like '%engine%' or name like '_sqlx%'") == 0);
-  CHECK(scalar(*db, "select count(*) from pragma_database_list") == 1);
+  CHECK(scalar(*db, "select count(*) from pragma_database_list where name not in ('main', 'temp')") == 0);
   CHECK(scalar(*db, "pragma foreign_keys") == 1);
   CHECK(scalar(*db, "pragma busy_timeout") == 5000);
 }
@@ -505,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0016_later.down.sql", "drop table later;");
+    scripts.emplace_back("0017_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0017_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -956,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0016_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0016_later.down.sql", "drop table later;");
+      scripts.emplace_back("0017_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0017_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2668,7 +2668,7 @@ TEST_CASE("rows may precede and outlive their run: nothing joins the engine's fi
   // A batch is recorded before any version of its run exists, and a version before the batch that it answers.
   auto const batch = sample_batch("1", 'a', "c");
   REQUIRE(put_batch(db, "run-that-is-not-in-any-engine-file", "c", batch).has_value());
-  CHECK(scalar(db, "select count(*) from pragma_database_list") == 1);
+  CHECK(scalar(db, "select count(*) from pragma_database_list where name not in ('main', 'temp')") == 0);
   CHECK(scalar(db, "select count(distinct id) from pragma_foreign_key_list('spec_comments')") == 1);
   CHECK(scalar(db, "select count(distinct id) from pragma_foreign_key_list('spec_answers')") == 2);
   CHECK(scalar(db, "select count(*) from pragma_foreign_key_list('spec_versions')") == 0);
@@ -2981,7 +2981,7 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
              script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014") ||
-             script.first.starts_with("0015");
+             script.first.starts_with("0015") || script.first.starts_with("0016");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3177,7 +3177,7 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
-             script.first.starts_with("0014") || script.first.starts_with("0015");
+             script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3288,7 +3288,8 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015");
+      return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015") ||
+             script.first.starts_with("0016");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3339,12 +3340,13 @@ TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0015 first
+  REQUIRE(set.revert(*db).has_value()); // 0016 first
+  REQUIRE(set.revert(*db).has_value()); // then 0015
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 1);
+  CHECK(out->value_or(0) == migration_count - 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
-  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 2);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 3);
 
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
@@ -3416,10 +3418,16 @@ TEST_CASE("a finished call is recorded once, each attempt apart, and read back w
     CHECK(store::model_calls(*db, "root-3")->empty());
   }
   SECTION("the table's own checks hold beneath the writer") {
-    CHECK(sqlite3_exec(db->native_handle(),
-                       "insert into model_calls values ('r','c','a','1','model','claude','m','completed',-1,null,null,null,null,"
-                       "null,1,'real',1)",
-                       nullptr, nullptr, nullptr) != SQLITE_OK);
+    auto const columns =
+        std::string_view{"insert into model_calls (run_id, caller_run_id, activity_id, attempt_id, kind, vendor, "
+                         "model, outcome, input_tokens, latency_ms, implementation, ended_at_ms) values "};
+    auto const insert = [&](std::string_view values) {
+      auto const sql = std::string{columns} + std::string{values};
+      return sqlite3_exec(db->native_handle(), sql.c_str(), nullptr, nullptr, nullptr);
+    };
+    CHECK(insert("('r','c','a','1','model','claude','m','completed',-1,1,'real',1)") != SQLITE_OK);
+    CHECK(insert("('r','c','a','2','model','claude','m','completed',1,1,'dry',1)") != SQLITE_OK);
+    CHECK(insert("('r','c','a','3','model','claude','m','completed',1,1,'reuse',1)") == SQLITE_OK);
   }
 }
 
@@ -3427,8 +3435,9 @@ TEST_CASE("a store from before migration 0014 has recorded no model call", "[sto
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0014") || script.first.starts_with("0015"); });
+    std::erase_if(scripts, [](auto const& script) {
+      return script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016");
+    });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3549,9 +3558,10 @@ TEST_CASE("migration 0015 goes down and up again, and its tables start empty", "
   CHECK(scalar(*db, "select count(*) from eval_cases") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  auto       out = set.revert(*db);
+  REQUIRE(set.revert(*db).has_value()); // 0016 first
+  auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count);
+  CHECK(out->value_or(0) == migration_count - 1);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('eval_cases', 'eval_summaries')") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -3688,7 +3698,8 @@ TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][ev
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0015"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0015") || script.first.starts_with("0016"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -3702,4 +3713,300 @@ TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][ev
   auto summary = store::get_eval_summary((*opened)->connection_, "root-1");
   REQUIRE(summary.has_value());
   CHECK_FALSE(summary->has_value());
+}
+
+TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones going down and starts its tables empty",
+          "[store][migrate][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  REQUIRE(store::put_model_call(*db, call_of("root-1", "act-1", "claude", "sonnet", "completed", 10)).has_value());
+  auto reused                = call_of("root-1", "act-2", "claude", "sonnet", "completed", 0);
+  reused.implementation_     = "reuse";
+  reused.source_run_id_      = "earlier-1";
+  reused.source_activity_id_ = "earlier-act";
+  REQUIRE(store::put_model_call(*db, reused).has_value());
+  REQUIRE(store::put_start_choices(*db, {.principal_ = "alice", .request_key_ = "key-1"}).has_value());
+  REQUIRE(store::put_call_state(*db, {.root_run_id_  = "root-1",
+                                      .run_id_       = "run-1",
+                                      .activity_id_  = "act-1",
+                                      .base_commit_  = std::string(40, 'b'),
+                                      .state_commit_ = std::string(40, 'a'),
+                                      .store_path_   = "/states/root-1.git",
+                                      .sequence_     = 1})
+              .has_value());
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == migration_count);
+  CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('start_choices', 'call_states', 'resume_notes')") == 0);
+  CHECK(scalar(*db, "select count(*) from model_calls") == 1);
+
+  REQUIRE(store::migrate(*db).has_value());
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
+  CHECK(scalar(*db, "select count(*) from model_calls") == 1);
+  CHECK(scalar(*db, "select count(*) from start_choices") == 0);
+  CHECK(scalar(*db, "select count(*) from call_states") == 0);
+  CHECK(scalar(*db, "select count(*) from resume_notes") == 0);
+}
+
+TEST_CASE("a reused call names the call that answered it, and no other call does", "[store][model_calls][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto reused                = call_of("root-1", "act-1", "codex", "gpt-5", "completed", 0);
+  reused.implementation_     = "reuse";
+  reused.source_run_id_      = "earlier-1";
+  reused.source_activity_id_ = "earlier-act";
+  reused.cost_usd_           = 0.0;
+  REQUIRE(store::put_model_call(*db, reused).has_value());
+  auto const rows = store::model_calls(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 1);
+  CHECK(rows->front().implementation_ == "reuse");
+  CHECK(rows->front().source_run_id_ == "earlier-1");
+  CHECK(rows->front().source_activity_id_ == "earlier-act");
+
+  auto bad            = call_of("root-2", "act-1", "codex", "gpt-5", "completed", 1);
+  bad.implementation_ = "reuse";
+  CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+  bad                     = call_of("root-2", "act-1", "codex", "gpt-5", "completed", 1);
+  bad.source_run_id_      = "earlier-1";
+  bad.source_activity_id_ = "earlier-act";
+  CHECK(store::put_model_call(*db, bad).error().code() == store::error_code::invalid_input);
+  CHECK(store::model_calls(*db, "root-2")->empty());
+
+  SECTION("a reused call is counted apart and adds nothing") {
+    auto real       = call_of("root-1", "act-3", "codex", "gpt-5", "completed", 40);
+    real.cost_usd_  = 1.5;
+    auto       all  = std::vector<store::model_call_row>{real, reused};
+    auto const sums = store::summarize_model_calls(all);
+    CHECK(sums.total_.calls_ == 1);
+    CHECK(sums.total_.reused_calls_ == 1);
+    CHECK(sums.total_.cost_usd_ == 1.5);
+    CHECK(sums.total_.replayed_calls_ == 0);
+  }
+}
+
+TEST_CASE("a start's choices are recorded once under its principal and key and read back", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto row                      = store::start_choices_row{.principal_ = "alice", .request_key_ = "key-1"};
+  row.resume_run_id_            = "earlier-run";
+  row.models_.vendors_["codex"] = "gpt-5";
+  row.models_.models_["sonnet"] = "claude-haiku-4-5";
+  REQUIRE(store::put_start_choices(*db, row).has_value());
+  CHECK(store::put_start_choices(*db, row).has_value()); // a start sent twice is one start
+
+  auto found = store::find_start_choices(*db, "alice", "key-1");
+  REQUIRE(found.has_value());
+  REQUIRE(found->has_value());
+  CHECK((*found)->resume_run_id_ == "earlier-run");
+  CHECK((*found)->models_ == row.models_);
+  CHECK((*found)->created_at_ms_ > 0);
+
+  CHECK_FALSE(store::find_start_choices(*db, "bob", "key-1")->has_value());
+  CHECK_FALSE(store::find_start_choices(*db, "alice", "key-2")->has_value());
+
+  auto other                      = row;
+  other.models_.vendors_["codex"] = "gpt-6";
+  CHECK(store::put_start_choices(*db, other).error().code() == store::error_code::record_conflict);
+  other = row;
+  other.resume_run_id_.reset();
+  CHECK(store::put_start_choices(*db, other).error().code() == store::error_code::record_conflict);
+
+  SECTION("a choice with no resume and no model reads back empty") {
+    REQUIRE(store::put_start_choices(*db, {.principal_ = "alice", .request_key_ = "key-3"}).has_value());
+    auto const plain = store::find_start_choices(*db, "alice", "key-3");
+    REQUIRE(plain.has_value());
+    REQUIRE(plain->has_value());
+    CHECK_FALSE((*plain)->resume_run_id_.has_value());
+    CHECK((*plain)->models_.empty());
+  }
+  SECTION("bad input is refused") {
+    auto bad       = row;
+    bad.principal_ = "";
+    CHECK(store::put_start_choices(*db, bad).error().code() == store::error_code::invalid_input);
+    bad              = row;
+    bad.request_key_ = std::string(257, 'k');
+    CHECK(store::put_start_choices(*db, bad).error().code() == store::error_code::invalid_input);
+    bad                            = row;
+    bad.models_.vendors_["claude"] = "";
+    CHECK(store::put_start_choices(*db, bad).error().code() == store::error_code::invalid_input);
+    bad = row;
+    for (auto index = 0; index < 33; ++index) {
+      bad.models_.models_[std::format("old-{}", index)] = "new";
+    }
+    CHECK(store::put_start_choices(*db, bad).error().code() == store::error_code::invalid_input);
+    CHECK_FALSE(store::find_start_choices(*db, "alice", "key-9")->has_value());
+  }
+}
+
+TEST_CASE("a call's worktree state is recorded once and read back in the order of its sequence", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto const state = [](std::string_view activity, char digit, std::uint64_t sequence, std::int64_t at) {
+    return store::call_state_row{.root_run_id_    = "root-1",
+                                 .run_id_         = "run-1",
+                                 .activity_id_    = std::string{activity},
+                                 .base_commit_    = std::string(40, 'b'),
+                                 .state_commit_   = std::string(40, digit),
+                                 .store_path_     = "/states/root-1.git",
+                                 .sequence_       = sequence,
+                                 .recorded_at_ms_ = at};
+  };
+  // Two states recorded in the same millisecond, the later one first: the sequence tells them apart.
+  REQUIRE(store::put_call_state(*db, state("act-2", 'd', 2, 100)).has_value());
+  REQUIRE(store::put_call_state(*db, state("act-1", 'a', 1, 100)).has_value());
+  CHECK(store::put_call_state(*db, state("act-1", 'a', 1, 100)).has_value());
+  CHECK(store::put_call_state(*db, state("act-1", 'c', 1, 100)).error().code() == store::error_code::record_conflict);
+  auto bad          = state("act-3", 'd', 3, 300);
+  bad.state_commit_ = "HEAD";
+  CHECK(store::put_call_state(*db, bad).error().code() == store::error_code::invalid_input);
+  bad             = state("act-3", 'd', 3, 300);
+  bad.store_path_ = "relative/store.git";
+  CHECK(store::put_call_state(*db, bad).error().code() == store::error_code::invalid_input);
+  CHECK(store::put_call_state(*db, state("act-3", 'd', 0, 300)).error().code() == store::error_code::invalid_input);
+
+  auto rows = store::call_states(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).activity_id_ == "act-1");
+  CHECK(rows->at(0).store_path_ == "/states/root-1.git");
+  CHECK(rows->at(0).sequence_ == 1);
+  CHECK(rows->at(1).activity_id_ == "act-2");
+  CHECK(store::call_states(*db, "root-2")->empty());
+}
+
+TEST_CASE("a resumed run's notes are kept for each call and kind, the last one standing", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto note = store::resume_note_row{.root_run_id_    = "root-1",
+                                     .run_id_         = "run-1",
+                                     .activity_id_    = "act-1",
+                                     .kind_           = "miss",
+                                     .reason_         = "input_changed",
+                                     .detail_         = "the prompt changed",
+                                     .recorded_at_ms_ = 10};
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.reason_ = "source_failed";
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.kind_           = "mixed_state";
+  note.reason_         = "parallel_group";
+  note.recorded_at_ms_ = 20;
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+
+  auto rows = store::resume_notes(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).kind_ == "miss");
+  CHECK(rows->at(0).reason_ == "source_failed");
+  CHECK(rows->at(1).kind_ == "mixed_state");
+
+  note.kind_ = "other";
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+  note.kind_   = "miss";
+  note.detail_ = std::string(513, 'x');
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+}
+
+TEST_CASE("a miss note keeps where the call stands, and no other note may", "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto note = store::resume_note_row{.root_run_id_ = "root-1",
+                                     .run_id_      = "run-1",
+                                     .activity_id_ = "act-1",
+                                     .kind_        = "miss",
+                                     .reason_      = "input_changed",
+                                     .detail_      = "the prompt changed",
+                                     .position_    = R"([["phase-1.parallel-1","item-2",true],["phase-1.agent-1","0",false]])"};
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.activity_id_ = "act-2";
+  note.reason_      = "after_earlier_miss";
+  note.position_.clear();
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+
+  auto rows = store::resume_notes(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).position_ == R"([["phase-1.parallel-1","item-2",true],["phase-1.agent-1","0",false]])");
+  CHECK(rows->at(1).position_.empty());
+
+  note.kind_     = "mixed_state";
+  note.position_ = "[]";
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+  note.kind_     = "miss";
+  note.position_ = std::string(16385, 'x');
+  CHECK(store::put_resume_note(*db, note).error().code() == store::error_code::invalid_input);
+}
+
+TEST_CASE("a miss that holds a place is not overwritten by a later note of the call, and a note without one is",
+          "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+
+  auto note = store::resume_note_row{.root_run_id_    = "root-1",
+                                     .run_id_         = "run-1",
+                                     .activity_id_    = "act-1",
+                                     .kind_           = "miss",
+                                     .reason_         = "input_changed",
+                                     .detail_         = "the prompt changed",
+                                     .position_       = R"([["phase-1.agent-1","0",false]])",
+                                     .recorded_at_ms_ = 10};
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  // The call is made again: its second note has no place, and the first stays.
+  note.reason_ = "after_earlier_miss";
+  note.detail_ = "an earlier call was not answered";
+  note.position_.clear();
+  note.recorded_at_ms_ = 20;
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  // A note without a place is replaced, by one with or without it.
+  note.activity_id_ = "act-2";
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+  note.reason_   = "no_source_call";
+  note.position_ = R"([["phase-1.agent-2","0",false]])";
+  REQUIRE(store::put_resume_note(*db, note).has_value());
+
+  auto rows = store::resume_notes(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK(rows->at(0).activity_id_ == "act-1");
+  CHECK(rows->at(0).reason_ == "input_changed");
+  CHECK(rows->at(0).position_ == R"([["phase-1.agent-1","0",false]])");
+  CHECK(rows->at(0).recorded_at_ms_ == 10);
+  CHECK(rows->at(1).activity_id_ == "act-2");
+  CHECK(rows->at(1).reason_ == "no_source_call");
+  CHECK(rows->at(1).position_ == R"([["phase-1.agent-2","0",false]])");
+}
+
+TEST_CASE("a store from before migration 0016 has no start choices, call states or notes", "[store][resume]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0016"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto& connection = (*opened)->connection_;
+  auto  choices    = store::find_start_choices(connection, "alice", "key-1");
+  REQUIRE(choices.has_value());
+  CHECK_FALSE(choices->has_value());
+  CHECK(store::call_states(connection, "root-1")->empty());
+  CHECK(store::resume_notes(connection, "root-1")->empty());
+  CHECK(store::model_calls(connection, "root-1")->empty());
 }

@@ -57,6 +57,40 @@ the time spent at a gate. Other starts keep the defaults. `--wait` with
 `--local` returns at the first gate; `centurion serve` continues the run after the
 gate is answered.
 
+Two options change what a start runs, for that start only. Neither changes the
+bundle.
+
+- `--model VENDOR=MODEL` or `--model OLD=MODEL` (repeatable) replaces the model
+  of every `turn.call` and `agent.run` of the run and of its child runs, as
+  the script asks for it. `OLD=MODEL` replaces calls that ask for the model
+  `OLD`; `VENDOR=MODEL` replaces the others of that vendor; the `OLD` form
+  wins. The replacement must be one the bundle's grant lists for that vendor,
+  and the start is refused before any call otherwise, naming the vendor and
+  the model. Each vendor and each old model may appear once.
+- `--resume RUN` answers the run's agent and turn calls from the earlier run
+  `RUN` of the same bundle and principal, which must have ended. A call is
+  answered when it stands in the same place in the run tree (the calling
+  activity, its position in the attempt and, for a child run, its group and
+  item), finished `completed` in `RUN`, and has the same input after this
+  start's models: the prompt, the model, the tools and the schema; the budget
+  and the deadline do not count. The first call that is not answered ends the
+  reuse: every later call runs, except the other items of the parallel group
+  the miss is in. A reused call returns the recorded result, costs nothing and
+  is a `model_calls` row with implementation `reuse` that names the source
+  run and activity; `centurion run metrics` counts it under `reused_calls`.
+  The resumed run's worktree is cut at the commit `RUN`'s worktree started
+  from and set, at each reused call, to the state recorded after it, so it is
+  as the last reused call left it for everything that reads it, and the edits
+  of a call that failed in `RUN` are not there. A resumed run can itself be
+  resumed. A call for which nothing was reused has a note saying why (for
+  example `input_changed`, `input_refused`, `after_earlier_miss`, `group_sibling_state`,
+  `source_failed`, `worktree_state_missing` or `resume_base_missing`), which
+  `centurion run metrics RUN` prints.
+
+The choices are written to the store under the start's key before the run
+starts, so a start repeated with the same key and the same options is the same
+start, and the same key with other options is refused.
+
 ## Run a build or test with `centurion.check@1`
 
 `centurion.check@1` runs one granted command in the run's worktree and says whether it passed.

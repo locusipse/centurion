@@ -80,6 +80,35 @@ public:
     return std::optional<centurion::store::database>{std::move(*opened)};
   }
 
+  /// Writes the row that names the state the agent runner recorded after a call that completed in the root run's shared worktree,
+  /// so a run that resumes from this one can set its worktree to it. A failure is logged and never fails the call: its result
+  /// stands, and a resume finds no state after this call.
+  void record_state(cap::capability_context const& context, agent_contract::workspace_info const& space) const {
+    auto const fail = [&](std::string_view why) {
+      agent_log.warn("worktree state not recorded", {{"run_id", context.run_id_}, {"reason", std::string{why}}});
+    };
+    if (space.state_commit_.empty()) {
+      return fail("the state could not be committed");
+    }
+    if (!_store.file_ || _store.identity_.empty()) {
+      return;
+    }
+    auto writer = centurion::store::open_writer(*_store.file_, _store.identity_);
+    if (!writer) {
+      return fail(writer.error().message());
+    }
+    auto const put = centurion::store::put_call_state(*writer, {.root_run_id_  = context.root_run_id_,
+                                                                .run_id_       = context.run_id_,
+                                                                .activity_id_  = context.activity_id_,
+                                                                .base_commit_  = space.base_commit_,
+                                                                .state_commit_ = space.state_commit_,
+                                                                .store_path_   = space.state_store_,
+                                                                .sequence_     = space.state_sequence_});
+    if (!put) {
+      fail(put.error().message());
+    }
+  }
+
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
     return _descriptor;
   }
@@ -160,6 +189,9 @@ public:
     }
     ran->contract_ = call_input->contract_;
     ran->vendor_   = call_input->vendor_;
+    if (ran->outcome_ == agent_contract::outcome::completed && ran->workspace_ && !call_input->isolation_) {
+      record_state(context, *ran->workspace_);
+    }
     // The finished call's metrics row: one per attempt, whatever the outcome.
     model_call_record::record(_store, model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began)));
     auto text = policy::to_json(std::move(*ran));

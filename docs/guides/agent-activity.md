@@ -467,3 +467,79 @@ runs when the model asks. Use the workflow library's `wf.model` and
 [Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools)
 says, and the
 [read-and-answer example](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua).
+
+## Worktree states and resuming
+
+After a call in the run's shared worktree finishes `completed`, the runner
+commits the worktree's state (tracked and untracked files that git does not
+ignore) to a bare repository of the root run's own, at
+`<worktrees root's parent>/states/<root run id>.git`, and names it in the
+store's `call_states`. The repository's own git directory gains no ref and no
+file: the store borrows its objects through `objects/info/alternates`, uses a
+private index, and runs git with `GIT_CONFIG_GLOBAL=/dev/null` and
+`GIT_CONFIG_NOSYSTEM=1`. A call that runs in a worktree of its own keeps its
+state as its own result says, not here.
+
+The runner records a state under the root run's lock, after the call, and
+names it `refs/centurion/states/<activity>` in the store. The ref
+`refs/centurion/worktree` names the state the shared worktree was last
+recorded or set to.
+
+A run started with `delivery start --resume RUN` makes its worktree at the
+commit `RUN`'s worktree started from, and each reused call sets it, under the
+same lock and before the call returns, to the state `RUN` recorded after that
+call: the state is fetched from `RUN`'s store into the new run's store, so
+removing `RUN`'s worktrees and store leaves the new run whole, and a row in
+`call_states` names it, so the new run can itself be resumed. The worktree is
+there, and as the last reused call left it, before anything reads it: the
+workspace changes, the spec capability, a call that runs live and a run whose
+calls were all reused. A reused call's result names the new run's worktree
+(`workspace.path`), and a reused isolated call's `workspace.store` names the
+new run's store, which holds a copy of the kept commit under the same ref.
+The edits of a call that failed in `RUN` are never in it. The worktree takes
+the state that `RUN` recorded last, which each row in `call_states` says by a
+sequence number given under the root's lock as the state was recorded, never by its
+time, so two states recorded in the same millisecond keep their order. The largest of
+those numbers that a resumed run has set is kept in a file beside the root's worktree,
+replaced whole under the same lock, and `advance` decides from it: a process that
+continues the run never sets an older state than one already set, and a call fails
+when the state the worktree already holds cannot be read, instead of going back to
+an older one. A call is reused from a state only when every state `RUN` recorded
+before it was answered in this run too (`earlier_call_skipped` otherwise): a call that
+this run no longer makes, or makes as another kind of call, leaves its edits out of
+the worktree, and a later call must not stand on them.
+
+A shared-worktree call inside a parallel group is reused only when no other item of
+the group in `RUN` made a shared-worktree call, an `agent.run` call without
+`isolation: 'worktree'` or any `process.exec` call (`group_sibling_state` otherwise),
+whatever became of that call: one that completed, failed, was cancelled or recorded
+no state may still have edited the worktree that a later item's state holds. The
+items of a group are answered at once and in any order, so when one is answered it
+cannot be known whether this run reaches the others, and a state taken after a
+sibling's edits would hold them silently. This gives up some reuse for correctness:
+a group of two or more items that made shared-worktree calls is made again whole
+(one item that makes two calls is still reused). Items that run
+with `isolation: 'worktree'` have no state in the shared worktree and are reused as
+before.
+
+It needs the commit the earlier worktree started from: if the repository no
+longer has it, nothing is reused (`resume_base_missing`) and the worktree is
+cut at the repository's `HEAD`. A state that cannot be set because the
+worktree holds changes of a parallel sibling that run live is a miss
+(`worktree_state_conflict`). Each miss is stored with the call's place in the
+run tree, so a process that continues the run (a daemon that retired, or a
+gate answered after a restart) ends the prefix at the same call. The first miss
+of a call stays: a call made again at the same place does not replace it. A
+miss whose place could not be read is stored with an empty one, which ends the
+prefix for every later call. In a
+parallel group, a call whose state was set while a sibling ran live, or that
+ran live after a sibling's state was set, has a `mixed_state` note.
+`centurion run metrics` counts a reused call apart from a real one, with no
+tokens, cost or latency, and lists the notes of a resumed run.
+
+Limits that stay. The resume wrapper's plans, and the reader of the start's choices, keep one entry for
+each root run they have seen until the process ends: a daemon that lives long holds one entry per
+resumed root run. Only `agent.run` cuts the worktree at the earlier run's base: in a run whose
+shared-worktree work is driven by `turn.call` and tool activities alone, the worktree is not cut
+there. A start whose `--key` already names a start that chose nothing refuses `--model` and
+`--resume`.

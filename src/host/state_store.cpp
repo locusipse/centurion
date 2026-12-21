@@ -12,10 +12,10 @@ using namespace std::chrono_literals;
 /// The ids git is given for every state, so one state is the same commit every time.
 constexpr auto identity_date = std::string_view{"2000-01-01T00:00:00+0000"};
 
-/// git's refusal to run hooks or a file-system monitor, whatever the configuration says.
+/// git's refusal to run hooks or a file-system monitor, whatever the configuration says, and to open any transport.
 auto hardened(std::vector<std::string> arguments) -> std::vector<std::string> {
-  arguments.insert(arguments.begin(),
-                   {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null"});
+  arguments.insert(arguments.begin(), {"-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c",
+                                       "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null"});
   return arguments;
 }
 
@@ -27,12 +27,13 @@ auto commit_id(std::optional<std::string> const& text) -> bool {
   return text && commit_id(std::string_view{*text});
 }
 
-/// No variable of git's own, and no configuration but the store's.
+/// No variable of git's own, no configuration but the store's, and no object fetched from a promisor remote.
 auto closed(environment base) -> environment {
   std::erase_if(base, [](auto const& entry) { return entry.first.starts_with("GIT_"); });
   base.emplace_back("GIT_TERMINAL_PROMPT", "0");
   base.emplace_back("GIT_CONFIG_GLOBAL", "/dev/null");
   base.emplace_back("GIT_CONFIG_NOSYSTEM", "1");
+  base.emplace_back("GIT_NO_LAZY_FETCH", "1");
   return base;
 }
 
@@ -168,15 +169,61 @@ auto store::restore(std::filesystem::path const& worktree, std::filesystem::path
   return done;
 }
 
+auto store::lookup_environment() const -> environment {
+  auto out = closed(_base);
+  out.emplace_back("GIT_DIR", _path.string());
+  out.emplace_back("TMPDIR", (_path / "tmp").string());
+  out.emplace_back("xcrun_db", (_path / "tmp" / "xcrun_db").string());
+  out.emplace_back("XDG_CONFIG_HOME", (_path / "tmp" / "config").string());
+  return out;
+}
+
 auto store::point(std::string_view ref, std::string_view commit) const -> bool {
-  auto env = closed(_base);
-  env.emplace_back("GIT_DIR", _path.string());
-  env.emplace_back("TMPDIR", (_path / "tmp").string());
-  env.emplace_back("xcrun_db", (_path / "tmp" / "xcrun_db").string());
-  env.emplace_back("XDG_CONFIG_HOME", (_path / "tmp" / "config").string());
   return commit_id(commit) && ref.starts_with("refs/") &&
-         run({"-C", _path.string(), "update-ref", std::string{ref}, std::string{commit}}, env,
+         run({"-C", _path.string(), "update-ref", std::string{ref}, std::string{commit}}, lookup_environment(),
              confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}});
+}
+
+auto store::resolve(std::string_view ref) const -> std::optional<std::string> {
+  if (!ref.starts_with("refs/")) {
+    return std::nullopt;
+  }
+  auto found = run({"-C", _path.string(), "rev-parse", "--verify", "--quiet", std::format("{}^{{commit}}", ref)},
+                   lookup_environment(), confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}});
+  return commit_id(found) ? found : std::nullopt;
+}
+
+auto store::fetch(std::filesystem::path const& from, std::string_view source_ref, std::string_view ref) const -> bool {
+  if (!from.is_absolute() || !source_ref.starts_with("refs/") || !ref.starts_with("refs/")) {
+    return false;
+  }
+  // The other store is read, and so are the objects it borrows; the pack git writes goes into this store.
+  auto reads = borrowed();
+  reads.push_back(from);
+  if (auto in = std::ifstream{from / "objects" / "info" / "alternates"}) {
+    for (auto line = std::string{}; std::getline(in, line);) {
+      if (std::filesystem::path{line}.is_absolute()) {
+        reads.emplace_back(line);
+      }
+    }
+  }
+  // The one transport git may open is the local one, to the other store; every other stays refused.
+  return run({"-c", "protocol.file.allow=always", "-C", _path.string(), "fetch", "--quiet", "--no-tags", from.string(),
+              std::format("+{}:{}", source_ref, ref)},
+             lookup_environment(), confinement{.read_ = std::move(reads), .write_ = {_path}, .files_ = {}}, 120s)
+      .has_value();
+}
+
+auto store::repository_has(std::string_view commit) const -> bool {
+  auto const objects = borrowed();
+  if (!commit_id(commit) || objects.empty()) {
+    return false;
+  }
+  auto env = lookup_environment();
+  env.emplace_back("GIT_OBJECT_DIRECTORY", objects.front().string());
+  return run({"-C", _path.string(), "cat-file", "-e", std::format("{}^{{commit}}", commit)}, env,
+             confinement{.read_ = objects, .write_ = {_path}, .files_ = {}})
+      .has_value();
 }
 
 auto open(git_runner git, environment base, std::filesystem::path const& states_root, std::string_view root_run_id,
@@ -190,7 +237,7 @@ auto open(git_runner git, environment base, std::filesystem::path const& states_
   }
   if (!std::filesystem::exists(path, error)) {
     auto const env = closed(base);
-    if (!git({"init", "--bare", "--quiet", "--template=", path.string()}, env, 30s,
+    if (!git(hardened({"init", "--bare", "--quiet", "--template=", path.string()}), env, 30s,
              confinement{.read_ = {}, .write_ = {path}, .files_ = {}})) {
       return std::nullopt;
     }

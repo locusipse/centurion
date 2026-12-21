@@ -368,21 +368,33 @@ TEST_CASE("a call past its deadline is stopped and reported", "[host][agent]") {
 }
 
 TEST_CASE("cancellation stops the call", "[host][agent]") {
-  auto const f      = fixture{};
-  auto       source = std::stop_source{};
-  auto       where  = fixture::scope(uuid());
-  where.stop_       = source.get_token();
-  auto       result = std::optional<contract::result>{};
-  auto       worker = std::jthread([&] {
+  auto f = fixture{};
+  // The fake records its processes a moment after it starts, as it does on a loaded machine; a stop requested earlier ends
+  // processes the test has not been told about.
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS_DELAY", "1");
+  auto source = std::stop_source{};
+  auto where  = fixture::scope(uuid());
+  where.stop_ = source.get_token();
+  auto result = std::optional<contract::result>{};
+  auto worker = std::jthread([&] {
     auto const done = runner::run(where, fixture::call("sleep"), f.limits(), f.settings_);
     if (done) {
       result = *done;
     }
   });
-  auto const end    = std::chrono::steady_clock::now() + 20s;
-  while (f.calls().empty() && std::chrono::steady_clock::now() < end) {
+  // The stop waits for the fake's record of its own processes, which it writes last: the host ends the processes of the call's
+  // group, and the test must have been told of every one of them first.
+  auto const end      = std::chrono::steady_clock::now() + 20s;
+  auto const recorded = [&] {
+    auto in    = std::ifstream{f.root() / "pids"};
+    auto first = std::string{};
+    auto last  = std::string{};
+    return std::getline(in, first) && std::getline(in, last) && !first.empty() && !last.empty();
+  };
+  while (!recorded() && std::chrono::steady_clock::now() < end) {
     std::this_thread::sleep_for(20ms);
   }
+  REQUIRE(recorded());
   REQUIRE_FALSE(f.calls().empty());
   source.request_stop();
   worker.join();

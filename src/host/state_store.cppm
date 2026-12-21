@@ -81,11 +81,31 @@ public:
   /// @return Whether the ref was written.
   [[nodiscard]] auto point(std::string_view ref, std::string_view commit) const -> bool;
 
+  /// The commit @p ref names in the store.
+  /// @param ref A full ref name.
+  /// @return The commit, or nothing when the ref does not exist.
+  [[nodiscard]] auto resolve(std::string_view ref) const -> std::optional<std::string>;
+
+  /// Copies the commit that @p source_ref names in another store, with the history this store lacks, and points @p ref here at
+  /// it. The other store is only read. A commit that history shares with the repository is not copied: the repository holds it.
+  /// @param from The other store's directory.
+  /// @param source_ref A full ref name in @p from.
+  /// @param ref The full ref name to point here.
+  /// @return Whether the commit is now in this store under @p ref.
+  [[nodiscard]] auto fetch(std::filesystem::path const& from, std::string_view source_ref, std::string_view ref) const -> bool;
+
+  /// Whether the repository the store borrows from holds @p commit itself, so that a commit only a store has does not count.
+  /// @param commit A commit id.
+  /// @return Whether it is an object of the repository.
+  [[nodiscard]] auto repository_has(std::string_view commit) const -> bool;
+
 private:
   [[nodiscard]] auto environment_for(std::filesystem::path const& worktree, std::filesystem::path const& index) const
       -> environment;
   [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
                          std::chrono::milliseconds timeout = std::chrono::seconds{30}) const -> std::optional<std::string>;
+  /// The environment of a command that names only the store: its own directory, its scratch and no other configuration.
+  [[nodiscard]] auto lookup_environment() const -> environment;
   /// The objects the store borrows, from its `objects/info/alternates`.
   [[nodiscard]] auto borrowed() const -> std::vector<std::filesystem::path>;
 

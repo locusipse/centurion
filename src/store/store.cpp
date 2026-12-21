@@ -2331,7 +2331,7 @@ namespace {
 constexpr auto call_kinds    = std::array{std::string_view{"model"}, std::string_view{"agent"}};
 constexpr auto call_billings = std::array{std::string_view{"cli_reported"}, std::string_view{"tokens_only"},
                                           std::string_view{"api_list_price"}, std::string_view{"api_unpriced"}};
-constexpr auto call_origins  = std::array{std::string_view{"real"}, std::string_view{"replay"}};
+constexpr auto call_origins  = std::array{std::string_view{"real"}, std::string_view{"replay"}, std::string_view{"reuse"}};
 
 auto model_call_problem(model_call_row const& row) -> std::optional<std::string> {
   auto const in = [](auto const& list, std::string_view value) { return std::ranges::find(list, value) != list.end(); };
@@ -2351,7 +2351,20 @@ auto model_call_problem(model_call_row const& row) -> std::optional<std::string>
     return "billing is not cli_reported, tokens_only, api_list_price or api_unpriced";
   }
   if (!in(call_origins, row.implementation_)) {
-    return "implementation is not real or replay";
+    return "implementation is not real, replay or reuse";
+  }
+  if ((row.implementation_ == "reuse") != (row.source_run_id_ && row.source_activity_id_)) {
+    return "a reused call names the run and activity that answered it, and no other call does";
+  }
+  if (row.source_run_id_.has_value() != row.source_activity_id_.has_value()) {
+    return "the source run and the source activity come together";
+  }
+  for (auto const* source : {&row.source_run_id_, &row.source_activity_id_}) {
+    if (*source) {
+      if (auto problem = token_problem(**source, max_identifier_bytes)) {
+        return std::format("source {}", *problem);
+      }
+    }
   }
   if (row.cost_usd_ && (!std::isfinite(*row.cost_usd_) || *row.cost_usd_ < 0)) {
     return "cost is negative or not a number";
@@ -2402,17 +2415,17 @@ auto put_model_call(database& target, model_call_row const& row) -> std::expecte
     return std::unexpected(error(error_code::record_conflict, "the model call is already recorded"));
   }
   auto const cost = row.cost_usd_ ? argument{*row.cost_usd_} : argument{std::monostate{}};
-  if (auto written =
-          execute(*connection,
-                  "insert into model_calls (run_id, caller_run_id, activity_id, attempt_id, kind, vendor, model, outcome, "
-                  "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, "
-                  "implementation, ended_at_ms) "
-                  "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-                  {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.kind_},
-                   std::string_view{row.vendor_}, std::string_view{row.model_}, std::string_view{row.outcome_}, *input, *output,
-                   *cache_read, *cache_write, cost, nullable(row.billing_), *latency, std::string_view{row.implementation_},
-                   row.ended_at_ms_ == 0 ? now_ms() : row.ended_at_ms_},
-                  "record a model call");
+  if (auto written = execute(
+          *connection,
+          "insert into model_calls (run_id, caller_run_id, activity_id, attempt_id, kind, vendor, model, outcome, "
+          "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, "
+          "implementation, ended_at_ms, source_run_id, source_activity_id) "
+          "values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+          {key.run_id_, key.caller_run_id_, key.activity_id_, key.attempt_id_, std::string_view{row.kind_},
+           std::string_view{row.vendor_}, std::string_view{row.model_}, std::string_view{row.outcome_}, *input, *output,
+           *cache_read, *cache_write, cost, nullable(row.billing_), *latency, std::string_view{row.implementation_},
+           row.ended_at_ms_ == 0 ? now_ms() : row.ended_at_ms_, nullable(row.source_run_id_), nullable(row.source_activity_id_)},
+          "record a model call");
       !written) {
     return std::unexpected(storage(written.error()));
   }
@@ -2427,34 +2440,44 @@ auto model_calls(database& source, std::string_view run_id) -> std::expected<std
   if (!connection) {
     return std::unexpected(connection.error());
   }
-  return query_rows_in<model_call_row>(
-      *connection, "model_calls",
+  // A store written before migration 0016 has no source columns: its calls name no source.
+  auto const sourced =
+      first_of(query_rows<int>(*connection, "select 1 from pragma_table_info('model_calls') where name = 'source_run_id'", {},
+                               "look for the source columns", [](sqlite3_stmt*) -> std::expected<int, error> { return 1; }));
+  if (!sourced) {
+    return std::unexpected(sourced.error());
+  }
+  auto const sql = std::format(
       "select run_id, caller_run_id, activity_id, attempt_id, kind, vendor, model, outcome, input_tokens, output_tokens, "
-      "cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, implementation, ended_at_ms "
+      "cache_read_tokens, cache_write_tokens, cost_usd, billing, latency_ms, implementation, ended_at_ms, {} "
       "from model_calls where run_id = ?1 order by ended_at_ms, caller_run_id, activity_id, attempt_id",
-      {run_id}, "read the model calls of a run", [](sqlite3_stmt* row) -> std::expected<model_call_row, error> {
-        auto out =
-            model_call_row{.run_id_             = column_text(row, 0),
-                           .caller_run_id_      = column_text(row, 1),
-                           .activity_id_        = column_text(row, 2),
-                           .attempt_id_         = column_text(row, 3),
-                           .kind_               = column_text(row, 4),
-                           .vendor_             = column_text(row, 5),
-                           .model_              = column_text(row, 6),
-                           .outcome_            = column_text(row, 7),
-                           .input_tokens_       = optional_count_of(row, 8),
-                           .output_tokens_      = optional_count_of(row, 9),
-                           .cache_read_tokens_  = optional_count_of(row, 10),
-                           .cache_write_tokens_ = optional_count_of(row, 11),
-                           .billing_            = optional_text(row, 13),
-                           .latency_ms_ = static_cast<std::uint64_t>(std::max<std::int64_t>(0, sqlite3_column_int64(row, 14))),
-                           .implementation_ = column_text(row, 15),
-                           .ended_at_ms_    = sqlite3_column_int64(row, 16)};
-        if (!is_null(row, 12)) {
-          out.cost_usd_ = sqlite3_column_double(row, 12);
-        }
-        return out;
-      });
+      sourced->has_value() ? "source_run_id, source_activity_id" : "null, null");
+  return query_rows_in<model_call_row>(*connection, "model_calls", sql, {run_id}, "read the model calls of a run",
+                                       [](sqlite3_stmt* row) -> std::expected<model_call_row, error> {
+                                         auto out = model_call_row{.run_id_             = column_text(row, 0),
+                                                                   .caller_run_id_      = column_text(row, 1),
+                                                                   .activity_id_        = column_text(row, 2),
+                                                                   .attempt_id_         = column_text(row, 3),
+                                                                   .kind_               = column_text(row, 4),
+                                                                   .vendor_             = column_text(row, 5),
+                                                                   .model_              = column_text(row, 6),
+                                                                   .outcome_            = column_text(row, 7),
+                                                                   .input_tokens_       = optional_count_of(row, 8),
+                                                                   .output_tokens_      = optional_count_of(row, 9),
+                                                                   .cache_read_tokens_  = optional_count_of(row, 10),
+                                                                   .cache_write_tokens_ = optional_count_of(row, 11),
+                                                                   .billing_            = optional_text(row, 13),
+                                                                   .latency_ms_         = static_cast<std::uint64_t>(
+                                                                       std::max<std::int64_t>(0, sqlite3_column_int64(row, 14))),
+                                                                   .implementation_     = column_text(row, 15),
+                                                                   .ended_at_ms_        = sqlite3_column_int64(row, 16),
+                                                                   .source_run_id_      = optional_text(row, 17),
+                                                                   .source_activity_id_ = optional_text(row, 18)};
+                                         if (!is_null(row, 12)) {
+                                           out.cost_usd_ = sqlite3_column_double(row, 12);
+                                         }
+                                         return out;
+                                       });
 }
 
 namespace {
@@ -2483,6 +2506,10 @@ struct group_tally {
 void tally(group_tally& into, model_call_row const& row) {
   if (row.implementation_ == "replay") {
     ++into.totals_.replayed_calls_;
+    return;
+  }
+  if (row.implementation_ == "reuse") {
+    ++into.totals_.reused_calls_;
     return;
   }
   auto& totals = into.totals_;
@@ -5380,6 +5407,313 @@ auto get_eval_summary(database& source, std::string_view run_id) -> std::expecte
       *connection, "eval_summaries",
       std::format("select {} from eval_summaries where run_id = ?1 order by recorded_at_ms limit 1", eval_summary_columns),
       {run_id}, "read the eval summary of a run", stored_eval_summary_of));
+}
+
+// ---------------------------------------------------------------------------
+// start choices, call states and resume notes
+
+namespace {
+
+constexpr auto max_start_models      = std::size_t{32};
+constexpr auto max_request_key_bytes = std::size_t{256};
+
+auto models_problem(start_models const& models) -> std::optional<std::string> {
+  if (models.vendors_.size() + models.models_.size() > max_start_models) {
+    return std::format("at most {} models can be chosen", max_start_models);
+  }
+  for (auto const* list : {&models.vendors_, &models.models_}) {
+    for (auto const& [name, replacement] : *list) {
+      if (auto problem = token_problem(name, 128)) {
+        return std::format("a model choice's name {}", *problem);
+      }
+      if (auto problem = token_problem(replacement, 128)) {
+        return std::format("a model choice's model {}", *problem);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto models_text(start_models const& models) -> std::string {
+  json::writer out;
+  out.begin_object().key("vendors").begin_object();
+  for (auto const& [name, replacement] : models.vendors_) {
+    out.key(name).value(std::string_view{replacement});
+  }
+  out.end_object().key("models").begin_object();
+  for (auto const& [name, replacement] : models.models_) {
+    out.key(name).value(std::string_view{replacement});
+  }
+  out.end_object().end_object();
+  return text_of(out);
+}
+
+auto models_of(std::string_view text) -> std::expected<start_models, error> {
+  auto const document = json::document::parse(text);
+  if (!document) {
+    return std::unexpected(corrupt("model choice"));
+  }
+  auto out = start_models{};
+  for (auto const& [key, target] : {std::pair{"vendors", &out.vendors_}, std::pair{"models", &out.models_}}) {
+    auto const object = document->root().at_key(key).and_then([](json::value const& v) { return v.get_object(); });
+    if (!object) {
+      return std::unexpected(corrupt("model choice"));
+    }
+    for (auto const member : *object) {
+      auto replacement = member.value_.get<std::string>();
+      if (!replacement) {
+        return std::unexpected(corrupt("model choice"));
+      }
+      target->emplace(std::string{member.key_}, std::move(*replacement));
+    }
+  }
+  return out;
+}
+
+constexpr auto start_choices_columns = std::string_view{"principal, request_key, resume_run_id, models_json, created_at_ms"};
+
+auto start_choices_of(sqlite3_stmt* row) -> std::expected<start_choices_row, error> {
+  auto models = models_of(column_text(row, 3));
+  if (!models) {
+    return std::unexpected(std::move(models.error()));
+  }
+  return start_choices_row{.principal_     = column_text(row, 0),
+                           .request_key_   = column_text(row, 1),
+                           .resume_run_id_ = optional_text(row, 2),
+                           .models_        = std::move(*models),
+                           .created_at_ms_ = sqlite3_column_int64(row, 4)};
+}
+
+auto start_choices_of_row(database& source, std::string_view principal, std::string_view request_key)
+    -> std::expected<std::optional<start_choices_row>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return first_of(query_rows_in<start_choices_row>(
+      *connection, "start_choices",
+      std::format("select {} from start_choices where principal = ?1 and request_key = ?2", start_choices_columns),
+      {principal, request_key}, "read the choices of a start", start_choices_of));
+}
+
+auto check_start_key(std::string_view principal, std::string_view request_key) -> std::expected<void, error> {
+  if (auto problem = token_problem(principal, max_identifier_bytes)) {
+    return invalid(std::format("principal {}", *problem));
+  }
+  if (auto problem = token_problem(request_key, max_request_key_bytes)) {
+    return invalid(std::format("request key {}", *problem));
+  }
+  return {};
+}
+
+} // namespace
+
+auto put_start_choices(database& target, start_choices_row const& row) -> std::expected<void, error> {
+  if (auto checked = check_start_key(row.principal_, row.request_key_); !checked) {
+    return checked;
+  }
+  if (row.resume_run_id_) {
+    if (auto problem = token_problem(*row.resume_run_id_, max_identifier_bytes)) {
+      return invalid(std::format("resume run id {}", *problem));
+    }
+  }
+  if (auto problem = models_problem(row.models_)) {
+    return invalid(*problem);
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record the choices of a start"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const present = start_choices_of_row(target, row.principal_, row.request_key_);
+  if (!present) {
+    return std::unexpected(present.error());
+  }
+  if (*present) {
+    if ((*present)->resume_run_id_ == row.resume_run_id_ && (*present)->models_ == row.models_) {
+      return {};
+    }
+    return conflict("the choices of the start", row.request_key_);
+  }
+  auto const models = models_text(row.models_);
+  if (auto inserted = execute(*connection,
+                              "insert into start_choices (principal, request_key, resume_run_id, models_json, created_at_ms) "
+                              "values (?1, ?2, ?3, ?4, ?5)",
+                              {std::string_view{row.principal_}, std::string_view{row.request_key_}, nullable(row.resume_run_id_),
+                               std::string_view{models}, now_ms()},
+                              "record the choices of a start");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  return commit_write(transaction, "record the choices of a start");
+}
+
+auto find_start_choices(database& source, std::string_view principal, std::string_view request_key)
+    -> std::expected<std::optional<start_choices_row>, error> {
+  if (auto checked = check_start_key(principal, request_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  return start_choices_of_row(source, principal, request_key);
+}
+
+namespace {
+
+auto check_call_ids(std::string_view root_run_id, std::string_view run_id, std::string_view activity_id)
+    -> std::expected<void, error> {
+  for (auto const& [name, text] :
+       {std::pair{"root run id", root_run_id}, std::pair{"run id", run_id}, std::pair{"activity id", activity_id}}) {
+    if (auto problem = token_problem(text, max_identifier_bytes)) {
+      return invalid(std::format("{} {}", name, *problem));
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+auto put_call_state(database& target, call_state_row const& row) -> std::expected<void, error> {
+  if (auto checked = check_call_ids(row.root_run_id_, row.run_id_, row.activity_id_); !checked) {
+    return checked;
+  }
+  for (auto const& [name, commit] : {std::pair{"base commit", row.base_commit_}, std::pair{"state commit", row.state_commit_}}) {
+    if (commit.size() != 40 ||
+        !std::ranges::all_of(commit, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); })) {
+      return invalid(std::format("{} must be 40 lowercase hexadecimal digits", name));
+    }
+  }
+  if (row.store_path_.size() > 4096 || !row.store_path_.starts_with('/') || !sqlite::valid_utf8(row.store_path_)) {
+    return invalid("store path must be an absolute path of at most 4096 bytes");
+  }
+  if (row.sequence_ == 0 || row.sequence_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return invalid("sequence must be at least 1");
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a call state"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto const present =
+      find_digest(*connection, "select state_commit from call_states where root_run_id = ?1 and run_id = ?2 and activity_id = ?3",
+                  {row.root_run_id_, row.run_id_, row.activity_id_}, "look for a call state");
+  if (!present) {
+    return std::unexpected(present.error());
+  }
+  if (*present) {
+    if (**present == row.state_commit_) {
+      return {};
+    }
+    return conflict("the call state", row.activity_id_);
+  }
+  if (auto inserted =
+          execute(*connection,
+                  "insert into call_states (root_run_id, run_id, activity_id, base_commit, state_commit, store_path, "
+                  "sequence, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                  {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
+                   std::string_view{row.base_commit_}, std::string_view{row.state_commit_}, std::string_view{row.store_path_},
+                   static_cast<std::int64_t>(row.sequence_), row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
+                  "record a call state");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  return commit_write(transaction, "record a call state");
+}
+
+auto call_states(database& source, std::string_view root_run_id) -> std::expected<std::vector<call_state_row>, error> {
+  if (auto problem = token_problem(root_run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<call_state_row>(
+      *connection, "call_states",
+      "select root_run_id, run_id, activity_id, base_commit, state_commit, store_path, sequence, recorded_at_ms from "
+      "call_states where root_run_id = ?1 order by sequence, run_id, activity_id",
+      {root_run_id}, "read the call states of a run", [](sqlite3_stmt* row) -> std::expected<call_state_row, error> {
+        return call_state_row{.root_run_id_    = column_text(row, 0),
+                              .run_id_         = column_text(row, 1),
+                              .activity_id_    = column_text(row, 2),
+                              .base_commit_    = column_text(row, 3),
+                              .state_commit_   = column_text(row, 4),
+                              .store_path_     = column_text(row, 5),
+                              .sequence_       = static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
+                              .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
+      });
+}
+
+auto put_resume_note(database& target, resume_note_row const& row) -> std::expected<void, error> {
+  if (auto checked = check_call_ids(row.root_run_id_, row.run_id_, row.activity_id_); !checked) {
+    return checked;
+  }
+  if (row.kind_ != "miss" && row.kind_ != "mixed_state") {
+    return invalid("kind is not miss or mixed_state");
+  }
+  if (auto problem = token_problem(row.reason_, 64)) {
+    return invalid(std::format("reason {}", *problem));
+  }
+  if (row.detail_.size() > max_eval_note_bytes || !sqlite::valid_utf8(row.detail_)) {
+    return invalid("detail must be at most 512 bytes of UTF-8");
+  }
+  if (row.position_.size() > 16384 || !sqlite::valid_utf8(row.position_) || (!row.position_.empty() && row.kind_ != "miss")) {
+    return invalid("position must be at most 16384 bytes of UTF-8, and only a miss has one");
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a resume note"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  if (auto written =
+          execute(*connection,
+                  // A note of the same kind for the same call is replaced, unless it is a miss that holds a place: the first miss
+                  // of a call, which a process that continues the run rebuilds its prefix from, is never overwritten.
+                  "insert into resume_notes (root_run_id, run_id, activity_id, kind, reason, detail, position, recorded_at_ms) "
+                  "values (?1, ?2, ?3, ?4, ?5, ?6, nullif(?7, ''), ?8) "
+                  "on conflict (root_run_id, run_id, activity_id, kind) do update set reason = excluded.reason, "
+                  "detail = excluded.detail, position = excluded.position, recorded_at_ms = excluded.recorded_at_ms "
+                  "where resume_notes.position is null",
+                  {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
+                   std::string_view{row.kind_}, std::string_view{row.reason_}, std::string_view{row.detail_},
+                   std::string_view{row.position_}, row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
+                  "record a resume note");
+      !written) {
+    return std::unexpected(storage(written.error()));
+  }
+  return commit_write(transaction, "record a resume note");
+}
+
+auto resume_notes(database& source, std::string_view root_run_id) -> std::expected<std::vector<resume_note_row>, error> {
+  if (auto problem = token_problem(root_run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return query_rows_in<resume_note_row>(
+      *connection, "resume_notes",
+      "select root_run_id, run_id, activity_id, kind, reason, detail, coalesce(position, ''), recorded_at_ms from resume_notes "
+      "where root_run_id = ?1 "
+      "order by recorded_at_ms, run_id, activity_id, kind",
+      {root_run_id}, "read the resume notes of a run", [](sqlite3_stmt* row) -> std::expected<resume_note_row, error> {
+        return resume_note_row{.root_run_id_    = column_text(row, 0),
+                               .run_id_         = column_text(row, 1),
+                               .activity_id_    = column_text(row, 2),
+                               .kind_           = column_text(row, 3),
+                               .reason_         = column_text(row, 4),
+                               .detail_         = column_text(row, 5),
+                               .position_       = column_text(row, 6),
+                               .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
+      });
 }
 
 } // namespace centurion::store

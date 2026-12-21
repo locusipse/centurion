@@ -20,7 +20,12 @@ first-party, has no releases, and features Centurion needs land there first.
   its own: Centurion's tree uses 22 and `centuriond`'s 18, so the binaries no
   longer store every name at the length of their longest help text. On top of
   the previous pin (`e86c4bc`), it takes the engine's `main` up to `e5f8a1d`,
-  where a run's admission also returns the request key its start carried.
+  where the admission of a bundle run (`bundle_run_admission`) also names the
+  request key its start carried, an additive read with no migration. Both
+  changes were needed: the command line change is the one the smaller
+  binaries use, and the request key is how `delivery start --resume` finds the
+  choices it stored under that key before the run started (a child run has no
+  admission, so a consumer reads its root's).
 - `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
   `--wait` that follows a run in five-second slices no longer runs out of the

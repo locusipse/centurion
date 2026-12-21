@@ -52,6 +52,18 @@ What changed in each tagged release of this repository, newest first.
   another run's worktrees, as well as the state stores. The guide records the
   limits: the repository's `config` is readable to a call, Darwin
   notifications cross profiles, and a Claude command's escaped process is not found.
+- `centurion delivery start --model VENDOR=MODEL|OLD=MODEL` replaces the
+  models of a run's `turn.call` and `agent.run` calls, checked against the
+  bundle's grant before any call. `--resume RUN` answers the calls that are
+  unchanged from the earlier run `RUN` and runs the rest; its worktree is
+  `RUN`'s as the last reused call left it, set at each reused call under the
+  root run's lock, so a resumed run can be resumed again. The choices are stored under the
+  start's key (migration 16), each shared call's worktree state is kept in a
+  store of the run's own outside the repository's git directory, a reused call
+  is a `model_calls` row with implementation `reuse`, each miss is stored with
+  its place so another process continues the same prefix (a retried miss keeps its first record, and a call is reused
+  only when every earlier state outside its group was answered too), and `run metrics`
+  counts reused calls under `reused_calls` and lists why calls were missed.
 - The command trees of `centurion` and `centuriond` store each name and value
   at its own bound, `max_name_` (22 and 18 characters), and keep `max_text_`
   for help text, so names no longer take the length of the longest help text.
