@@ -5,7 +5,7 @@
 export module centurion.host.agent_capability;
 
 import std;
-import centurion.engine.capability;
+import centurion.capability;
 import centurion.host.agent_run;
 import centurion.host.store_capability;
 
@@ -25,6 +25,6 @@ namespace centurion::host::agent_capability {
 /// @param store Centurion's store file and identity; empty when the host has none.
 /// @return The capability.
 export [[nodiscard]] auto make(agent_run::options settings = {}, store_capability::options store = {})
-    -> std::shared_ptr<engine::capability::capability>;
+    -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::agent_capability
