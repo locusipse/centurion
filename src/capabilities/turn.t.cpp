@@ -537,7 +537,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
     REQUIRE(text.has_value());
     CHECK(at(parse(*text), "/outcome") == "completed");
     REQUIRE_FALSE(seen.empty());
-    // The first progress comes at once, before the vendor has shown anything: the row exists while the turn runs. How
+    // The first progress comes early: the row exists while the turn runs. How
     // soon after the call it comes depends on how long the machine takes to start the vendor's process, so it is judged
     // against the turn's end: the vendor sleeps for two seconds after its first lines, and the row must exist for most of
     // that time.
@@ -545,7 +545,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
     // At most one progress a second, whatever else the machine is doing; only the last, given when the turn ends, is not
     // held to the limit. Load can stretch a gap, never shorten it.
     for (auto at = std::size_t{1}; at + 1 < seen.size(); ++at) {
-      CHECK(seen[at].first - seen[at - 1].first > std::chrono::milliseconds{500});
+      CHECK(seen[at].first - seen[at - 1].first > std::chrono::milliseconds{900});
     }
     // A Claude turn's text, a Codex turn's first message (its reply until another follows).
     auto const shown = [&](auto const& each) { return std::string_view{vendor} == "claude" ? each.text_ : each.reply_; };
