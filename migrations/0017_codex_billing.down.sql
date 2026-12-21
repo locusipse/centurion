@@ -45,8 +45,16 @@ select
     output_tokens,
     cache_read_tokens,
     cache_write_tokens,
-    case when billing in ('codex_list_price_estimate', 'codex_unpriced', 'subscription') then null else cost_usd end,
-    case when billing in ('codex_list_price_estimate', 'codex_unpriced', 'subscription') then 'tokens_only' else billing end,
+    case
+        when billing in ('codex_list_price_estimate', 'codex_unpriced', 'subscription') then null
+        else cost_usd
+    end as cost_usd,
+    case
+        when
+            billing in ('codex_list_price_estimate', 'codex_unpriced', 'subscription')
+            then 'tokens_only'
+        else billing
+    end as billing,
     latency_ms,
     implementation,
     ended_at_ms,
