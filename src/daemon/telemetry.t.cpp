@@ -1708,6 +1708,15 @@ TEST_CASE("a refused agent call is logged with what was refused and counted, and
   CHECK(tokens->attributes_.at("run_tokens_used") == "900");
   CHECK(tokens->attributes_.at("run_tokens_limit") == "800");
 
+  // The vendor and the refusal come from the call's input: the log names them from the closed sets too, so planted text in
+  // either leaves no trace in a log body or a log attribute.
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto const* planted_refusal = find_item(logs, "agent admission refused", "vendor", "other");
+  REQUIRE(planted_refusal != nullptr);
+  CHECK(planted_refusal->attributes_.at("refusal") == "other");
+
   auto const points = points_of(requests);
   CHECK(has_point(points, "centurion.agent.admission_refusals", {{"vendor", "codex"}, {"refusal", "model"}}));
   CHECK(has_point(points, "centurion.agent.admission_refusals", {{"vendor", "codex"}, {"refusal", "run_tokens"}}));
