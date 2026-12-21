@@ -6,6 +6,7 @@
 export module centurion.host.store_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.capability;
 
 namespace centurion::host::store_capability {
@@ -152,6 +153,6 @@ export struct options {
 /// engine's Lua executor is never blocked.
 /// @param settings The store's file and the test probe.
 /// @return The capability.
-export [[nodiscard]] auto make(options settings = {}) -> std::shared_ptr<engine::capability::capability>;
+export [[nodiscard]] auto make(options settings = {}) -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::store_capability
