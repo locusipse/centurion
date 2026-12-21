@@ -42,6 +42,7 @@ centurion_add_module(host
   SOURCES retained_artifact.cpp call_processes.cpp git_sandbox.cpp state_store.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp workspace_read.cpp https.cpp json_check.cpp anthropic_turn.cpp turn_contract.cpp model_call_record.cpp model_override.cpp start_choices.cpp resume.cpp turn_capability.cpp recording.cpp replay.cpp store_capability.cpp store_read_capability.cpp spec_annotations.cpp spec_capability.cpp telemetry.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
     ${_centurion_host_session_sources}
   DEPS
+    centurion::capability
     centurion_engine::async
     centurion_engine::capability
     centurion_engine::crypto

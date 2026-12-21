@@ -235,6 +235,8 @@ concept runs_with_pool = has_pool<D> && requires(D& d, engine::capability::capab
 ///   (code `invalid_grant`).
 /// - `check_grant(std::string_view)`: the start-time check of a grant, returning `std::expected<void, std::string>`, in
 ///   place of parsing the limits (which gives "<name> limits refused: <why>").
+/// - `verify_grant(limits const&)`: a check of the parsed limits that only a start makes, such as that a directory exists;
+///   its refusal reads "<name> limits refused: <why>" too.
 /// - `before_admission(context)`: a refusal, as `std::optional<capability_failure>`, that comes before admission.
 export template <class D>
 concept definition = requires(D const& d) {
@@ -320,18 +322,29 @@ public:
   [[nodiscard]] auto check_grant(std::string_view limits_json) const -> std::expected<void, std::string> override {
     if constexpr (requires { D::check_grant(limits_json); }) {
       return D::check_grant(limits_json);
-    } else if constexpr (reads_text_limits<D>) {
-      if (auto const parsed = D::parse_limits(limits_json); !parsed) {
-        return std::unexpected(std::format("{} limits refused: {}", _definition.descriptor().name_, parsed.error()));
-      }
-      return {};
     } else {
-      auto const document = engine::json::document::parse(limits_json);
-      if (!document) {
-        return std::unexpected(std::format("{} limits refused: the limits are not JSON", _definition.descriptor().name_));
+      auto const& name    = _definition.descriptor().name_;
+      auto const  refused = [&](std::string const& why) {
+        return std::unexpected(std::format("{} limits refused: {}", name, why));
+      };
+      auto const parsed = [&]() -> std::expected<typename D::limits, std::string> {
+        if constexpr (reads_text_limits<D>) {
+          return D::parse_limits(limits_json);
+        } else {
+          auto const document = engine::json::document::parse(limits_json);
+          if (!document) {
+            return std::unexpected("the limits are not JSON");
+          }
+          return D::parse_limits(document->root());
+        }
+      }();
+      if (!parsed) {
+        return refused(parsed.error());
       }
-      if (auto const parsed = D::parse_limits(document->root()); !parsed) {
-        return std::unexpected(std::format("{} limits refused: {}", _definition.descriptor().name_, parsed.error()));
+      if constexpr (requires { D::verify_grant(*parsed); }) {
+        if (auto const verified = D::verify_grant(*parsed); !verified) {
+          return refused(verified.error());
+        }
       }
       return {};
     }

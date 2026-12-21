@@ -9,7 +9,7 @@
 export module centurion.host.workspace_read;
 
 import std;
-import centurion.engine.capability;
+import centurion.capability;
 
 namespace centurion::host::workspace_read {
 
@@ -75,8 +75,8 @@ export [[nodiscard]] auto validate_input(std::string_view text) -> std::expected
 export [[nodiscard]] auto read(input const& call, limits const& granted) -> std::string;
 
 /// Builds the `workspace.read` v1 capability. Its default rule is `again`: a read repeats safely. Only a bundle installed
-/// from a file is admitted, for the run's code and for whoever fixed its grants.
+/// from a file is admitted, for the run's code and for whoever fixed its grants (`read_admission_refused` otherwise).
 /// @return The capability.
-export [[nodiscard]] auto make() -> std::shared_ptr<engine::capability::capability>;
+export [[nodiscard]] auto make() -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::workspace_read
