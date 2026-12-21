@@ -13,6 +13,7 @@ import centurion.engine.capability;
 import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.json;
+import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.host;
@@ -85,13 +86,15 @@ class world {
   engine::runtime::runtime_options             _options;
   centurion::capabilities::agent_run::options  _agent;
   bool                                         _with_exec{false};
+  std::string _resume_identity; ///< The identity the resume wrapper names, when not the database's own.
 
   void compose() {
     _options = centurion::host::runtime_options(database(), _registry, _agent);
-    REQUIRE(centurion::host::resume::install(_options, {.engine_database_ = database(),
-                                                        .store_file_      = centurion::store::environment_location(database()),
-                                                        .identity_        = centurion::store::identity_of(database()),
-                                                        .agent_           = _agent})
+    REQUIRE(centurion::host::resume::install(
+                _options, {.engine_database_ = database(),
+                           .store_file_      = centurion::store::environment_location(database()),
+                           .identity_ = _resume_identity.empty() ? centurion::store::identity_of(database()) : _resume_identity,
+                           .agent_    = _agent})
                 .has_value());
     if (_with_exec) {
       // The command capability and its check activity, as the daemon adds them after the resume wrapper.
@@ -149,6 +152,21 @@ public:
   /// A new process: the same database and store, and capabilities that remember nothing of what an earlier process decided.
   void restart() {
     compose();
+  }
+
+  /// A new process whose resume wrapper names @p identity as the engine database: the store belongs to another, so a writer
+  /// refuses it with a message that names both.
+  void restart_naming(std::string identity) {
+    _resume_identity = std::move(identity);
+    compose();
+  }
+
+  /// Runs @p statement on the store, such as one that drops a table the resume wrapper writes.
+  void execute_on_store(std::string const& statement) const {
+    auto writer = centurion::store::open_writer(centurion::store::environment_location(database()).value(),
+                                                centurion::store::identity_of(database()));
+    REQUIRE(writer.has_value());
+    REQUIRE(sqlite3_exec(writer->native_handle(), statement.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
   }
 
   [[nodiscard]] auto repository() const -> fs::path {
@@ -555,6 +573,73 @@ private:
 auto run_of(outcome const& ran) -> std::string {
   INFO(ran.out_ << ran.err_);
   return string_at(ran.out_, "/id");
+}
+
+/// The log records of the process while it lives: what a record says and its string fields.
+class captured_logs {
+public:
+  struct entry {
+    std::string                        message_;
+    std::map<std::string, std::string> fields_;
+  };
+
+  captured_logs() {
+    engine::log::set_sink([this](engine::log::record const& each) {
+      auto made = entry{.message_ = std::string{each.message_}, .fields_ = {}};
+      for (auto const& field : each.fields_) {
+        if (auto const* text = std::get_if<std::string_view>(&field.value_)) {
+          made.fields_[std::string{field.key_}] = std::string{*text};
+        }
+      }
+      auto const lock = std::scoped_lock{_mutex};
+      _entries.push_back(std::move(made));
+    });
+  }
+  captured_logs(captured_logs const&)                    = delete;
+  auto operator=(captured_logs const&) -> captured_logs& = delete;
+  ~captured_logs() {
+    engine::log::set_sink({});
+  }
+
+  [[nodiscard]] auto entries() -> std::vector<entry> {
+    auto const lock = std::scoped_lock{_mutex};
+    return _entries;
+  }
+
+private:
+  std::mutex         _mutex;
+  std::vector<entry> _entries;
+};
+
+/// A statement that makes SQLite refuse every insert into @p table with a message that holds planted text.
+auto refuse_inserts_into(std::string_view table) -> std::string {
+  return std::format("create trigger refuse_{0} before insert on {0} begin select raise(abort, 'PLANTED-statement-9b1c'); end",
+                     table);
+}
+
+/// Whether @p text is a code: lowercase words joined by underscores.
+auto is_code(std::string_view text) -> bool {
+  return !text.empty() && text.front() >= 'a' && text.front() <= 'z' && std::ranges::all_of(text, [](char letter) {
+    return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_';
+  });
+}
+
+/// Checks that the logged warnings named @p message carry a code in `reason`, never the failure's message, and returns how
+/// many there are.
+auto check_logged_reasons(std::vector<captured_logs::entry> const& entries, std::string_view message) -> std::size_t {
+  auto count = std::size_t{};
+  for (auto const& each : entries) {
+    for (auto const& [key, value] : each.fields_) {
+      INFO(each.message_ << " " << key << "=" << value);
+      CHECK_FALSE(value.contains("PLANTED"));
+    }
+    if (each.message_ == message) {
+      ++count;
+      INFO(each.message_ << " reason=" << each.fields_.at("reason"));
+      CHECK(is_code(each.fields_.at("reason")));
+    }
+  }
+  return count;
 }
 
 } // namespace
@@ -1198,4 +1283,46 @@ TEST_CASE("a state is recorded without the repository's configuration, and nothi
   fs::remove_all(w.states());
   CHECK(shell(git + "fsck 2>&1 | grep -c -i 'error\\|missing' || true") == "0");
   static_cast<void>(again);
+}
+
+// A store failure's message can hold the store's path or a statement. The resume wrapper's warnings name the failure's code,
+// which the engine's log sink exports with the rest of the record.
+TEST_CASE("a store failure of the resume wrapper is logged as a code, never its message", "[resume]") {
+  auto w = world{};
+
+  SECTION("the store belongs to another engine database, so it cannot be opened to record a resumed call") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    w.install_flow("other", 1, R"(["haiku","sonnet"])");
+    w.restart_naming("/PLANTED-path-4d2e91/engine.db");
+    auto       logs  = captured_logs{};
+    auto const again = w.start_input("again", "{}", {"--resume", first}, "other");
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(check_logged_reasons(logs.entries(), "the store could not be opened to record a resumed call") >= 1);
+  }
+  SECTION("a note could not be recorded") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    w.install_flow("other", 1, R"(["haiku","sonnet"])");
+    w.execute_on_store(refuse_inserts_into("resume_notes"));
+    auto       logs  = captured_logs{};
+    auto const again = w.start_input("again", "{}", {"--resume", first}, "other");
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(check_logged_reasons(logs.entries(), "a resume note could not be recorded") >= 1);
+  }
+  SECTION("a reused call and its state could not be recorded") {
+    auto const first = run_of(w.start_input("first", "{}"));
+    w.execute_on_store(refuse_inserts_into("model_calls"));
+    w.execute_on_store(refuse_inserts_into("call_states"));
+    auto       logs  = captured_logs{};
+    auto const again = w.start_input("again", "{}", {"--resume", first});
+    REQUIRE(string_at(again.out_, "/status") == "completed");
+    CHECK(check_logged_reasons(logs.entries(), "a reused call could not be recorded") >= 1);
+    CHECK(check_logged_reasons(logs.entries(), "the state of a reused call could not be recorded") >= 1);
+  }
+  SECTION("the state of a live call could not be recorded") {
+    w.execute_on_store(refuse_inserts_into("call_states"));
+    auto       logs  = captured_logs{};
+    auto const first = w.start_input("first", "{}");
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    CHECK(check_logged_reasons(logs.entries(), "worktree state not recorded") >= 1);
+  }
 }

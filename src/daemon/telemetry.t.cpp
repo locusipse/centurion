@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sqlite3.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -23,6 +24,7 @@ import centurion.engine.telemetry;
 import centurion.engine.wire;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
+import centurion.capabilities.model_call_record;
 import centurion.capabilities.store_capability;
 import centurion.capabilities.telemetry;
 import centurion.capabilities.turn_capability;
@@ -37,6 +39,7 @@ namespace json   = centurion::engine::json;
 namespace otel   = centurion::engine::telemetry;
 namespace cap    = centurion::engine::capability;
 namespace tel    = centurion::capabilities::telemetry;
+namespace record = centurion::capabilities::model_call_record;
 namespace fs     = std::filesystem;
 
 // A test double enforces nothing, so it is declared open.
@@ -46,7 +49,9 @@ auto as_open(std::shared_ptr<cap::capability> implementation) -> std::shared_ptr
 }
 
 constexpr auto planted = std::string_view{"PLANTED-a8f3c1-do-not-export"};
-constexpr auto root    = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
+/// A directory name the test puts in a store's path, so that an error naming the path names it.
+constexpr auto planted_path = std::string_view{"PLANTED-path-4d2e91"};
+constexpr auto root         = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
 
 /// One request the fake collector received.
 struct received {
@@ -1229,4 +1234,77 @@ TEST_CASE("a Claude turn's row shows the tool calls its reply asks for, not Stru
   CHECK(asked);
   CHECK_FALSE(plumbing);
 #endif
+}
+
+namespace {
+
+/// Whether @p text is a code: lowercase words joined by underscores, as a failure's name is.
+auto is_code(std::string_view text) -> bool {
+  return !text.empty() && text.front() >= 'a' && text.front() <= 'z' && std::ranges::all_of(text, [](char letter) {
+    return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_';
+  });
+}
+
+/// Checks that every log record and span of @p requests that carries a `reason` or an `error_code` carries a code.
+auto check_codes_only(std::vector<received> const& requests) -> void {
+  for (auto const* path : {"/v1/logs", "/v1/traces"}) {
+    for (auto const& each : items_of(requests, path)) {
+      for (auto const* key : {"reason", "error_code"}) {
+        if (auto const found = each.attributes_.find(key); found != each.attributes_.end()) {
+          INFO(each.what_ << " " << key << "=" << found->second);
+          CHECK(is_code(found->second));
+        }
+      }
+    }
+  }
+}
+
+} // namespace
+
+// A store's failure message can hold the store's path or a statement. What is exported names the failure's code.
+TEST_CASE("a model call that could not be recorded is exported as a code, never the store's message", "[daemon][telemetry]") {
+  auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const     where = fs::path{pattern};
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       row       = store::model_call_row{.run_id_        = std::string{root},
+                                                 .caller_run_id_ = std::string{root},
+                                                 .activity_id_   = "a-1",
+                                                 .attempt_id_    = "attempt-1",
+                                                 .kind_          = "agent",
+                                                 .vendor_        = "claude",
+                                                 .model_         = "claude-test",
+                                                 .outcome_       = "completed"};
+    // The store cannot be created: its directory does not exist, and the message names the path.
+    auto options      = centurion::capabilities::store_capability::options{};
+    options.identity_ = "/engine/t.db";
+    options.file_     = where / planted_path / "missing" / "store.db";
+    record::record(options, row);
+    // The store opens and a statement fails, and the message holds text the statement's trigger planted.
+    auto const file = where / "store.db";
+    {
+      auto made = store::open_writer(file, "/engine/t.db", store::migration_mode::apply);
+      REQUIRE(made.has_value());
+      REQUIRE(sqlite3_exec(made->native_handle(),
+                           "create trigger refuse_model_calls before insert on model_calls begin select raise(abort, '"
+                           "PLANTED-statement-9b1c'); end",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    options.file_ = file;
+    record::record(options, row);
+  }
+  auto error = std::error_code{};
+  fs::remove_all(where, error);
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted_path));
+    CHECK_FALSE(request.body_.contains("PLANTED-statement-9b1c"));
+  }
+  auto const logs = items_of(requests, "/v1/logs");
+  CHECK(std::ranges::count_if(logs, [](item const& each) { return each.what_ == "model call not recorded"; }) == 2);
+  check_codes_only(requests);
 }
