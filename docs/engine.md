@@ -8,9 +8,9 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `798d8f4` (an engine branch, until its pull request merges). What the recent pins brought, newest first:
+**Pinned:** `59873c6` (an engine branch, until its pull request merges). What the recent pins brought, newest first:
 
-- `798d8f4`: on top of `dbbf4a9`, `capability::implementation_of(input)`, which the
+- `59873c6`: on top of `dbbf4a9`, `capability::implementation_of(input)`, which the
   effect log calls for the implementation label of each call and which answers
   the descriptor's label by default. Centurion's agent capability answers by
   the call's vendor and contract, so `run effects` names the implementation
