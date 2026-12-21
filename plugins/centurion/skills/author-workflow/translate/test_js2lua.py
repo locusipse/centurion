@@ -2603,7 +2603,7 @@ class RunTest(unittest.TestCase):
         self.assertIsNone(js2lua.codex_grant_note({"grants": [{"capability": "agent.run", "limits": {"vendors": ["claude"]}}]}))
         self.assertIsNone(js2lua.codex_grant_note({}))
         # The host's constant is the same list, in the same order.
-        header = (REPO / "src" / "host" / "agent_contract.cppm").read_text()
+        header = (REPO / "src" / "capabilities" / "agent_contract.cppm").read_text()
         listed = re.search(r"codex_tool_directories\s*=\s*std::to_array<std::string_view>\(\{([^}]*)\}\)", header)
         self.assertIsNotNone(listed)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', listed.group(1))), js2lua.CODEX_TOOL_DIRECTORIES)

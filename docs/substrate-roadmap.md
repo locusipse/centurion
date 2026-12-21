@@ -137,7 +137,7 @@ The interactive Codex startup probe runs the pinned client in an Impulsor
 terminal without a prompt. It checks the guest login separately from the
 rendered composer. The initial composer-shaped frame can appear before a
 sign-in overlay, so readiness requires the fixture footer, the cursor at the
-empty input, and consecutive samples. Run `centurion_host_tests '[.codex-startup]'`
+empty input, and consecutive samples. Run `centurion_capabilities_tests '[.codex-startup]'`
 with `CENTURION_CODEX_PROBE_NAME`, `CENTURION_CODEX_PROBE_GUEST` (full ID), and
 `CENTURION_CODEX_PROBE_SOCKET` (absolute Docker socket path) set for the prepared
 Codex guest. The probe uses a guest-side deadline. The corresponding
