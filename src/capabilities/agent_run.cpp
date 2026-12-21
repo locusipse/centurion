@@ -11,19 +11,19 @@ module;
 #include <sys/wait.h>
 #include <unistd.h>
 
-module centurion.host.agent_run;
+module centurion.capabilities.agent_run;
 
 import std;
-import centurion.host.agent_contract;
-import centurion.host.git_sandbox;
-import centurion.host.state_store;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
-import centurion.host.session_process;
+import centurion.capabilities.session_process;
 import centurion.supervisor;
 #endif
 
-namespace centurion::host::agent_run {
+namespace centurion::capabilities::agent_run {
 
 /// @cond implementation
 auto version_at_least(std::string_view text, std::string_view minimum) -> bool {
@@ -1836,4 +1836,4 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
 }
 /// @endcond
 
-} // namespace centurion::host::agent_run
+} // namespace centurion::capabilities::agent_run

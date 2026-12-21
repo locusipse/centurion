@@ -1,13 +1,13 @@
 /// @file
 /// @brief Runs bounded vendor processes through Impulsor and finalizes their evidence.
-export module centurion.host.session_process;
+export module centurion.capabilities.session_process;
 
 import std;
-import centurion.host.live_terminal;
-import centurion.host.session_codex_rollout;
-import centurion.host.session_stdout;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.session_codex_rollout;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::session_process {
+namespace centurion::capabilities::session_process {
 
 /// Binds an owned process to a live-session registry with an explicit content policy.
 export struct observation {
@@ -116,4 +116,4 @@ export [[nodiscard]] auto run_codex(codex_request const& profile) -> result;
 /// @return A bounded receipt without raw stdout, terminal or rollout contents.
 export [[nodiscard]] auto run_reviewed_exec(codex_request const& profile) -> result;
 
-} // namespace centurion::host::session_process
+} // namespace centurion::capabilities::session_process

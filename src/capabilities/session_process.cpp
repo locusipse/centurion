@@ -8,19 +8,19 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
-module centurion.host.session_process;
+module centurion.capabilities.session_process;
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.call_processes;
-import centurion.host.session_stdout;
-import centurion.host.session_turn;
-import centurion.host.session_codex_observer;
-import centurion.host.session_codex_rollout;
+import centurion.capabilities.call_processes;
+import centurion.capabilities.session_stdout;
+import centurion.capabilities.session_turn;
+import centurion.capabilities.session_codex_observer;
+import centurion.capabilities.session_codex_rollout;
 import impulsor.session;
 import impulsor.session.local;
 
-namespace centurion::host::session_process {
+namespace centurion::capabilities::session_process {
 namespace {
 
 namespace session = impulsor::session;
@@ -420,4 +420,4 @@ auto run_codex(codex_request const& profile) -> result {
   return result;
 }
 
-} // namespace centurion::host::session_process
+} // namespace centurion::capabilities::session_process

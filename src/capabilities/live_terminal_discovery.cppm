@@ -1,11 +1,11 @@
 /// @file
 /// @brief Discovers active terminals across a local collection of private run directories.
-export module centurion.host.live_terminal_discovery;
+export module centurion.capabilities.live_terminal_discovery;
 
 import std;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 
-namespace centurion::host::live_terminal_discovery {
+namespace centurion::capabilities::live_terminal_discovery {
 
 /// An active terminal and the private endpoint that returned it.
 export struct located_terminal {
@@ -25,4 +25,4 @@ export auto list(std::filesystem::path const& target) -> std::expected<std::vect
 export auto locate(std::filesystem::path const& target, std::string_view session)
     -> std::expected<std::filesystem::path, std::string>;
 
-} // namespace centurion::host::live_terminal_discovery
+} // namespace centurion::capabilities::live_terminal_discovery

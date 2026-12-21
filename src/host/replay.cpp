@@ -7,11 +7,11 @@ import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
-import centurion.host.agent_capability;
-import centurion.host.model_call_record;
-import centurion.host.session_replay;
-import centurion.host.turn_capability;
-import centurion.host.turn_contract;
+import centurion.capabilities.agent_capability;
+import centurion.capabilities.model_call_record;
+import centurion.capabilities.session_replay;
+import centurion.capabilities.turn_capability;
+import centurion.capabilities.turn_contract;
 
 namespace centurion::host::replay {
 namespace {
@@ -19,7 +19,7 @@ namespace {
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
-namespace turn  = turn_contract;
+namespace turn  = capabilities::turn_contract;
 
 auto refuse(std::string_view code, std::string message) -> cap::call_outcome {
   return capability::refuse(std::string{code}, std::move(message));
@@ -32,9 +32,9 @@ auto substitute_of(cap::capability_descriptor descriptor) -> cap::capability_des
 }
 
 class turn_replayer {
-  cap::capability_descriptor             _descriptor{substitute_of(turn_capability::make()->descriptor())};
-  std::shared_ptr<recording::file const> _recordings;
-  store_capability::options              _store;
+  cap::capability_descriptor              _descriptor{substitute_of(capabilities::turn_capability::make()->descriptor())};
+  std::shared_ptr<recording::file const>  _recordings;
+  capabilities::store_capability::options _store;
 
 public:
   // The same admission and grant as the real capability, so a turn that live would refuse is refused in replay too.
@@ -54,7 +54,7 @@ public:
     return std::nullopt;
   }
 
-  turn_replayer(std::shared_ptr<recording::file const> recordings, store_capability::options store)
+  turn_replayer(std::shared_ptr<recording::file const> recordings, capabilities::store_capability::options store)
       : _recordings(std::move(recordings)), _store(std::move(store)) {
   }
 
@@ -86,9 +86,10 @@ public:
     }
     auto const wall = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
-    if (auto row = model_call_record::of_turn(context, call_input->vendor_, call_input->model_, found->result_, wall)) {
+    if (auto row =
+            capabilities::model_call_record::of_turn(context, call_input->vendor_, call_input->model_, found->result_, wall)) {
       row->implementation_ = std::string{implementation};
-      model_call_record::record(_store, std::move(*row));
+      capabilities::model_call_record::record(_store, std::move(*row));
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
@@ -125,15 +126,15 @@ public:
 } // namespace
 
 /// @cond implementation
-auto make_turn(std::shared_ptr<recording::file const> recordings, store_capability::options store)
+auto make_turn(std::shared_ptr<recording::file const> recordings, capabilities::store_capability::options store)
     -> std::shared_ptr<capability::declared_capability> {
   return capability::make<turn_replayer>(std::move(recordings), std::move(store));
 }
 
 auto make_refusals() -> std::vector<std::shared_ptr<capability::declared_capability>> {
   auto out = std::vector<std::shared_ptr<capability::declared_capability>>{};
-  out.push_back(capability::make<refusal>(agent_capability::make()->descriptor()));
-  out.push_back(capability::make<refusal>(session_replay::descriptor()));
+  out.push_back(capability::make<refusal>(capabilities::agent_capability::make()->descriptor()));
+  out.push_back(capability::make<refusal>(capabilities::session_replay::descriptor()));
   return out;
 }
 /// @endcond

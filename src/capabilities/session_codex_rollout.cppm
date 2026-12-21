@@ -1,10 +1,10 @@
 /// @file
 /// @brief Observes one pinned Codex turn without exporting its transcript.
-export module centurion.host.session_codex_rollout;
+export module centurion.capabilities.session_codex_rollout;
 
 import std;
 
-namespace centurion::host::session_codex_rollout {
+namespace centurion::capabilities::session_codex_rollout {
 
 /// UTC interval from the matched Codex rollout events.
 export struct turn_interval {
@@ -72,4 +72,4 @@ export auto archive(std::filesystem::path const& socket, std::string_view guest,
 export auto stop(std::filesystem::path const& socket, std::string_view guest, std::string_view attempt,
                  std::chrono::steady_clock::time_point deadline) -> std::expected<void, std::string>;
 
-} // namespace centurion::host::session_codex_rollout
+} // namespace centurion::capabilities::session_codex_rollout

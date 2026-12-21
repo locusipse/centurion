@@ -1,10 +1,10 @@
 /// @file
 /// @brief A one-turn submission gate over observations supplied by a trusted native adapter.
-export module centurion.host.session_turn;
+export module centurion.capabilities.session_turn;
 
 import std;
 
-namespace centurion::host::session_turn {
+namespace centurion::capabilities::session_turn {
 
 /// An observation already classified by the adapter for the owned terminal session.
 export enum class kind : std::uint8_t {
@@ -77,4 +77,4 @@ public:
   [[nodiscard]] auto status() const noexcept -> state;
 };
 
-} // namespace centurion::host::session_turn
+} // namespace centurion::capabilities::session_turn

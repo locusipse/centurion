@@ -5,15 +5,15 @@
 /// reply, which becomes the turn result of `centurion.turn@1`. Failures are values: every end of a turn is a result,
 /// and only a refusal of the call itself is an error. The API key is held here and sent only as `x-api-key`; it never
 /// appears in a result, a log line or an error message.
-export module centurion.host.anthropic_turn;
+export module centurion.capabilities.anthropic_turn;
 
 import std;
 import centurion.engine.async;
-import centurion.host.https;
-import centurion.host.session_stdout;
-import centurion.host.turn_contract;
+import centurion.capabilities.https;
+import centurion.capabilities.session_stdout;
+import centurion.capabilities.turn_contract;
 
-export namespace centurion::host::anthropic_turn {
+export namespace centurion::capabilities::anthropic_turn {
 
 /// The `anthropic-version` sent, and the result's `backend_version`.
 constexpr auto api_version = std::string_view{"2026-10-21"};
@@ -220,4 +220,4 @@ struct turn_facts {
 [[nodiscard]] auto run(turn_contract::input call, settings with, https::driver& on, turn_facts facts, progress_sink on_progress)
     -> engine::async::task<std::string>;
 
-} // namespace centurion::host::anthropic_turn
+} // namespace centurion::capabilities::anthropic_turn

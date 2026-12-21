@@ -2,14 +2,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.json;
-import centurion.host.session_claude_hooks;
-import centurion.host.session_turn;
+import centurion.capabilities.session_claude_hooks;
+import centurion.capabilities.session_turn;
 import std;
 
 namespace {
 
-namespace hooks        = centurion::host::session_claude_hooks;
-namespace turn         = centurion::host::session_turn;
+namespace hooks        = centurion::capabilities::session_claude_hooks;
+namespace turn         = centurion::capabilities::session_turn;
 constexpr auto session = "8b3a356c-1f9d-4cd7-9c9e-1905fc6e9123";
 constexpr auto other   = "911ba35b-07ef-46df-a52f-1087d32a13d8";
 constexpr auto path    = "/tmp/centurion-turn-8b3a356c-1f9d-4cd7-9c9e-1905fc6e9123/hook.cjs";

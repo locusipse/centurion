@@ -6,12 +6,12 @@
 /// `const`, `required`, `properties`, `additionalProperties`, `items`, `anyOf`, `oneOf`, `allOf`, `minItems`,
 /// `maxItems`, `minProperties`, `maxProperties`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum` and
 /// `exclusiveMaximum`. Any other keyword (`pattern`, `format`, `$ref`, ...) is not checked and never fails.
-export module centurion.host.json_check;
+export module centurion.capabilities.json_check;
 
 import std;
 import centurion.engine.json;
 
-export namespace centurion::host::json_check {
+export namespace centurion::capabilities::json_check {
 
 /// The first place @p instance breaks @p schema.
 /// @param schema A JSON Schema object (or `true`/`false`).
@@ -25,4 +25,4 @@ export namespace centurion::host::json_check {
 /// @return The violation, or nothing when it conforms; an unparsable text is a violation at the root.
 [[nodiscard]] auto violation(std::string_view schema_json, std::string_view instance_json) -> std::optional<std::string>;
 
-} // namespace centurion::host::json_check
+} // namespace centurion::capabilities::json_check

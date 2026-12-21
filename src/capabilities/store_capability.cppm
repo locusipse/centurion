@@ -3,13 +3,13 @@
 /// write to Centurion's own store, under the call's root run. The engine sees a name, a record kind, a key and an opaque
 /// value; the rows are Centurion's, in a file of its own, and a reader reads that file, never the engine's
 /// history. The record kinds, their writers and their readers are named here, for `store.read` too.
-export module centurion.host.store_capability;
+export module centurion.capabilities.store_capability;
 
 import std;
 import centurion.capability;
 import centurion.engine.capability;
 
-namespace centurion::host::store_capability {
+namespace centurion::capabilities::store_capability {
 
 /// The capability a bundle is granted to call `centurion.store@1`.
 export inline constexpr std::string_view capability_name = "store.put";
@@ -155,4 +155,4 @@ export struct options {
 /// @return The capability.
 export [[nodiscard]] auto make(options settings = {}) -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::store_capability
+} // namespace centurion::capabilities::store_capability

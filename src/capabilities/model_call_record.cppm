@@ -5,15 +5,15 @@
 /// A turn's row is read from the result the capability returns, so the row equals the recorded result: its outcome, the
 /// `model_calls` entry's usage, cost, billing and latency. An agent call's row is read from its receipt. A call that never
 /// reached its vendor (a CLI that is missing, a launch failure) has a row with no tokens, no cost and no billing.
-export module centurion.host.model_call_record;
+export module centurion.capabilities.model_call_record;
 
 import std;
 import centurion.engine.capability;
-import centurion.host.agent_contract;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
-namespace centurion::host::model_call_record {
+namespace centurion::capabilities::model_call_record {
 
 /// The row of a finished model turn.
 /// @param context The call's ids, as the engine gave them to the capability.
@@ -41,4 +41,4 @@ export [[nodiscard]] auto of_agent(engine::capability::capability_context const&
 /// @param row The call.
 export void record(store_capability::options const& where, store::model_call_row row);
 
-} // namespace centurion::host::model_call_record
+} // namespace centurion::capabilities::model_call_record

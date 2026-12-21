@@ -21,11 +21,11 @@ import centurion.engine.log;
 import centurion.engine.store;
 import centurion.engine.telemetry;
 import centurion.engine.wire;
-import centurion.host.agent_run;
-import centurion.host.call_processes;
-import centurion.host.store_capability;
-import centurion.host.telemetry;
-import centurion.host.turn_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.call_processes;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.telemetry;
+import centurion.capabilities.turn_capability;
 import centurion.store;
 
 namespace {
@@ -36,7 +36,7 @@ namespace wire   = centurion::engine::wire;
 namespace json   = centurion::engine::json;
 namespace otel   = centurion::engine::telemetry;
 namespace cap    = centurion::engine::capability;
-namespace host   = centurion::host::telemetry;
+namespace host   = centurion::capabilities::telemetry;
 namespace fs     = std::filesystem;
 
 // A test double enforces nothing, so it is declared open.
@@ -1136,20 +1136,19 @@ auto watch_turn(std::string_view scenario, std::string const& say,
   auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
   REQUIRE(::mkdtemp(pattern.data()) != nullptr);
   auto const where    = fs::path{pattern};
-  auto       settings = centurion::host::agent_run::options{};
+  auto       settings = centurion::capabilities::agent_run::options{};
   settings.claude_    = CENTURION_FAKE_CLAUDE;
   // A process the host selects when a call ends must be one the test recorded; any other fails the test.
-  settings.end_process_ =
-      centurion::host::call_processes::signal_only_recorded(where / "pids", std::chrono::system_clock::now(), [](int pid) {
-        FAIL_CHECK("the host selected a process the test did not record: " << pid);
-      });
+  settings.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
+      where / "pids", std::chrono::system_clock::now(),
+      [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
   settings.worktrees_root_ = where / "worktrees";
   settings.evidence_root_  = where / "evidence";
   settings.environment_    = {{"FAKE_CLAUDE_SAY", say}};
-  auto const stored        = centurion::host::store_capability::options{
+  auto const stored        = centurion::capabilities::store_capability::options{
       .file_ = where / "store.db", .identity_ = store::identity_of(where / "engine.db"), .probe_ = {}};
   auto       watching = std::atomic<bool>{true};
-  auto const turns    = host::observe(centurion::host::turn_capability::make(settings, stored));
+  auto const turns    = host::observe(centurion::capabilities::turn_capability::make(settings, stored));
   auto       reader   = std::thread([&] {
     while (watching.load()) {
       if (auto opened = store::open_reader(*stored.file_, stored.identity_); opened && *opened) {

@@ -2,13 +2,13 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.live_terminal;
-import centurion.host.live_terminal_socket;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.live_terminal_socket;
 
 namespace {
 
-namespace live   = centurion::host::live_terminal;
-namespace socket = centurion::host::live_terminal_socket;
+namespace live   = centurion::capabilities::live_terminal;
+namespace socket = centurion::capabilities::live_terminal_socket;
 
 class scratch {
   std::filesystem::path _directory =

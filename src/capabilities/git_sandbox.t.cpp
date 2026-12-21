@@ -8,11 +8,11 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.git_sandbox;
+import centurion.capabilities.git_sandbox;
 
 namespace {
 
-namespace sandbox = centurion::host::git_sandbox;
+namespace sandbox = centurion::capabilities::git_sandbox;
 
 auto quoted(std::string const& text) -> std::string {
   auto out = std::string{"'"};

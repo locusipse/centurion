@@ -2,15 +2,15 @@
 
 #ifdef CENTURION_IMPULSOR_SESSION
 import std;
-import centurion.host.session_codex_observer;
-import centurion.host.session_docker;
+import centurion.capabilities.session_codex_observer;
+import centurion.capabilities.session_docker;
 import impulsor.session;
 import impulsor.session.local;
 
 TEST_CASE("the pinned Codex startup exposes a verifiable composer or blocks for sign-in", "[.codex-startup]") {
   using namespace std::chrono_literals;
-  namespace codex  = centurion::host::session_codex_observer;
-  namespace docker = centurion::host::session_docker;
+  namespace codex  = centurion::capabilities::session_codex_observer;
+  namespace docker = centurion::capabilities::session_docker;
   namespace term   = impulsor::session;
 
   auto const guest  = std::getenv("CENTURION_CODEX_PROBE_GUEST");

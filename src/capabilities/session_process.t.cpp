@@ -4,12 +4,12 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.live_terminal;
-import centurion.host.session_process;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.session_process;
 
 namespace {
 
-namespace process = centurion::host::session_process;
+namespace process = centurion::capabilities::session_process;
 using namespace std::chrono_literals;
 
 constexpr auto fixture_process = R"(printf '%s\n' 'raw transcript marker' >&2
@@ -131,7 +131,7 @@ TEST_CASE("the opt-in stdout sink hands the bytes over without classifying them 
 }
 
 TEST_CASE("the native process registers its owned terminal and only publishes approved projections", "[host][session]") {
-  namespace live       = centurion::host::live_terminal;
+  namespace live       = centurion::capabilities::live_terminal;
   auto const directory = scratch{};
   auto const feed      = std::make_shared<live::registry>([](std::string_view principal, std::string_view run) {
     return principal == "operator" && run == "run-1" ? live::access::screen : live::access::denied;

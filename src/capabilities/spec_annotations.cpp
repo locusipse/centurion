@@ -7,14 +7,14 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
-module centurion.host.spec_annotations;
+module centurion.capabilities.spec_annotations;
 
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.session_stdout;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::spec_annotations {
+namespace centurion::capabilities::spec_annotations {
 namespace {
 
 namespace json = centurion::engine::json;
@@ -371,4 +371,4 @@ auto version_json(std::string_view run_id, std::int64_t revision, spec_text cons
 }
 /// @endcond
 
-} // namespace centurion::host::spec_annotations
+} // namespace centurion::capabilities::spec_annotations

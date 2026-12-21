@@ -1,11 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import centurion.host.session_codex_observer;
+import centurion.capabilities.session_codex_observer;
 
 namespace {
 
-namespace codex = centurion::host::session_codex_observer;
+namespace codex = centurion::capabilities::session_codex_observer;
 using namespace std::chrono_literals;
 
 constexpr auto composer_frame = R"(

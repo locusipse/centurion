@@ -5,11 +5,11 @@ module;
 #include <stdio.h>
 #include <unistd.h>
 
-module centurion.host.git_sandbox;
+module centurion.capabilities.git_sandbox;
 
 import std;
 
-namespace centurion::host::git_sandbox {
+namespace centurion::capabilities::git_sandbox {
 namespace {
 
 constexpr auto sandbox_exec = std::string_view{"/usr/bin/sandbox-exec"};
@@ -181,4 +181,4 @@ auto command(std::vector<std::string> argv, confinement const& allowed) -> std::
 #endif
 }
 
-} // namespace centurion::host::git_sandbox
+} // namespace centurion::capabilities::git_sandbox

@@ -7,12 +7,12 @@
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.git_sandbox;
-import centurion.host.workspace_changes;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.workspace_changes;
 
 namespace {
 
-namespace snap = centurion::host::workspace_changes;
+namespace snap = centurion::capabilities::workspace_changes;
 namespace json = centurion::engine::json;
 
 auto shell(std::string const& command) -> int {
@@ -68,7 +68,7 @@ auto has(std::vector<std::string> const& values, std::string_view wanted) -> boo
 // services where the real program is, which the confined git is not allowed to reach: it then waits seconds on each call.
 // The host runs the real program for that reason, and a wrapper that runs it too is as confined and many times faster.
 auto git_to_exec() -> std::string {
-  auto const line = centurion::host::git_sandbox::command({"/usr/bin/git"}, {});
+  auto const line = centurion::capabilities::git_sandbox::command({"/usr/bin/git"}, {});
   return "'" + (line ? line->back() : std::string{"/usr/bin/git"}) + "'";
 }
 

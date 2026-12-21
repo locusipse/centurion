@@ -1,8 +1,8 @@
-module centurion.host.retained_artifact;
+module centurion.capabilities.retained_artifact;
 import std;
 import centurion.engine.crypto;
 
-namespace centurion::host::retained_artifact {
+namespace centurion::capabilities::retained_artifact {
 /// @cond implementation
 auto publish(std::filesystem::path const& directory, std::string_view name, std::string_view bytes) -> std::optional<descriptor> {
   constexpr auto allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.";
@@ -32,4 +32,4 @@ auto publish(std::filesystem::path const& directory, std::string_view name, std:
   return std::nullopt;
 }
 /// @endcond
-} // namespace centurion::host::retained_artifact
+} // namespace centurion::capabilities::retained_artifact

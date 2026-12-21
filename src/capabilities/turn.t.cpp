@@ -8,17 +8,17 @@
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.call_processes;
-import centurion.host.session_stdout;
-import centurion.host.turn_contract;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.call_processes;
+import centurion.capabilities.session_stdout;
+import centurion.capabilities.turn_contract;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
-namespace runner   = centurion::host::agent_run;
-namespace turn     = centurion::host::turn_contract;
+namespace contract = centurion::capabilities::agent_contract;
+namespace runner   = centurion::capabilities::agent_run;
+namespace turn     = centurion::capabilities::turn_contract;
 namespace json     = centurion::engine::json;
 
 constexpr auto grant =
@@ -129,10 +129,9 @@ public:
     log_              = _root / "fake.log";
     settings_.claude_ = CENTURION_FAKE_CLAUDE;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
-    settings_.end_process_ =
-        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
-          FAIL_CHECK("the host selected a process the test did not record: " << pid);
-        });
+    settings_.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
+        _root / "pids", std::chrono::system_clock::now(),
+        [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
     settings_.codex_          = CENTURION_FAKE_CODEX;
     settings_.worktrees_root_ = _root / "state" / "worktrees";
     settings_.evidence_root_  = _root / "state" / "evidence";
@@ -524,7 +523,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
   for (auto const* vendor : {"claude", "codex"}) {
     CAPTURE(vendor);
     using clock        = std::chrono::steady_clock;
-    auto       seen    = std::vector<std::pair<clock::time_point, centurion::host::session_stdout::live_progress>>{};
+    auto       seen    = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
     auto const call    = valid(request(vendor, user("@turn:turn-slow")));
     auto const where   = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
                                        .run_id_      = "run-1",
@@ -557,7 +556,7 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
 TEST_CASE("a Claude turn asks for partial messages, and its StructuredOutput reply arrives before it ends", "[turn]") {
   auto const f     = fixture{};
   using clock      = std::chrono::steady_clock;
-  auto       seen  = std::vector<std::pair<clock::time_point, centurion::host::session_stdout::live_progress>>{};
+  auto       seen  = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
   auto const call  = valid(request("claude", user("@turn:turn-reply"), std::format(R"(,"tools":[{}])", read_tool)));
   auto const where = runner::scope{
       .root_run_id_ = "00000000-0000-4000-8000-000000000001", .run_id_ = "run-1", .activity_id_ = "reply", .origin_ = "file"};

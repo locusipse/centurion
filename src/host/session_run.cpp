@@ -20,7 +20,7 @@ import centurion.engine.scheduler;
 import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.host;
-import centurion.host.session_replay;
+import centurion.capabilities.session_replay;
 import std;
 
 namespace centurion::host::session_run {
@@ -131,8 +131,8 @@ public:
 
   auto permits(st::workflow_repository& workflows, identity const& wanted, std::string_view input, bool has_original_receipt)
       -> bool {
-    auto const slot_digest =
-        _typed_requests ? session_replay::input_digest(input) : std::expected<std::string, std::string>{wanted.digest_};
+    auto const slot_digest = _typed_requests ? capabilities::session_replay::input_digest(input)
+                                             : std::expected<std::string, std::string>{wanted.digest_};
     if (!slot_digest) {
       return false;
     }
@@ -566,7 +566,7 @@ auto preflight(submission const& candidate, preflight_request invocation)
       })) {
     return std::unexpected("preflight slots must match the frozen definitions and replay records");
   }
-  auto replay = session_replay::make(std::move(invocation.records_));
+  auto replay = capabilities::session_replay::make(std::move(invocation.records_));
   if (!replay) {
     return std::unexpected(replay.error());
   }

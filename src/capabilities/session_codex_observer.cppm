@@ -1,10 +1,10 @@
 /// @file
 /// @brief Validates the pinned Codex composer's visible input surface before a fixed prompt is sent.
-export module centurion.host.session_codex_observer;
+export module centurion.capabilities.session_codex_observer;
 
 import std;
 
-namespace centurion::host::session_codex_observer {
+namespace centurion::capabilities::session_codex_observer {
 
 /// The visible state of an owned Codex terminal.
 export enum class screen_state {
@@ -47,4 +47,4 @@ public:
   [[nodiscard]] auto blocked() const noexcept -> bool;
 };
 
-} // namespace centurion::host::session_codex_observer
+} // namespace centurion::capabilities::session_codex_observer

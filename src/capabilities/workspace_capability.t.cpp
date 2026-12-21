@@ -12,9 +12,9 @@ import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
-import centurion.host.agent_run;
-import centurion.host.store_capability;
-import centurion.host.workspace_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.workspace_capability;
 import centurion.store;
 
 namespace {
@@ -24,8 +24,8 @@ namespace engine = centurion::engine;
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
 namespace store  = centurion::store;
-namespace sc     = centurion::host::store_capability;
-namespace wc     = centurion::host::workspace_capability;
+namespace sc     = centurion::capabilities::store_capability;
+namespace wc     = centurion::capabilities::workspace_capability;
 
 constexpr auto root_id   = "01a2595a-7588-7988-8083-c03b5c56b70a";
 constexpr auto caller_id = "01a2595a-7588-7988-8083-c03b5c56b70b";
@@ -93,8 +93,8 @@ public:
   [[nodiscard]] auto grant() const -> std::string {
     return R"({"repository":")" + repository().string() + R"("})";
   }
-  [[nodiscard]] auto settings() const -> centurion::host::agent_run::options {
-    auto out            = centurion::host::agent_run::options{};
+  [[nodiscard]] auto settings() const -> centurion::capabilities::agent_run::options {
+    auto out            = centurion::capabilities::agent_run::options{};
     out.worktrees_root_ = _root / "worktrees";
     return out;
   }

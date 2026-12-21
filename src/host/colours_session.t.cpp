@@ -10,14 +10,14 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.host.colours_session;
-import centurion.host.live_terminal;
-import centurion.host.session_replay;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.session_replay;
 import centurion.host.session_run;
 
 namespace {
 
 namespace colours = centurion::host::colours_session;
-namespace replay  = centurion::host::session_replay;
+namespace replay  = centurion::capabilities::session_replay;
 namespace json    = centurion::engine::json;
 namespace cap     = centurion::engine::capability;
 namespace client  = centurion::engine::client;
@@ -164,8 +164,8 @@ TEST_CASE("Colours exposes scoped read-only queries while a task is active", "[h
   // Use a short path for the Unix socket names, including on macOS.
   auto const directory = std::filesystem::path{"/tmp"} / ("centurion-colours-" + centurion::engine::crypto::random_hex_token());
   auto       session   = std::async(std::launch::async, [&] {
-    auto terminals = std::make_shared<centurion::host::live_terminal::registry>(
-        [](std::string_view, std::string_view) { return centurion::host::live_terminal::access::metadata; });
+    auto terminals = std::make_shared<centurion::capabilities::live_terminal::registry>(
+        [](std::string_view, std::string_view) { return centurion::capabilities::live_terminal::access::metadata; });
     return colours::run(directory, colours::profile::codex_exec, implementation, std::move(terminals), true);
   });
   auto const cleanup   = [&] {

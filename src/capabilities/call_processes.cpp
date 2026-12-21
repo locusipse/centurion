@@ -10,11 +10,11 @@ module;
 #include <sys/proc_info.h>
 #endif
 
-module centurion.host.call_processes;
+module centurion.capabilities.call_processes;
 
 import std;
 
-namespace centurion::host::call_processes {
+namespace centurion::capabilities::call_processes {
 namespace {
 
 #if defined(__APPLE__)
@@ -169,4 +169,4 @@ auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_cl
   };
 }
 
-} // namespace centurion::host::call_processes
+} // namespace centurion::capabilities::call_processes

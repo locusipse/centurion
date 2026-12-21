@@ -1,10 +1,10 @@
 /// @file
 /// @brief The filesystem checks for the disposable Colours acceptance fixture.
-export module centurion.host.colours_fixture;
+export module centurion.capabilities.colours_fixture;
 
 import std;
 
-namespace centurion::host::colours_fixture {
+namespace centurion::capabilities::colours_fixture {
 
 /// The expected Notes state before either writing task, after T-001, or after T-002.
 export enum class notes {
@@ -32,4 +32,4 @@ export enum class count {
 export [[nodiscard]] auto verify(std::filesystem::path const& root, notes expected_notes, count expected_count,
                                  bool allow_git_directory = false) -> std::expected<void, std::string>;
 
-} // namespace centurion::host::colours_fixture
+} // namespace centurion::capabilities::colours_fixture

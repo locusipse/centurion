@@ -7,13 +7,13 @@
 /// steering note to the notes whose target is the caller. A row outside the scope is reported as missing, never as
 /// forbidden, so a run cannot probe other runs. `model_calls` has one key, `total`: the tree's calls summed (the eval
 /// workflow's spend).
-export module centurion.host.store_read_capability;
+export module centurion.capabilities.store_read_capability;
 
 import std;
 import centurion.capability;
-import centurion.host.store_capability;
+import centurion.capabilities.store_capability;
 
-namespace centurion::host::store_read_capability {
+namespace centurion::capabilities::store_read_capability {
 
 /// The capability a bundle is granted to call `centurion.store-read@1`.
 export inline constexpr std::string_view capability_name = "store.read";
@@ -64,4 +64,4 @@ export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::
 /// @return The capability.
 export [[nodiscard]] auto make(store_capability::options settings = {}) -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::store_read_capability
+} // namespace centurion::capabilities::store_read_capability

@@ -6,9 +6,9 @@ import std;
 import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.store;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 import centurion.host.session_run;
-import centurion.host.session_profile;
+import centurion.capabilities.session_profile;
 
 namespace centurion::host::colours_session {
 
@@ -29,8 +29,8 @@ export enum class profile {
 /// @param first_task_only Run only the first fixed worker for live qualification.
 /// @return The settled run, or why the host could not establish a result.
 export [[nodiscard]] auto run(std::filesystem::path const& directory, profile selected,
-                              std::shared_ptr<capability::declared_capability> implementation,
-                              std::shared_ptr<live_terminal::registry> terminals = {}, bool first_task_only = false,
+                              std::shared_ptr<capability::declared_capability>       implementation,
+                              std::shared_ptr<capabilities::live_terminal::registry> terminals = {}, bool first_task_only = false,
                               bool three_way = false) -> std::expected<engine::store::workflow_run, std::string>;
 
 /// The independent fixture lanes or the ordered red and blue lane.
@@ -68,10 +68,10 @@ export using launch_factory =
 /// @param terminals Optional authorized read-only terminal registry.
 /// @param revision Host-owned file and prompt contract for preflight and dispatch.
 /// @return The settled private run, or a refusal without launching sessions when preflight fails.
-export auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate,
-                                std::string_view worker, scenario variant, profile selected, launch_factory const& launch,
-                                std::shared_ptr<live_terminal::registry> terminals = {},
-                                session_profile::fixture_revision        revision  = session_profile::fixture_revision::legacy)
+export auto run_after_preflight(
+    std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker, scenario variant,
+    profile selected, launch_factory const& launch, std::shared_ptr<capabilities::live_terminal::registry> terminals = {},
+    capabilities::session_profile::fixture_revision revision = capabilities::session_profile::fixture_revision::legacy)
     -> std::expected<engine::store::workflow_run, std::string>;
 
 } // namespace centurion::host::colours_session

@@ -12,7 +12,7 @@ import centurion.engine.commands;
 import centurion.engine.store.sqlite;
 import centurion.engine.transport;
 import centurion.host;
-import centurion.host.store_capability;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
 namespace {
@@ -188,7 +188,7 @@ TEST_CASE("the host brings the store to its version and records the engine datab
   REQUIRE(centurion::host::migrate_store(here.database()).has_value());
   auto other = centurion::host::migrate_store(
       here.database().parent_path() / "other.db",
-      centurion::host::store_capability::options{.file_ = here.store_file(), .identity_ = {}, .probe_ = nullptr});
+      centurion::capabilities::store_capability::options{.file_ = here.store_file(), .identity_ = {}, .probe_ = nullptr});
   REQUIRE_FALSE(other.has_value());
   CHECK(other.error().contains("belongs to the engine database"));
   // No store, no work.

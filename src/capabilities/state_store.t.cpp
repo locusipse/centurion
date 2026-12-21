@@ -11,12 +11,12 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.git_sandbox;
-import centurion.host.state_store;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.state_store;
 
 namespace {
 
-namespace states = centurion::host::state_store;
+namespace states = centurion::capabilities::state_store;
 
 auto quoted(std::string const& text) -> std::string {
   auto out = std::string{"'"};
@@ -331,7 +331,7 @@ auto confined_git(std::vector<std::string> const& arguments, states::environment
                   states::confinement const& allowed) -> std::optional<std::string> {
   auto argv = std::vector<std::string>{"/usr/bin/git"};
   argv.insert(argv.end(), arguments.begin(), arguments.end());
-  auto const wrapped = centurion::host::git_sandbox::command(std::move(argv), allowed);
+  auto const wrapped = centurion::capabilities::git_sandbox::command(std::move(argv), allowed);
   if (!wrapped) {
     return std::nullopt;
   }

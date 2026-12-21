@@ -1,11 +1,11 @@
 /// @file
 /// @brief Converts guest hook input into fixed metadata before any bytes leave the guest.
-module centurion.host.session_claude_hooks;
+module centurion.capabilities.session_claude_hooks;
 
-import centurion.host.session_docker;
+import centurion.capabilities.session_docker;
 import std;
 
-namespace centurion::host::session_claude_hooks {
+namespace centurion::capabilities::session_claude_hooks {
 namespace {
 
 constexpr std::size_t spool_limit      = 4096;
@@ -253,4 +253,4 @@ auto collect(std::filesystem::path const& socket, std::string_view guest, std::s
   return decode_spool(*snapshot, expected_session);
 }
 
-} // namespace centurion::host::session_claude_hooks
+} // namespace centurion::capabilities::session_claude_hooks

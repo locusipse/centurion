@@ -1,11 +1,11 @@
 /// @file
 /// @brief Installs and reads the bounded interactive Claude lifecycle bridge inside a prepared guest.
-export module centurion.host.session_claude_hooks;
+export module centurion.capabilities.session_claude_hooks;
 
-import centurion.host.session_claude_observer;
+import centurion.capabilities.session_claude_observer;
 import std;
 
-namespace centurion::host::session_claude_hooks {
+namespace centurion::capabilities::session_claude_hooks {
 
 /// Creates a new private hook directory inside the prepared guest.
 /// @param socket Local Docker socket.
@@ -38,4 +38,4 @@ export [[nodiscard]] auto collect(std::filesystem::path const& socket, std::stri
                                   std::chrono::steady_clock::time_point deadline)
     -> std::expected<std::vector<session_claude_observer::event>, std::string>;
 
-} // namespace centurion::host::session_claude_hooks
+} // namespace centurion::capabilities::session_claude_hooks

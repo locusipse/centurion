@@ -17,14 +17,14 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.call_processes;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.call_processes;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
-namespace runner   = centurion::host::agent_run;
+namespace contract = centurion::capabilities::agent_contract;
+namespace runner   = centurion::capabilities::agent_run;
 using contract::outcome;
 using namespace std::chrono_literals;
 
@@ -120,10 +120,9 @@ public:
     settings_.codex_  = CENTURION_FAKE_CODEX;
     settings_.claude_ = CENTURION_FAKE_CLAUDE;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
-    settings_.end_process_ =
-        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
-          FAIL_CHECK("the host selected a process the test did not record: " << pid);
-        });
+    settings_.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
+        _root / "pids", std::chrono::system_clock::now(),
+        [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
     settings_.worktrees_root_ = worktrees_;
     settings_.evidence_root_  = evidence_;
     settings_.environment_    = {{"FAKE_CODEX_LOG", log_.string()}, {"FAKE_CODEX_PIDS", (_root / "pids").string()}};

@@ -6,12 +6,12 @@
 /// successful response's body to the caller's sink, on the driver thread, and resumes the awaiting coroutine on its own
 /// executor when the transfer ends. Only HTTPS is spoken, over HTTP/1.1, with the system libcurl's trust store unless a
 /// CA bundle is named; plain HTTP is allowed only to a loopback address, and only when the request asks for it (tests).
-export module centurion.host.https;
+export module centurion.capabilities.https;
 
 import std;
 import centurion.engine.async;
 
-export namespace centurion::host::https {
+export namespace centurion::capabilities::https {
 
 /// The least libcurl the module runs on: the first with `CURLOPT_PROTOCOLS_STR`.
 constexpr auto minimum_libcurl = std::string_view{"7.85.0"};
@@ -181,4 +181,4 @@ public:
   return transfer_awaitable{on, std::move(call), std::move(body)};
 }
 
-} // namespace centurion::host::https
+} // namespace centurion::capabilities::https

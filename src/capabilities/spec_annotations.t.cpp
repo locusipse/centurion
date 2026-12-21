@@ -9,13 +9,13 @@
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.spec_annotations;
-import centurion.host.workspace_changes;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.workspace_changes;
 
 namespace {
 
-namespace spec = centurion::host::spec_annotations;
-namespace snap = centurion::host::workspace_changes;
+namespace spec = centurion::capabilities::spec_annotations;
+namespace snap = centurion::capabilities::workspace_changes;
 namespace json = centurion::engine::json;
 
 auto shell(std::string const& command) -> int {

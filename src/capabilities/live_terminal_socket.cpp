@@ -10,13 +10,13 @@ module;
 #include <sys/un.h>
 #include <unistd.h>
 
-module centurion.host.live_terminal_socket;
+module centurion.capabilities.live_terminal_socket;
 
 import std;
 import centurion.engine.json;
-import centurion.host.live_terminal_feed;
+import centurion.capabilities.live_terminal_feed;
 
-namespace centurion::host::live_terminal_socket {
+namespace centurion::capabilities::live_terminal_socket {
 namespace {
 
 using namespace std::chrono_literals;
@@ -274,4 +274,4 @@ auto call(std::filesystem::path const& path, std::string_view method, std::strin
 }
 /// @endcond
 
-} // namespace centurion::host::live_terminal_socket
+} // namespace centurion::capabilities::live_terminal_socket

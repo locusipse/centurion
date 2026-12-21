@@ -2,14 +2,14 @@
 /// @brief The `agent.run` capability: adapts the engine's call context to the agent
 /// runner's scope, admits a call by the provenance of its definitions, validates it against its grant, and returns the
 /// bounded result as both the value and the record.
-export module centurion.host.agent_capability;
+export module centurion.capabilities.agent_capability;
 
 import std;
 import centurion.capability;
-import centurion.host.agent_run;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.store_capability;
 
-namespace centurion::host::agent_capability {
+namespace centurion::capabilities::agent_capability {
 
 /// Builds the `agent.run` capability, contract version 2: it serves `centurion.agent@1`, `@2` and `@3`, telling
 /// them apart by the `contract` key the version 2 and 3 activities add. Its calls default to `once`, so a retry
@@ -27,4 +27,4 @@ namespace centurion::host::agent_capability {
 export [[nodiscard]] auto make(agent_run::options settings = {}, store_capability::options store = {})
     -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::agent_capability
+} // namespace centurion::capabilities::agent_capability

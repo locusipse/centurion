@@ -1,15 +1,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import centurion.host.session_stdout;
+import centurion.capabilities.session_stdout;
 #ifdef CENTURION_IMPULSOR_SESSION
-import centurion.host.session_codex_rollout;
+import centurion.capabilities.session_codex_rollout;
 #endif
 
 namespace {
 
-using centurion::host::session_stdout::classify;
-using centurion::host::session_stdout::outcome;
+using centurion::capabilities::session_stdout::classify;
+using centurion::capabilities::session_stdout::outcome;
 
 constexpr auto codex_prefix = R"({"type":"thread.started","thread_id":"thread-fixture"}
 {"type":"turn.started"}
@@ -137,7 +137,7 @@ TEST_CASE("stdout classification rejects cross-vendor, empty and overlong inputs
 }
 
 TEST_CASE("Only validated completion publishes numeric vendor measurements", "[host][session_stdout]") {
-  centurion::host::session_stdout::measurements values;
+  centurion::capabilities::session_stdout::measurements values;
   CHECK(classify("codex", std::string{codex_prefix} + codex_completed, &values) == outcome::completed);
   CHECK(values.input_tokens_ == 2);
   CHECK(values.cache_read_tokens_ == 1);
@@ -160,7 +160,7 @@ TEST_CASE("Only validated completion publishes numeric vendor measurements", "[h
 
 #ifdef CENTURION_IMPULSOR_SESSION
 TEST_CASE("reviewed exec corroborates the completed stdout thread and its time interval", "[host][session_stdout]") {
-  using namespace centurion::host::session_codex_rollout;
+  using namespace centurion::capabilities::session_codex_rollout;
   auto const prefix = std::string{R"({"type":"thread.started","thread_id":"01a25626-45b0-7275-b205-3080af797985"}
 {"type":"turn.started"}
 )"};
@@ -187,7 +187,7 @@ TEST_CASE("reviewed exec corroborates the completed stdout thread and its time i
 
 namespace {
 
-namespace ss = centurion::host::session_stdout;
+namespace ss = centurion::capabilities::session_stdout;
 
 // A Claude stream with text, thinking, a Read that ran, a Bash that failed, usage on each message, and its result.
 constexpr auto claude_live =

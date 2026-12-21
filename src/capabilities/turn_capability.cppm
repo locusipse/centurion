@@ -3,15 +3,15 @@
 /// provenance of its definitions, validates it against its grant, checks a Codex turn against the run's Codex token
 /// ceiling, runs one model turn through `agent_run::run_turn`, or for the `anthropic` vendor through
 /// `anthropic_turn::run`, and returns the turn's result.
-export module centurion.host.turn_capability;
+export module centurion.capabilities.turn_capability;
 
 import std;
 import centurion.capability;
-import centurion.host.agent_run;
-import centurion.host.anthropic_turn;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.anthropic_turn;
+import centurion.capabilities.store_capability;
 
-namespace centurion::host::turn_capability {
+namespace centurion::capabilities::turn_capability {
 
 /// Builds the `turn.call` v1 capability. Its default rule is `once`: a retry returns the memoized turn, and a turn whose
 /// outcome is unclear is never launched again. A Codex turn's tokens count toward the run's Codex token ceiling with the
@@ -25,4 +25,4 @@ namespace centurion::host::turn_capability {
 export [[nodiscard]] auto make(agent_run::options settings = {}, store_capability::options store = {},
                                anthropic_turn::settings anthropic = {}) -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::turn_capability
+} // namespace centurion::capabilities::turn_capability

@@ -10,14 +10,14 @@ import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
-import centurion.host.workspace_read;
+import centurion.capabilities.workspace_read;
 
 namespace {
 
 namespace fs   = std::filesystem;
 namespace cap  = centurion::engine::capability;
 namespace json = centurion::engine::json;
-namespace wr   = centurion::host::workspace_read;
+namespace wr   = centurion::capabilities::workspace_read;
 
 auto write(fs::path const& path, std::string_view text) -> void {
   fs::create_directories(path.parent_path());

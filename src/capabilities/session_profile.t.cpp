@@ -2,12 +2,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.crypto;
-import centurion.host.session_profile;
+import centurion.capabilities.session_profile;
 import std;
 
 namespace {
 
-namespace profile = centurion::host::session_profile;
+namespace profile = centurion::capabilities::session_profile;
 using namespace std::chrono_literals;
 
 // Frozen digests from the Colours workflow's approved replay requests.

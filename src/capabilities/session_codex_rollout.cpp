@@ -1,12 +1,12 @@
 /// @file
 /// @brief Reads the owned Codex rollout inside the guest and emits only task identity and digest.
-module centurion.host.session_codex_rollout;
+module centurion.capabilities.session_codex_rollout;
 
 import std;
 import centurion.engine.json;
-import centurion.host.session_docker;
+import centurion.capabilities.session_docker;
 
-namespace centurion::host::session_codex_rollout {
+namespace centurion::capabilities::session_codex_rollout {
 namespace {
 
 constexpr auto root   = "/home/node/codex/sessions";
@@ -189,4 +189,4 @@ auto stop(std::filesystem::path const& socket, std::string_view guest, std::stri
   return {};
 }
 
-} // namespace centurion::host::session_codex_rollout
+} // namespace centurion::capabilities::session_codex_rollout

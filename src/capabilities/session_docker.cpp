@@ -4,14 +4,14 @@ module;
 
 #include <sys/stat.h>
 
-module centurion.host.session_docker;
+module centurion.capabilities.session_docker;
 
 import centurion.engine.crypto;
 import impulsor.session;
 import impulsor.session.local;
 import std;
 
-namespace centurion::host::session_docker {
+namespace centurion::capabilities::session_docker {
 namespace {
 
 namespace session = impulsor::session;
@@ -183,4 +183,4 @@ auto verify_guest(std::filesystem::path const& socket, std::string_view id, std:
   return verify_inspection(*report, id, expected_name);
 }
 
-} // namespace centurion::host::session_docker
+} // namespace centurion::capabilities::session_docker

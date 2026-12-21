@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `store.document` capability: the spec version read, written to Centurion's store, and the stored batch read.
-module centurion.host.spec_capability;
+module centurion.capabilities.spec_capability;
 
 import std;
 import centurion.capability;
@@ -9,14 +9,14 @@ import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.telemetry;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.spec_annotations;
-import centurion.host.store_capability;
-import centurion.host.workspace_changes;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.workspace_changes;
 import centurion.store;
 
-namespace centurion::host::spec_capability {
+namespace centurion::capabilities::spec_capability {
 namespace {
 
 namespace cap    = engine::capability;
@@ -234,4 +234,4 @@ auto make(agent_run::options settings, store_capability::options store) -> std::
 }
 /// @endcond
 
-} // namespace centurion::host::spec_capability
+} // namespace centurion::capabilities::spec_capability

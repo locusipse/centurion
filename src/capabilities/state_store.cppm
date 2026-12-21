@@ -14,12 +14,12 @@
 ///
 /// The module runs no process itself: the caller passes the function that runs `git`, which runs it confined as told. The
 /// caller holds the root run's lock around every call.
-export module centurion.host.state_store;
+export module centurion.capabilities.state_store;
 
 import std;
-import centurion.host.git_sandbox;
+import centurion.capabilities.git_sandbox;
 
-namespace centurion::host::state_store {
+namespace centurion::capabilities::state_store {
 
 /// A process environment: names and values.
 export using environment = std::vector<std::pair<std::string, std::string>>;
@@ -126,4 +126,4 @@ private:
 export [[nodiscard]] auto open(git_runner git, environment base, std::filesystem::path const& states_root,
                                std::string_view root_run_id, std::filesystem::path const& objects) -> std::optional<store>;
 
-} // namespace centurion::host::state_store
+} // namespace centurion::capabilities::state_store

@@ -1,12 +1,12 @@
 /// @file
 /// @brief Maps the native live registry to the shared feed's JSON reads.
-module centurion.host.live_terminal_feed;
+module centurion.capabilities.live_terminal_feed;
 
 import std;
 import centurion.engine.json;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 
-namespace centurion::host::live_terminal_feed {
+namespace centurion::capabilities::live_terminal_feed {
 namespace {
 
 namespace json                          = engine::json;
@@ -129,4 +129,4 @@ auto call(live_terminal::registry const& registry, std::string_view principal, s
 }
 /// @endcond
 
-} // namespace centurion::host::live_terminal_feed
+} // namespace centurion::capabilities::live_terminal_feed

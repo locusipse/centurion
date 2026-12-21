@@ -1,11 +1,11 @@
 /// @file
 /// @brief Read-only request handling for the shared Centurion live terminal feed.
-export module centurion.host.live_terminal_feed;
+export module centurion.capabilities.live_terminal_feed;
 
 import std;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 
-namespace centurion::host::live_terminal_feed {
+namespace centurion::capabilities::live_terminal_feed {
 
 /// Request failures expose no session data.
 export enum class failure {
@@ -23,4 +23,4 @@ export enum class failure {
 export auto call(live_terminal::registry const& registry, std::string_view principal, std::string_view method,
                  std::string_view arguments) -> std::expected<std::string, failure>;
 
-} // namespace centurion::host::live_terminal_feed
+} // namespace centurion::capabilities::live_terminal_feed

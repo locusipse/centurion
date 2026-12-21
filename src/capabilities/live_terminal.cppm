@@ -1,10 +1,10 @@
 /// @file
 /// @brief Process-local registry of owned terminal sessions and their latest visible screens.
-export module centurion.host.live_terminal;
+export module centurion.capabilities.live_terminal;
 
 import std;
 
-namespace centurion::host::live_terminal {
+namespace centurion::capabilities::live_terminal {
 
 /// Immutable workflow identity of the terminal owned by a worker.
 export struct attempt {
@@ -132,4 +132,4 @@ public:
   [[nodiscard]] auto read(std::string_view principal, std::string_view id, std::uint64_t revision = 0) const -> snapshot;
 };
 
-} // namespace centurion::host::live_terminal
+} // namespace centurion::capabilities::live_terminal

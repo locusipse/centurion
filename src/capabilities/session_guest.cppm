@@ -1,12 +1,12 @@
 /// @file
 /// @brief The checked fixture surface of a disposable Colours guest.
-export module centurion.host.session_guest;
+export module centurion.capabilities.session_guest;
 
 import std;
-import centurion.host.colours_fixture;
-import centurion.host.session_profile;
+import centurion.capabilities.colours_fixture;
+import centurion.capabilities.session_profile;
 
-namespace centurion::host::session_guest {
+namespace centurion::capabilities::session_guest {
 
 /// A complete validated fixture checkpoint read from the guest.
 export struct checkpoint {
@@ -30,4 +30,4 @@ export [[nodiscard]] auto inspect_fixture(std::filesystem::path const& socket, s
 /// @return The checkpoint if the output is an exact response.
 export [[nodiscard]] auto decode_checkpoint(std::string_view code) -> std::optional<checkpoint>;
 
-} // namespace centurion::host::session_guest
+} // namespace centurion::capabilities::session_guest

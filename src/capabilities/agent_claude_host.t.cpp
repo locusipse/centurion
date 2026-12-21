@@ -6,11 +6,11 @@
 #include <cstdlib>
 
 import std;
-import centurion.host.agent_contract;
+import centurion.capabilities.agent_contract;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
+namespace contract = centurion::capabilities::agent_contract;
 
 auto output(std::string const& command) -> std::string {
   auto* pipe = ::popen(command.c_str(), "r");

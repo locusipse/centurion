@@ -1,12 +1,12 @@
 /// @file
 /// @brief Returns an enum-only census of the guest fixture.
-module centurion.host.session_guest;
+module centurion.capabilities.session_guest;
 
 import std;
-import centurion.host.session_docker;
-import centurion.host.session_profile;
+import centurion.capabilities.session_docker;
+import centurion.capabilities.session_profile;
 
-namespace centurion::host::session_guest {
+namespace centurion::capabilities::session_guest {
 namespace {
 
 using colours_fixture::count;
@@ -78,4 +78,4 @@ auto inspect_fixture(std::filesystem::path const& socket, std::string_view guest
   return std::unexpected("guest fixture did not match a Colours checkpoint");
 }
 
-} // namespace centurion::host::session_guest
+} // namespace centurion::capabilities::session_guest

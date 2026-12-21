@@ -1,9 +1,9 @@
-module centurion.host.session_stdout;
+module centurion.capabilities.session_stdout;
 
 import std;
 import centurion.engine.json;
 
-namespace centurion::host::session_stdout {
+namespace centurion::capabilities::session_stdout {
 namespace {
 
 namespace json = centurion::engine::json;
@@ -806,4 +806,4 @@ auto read_codex(std::string_view bytes, std::size_t bound) -> codex_turn {
 }
 /// @endcond
 
-} // namespace centurion::host::session_stdout
+} // namespace centurion::capabilities::session_stdout

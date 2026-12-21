@@ -8,7 +8,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.engine.store.sqlite;
-import centurion.host.session_replay;
+import centurion.capabilities.session_replay;
 import centurion.host.session_run;
 import std;
 
@@ -441,7 +441,7 @@ return workflow.complete(workflow.child("owned", "scoped-child@1", "{}"))
 }
 
 TEST_CASE("frozen submission preflights a named three-child bundle against approved replay receipts", "[host][session_run]") {
-  namespace replay    = centurion::host::session_replay;
+  namespace replay    = centurion::capabilities::session_replay;
   auto const scratch  = scratch_directory{};
   auto const path     = scratch.database();
   auto       manifest = [](std::string_view name, std::string_view fields) {

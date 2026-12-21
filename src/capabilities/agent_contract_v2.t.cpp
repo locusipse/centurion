@@ -4,11 +4,11 @@
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.agent_contract;
+import centurion.capabilities.agent_contract;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
+namespace contract = centurion::capabilities::agent_contract;
 namespace json     = centurion::engine::json;
 
 // Version 1's limits, as a bundle installed before version 2 wrote them.

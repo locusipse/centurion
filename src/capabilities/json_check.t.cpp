@@ -3,11 +3,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import centurion.host.json_check;
+import centurion.capabilities.json_check;
 
 namespace {
 
-namespace check = centurion::host::json_check;
+namespace check = centurion::capabilities::json_check;
 
 constexpr auto person =
     R"({"type":"object","required":["name","age"],"additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"maxLength":4},"age":{"type":"integer","minimum":0,"exclusiveMaximum":150},"tags":{"type":"array","maxItems":2,"items":{"enum":["a","b"]}},"kind":{"const":"p"}}})";

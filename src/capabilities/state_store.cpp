@@ -1,10 +1,10 @@
 /// @file
 /// @brief Centurion's own store of worktree states.
-module centurion.host.state_store;
+module centurion.capabilities.state_store;
 
 import std;
 
-namespace centurion::host::state_store {
+namespace centurion::capabilities::state_store {
 namespace {
 
 using namespace std::chrono_literals;
@@ -260,4 +260,4 @@ auto open(git_runner git, environment base, std::filesystem::path const& states_
   return store{std::move(git), std::move(base), path};
 }
 
-} // namespace centurion::host::state_store
+} // namespace centurion::capabilities::state_store

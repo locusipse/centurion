@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `store.read` capability.
-module centurion.host.store_read_capability;
+module centurion.capabilities.store_read_capability;
 
 import std;
 import centurion.capability;
@@ -8,10 +8,10 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.store_capability;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
-namespace centurion::host::store_read_capability {
+namespace centurion::capabilities::store_read_capability {
 namespace {
 
 namespace cap   = engine::capability;
@@ -310,4 +310,4 @@ auto make(store_capability::options settings) -> std::shared_ptr<capability::dec
 }
 /// @endcond
 
-} // namespace centurion::host::store_read_capability
+} // namespace centurion::capabilities::store_read_capability

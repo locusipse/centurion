@@ -1,11 +1,11 @@
 /// @file
 /// @brief Builds immutable direct-argv launch parameters for the four Colours profiles.
-module centurion.host.session_profile;
+module centurion.capabilities.session_profile;
 
 import centurion.engine.crypto;
 import std;
 
-namespace centurion::host::session_profile {
+namespace centurion::capabilities::session_profile {
 namespace {
 
 constexpr auto fixture    = "/fixture";
@@ -155,4 +155,4 @@ auto resolve(request const& wanted) -> std::expected<launch, std::string> {
                 .inherit_environment_ = false};
 }
 
-} // namespace centurion::host::session_profile
+} // namespace centurion::capabilities::session_profile

@@ -11,11 +11,11 @@
 /// an agent being installed, and the profile is a few lines that read as the grant they are. The calls that write the
 /// worktree run under their own profile (Codex's); this one is the host's. A process that is already inside a profile
 /// cannot apply another, so the host must not run in one.
-export module centurion.host.git_sandbox;
+export module centurion.capabilities.git_sandbox;
 
 import std;
 
-namespace centurion::host::git_sandbox {
+namespace centurion::capabilities::git_sandbox {
 
 /// What a confined program may touch, besides the system's own libraries and the program itself. Every path is an
 /// absolute path; a path that exists is named by its real path, as the sandbox compares real paths. The network is never
@@ -41,4 +41,4 @@ export [[nodiscard]] auto profile(confinement const& allowed, std::filesystem::p
 export [[nodiscard]] auto command(std::vector<std::string> argv, confinement const& allowed)
     -> std::optional<std::vector<std::string>>;
 
-} // namespace centurion::host::git_sandbox
+} // namespace centurion::capabilities::git_sandbox

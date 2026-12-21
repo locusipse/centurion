@@ -13,11 +13,11 @@ import std;
 import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.runtime;
-import centurion.host.agent_run;
-import centurion.host.anthropic_turn;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.anthropic_turn;
 import centurion.host.recording;
-import centurion.host.store_capability;
-import centurion.host.store_read_capability;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.store_read_capability;
 
 namespace centurion::host {
 
@@ -96,7 +96,7 @@ export [[nodiscard]] auto add_turn_activity(engine::extension::registry& registr
 /// @param agent Host settings of `agent.run`, as given to `runtime_options`.
 /// @return A function from a root run's id to its worktree path, or none for an id that is not a UUID or when the
 ///         settings name no root.
-export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
+export [[nodiscard]] auto worktree_resolver(capabilities::agent_run::options agent)
     -> std::function<std::optional<std::filesystem::path>(std::string_view)>;
 
 /// Brings Centurion's store to this binary's version and records which engine database it belongs to. A host
@@ -107,7 +107,7 @@ export [[nodiscard]] auto worktree_resolver(agent_run::options agent)
 /// @param store The store's settings, as `runtime_options` takes them.
 /// @return Success, or the reason the store could not be opened or migrated: a store written by a newer Centurion, or one
 ///         that belongs to another engine database.
-export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, store_capability::options store = {})
+export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, capabilities::store_capability::options store = {})
     -> std::expected<void, std::string>;
 
 /// The runtime options a Centurion process opens the engine with.
@@ -123,10 +123,10 @@ export [[nodiscard]] auto migrate_store(std::filesystem::path const& database, s
 ///         `store.read` capabilities, and a grant policy that reserves `session.run` for the controlled workflow and checks the
 ///         limits of `agent.run`, `workspace.changes`, `store.document`, `store.put` and `store.read` against their closed
 ///         schemas.
-export [[nodiscard]] auto runtime_options(std::filesystem::path const&                 database,
-                                          std::shared_ptr<engine::extension::registry> extensions, agent_run::options agent = {},
-                                          store_capability::options store = {}, anthropic_turn::settings anthropic = {})
-    -> engine::runtime::runtime_options;
+export [[nodiscard]] auto
+runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
+                capabilities::agent_run::options agent = {}, capabilities::store_capability::options store = {},
+                capabilities::anthropic_turn::settings anthropic = {}) -> engine::runtime::runtime_options;
 
 /// The runtime options of a replay runtime: `runtime_options` with `turn.call` answered from @p recordings by a
 /// substitute labelled `replay`, and `agent.run` and `session.run` replaced by substitutes that fail `not_replayable`. Every
@@ -141,9 +141,9 @@ export [[nodiscard]] auto runtime_options(std::filesystem::path const&          
 /// @param agent Host settings of the capabilities that read a worktree.
 /// @param store Where `store.put` writes and `model_calls` rows of replayed turns go, as `runtime_options` takes it.
 /// @return The options.
-export [[nodiscard]] auto replay_runtime_options(std::filesystem::path const&                 database,
-                                                 std::shared_ptr<engine::extension::registry> extensions,
-                                                 std::shared_ptr<recording::file const> recordings, agent_run::options agent = {},
-                                                 store_capability::options store = {}) -> engine::runtime::runtime_options;
+export [[nodiscard]] auto
+replay_runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
+                       std::shared_ptr<recording::file const> recordings, capabilities::agent_run::options agent = {},
+                       capabilities::store_capability::options store = {}) -> engine::runtime::runtime_options;
 
 } // namespace centurion::host

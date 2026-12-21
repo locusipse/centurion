@@ -5,13 +5,13 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
-module centurion.host.live_terminal_discovery;
+module centurion.capabilities.live_terminal_discovery;
 
 import std;
 import centurion.engine.json;
-import centurion.host.live_terminal_socket;
+import centurion.capabilities.live_terminal_socket;
 
-namespace centurion::host::live_terminal_discovery {
+namespace centurion::capabilities::live_terminal_discovery {
 namespace {
 
 namespace json   = engine::json;
@@ -154,4 +154,4 @@ auto locate(std::filesystem::path const& target, std::string_view session) -> st
 }
 /// @endcond
 
-} // namespace centurion::host::live_terminal_discovery
+} // namespace centurion::capabilities::live_terminal_discovery

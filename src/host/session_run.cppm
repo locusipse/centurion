@@ -5,7 +5,7 @@ export module centurion.host.session_run;
 import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.store;
-import centurion.host.session_replay;
+import centurion.capabilities.session_replay;
 import std;
 
 namespace centurion::host::session_run {
@@ -57,13 +57,13 @@ export struct submission {
 
 /// The host's approval and replay configuration for one preflight execution.
 export struct preflight_request {
-  std::filesystem::path               database_;         ///< New database path for replay evidence.
-  std::string                         approved_sha256_;  ///< Digest of the candidate checked by the approving caller.
-  std::string                         limits_json_;      ///< Host-owned session limits.
-  std::vector<dispatch_slot>          slots_;            ///< Host-owned session dispatch slots.
-  std::vector<session_replay::record> records_;          ///< Approved, effect-free replay responses.
-  std::chrono::milliseconds           timeout_{120'000}; ///< Bound of this preflight wait.
-  unsigned                            concurrency_{3};   ///< Host's available replay slots.
+  std::filesystem::path      database_;                       ///< New database path for replay evidence.
+  std::string                approved_sha256_;                ///< Digest of the candidate checked by the approving caller.
+  std::string                limits_json_;                    ///< Host-owned session limits.
+  std::vector<dispatch_slot> slots_;                          ///< Host-owned session dispatch slots.
+  std::vector<capabilities::session_replay::record> records_; ///< Approved, effect-free replay responses.
+  std::chrono::milliseconds                         timeout_{120'000}; ///< Bound of this preflight wait.
+  unsigned                                          concurrency_{3};   ///< Host's available replay slots.
 };
 
 /// Hashes the root selection, bundle bytes, attachments and input of a bounded submission.

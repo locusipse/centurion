@@ -1,10 +1,10 @@
 /// @file
 /// @brief The native Docker control channel for the prepared Colours guests.
-export module centurion.host.session_docker;
+export module centurion.capabilities.session_docker;
 
 import std;
 
-namespace centurion::host::session_docker {
+namespace centurion::capabilities::session_docker {
 
 /// Runs a bounded, noninteractive Docker control command from the trusted native caller.
 /// @param socket Trusted absolute path of a local Unix socket.
@@ -33,4 +33,4 @@ export [[nodiscard]] auto verify_inspection(std::string_view report, std::string
 export [[nodiscard]] auto verify_guest(std::filesystem::path const& socket, std::string_view id, std::string_view expected_name,
                                        std::chrono::steady_clock::time_point deadline) -> std::expected<void, std::string>;
 
-} // namespace centurion::host::session_docker
+} // namespace centurion::capabilities::session_docker

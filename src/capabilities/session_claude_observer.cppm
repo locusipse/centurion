@@ -1,11 +1,11 @@
 /// @file
 /// @brief Reads Claude lifecycle records and classifies the owned terminal's visible input surface.
-export module centurion.host.session_claude_observer;
+export module centurion.capabilities.session_claude_observer;
 
-import centurion.host.session_turn;
+import centurion.capabilities.session_turn;
 import std;
 
-namespace centurion::host::session_claude_observer {
+namespace centurion::capabilities::session_claude_observer {
 
 /// Whether the visible terminal establishes a safe Claude composer or shows a known decision prompt.
 export enum class screen_state {
@@ -39,4 +39,4 @@ export struct event {
 /// @return The event, or empty if the record is malformed, ambiguous, or belongs to another session.
 export [[nodiscard]] auto decode(std::string_view sanitized_json, std::string_view expected_session) -> std::optional<event>;
 
-} // namespace centurion::host::session_claude_observer
+} // namespace centurion::capabilities::session_claude_observer

@@ -2,12 +2,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.crypto;
-import centurion.host.session_turn;
+import centurion.capabilities.session_turn;
 import std;
 
 namespace {
 
-using namespace centurion::host::session_turn;
+using namespace centurion::capabilities::session_turn;
 
 constexpr auto session_id = "owned-session";
 constexpr auto turn_id    = "expected-turn";

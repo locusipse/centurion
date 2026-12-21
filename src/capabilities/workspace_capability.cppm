@@ -2,14 +2,14 @@
 /// @brief The `workspace.changes` capability: adapts the engine's call context to the snapshot
 /// reader, admits a call by the provenance of its definitions, and validates it against its grant. It reads the worktree and
 /// writes nothing in it; a successful snapshot is recorded in Centurion's store, and that row is the record.
-export module centurion.host.workspace_capability;
+export module centurion.capabilities.workspace_capability;
 
 import std;
 import centurion.capability;
-import centurion.host.agent_run;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.store_capability;
 
-namespace centurion::host::workspace_capability {
+namespace centurion::capabilities::workspace_capability {
 
 /// Builds the `workspace.changes` v1 capability. A call reads the worktree of the call's root run; it never creates one.
 /// It defaults to `run_again`, because a read repeats safely. It blocks a worker of the capability's own small pool until
@@ -26,4 +26,4 @@ namespace centurion::host::workspace_capability {
 export [[nodiscard]] auto make(agent_run::options settings = {}, store_capability::options store = {})
     -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::workspace_capability
+} // namespace centurion::capabilities::workspace_capability

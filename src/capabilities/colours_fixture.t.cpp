@@ -5,11 +5,11 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.colours_fixture;
+import centurion.capabilities.colours_fixture;
 
 namespace {
 
-namespace fixture = centurion::host::colours_fixture;
+namespace fixture = centurion::capabilities::colours_fixture;
 namespace fs      = std::filesystem;
 using enum fixture::notes;
 

@@ -2,13 +2,13 @@
 
 import std;
 import centurion.engine.json;
-import centurion.host.live_terminal;
-import centurion.host.live_terminal_feed;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.live_terminal_feed;
 
 namespace {
 
-namespace live = centurion::host::live_terminal;
-namespace feed = centurion::host::live_terminal_feed;
+namespace live = centurion::capabilities::live_terminal;
+namespace feed = centurion::capabilities::live_terminal_feed;
 namespace json = centurion::engine::json;
 
 } // namespace

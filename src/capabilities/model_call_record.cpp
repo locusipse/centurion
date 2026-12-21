@@ -1,16 +1,16 @@
 /// @file
 /// @brief The `model_calls` row of a finished turn or agent call.
-module centurion.host.model_call_record;
+module centurion.capabilities.model_call_record;
 
 import std;
 import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.log;
-import centurion.host.agent_contract;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
-namespace centurion::host::model_call_record {
+namespace centurion::capabilities::model_call_record {
 namespace {
 
 namespace json = engine::json;
@@ -118,4 +118,4 @@ void record(store_capability::options const& where, store::model_call_row row) {
 }
 /// @endcond
 
-} // namespace centurion::host::model_call_record
+} // namespace centurion::capabilities::model_call_record

@@ -1,11 +1,11 @@
 /// @file
 /// @brief Contains the live registry and enforces bounded, authorized views.
-module centurion.host.live_terminal;
+module centurion.capabilities.live_terminal;
 
 import std;
 import centurion.engine.crypto;
 
-namespace centurion::host::live_terminal {
+namespace centurion::capabilities::live_terminal {
 namespace {
 
 constexpr std::size_t   max_sessions     = 256;
@@ -209,4 +209,4 @@ auto registry::read(std::string_view principal, std::string_view id, std::uint64
   return {.state_ = availability::ready, .revision_ = current.revision_, .screen_ = current.frame_};
 }
 
-} // namespace centurion::host::live_terminal
+} // namespace centurion::capabilities::live_terminal

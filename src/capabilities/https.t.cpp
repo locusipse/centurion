@@ -14,11 +14,11 @@
 
 import std;
 import centurion.engine.async;
-import centurion.host.https;
+import centurion.capabilities.https;
 
 namespace {
 
-namespace https = centurion::host::https;
+namespace https = centurion::capabilities::https;
 namespace async = centurion::engine::async;
 using namespace std::chrono_literals;
 

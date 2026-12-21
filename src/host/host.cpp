@@ -9,21 +9,21 @@ import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.store;
-import centurion.host.agent_capability;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.anthropic_turn;
+import centurion.capabilities.agent_capability;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.anthropic_turn;
 import centurion.host.recording;
 import centurion.host.replay;
-import centurion.host.store_capability;
-import centurion.host.store_read_capability;
-import centurion.host.spec_annotations;
-import centurion.host.spec_capability;
-import centurion.host.workspace_capability;
-import centurion.host.workspace_changes;
-import centurion.host.workspace_read;
-import centurion.host.turn_capability;
-import centurion.host.turn_contract;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.store_read_capability;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.spec_capability;
+import centurion.capabilities.workspace_capability;
+import centurion.capabilities.workspace_changes;
+import centurion.capabilities.workspace_read;
+import centurion.capabilities.turn_capability;
+import centurion.capabilities.turn_contract;
 import centurion.store;
 
 namespace centurion::host {
@@ -107,28 +107,31 @@ auto add_agent_activity(engine::extension::registry& registry) -> std::expected<
     std::string      result_digest_;
     std::string_view source_;
   };
-  auto const versions = std::array<version, 3>{
-      version{1, agent_contract::input_schema_sha256(), agent_contract::result_schema_sha256(), agent_source},
-      version{2, agent_contract::input_schema_v2_sha256(), agent_contract::result_schema_v2_sha256(), agent_v2_source},
-      version{3, agent_contract::input_schema_v3_sha256(), agent_contract::result_schema_v3_sha256(), agent_v3_source}};
+  auto const versions = std::array<version, 3>{version{1, capabilities::agent_contract::input_schema_sha256(),
+                                                       capabilities::agent_contract::result_schema_sha256(), agent_source},
+                                               version{2, capabilities::agent_contract::input_schema_v2_sha256(),
+                                                       capabilities::agent_contract::result_schema_v2_sha256(), agent_v2_source},
+                                               version{3, capabilities::agent_contract::input_schema_v3_sha256(),
+                                                       capabilities::agent_contract::result_schema_v3_sha256(), agent_v3_source}};
   for (auto const& each : versions) {
-    auto const descriptor =
-        engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                               .name_                    = "agent",
-                                               .contract_version_        = each.contract_,
-                                               .input_schema_digest_     = each.input_digest_,
-                                               .result_schema_digest_    = each.result_digest_,
-                                               .result_nullable_         = false,
-                                               .effect_                  = engine::store::activity_effect::idempotent,
-                                               .required_capabilities_   = {std::string{agent_contract::capability_name}},
-                                               .max_concurrent_attempts_ = 4};
+    auto const descriptor = engine::extension::activity_descriptor{
+        .namespace_               = "centurion",
+        .name_                    = "agent",
+        .contract_version_        = each.contract_,
+        .input_schema_digest_     = each.input_digest_,
+        .result_schema_digest_    = each.result_digest_,
+        .result_nullable_         = false,
+        .effect_                  = engine::store::activity_effect::idempotent,
+        .required_capabilities_   = {std::string{capabilities::agent_contract::capability_name}},
+        .max_concurrent_attempts_ = 4};
     if (auto registered = registry.register_lua_activity(
             descriptor,
             engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{each.source_}});
         !registered) {
       return registered;
     }
-    if (auto authorized = registry.authorize(descriptor.qualified_name(), {std::string{agent_contract::capability_name}});
+    if (auto authorized =
+            registry.authorize(descriptor.qualified_name(), {std::string{capabilities::agent_contract::capability_name}});
         !authorized) {
       return authorized;
     }
@@ -137,130 +140,134 @@ auto add_agent_activity(engine::extension::registry& registry) -> std::expected<
 }
 
 auto add_workspace_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "workspace",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = workspace_changes::input_schema_sha256(),
-                                             .result_schema_digest_    = workspace_changes::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{workspace_changes::capability_name}},
-                                             .max_concurrent_attempts_ = 2};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "workspace",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::workspace_changes::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::workspace_changes::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::workspace_changes::capability_name}},
+      .max_concurrent_attempts_ = 2};
   if (auto registered = registry.register_lua_activity(
           descriptor,
           engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{workspace_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{workspace_changes::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::workspace_changes::capability_name}});
 }
 
 auto add_store_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "store",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = store_capability::input_schema_sha256(),
-                                             .result_schema_digest_    = store_capability::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{store_capability::capability_name}},
-                                             .max_concurrent_attempts_ = 2};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "store",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::store_capability::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::store_capability::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::store_capability::capability_name}},
+      .max_concurrent_attempts_ = 2};
   if (auto registered = registry.register_lua_activity(
           descriptor,
           engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{store_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{store_capability::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::store_capability::capability_name}});
 }
 
 auto add_store_read_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "store-read",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = store_read_capability::input_schema_sha256(),
-                                             .result_schema_digest_    = store_read_capability::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{store_read_capability::capability_name}},
-                                             .max_concurrent_attempts_ = 2};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "store-read",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::store_read_capability::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::store_read_capability::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::store_read_capability::capability_name}},
+      .max_concurrent_attempts_ = 2};
   if (auto registered = registry.register_lua_activity(
           descriptor,
           engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{store_read_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{store_read_capability::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::store_read_capability::capability_name}});
 }
 
 auto add_store_document_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "store-document",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = spec_annotations::input_schema_sha256(),
-                                             .result_schema_digest_    = spec_annotations::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{spec_annotations::capability_name}},
-                                             .max_concurrent_attempts_ = 2};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "store-document",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::spec_annotations::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::spec_annotations::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::spec_annotations::capability_name}},
+      .max_concurrent_attempts_ = 2};
   if (auto registered = registry.register_lua_activity(
           descriptor, engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1",
                                                              .source_  = std::string{store_document_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{spec_annotations::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::spec_annotations::capability_name}});
 }
 
 auto add_read_file_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "read_file",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = workspace_read::input_schema_sha256(),
-                                             .result_schema_digest_    = workspace_read::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{workspace_read::capability_name}},
-                                             .max_concurrent_attempts_ = 4};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "read_file",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::workspace_read::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::workspace_read::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::workspace_read::capability_name}},
+      .max_concurrent_attempts_ = 4};
   if (auto registered = registry.register_lua_activity(
           descriptor,
           engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1", .source_ = std::string{read_file_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{workspace_read::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::workspace_read::capability_name}});
 }
 
 auto add_turn_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
-  auto const descriptor =
-      engine::extension::activity_descriptor{.namespace_               = "centurion",
-                                             .name_                    = "turn",
-                                             .contract_version_        = 1,
-                                             .input_schema_digest_     = turn_contract::input_schema_sha256(),
-                                             .result_schema_digest_    = turn_contract::result_schema_sha256(),
-                                             .result_nullable_         = false,
-                                             .effect_                  = engine::store::activity_effect::idempotent,
-                                             .required_capabilities_   = {std::string{turn_contract::capability_name}},
-                                             .max_concurrent_attempts_ = 4};
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "turn",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::turn_contract::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::turn_contract::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::turn_contract::capability_name}},
+      .max_concurrent_attempts_ = 4};
   if (auto registered =
           registry.register_lua_activity(descriptor, engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1",
                                                                                             .source_ = std::string{turn_source}});
       !registered) {
     return registered;
   }
-  return registry.authorize(descriptor.qualified_name(), {std::string{turn_contract::capability_name}});
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::turn_contract::capability_name}});
 }
 
-auto worktree_resolver(agent_run::options agent) -> std::function<std::optional<std::filesystem::path>(std::string_view)> {
-  return [agent = std::move(agent)](std::string_view root_run_id) { return agent_run::worktree_path(root_run_id, agent); };
+auto worktree_resolver(capabilities::agent_run::options agent)
+    -> std::function<std::optional<std::filesystem::path>(std::string_view)> {
+  return [agent = std::move(agent)](std::string_view root_run_id) {
+    return capabilities::agent_run::worktree_path(root_run_id, agent);
+  };
 }
 
-auto migrate_store(std::filesystem::path const& database, store_capability::options store) -> std::expected<void, std::string> {
+auto migrate_store(std::filesystem::path const& database, capabilities::store_capability::options store)
+    -> std::expected<void, std::string> {
   if (!store.file_) {
     store.file_ = centurion::store::environment_location(database);
   }
@@ -279,7 +286,8 @@ namespace {
 
 // The store sits beside the engine's database unless a file is given. The capability is built from
 // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
-auto resolved_store(std::filesystem::path const& database, store_capability::options store) -> store_capability::options {
+auto resolved_store(std::filesystem::path const& database, capabilities::store_capability::options store)
+    -> capabilities::store_capability::options {
   if (!store.file_) {
     store.file_ = centurion::store::environment_location(database);
   }
@@ -292,8 +300,8 @@ auto resolved_store(std::filesystem::path const& database, store_capability::opt
 } // namespace
 
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
-                     agent_run::options agent, store_capability::options store, anthropic_turn::settings anthropic)
-    -> engine::runtime::runtime_options {
+                     capabilities::agent_run::options agent, capabilities::store_capability::options store,
+                     capabilities::anthropic_turn::settings anthropic) -> engine::runtime::runtime_options {
   store        = resolved_store(database, std::move(store));
   auto options = engine::runtime::runtime_options{
       .database_    = {.path_ = database.string()},
@@ -309,24 +317,25 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`
   // has no capability in a runtime of this kind: only the session workflow's own runtime grants it.
   capability::install(options,
-                      {agent_capability::make(agent, store), workspace_capability::make(agent, store),
-                       spec_capability::make(agent, store), store_capability::make(store), store_read_capability::make(store),
-                       workspace_read::make(), turn_capability::make(agent, std::move(store), std::move(anthropic))},
+                      {capabilities::agent_capability::make(agent, store), capabilities::workspace_capability::make(agent, store),
+                       capabilities::spec_capability::make(agent, store), capabilities::store_capability::make(store),
+                       capabilities::store_read_capability::make(store), capabilities::workspace_read::make(),
+                       capabilities::turn_capability::make(agent, std::move(store), std::move(anthropic))},
                       {.order_    = capability::check_order::after,
                        .reserved_ = {{"session.run", "session.run is reserved for the Centurion session workflow"}}});
   return options;
 }
 
 auto replay_runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
-                            std::shared_ptr<recording::file const> recordings, agent_run::options agent,
-                            store_capability::options store) -> engine::runtime::runtime_options {
+                            std::shared_ptr<recording::file const> recordings, capabilities::agent_run::options agent,
+                            capabilities::store_capability::options store) -> engine::runtime::runtime_options {
   store        = resolved_store(database, std::move(store));
   auto options = runtime_options(database, std::move(extensions), std::move(agent), store);
   // The real capabilities that start a CLI or make a connection leave the runtime: `turn.call`, and `agent.run`, which is
   // refused instead. The registry has no other of those names.
   std::erase_if(options.capabilities_, [](auto const& each) {
     auto const& name = each->descriptor().name_;
-    return name == turn_contract::capability_name || name == agent_contract::capability_name;
+    return name == capabilities::turn_contract::capability_name || name == capabilities::agent_contract::capability_name;
   });
   options.capabilities_.push_back(replay::make_turn(std::move(recordings), std::move(store)));
   for (auto& refusal : replay::make_refusals()) {

@@ -1,11 +1,11 @@
 /// @file
 /// @brief Classifies vendor headless stdout without returning its contents.
-export module centurion.host.session_stdout;
+export module centurion.capabilities.session_stdout;
 
 import std;
 import centurion.engine.json;
 
-namespace centurion::host::session_stdout {
+namespace centurion::capabilities::session_stdout {
 
 /// What the vendor's structured stdout establishes about a single invocation.
 export enum class outcome {
@@ -245,4 +245,4 @@ export [[nodiscard]] auto classify(std::string_view vendor, std::string_view byt
 /// @return The document whose root is an object with each top-level key once, or no value.
 export [[nodiscard]] auto strict_object(std::string_view text) -> std::optional<engine::json::document>;
 
-} // namespace centurion::host::session_stdout
+} // namespace centurion::capabilities::session_stdout

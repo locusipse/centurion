@@ -26,13 +26,13 @@ import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
-import centurion.host.agent_run;
-import centurion.host.anthropic_turn;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.anthropic_turn;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.resume;
-import centurion.host.store_capability;
-import centurion.host.telemetry;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.telemetry;
 import centurion.process.install;
 import centurion.store;
 
@@ -439,9 +439,9 @@ auto load_settings() -> std::expected<settings, std::string> {
       return std::unexpected(std::format("{}:{}: [anthropic] {} is a non-empty string", path.string(), found->line_, key));
     }
     if (key == "base_url") {
-      if (!host::anthropic_turn::base_url_allowed(found->string_)) {
+      if (!capabilities::anthropic_turn::base_url_allowed(found->string_)) {
         return std::unexpected(std::format("{}:{}: [anthropic] base_url is {} or a loopback http:// server", path.string(),
-                                           found->line_, host::anthropic_turn::default_base_url));
+                                           found->line_, capabilities::anthropic_turn::default_base_url));
       }
       loaded.anthropic_base_url_ = found->string_;
     } else {
@@ -545,8 +545,8 @@ namespace {
 
 // The `anthropic` vendor's settings: the key from the environment, read once here and never logged,
 // and `[anthropic]` of `config.toml`, whose errors `select_database` has already reported.
-auto anthropic_settings() -> host::anthropic_turn::settings {
-  auto out = host::anthropic_turn::settings{};
+auto anthropic_settings() -> capabilities::anthropic_turn::settings {
+  auto out = capabilities::anthropic_turn::settings{};
   if (auto const* key = std::getenv("ANTHROPIC_API_KEY"); key != nullptr && *key != '\0') {
     out.api_key_ = std::string{key};
   }
@@ -580,7 +580,7 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
   // name one directory. The store's file is derived from @p database.
-  auto const agent = host::agent_run::options{};
+  auto const agent = capabilities::agent_run::options{};
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
     // The models a start chose, and the run it resumes from, apply to every call of a run's tree.
@@ -593,7 +593,7 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     }
   } else {
     // An eval's store is its own file, never the one `CENTURION_STORE` names.
-    auto store      = host::store_capability::options{};
+    auto store      = capabilities::store_capability::options{};
     store.file_     = eval->store_file_;
     store.children_ = eval->children_;
     if (eval->replay_) {
@@ -634,7 +634,7 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     return std::unexpected(std::move(added.error()));
   }
   // Every capability call gets its span, and the agent, session and snapshot calls their metrics and logs.
-  if (auto observed = host::telemetry::observe_all(composed.options_.capabilities_); !observed) {
+  if (auto observed = capabilities::telemetry::observe_all(composed.options_.capabilities_); !observed) {
     return std::unexpected(std::move(observed.error()));
   }
   return composed;

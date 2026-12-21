@@ -12,11 +12,11 @@
 /// link files so that another process appears to hold them. A process that left the group and the session is not found; the
 /// call's own sandbox still binds it. Only macOS lists another process's group, session and start time this way; elsewhere
 /// no process is found.
-export module centurion.host.call_processes;
+export module centurion.capabilities.call_processes;
 
 import std;
 
-namespace centurion::host::call_processes {
+namespace centurion::capabilities::call_processes {
 
 /// What Centurion knows of a call's processes.
 export struct probe {
@@ -72,4 +72,4 @@ export [[nodiscard]] auto end_counted(probe const& what, std::function<bool(int)
 export [[nodiscard]] auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
                                                std::function<void(int)> refused) -> std::function<bool(int)>;
 
-} // namespace centurion::host::call_processes
+} // namespace centurion::capabilities::call_processes

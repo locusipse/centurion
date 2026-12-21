@@ -4,11 +4,11 @@
 #ifdef CENTURION_IMPULSOR_SESSION
 
 import std;
-import centurion.host.session_docker;
+import centurion.capabilities.session_docker;
 
 namespace {
 
-namespace docker = centurion::host::session_docker;
+namespace docker = centurion::capabilities::session_docker;
 using namespace std::chrono_literals;
 
 constexpr auto id   = "c588c410129c4d0137d78da37ad8c889351db322e5011c99edb3c4fad24c73e1";

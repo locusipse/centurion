@@ -1,9 +1,9 @@
 /// @file
 /// @brief Publishes approved file evidence for an activity receipt.
-export module centurion.host.retained_artifact;
+export module centurion.capabilities.retained_artifact;
 import std;
 
-namespace centurion::host::retained_artifact {
+namespace centurion::capabilities::retained_artifact {
 /// Identifies a verified blob without disclosing an operator path.
 export struct descriptor {
   std::string name_;   ///< Display and download name.
@@ -18,4 +18,4 @@ export struct descriptor {
 /// @return Receipt descriptor after publication, or no value when publication failed.
 export auto publish(std::filesystem::path const& directory, std::string_view name, std::string_view bytes)
     -> std::optional<descriptor>;
-} // namespace centurion::host::retained_artifact
+} // namespace centurion::capabilities::retained_artifact

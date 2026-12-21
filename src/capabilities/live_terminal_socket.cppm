@@ -1,11 +1,11 @@
 /// @file
 /// @brief The same-user local socket for the shared live terminal feed.
-export module centurion.host.live_terminal_socket;
+export module centurion.capabilities.live_terminal_socket;
 
 import std;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 
-namespace centurion::host::live_terminal_socket {
+namespace centurion::capabilities::live_terminal_socket {
 
 /// Owns a read-only local listener and removes its endpoint when it stops.
 export class server {
@@ -37,4 +37,4 @@ public:
 export auto call(std::filesystem::path const& path, std::string_view method, std::string_view arguments)
     -> std::expected<std::string, std::string>;
 
-} // namespace centurion::host::live_terminal_socket
+} // namespace centurion::capabilities::live_terminal_socket

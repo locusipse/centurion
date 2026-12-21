@@ -1,16 +1,16 @@
 /// @file
 /// @brief The `anthropic` vendor: request, events, result and the turn's coroutine.
-module centurion.host.anthropic_turn;
+module centurion.capabilities.anthropic_turn;
 
 import std;
 import centurion.engine.async;
 import centurion.engine.json;
-import centurion.host.https;
-import centurion.host.json_check;
-import centurion.host.session_stdout;
-import centurion.host.turn_contract;
+import centurion.capabilities.https;
+import centurion.capabilities.json_check;
+import centurion.capabilities.session_stdout;
+import centurion.capabilities.turn_contract;
 
-namespace centurion::host::anthropic_turn {
+namespace centurion::capabilities::anthropic_turn {
 namespace {
 
 namespace json   = engine::json;
@@ -916,4 +916,4 @@ auto run(turn_contract::input call, settings with, https::driver& on, turn_facts
   }
 }
 
-} // namespace centurion::host::anthropic_turn
+} // namespace centurion::capabilities::anthropic_turn

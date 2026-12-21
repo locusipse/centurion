@@ -16,12 +16,12 @@
 
 import std;
 import centurion.engine.crypto;
-import centurion.host.call_processes;
+import centurion.capabilities.call_processes;
 
 #ifdef __APPLE__
 namespace {
 
-namespace calls = centurion::host::call_processes;
+namespace calls = centurion::capabilities::call_processes;
 using namespace std::chrono_literals;
 using clock_type = std::chrono::system_clock;
 
@@ -483,6 +483,6 @@ TEST_CASE("the hook for a test signals only a process the test recorded, and onl
 }
 #else
 TEST_CASE("no process of a call is found where no mark names one", "[host][call_processes]") {
-  CHECK(centurion::host::call_processes::members({}).empty());
+  CHECK(centurion::capabilities::call_processes::members({}).empty());
 }
 #endif

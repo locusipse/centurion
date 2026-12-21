@@ -12,16 +12,16 @@
 import std;
 import centurion.engine.async;
 import centurion.engine.json;
-import centurion.host.anthropic_turn;
-import centurion.host.https;
-import centurion.host.turn_contract;
+import centurion.capabilities.anthropic_turn;
+import centurion.capabilities.https;
+import centurion.capabilities.turn_contract;
 
 namespace {
 
-namespace api   = centurion::host::anthropic_turn;
+namespace api   = centurion::capabilities::anthropic_turn;
 namespace async = centurion::engine::async;
 namespace json  = centurion::engine::json;
-namespace turn  = centurion::host::turn_contract;
+namespace turn  = centurion::capabilities::turn_contract;
 using namespace std::chrono_literals;
 
 #ifdef MSG_NOSIGNAL
@@ -213,7 +213,7 @@ auto run_turn(turn::input call, api::settings with, std::chrono::steady_clock::d
   auto out      = std::string{};
   auto body     = [](turn::input c, api::settings w, std::chrono::steady_clock::time_point until, api::progress_sink p,
                      std::string& result) -> async::task<void> {
-    result = co_await api::run(std::move(c), std::move(w), centurion::host::https::shared_driver(),
+    result = co_await api::run(std::move(c), std::move(w), centurion::capabilities::https::shared_driver(),
                                api::turn_facts{.deadline_ = until, .call_id_ = "c0ffee"}, std::move(p));
   };
   REQUIRE(scope.spawn(

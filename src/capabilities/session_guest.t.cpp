@@ -1,12 +1,12 @@
 #ifdef CENTURION_IMPULSOR_SESSION
 #include <catch2/catch_test_macros.hpp>
 
-import centurion.host.colours_fixture;
-import centurion.host.session_guest;
+import centurion.capabilities.colours_fixture;
+import centurion.capabilities.session_guest;
 
 TEST_CASE("guest fixture evidence admits only a recognized bounded checkpoint", "[host][colours]") {
-  namespace fixture = centurion::host::colours_fixture;
-  using centurion::host::session_guest::decode_checkpoint;
+  namespace fixture = centurion::capabilities::colours_fixture;
+  using centurion::capabilities::session_guest::decode_checkpoint;
 
   auto const final = decode_checkpoint("31\n");
   REQUIRE(final);

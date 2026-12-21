@@ -1,11 +1,11 @@
-module centurion.host.agent_contract;
+module centurion.capabilities.agent_contract;
 
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.session_stdout;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::agent_contract {
+namespace centurion::capabilities::agent_contract {
 namespace {
 
 namespace json = centurion::engine::json;
@@ -1793,4 +1793,4 @@ auto to_json(result value) -> std::expected<std::string, std::string> {
 }
 /// @endcond
 
-} // namespace centurion::host::agent_contract
+} // namespace centurion::capabilities::agent_contract

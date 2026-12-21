@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `store.put` capability.
-module centurion.host.store_capability;
+module centurion.capabilities.store_capability;
 
 import std;
 import centurion.capability;
@@ -10,7 +10,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.store;
 
-namespace centurion::host::store_capability {
+namespace centurion::capabilities::store_capability {
 namespace {
 
 namespace cap   = engine::capability;
@@ -1280,4 +1280,4 @@ auto make(options settings) -> std::shared_ptr<capability::declared_capability> 
 }
 /// @endcond
 
-} // namespace centurion::host::store_capability
+} // namespace centurion::capabilities::store_capability

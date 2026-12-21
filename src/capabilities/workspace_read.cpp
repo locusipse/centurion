@@ -7,7 +7,7 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
-module centurion.host.workspace_read;
+module centurion.capabilities.workspace_read;
 
 import std;
 import centurion.capability;
@@ -15,10 +15,10 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::workspace_read {
+namespace centurion::capabilities::workspace_read {
 namespace {
 
 namespace cap  = engine::capability;
@@ -422,4 +422,4 @@ auto make() -> std::shared_ptr<capability::declared_capability> {
 }
 /// @endcond
 
-} // namespace centurion::host::workspace_read
+} // namespace centurion::capabilities::workspace_read

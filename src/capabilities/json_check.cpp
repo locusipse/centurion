@@ -1,11 +1,11 @@
 /// @file
 /// @brief The structural JSON Schema check.
-module centurion.host.json_check;
+module centurion.capabilities.json_check;
 
 import std;
 import centurion.engine.json;
 
-namespace centurion::host::json_check {
+namespace centurion::capabilities::json_check {
 namespace {
 
 namespace json = engine::json;
@@ -235,4 +235,4 @@ auto violation(std::string_view schema_json, std::string_view instance_json) -> 
   return violation(schema->root(), instance->root());
 }
 
-} // namespace centurion::host::json_check
+} // namespace centurion::capabilities::json_check

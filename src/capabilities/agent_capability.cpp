@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `agent.run` capability.
-module centurion.host.agent_capability;
+module centurion.capabilities.agent_capability;
 
 import std;
 import centurion.capability;
@@ -9,14 +9,14 @@ import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.log;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.model_call_record;
-import centurion.host.store_capability;
-import centurion.host.telemetry;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.model_call_record;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.telemetry;
 import centurion.store;
 
-namespace centurion::host::agent_capability {
+namespace centurion::capabilities::agent_capability {
 namespace {
 
 namespace cap    = engine::capability;
@@ -223,4 +223,4 @@ auto make(agent_run::options settings, store_capability::options store) -> std::
 }
 /// @endcond
 
-} // namespace centurion::host::agent_capability
+} // namespace centurion::capabilities::agent_capability

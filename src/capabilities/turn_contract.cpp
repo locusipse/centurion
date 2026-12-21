@@ -1,14 +1,14 @@
 /// @file
 /// @brief The contract of `centurion.turn@1`.
-module centurion.host.turn_contract;
+module centurion.capabilities.turn_contract;
 
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::turn_contract {
+namespace centurion::capabilities::turn_contract {
 namespace {
 
 namespace json = engine::json;
@@ -779,4 +779,4 @@ auto to_result(input const& call, agent_contract::result const& ran, run_facts c
 }
 /// @endcond
 
-} // namespace centurion::host::turn_contract
+} // namespace centurion::capabilities::turn_contract

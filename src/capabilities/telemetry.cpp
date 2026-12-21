@@ -4,7 +4,7 @@ module;
 
 #include <unistd.h>
 
-module centurion.host.telemetry;
+module centurion.capabilities.telemetry;
 
 import std;
 import centurion.capability;
@@ -15,7 +15,7 @@ import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.telemetry;
 
-namespace centurion::host::telemetry {
+namespace centurion::capabilities::telemetry {
 
 namespace {
 
@@ -634,4 +634,4 @@ auto path_digest(std::string_view path) -> std::string {
   return engine::crypto::sha256_hex(path);
 }
 
-} // namespace centurion::host::telemetry
+} // namespace centurion::capabilities::telemetry

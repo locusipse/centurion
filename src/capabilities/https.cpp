@@ -4,11 +4,11 @@ module;
 
 #include <curl/curl.h>
 
-module centurion.host.https;
+module centurion.capabilities.https;
 
 import std;
 
-namespace centurion::host::https {
+namespace centurion::capabilities::https {
 namespace {
 
 using clock_type = std::chrono::steady_clock;
@@ -418,4 +418,4 @@ auto shared_driver() -> driver& {
   return one;
 }
 
-} // namespace centurion::host::https
+} // namespace centurion::capabilities::https

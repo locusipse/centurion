@@ -8,11 +8,11 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
-module centurion.host.colours_fixture;
+module centurion.capabilities.colours_fixture;
 
 import std;
 
-namespace centurion::host::colours_fixture {
+namespace centurion::capabilities::colours_fixture {
 namespace {
 
 constexpr auto notes_name = "NOTES.md";
@@ -168,4 +168,4 @@ auto verify(std::filesystem::path const& root, notes expected_notes, count expec
   return {};
 }
 
-} // namespace centurion::host::colours_fixture
+} // namespace centurion::capabilities::colours_fixture

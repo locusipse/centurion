@@ -4,13 +4,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import centurion.host.agent_contract;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.session_stdout;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
-namespace stdout_  = centurion::host::session_stdout;
+namespace contract = centurion::capabilities::agent_contract;
+namespace stdout_  = centurion::capabilities::session_stdout;
 using contract::outcome;
 
 // The tool names of a call's refused tool uses.

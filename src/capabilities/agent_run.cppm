@@ -4,13 +4,13 @@
 /// The runner takes an explicit `scope` instead of an engine `capability_context`, so it needs nothing from the engine
 /// that is not pinned today. The capability that adapts the context to the scope comes in a later step. On a build
 /// without `CENTURION_IMPULSOR_SESSION` the runner is a stub that always reports `launch_failure`.
-export module centurion.host.agent_run;
+export module centurion.capabilities.agent_run;
 
 import std;
-import centurion.host.agent_contract;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::agent_run {
+namespace centurion::capabilities::agent_run {
 
 /// Who is calling, as the engine reports it for one attempt.
 export struct scope {
@@ -175,4 +175,4 @@ export [[nodiscard]] auto codex_version_ok(std::string_view text) -> bool;
 /// @return True when `text` starts with a version at least `minimum`.
 export [[nodiscard]] auto version_at_least(std::string_view text, std::string_view minimum) -> bool;
 
-} // namespace centurion::host::agent_run
+} // namespace centurion::capabilities::agent_run

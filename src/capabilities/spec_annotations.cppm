@@ -4,20 +4,20 @@
 ///
 /// A version call reads one relative path of the root run's worktree without following a link, accepts UTF-8 only, and
 /// returns the text, its line count and the blob id the repository would give those bytes, all within 64 KiB. It writes
-/// nothing in the worktree, its index or the repository; the capability (`centurion.host.spec_capability`) writes the version
-/// and its answers to Centurion's store. A batch call returns a comment batch the store holds. This module holds the
+/// nothing in the worktree, its index or the repository; the capability (`centurion.capabilities.spec_capability`) writes the
+/// version and its answers to Centurion's store. A batch call returns a comment batch the store holds. This module holds the
 /// contract and the file read; the store is Centurion's, and the effect log keeps the results only as a
 /// by-product.
 module;
 
 #include <cstddef>
 
-export module centurion.host.spec_annotations;
+export module centurion.capabilities.spec_annotations;
 
 import std;
-import centurion.host.workspace_changes;
+import centurion.capabilities.workspace_changes;
 
-namespace centurion::host::spec_annotations {
+namespace centurion::capabilities::spec_annotations {
 
 /// The capability a bundle is granted to call `centurion.store-document@1`.
 export inline constexpr std::string_view capability_name = "store.document";
@@ -140,4 +140,4 @@ export [[nodiscard]] auto read(workspace_changes::request const& where, call con
 export [[nodiscard]] auto version_json(std::string_view run_id, std::int64_t revision, spec_text const& file, bool created)
     -> std::string;
 
-} // namespace centurion::host::spec_annotations
+} // namespace centurion::capabilities::spec_annotations

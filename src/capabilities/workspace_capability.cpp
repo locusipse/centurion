@@ -1,19 +1,19 @@
 /// @file
 /// @brief The `workspace.changes` capability.
-module centurion.host.workspace_capability;
+module centurion.capabilities.workspace_capability;
 
 import std;
 import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.store_capability;
-import centurion.host.workspace_changes;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.workspace_changes;
 import centurion.store;
 
-namespace centurion::host::workspace_capability {
+namespace centurion::capabilities::workspace_capability {
 namespace {
 
 namespace cap    = engine::capability;
@@ -274,4 +274,4 @@ auto make(agent_run::options settings, store_capability::options store) -> std::
 }
 /// @endcond
 
-} // namespace centurion::host::workspace_capability
+} // namespace centurion::capabilities::workspace_capability

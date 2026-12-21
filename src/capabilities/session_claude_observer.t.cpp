@@ -1,14 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.engine.crypto;
-import centurion.host.session_claude_observer;
-import centurion.host.session_turn;
+import centurion.capabilities.session_claude_observer;
+import centurion.capabilities.session_turn;
 import std;
 
 namespace {
 
-namespace observer = centurion::host::session_claude_observer;
-namespace turn     = centurion::host::session_turn;
+namespace observer = centurion::capabilities::session_claude_observer;
+namespace turn     = centurion::capabilities::session_turn;
 
 constexpr auto session    = "8b3a356c-1f9d-4cd7-9c9e-1905fc6e9123";
 constexpr auto local_turn = "colours-T-001";

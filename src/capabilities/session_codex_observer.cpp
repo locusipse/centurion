@@ -1,10 +1,10 @@
 /// @file
 /// @brief Identifies the pinned composer's frame and rejects known decision surfaces.
-module centurion.host.session_codex_observer;
+module centurion.capabilities.session_codex_observer;
 
 import std;
 
-namespace centurion::host::session_codex_observer {
+namespace centurion::capabilities::session_codex_observer {
 namespace {
 
 constexpr auto composer = "› Ask Codex to do anything";
@@ -150,4 +150,4 @@ auto readiness::blocked() const noexcept -> bool {
   return _blocked;
 }
 
-} // namespace centurion::host::session_codex_observer
+} // namespace centurion::capabilities::session_codex_observer

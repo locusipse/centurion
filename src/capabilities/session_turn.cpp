@@ -1,11 +1,11 @@
 /// @file
 /// @brief Implements the one-turn gate and handles refusals before forwarding inputs.
-module centurion.host.session_turn;
+module centurion.capabilities.session_turn;
 
 import centurion.engine.crypto;
 import std;
 
-namespace centurion::host::session_turn {
+namespace centurion::capabilities::session_turn {
 
 gate::gate(std::string session, std::string turn, std::string prompt_sha256)
     : _session(std::move(session)), _turn(std::move(turn)), _prompt_sha256(std::move(prompt_sha256)) {
@@ -109,4 +109,4 @@ auto gate::status() const noexcept -> state {
   return _state;
 }
 
-} // namespace centurion::host::session_turn
+} // namespace centurion::capabilities::session_turn

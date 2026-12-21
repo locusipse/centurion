@@ -22,8 +22,8 @@ import centurion.engine.json;
 import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.wire;
-import centurion.host.agent_run;
-import centurion.host.workspace_changes;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.workspace_changes;
 import centurion.store;
 
 namespace centurion::daemon {
@@ -32,7 +32,7 @@ namespace {
 
 namespace json    = engine::json;
 namespace wire    = engine::wire;
-namespace changes = host::workspace_changes;
+namespace changes = capabilities::workspace_changes;
 namespace fs      = std::filesystem;
 
 // The most bytes of one `ls-files` or `ls-tree` listing read.
@@ -215,8 +215,8 @@ auto git(workspace_reach const& reach, worktree const& tree, std::vector<std::st
 /// with no granted repository has no worktree to read.
 auto find_worktree(workspace_reach const& reach, std::string root_run_id) -> worktree {
   auto       found = worktree{.root_run_id_ = std::move(root_run_id), .real_ = {}, .repository_ = {}};
-  auto const where =
-      host::agent_run::worktree_path(found.root_run_id_, host::agent_run::options{.worktrees_root_ = reach.worktrees_root_});
+  auto const where = capabilities::agent_run::worktree_path(
+      found.root_run_id_, capabilities::agent_run::options{.worktrees_root_ = reach.worktrees_root_});
   if (!where) {
     return found;
   }

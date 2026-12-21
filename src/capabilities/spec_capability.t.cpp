@@ -13,10 +13,10 @@ import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.store;
 import centurion.host;
-import centurion.host.agent_run;
-import centurion.host.spec_annotations;
-import centurion.host.spec_capability;
-import centurion.host.store_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.spec_capability;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
 namespace {
@@ -26,7 +26,7 @@ namespace engine = centurion::engine;
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
 namespace host   = centurion::host;
-namespace sc     = centurion::host::store_capability;
+namespace sc     = centurion::capabilities::store_capability;
 namespace store  = centurion::store;
 
 constexpr auto root_id       = "01a2595a-7588-7988-8083-c03b5c56b70a";
@@ -71,11 +71,11 @@ class bench {
   fs::path _root;
 
 public:
-  fs::path                   repository_;
-  fs::path                   worktree_;
-  fs::path                   store_file_;
-  host::agent_run::options   settings_;
-  std::shared_ptr<sc::probe> probe_ = std::make_shared<sc::probe>();
+  fs::path                                    repository_;
+  fs::path                                    worktree_;
+  fs::path                                    store_file_;
+  centurion::capabilities::agent_run::options settings_;
+  std::shared_ptr<sc::probe>                  probe_ = std::make_shared<sc::probe>();
 
   bench() {
     auto pattern = (fs::temp_directory_path() / "centurion-spec-capability-XXXXXX").string();
@@ -117,7 +117,7 @@ public:
     if (disabled) {
       options.file_ = std::nullopt;
     }
-    return host::spec_capability::make(settings_, std::move(options));
+    return centurion::capabilities::spec_capability::make(settings_, std::move(options));
   }
 
   [[nodiscard]] auto grant() const -> std::string {

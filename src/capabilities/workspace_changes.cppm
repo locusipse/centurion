@@ -11,11 +11,11 @@ module;
 
 #include <cstddef>
 
-export module centurion.host.workspace_changes;
+export module centurion.capabilities.workspace_changes;
 
 import std;
 
-namespace centurion::host::workspace_changes {
+namespace centurion::capabilities::workspace_changes {
 
 /// The capability a bundle is granted to call `centurion.workspace@1`.
 export inline constexpr std::string_view capability_name = "workspace.changes";
@@ -189,4 +189,4 @@ export struct git_output {
 export [[nodiscard]] auto read_git(request const& where, std::vector<std::string> arguments, std::size_t limit)
     -> std::optional<git_output>;
 
-} // namespace centurion::host::workspace_changes
+} // namespace centurion::capabilities::workspace_changes

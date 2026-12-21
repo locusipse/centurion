@@ -3,12 +3,12 @@
 
 import std;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.session_stdout;
 
 namespace {
 
-namespace contract = centurion::host::agent_contract;
+namespace contract = centurion::capabilities::agent_contract;
 namespace json     = centurion::engine::json;
 
 // The tool names of a call's refused tool uses.
@@ -712,7 +712,7 @@ TEST_CASE("An answer whose escaping exceeds the result bound becomes answer_limi
 }
 
 TEST_CASE("a live tool use's target: a command's program, a file's path, never more than 512 bytes", "[agent_contract]") {
-  using centurion::host::session_stdout::claude_tool_fields;
+  using centurion::capabilities::session_stdout::claude_tool_fields;
   CHECK(contract::live_target("Bash", {}, std::string{"make"}) == "make");
   CHECK(contract::live_target("read_file", claude_tool_fields{.path_ = "src/main.c"}, std::nullopt) == "src/main.c");
   CHECK(contract::live_target("Read", claude_tool_fields{.file_path_ = "a.txt"}, std::nullopt) == "a.txt");

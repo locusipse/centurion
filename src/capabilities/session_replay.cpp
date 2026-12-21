@@ -1,4 +1,4 @@
-module centurion.host.session_replay;
+module centurion.capabilities.session_replay;
 
 import centurion.capability;
 import centurion.engine.async;
@@ -6,7 +6,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import std;
 
-namespace centurion::host::session_replay {
+namespace centurion::capabilities::session_replay {
 namespace {
 
 namespace cap  = engine::capability;
@@ -252,4 +252,4 @@ auto make(std::vector<record> approved) -> std::expected<std::shared_ptr<capabil
 }
 /// @endcond
 
-} // namespace centurion::host::session_replay
+} // namespace centurion::capabilities::session_replay

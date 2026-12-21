@@ -3,14 +3,14 @@
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
-import centurion.host.session_replay;
+import centurion.capabilities.session_replay;
 import std;
 
 namespace {
 
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
-namespace replay = centurion::host::session_replay;
+namespace replay = centurion::capabilities::session_replay;
 
 constexpr auto task_digest       = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 constexpr auto other_task_digest = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd";

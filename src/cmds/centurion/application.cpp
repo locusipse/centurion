@@ -13,7 +13,7 @@ import centurion.daemon;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.store;
 import centurion.host.colours_live;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 import centurion.host.session_run;
 #endif
 
@@ -72,14 +72,14 @@ auto colours_client(cmd::context& invocation, colours_run_arguments const& args)
   using colours_client       = host::colours_live::client;
   constexpr auto interactive = Selected == colours_client::codex_interactive;
   constexpr auto codex       = Selected != colours_client::claude_print;
-  auto           terminals   = std::shared_ptr<host::live_terminal::registry>{};
+  auto           terminals   = std::shared_ptr<capabilities::live_terminal::registry>{};
   if (args.live_terminals_) {
     // This runtime owns the guest and all runs that can enter its dedicated registry.
-    terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
+    terminals = std::make_shared<capabilities::live_terminal::registry>([](std::string_view principal, std::string_view) {
       if (principal != host::session_run::principal_name) {
-        return host::live_terminal::access::denied;
+        return capabilities::live_terminal::access::denied;
       }
-      return interactive ? host::live_terminal::access::screen : host::live_terminal::access::metadata;
+      return interactive ? capabilities::live_terminal::access::screen : capabilities::live_terminal::access::metadata;
     });
   }
   auto parallel = std::optional<std::array<std::string, 2>>{};

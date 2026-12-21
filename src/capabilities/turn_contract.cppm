@@ -7,12 +7,12 @@
 /// fixed transcript, passed as the prompt, and the reply is forced through a JSON schema built from the request's
 /// `response_schema` and `tools`: an answer, or a list of tool calls. The runner is `agent_run::run_turn`; this module
 /// holds the pure parts: the grant, the input, the transcript, the reply schema, and the result.
-export module centurion.host.turn_contract;
+export module centurion.capabilities.turn_contract;
 
 import std;
-import centurion.host.agent_contract;
+import centurion.capabilities.agent_contract;
 
-namespace centurion::host::turn_contract {
+namespace centurion::capabilities::turn_contract {
 
 /// The capability a bundle is granted to call `centurion.turn@1`.
 export inline constexpr std::string_view capability_name = "turn.call";
@@ -137,4 +137,4 @@ export [[nodiscard]] auto agent_input(input const& call) -> agent_contract::inpu
 export [[nodiscard]] auto to_result(input const& call, agent_contract::result const& ran, run_facts const& facts)
     -> std::expected<std::string, std::string>;
 
-} // namespace centurion::host::turn_contract
+} // namespace centurion::capabilities::turn_contract

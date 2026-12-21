@@ -1,6 +1,6 @@
 /// @file
 /// @brief The `turn.call` capability.
-module centurion.host.turn_capability;
+module centurion.capabilities.turn_capability;
 
 import std;
 import centurion.capability;
@@ -9,17 +9,17 @@ import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.log;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
-import centurion.host.anthropic_turn;
-import centurion.host.https;
-import centurion.host.model_call_record;
-import centurion.host.session_stdout;
-import centurion.host.store_capability;
-import centurion.host.turn_contract;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.anthropic_turn;
+import centurion.capabilities.https;
+import centurion.capabilities.model_call_record;
+import centurion.capabilities.session_stdout;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.turn_contract;
 import centurion.store;
 
-namespace centurion::host::turn_capability {
+namespace centurion::capabilities::turn_capability {
 namespace {
 
 namespace cap   = engine::capability;
@@ -393,4 +393,4 @@ auto make(agent_run::options settings, store_capability::options store, anthropi
 }
 /// @endcond
 
-} // namespace centurion::host::turn_capability
+} // namespace centurion::capabilities::turn_capability

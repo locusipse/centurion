@@ -11,16 +11,16 @@ module;
 #include <sys/wait.h>
 #include <unistd.h>
 
-module centurion.host.workspace_changes;
+module centurion.capabilities.workspace_changes;
 
 import std;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.host.agent_contract;
-import centurion.host.git_sandbox;
-import centurion.host.session_stdout;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::workspace_changes {
+namespace centurion::capabilities::workspace_changes {
 namespace {
 
 namespace json = centurion::engine::json;
@@ -946,4 +946,4 @@ auto blob_id(request const& where, std::string_view bytes) -> std::optional<std:
   }
 }
 
-} // namespace centurion::host::workspace_changes
+} // namespace centurion::capabilities::workspace_changes

@@ -9,15 +9,15 @@ module centurion.cmd.centurion.application;
 import std;
 import centurion.engine.commands;
 import centurion.engine.json;
-import centurion.host.live_terminal_discovery;
-import centurion.host.live_terminal_socket;
+import centurion.capabilities.live_terminal_discovery;
+import centurion.capabilities.live_terminal_socket;
 
 namespace centurion::cmd::centurion {
 namespace {
 
 namespace json      = engine::json;
-namespace socket    = host::live_terminal_socket;
-namespace discovery = host::live_terminal_discovery;
+namespace socket    = capabilities::live_terminal_socket;
+namespace discovery = capabilities::live_terminal_discovery;
 using namespace std::chrono_literals;
 
 auto display_text(std::string_view text) -> std::string {

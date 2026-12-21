@@ -2,7 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 #ifdef CENTURION_IMPULSOR_SESSION
 import impulsor.session;
 import impulsor.session.local;
@@ -10,7 +10,7 @@ import impulsor.session.local;
 
 namespace {
 
-using namespace centurion::host::live_terminal;
+using namespace centurion::capabilities::live_terminal;
 
 auto visible(std::string_view principal, std::string_view run) -> access {
   if (principal == "operator") {

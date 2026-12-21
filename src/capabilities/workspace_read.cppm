@@ -6,12 +6,12 @@
 /// from a handle on the repository, so a symbolic link anywhere on the path, or one swapped in during the read, cannot
 /// redirect it outside the repository. Only a regular file is read. Every end other than a refused grant is a result
 /// with an `outcome`, so a workflow can hand a failure back to a model as a tool result.
-export module centurion.host.workspace_read;
+export module centurion.capabilities.workspace_read;
 
 import std;
 import centurion.capability;
 
-namespace centurion::host::workspace_read {
+namespace centurion::capabilities::workspace_read {
 
 /// The capability a bundle is granted to call `centurion.read_file@1`.
 export inline constexpr std::string_view capability_name = "workspace.read";
@@ -79,4 +79,4 @@ export [[nodiscard]] auto read(input const& call, limits const& granted) -> std:
 /// @return The capability.
 export [[nodiscard]] auto make() -> std::shared_ptr<capability::declared_capability>;
 
-} // namespace centurion::host::workspace_read
+} // namespace centurion::capabilities::workspace_read

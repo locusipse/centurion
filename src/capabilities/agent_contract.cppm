@@ -8,12 +8,12 @@
 ///
 /// Everything here is pure: no process, no filesystem except `verify_repository`, no clock. It builds on every
 /// platform, with or without the Impulsor session library. The runner (`agent_run`) and the capability apply it.
-export module centurion.host.agent_contract;
+export module centurion.capabilities.agent_contract;
 
 import std;
-import centurion.host.session_stdout;
+import centurion.capabilities.session_stdout;
 
-namespace centurion::host::agent_contract {
+namespace centurion::capabilities::agent_contract {
 
 /// The capability a bundle is granted to call `centurion.agent@1`.
 export inline constexpr std::string_view capability_name = "agent.run";
@@ -610,4 +610,4 @@ export [[nodiscard]] auto parse_codex(std::string_view stdout_bytes, bool had_sc
 /// @return The JSON text of at most 98,304 bytes, or a fixed reason.
 export [[nodiscard]] auto to_json(result value) -> std::expected<std::string, std::string>;
 
-} // namespace centurion::host::agent_contract
+} // namespace centurion::capabilities::agent_contract

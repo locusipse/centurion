@@ -1,10 +1,10 @@
 /// @file
 /// @brief Resolves the fixed Colours tasks and vendor launch profiles for the controlled Linux guest.
-export module centurion.host.session_profile;
+export module centurion.capabilities.session_profile;
 
 import std;
 
-namespace centurion::host::session_profile {
+namespace centurion::capabilities::session_profile {
 
 /// Identity and deadline from the host's fixed Colours request.
 export struct request {
@@ -58,4 +58,4 @@ export [[nodiscard]] auto approved_task(std::string_view id, fixture_revision re
 /// @return The launch parameters, or a fixed message describing the invalid request.
 export [[nodiscard]] auto resolve(request const& wanted) -> std::expected<launch, std::string>;
 
-} // namespace centurion::host::session_profile
+} // namespace centurion::capabilities::session_profile

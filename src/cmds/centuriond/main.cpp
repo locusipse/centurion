@@ -3,7 +3,7 @@
 import std;
 import centurion.daemon;
 import centurion.engine.telemetry;
-import centurion.host.telemetry;
+import centurion.capabilities.telemetry;
 
 /// Composes Centurion for the database the command line selects and runs `serve`, or the command @p argv selects.
 /// @param argc Argument count.
@@ -20,9 +20,9 @@ auto main(int argc, char** argv) -> int {
   // the home's `config.toml`. Telemetry: exported only when OTEL_EXPORTER_OTLP_ENDPOINT names a
   // loopback collector, or a remote one with CENTURION_OTLP_ALLOW_REMOTE=1; a refused endpoint is reported once on stderr and
   // nothing is sent. Installed first, so the store's open and migration are logged too, and kept until the command returns.
-  auto const telemetry = centurion::host::telemetry::install(centurion::engine::telemetry::process_environment(),
-                                                             centurion::host::telemetry::daemon_service,
-                                                             centurion::host::telemetry::stderr_logs::all);
+  auto const telemetry = centurion::capabilities::telemetry::install(centurion::engine::telemetry::process_environment(),
+                                                                     centurion::capabilities::telemetry::daemon_service,
+                                                                     centurion::capabilities::telemetry::stderr_logs::all);
   auto const database  = centurion::daemon::select_database(arguments);
   if (!database) {
     std::cerr << "error: " << database.error() << '\n';

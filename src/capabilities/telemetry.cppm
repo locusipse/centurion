@@ -5,7 +5,7 @@
 ///
 /// Nothing here reads or copies a prompt, a response, a tool's input or output, a file path or file content: spans,
 /// metric points and log records carry ids, names, counts, sizes, durations, outcomes and codes.
-export module centurion.host.telemetry;
+export module centurion.capabilities.telemetry;
 
 import std;
 import centurion.capability;
@@ -13,7 +13,7 @@ import centurion.engine.capability;
 import centurion.engine.log;
 import centurion.engine.telemetry;
 
-export namespace centurion::host::telemetry {
+export namespace centurion::capabilities::telemetry {
 
 /// The span each capability call gets, a child of its run's span.
 inline constexpr std::string_view capability_span = "centurion.capability";
@@ -154,4 +154,4 @@ void call_processes_ended(engine::capability::capability_context const& context,
 /// @return The digest.
 [[nodiscard]] auto path_digest(std::string_view path) -> std::string;
 
-} // namespace centurion::host::telemetry
+} // namespace centurion::capabilities::telemetry

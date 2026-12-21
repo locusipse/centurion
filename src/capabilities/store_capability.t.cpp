@@ -18,7 +18,7 @@ import centurion.engine.store;
 import centurion.engine.store.sqlite;
 import centurion.engine.workflow;
 import centurion.host;
-import centurion.host.store_capability;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
 namespace {
@@ -28,7 +28,7 @@ namespace engine = centurion::engine;
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
 namespace host   = centurion::host;
-namespace sc     = centurion::host::store_capability;
+namespace sc     = centurion::capabilities::store_capability;
 namespace store  = centurion::store;
 
 /// A directory that exists for one test.

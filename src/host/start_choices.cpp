@@ -4,8 +4,8 @@ module centurion.host.start_choices;
 
 import std;
 import centurion.engine.store;
-import centurion.host.agent_contract;
-import centurion.host.turn_contract;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.turn_contract;
 import centurion.store;
 
 namespace centurion::host::start_choices {
@@ -37,19 +37,19 @@ auto split(std::string_view text, char separator) -> std::vector<std::string_vie
 
 /// The models of one grant, by vendor.
 struct granted {
-  std::string_view             capability_;
-  agent_contract::vendor_lists models_;
+  std::string_view                           capability_;
+  capabilities::agent_contract::vendor_lists models_;
 };
 
 auto read_grants(std::span<engine::store::capability_grant const> grants) -> std::vector<granted> {
   auto out = std::vector<granted>{};
   for (auto const& grant : grants) {
     if (grant.capability_ == "agent.run") {
-      if (auto limits = agent_contract::validate_limits(grant.limits_json_)) {
+      if (auto limits = capabilities::agent_contract::validate_limits(grant.limits_json_)) {
         out.push_back({"agent.run", std::move(limits->models_)});
       }
     } else if (grant.capability_ == "turn.call") {
-      if (auto limits = turn_contract::validate_limits(grant.limits_json_)) {
+      if (auto limits = capabilities::turn_contract::validate_limits(grant.limits_json_)) {
         out.push_back({"turn.call", std::move(limits->models_)});
       }
     }
@@ -58,7 +58,7 @@ auto read_grants(std::span<engine::store::capability_grant const> grants) -> std
 }
 
 auto lists(granted const& grant, std::string_view vendor, std::string_view model) -> bool {
-  return std::ranges::contains(agent_contract::for_vendor(grant.models_, vendor), model);
+  return std::ranges::contains(capabilities::agent_contract::for_vendor(grant.models_, vendor), model);
 }
 
 } // namespace
@@ -89,7 +89,7 @@ auto check_models_granted(store::start_models const& models, std::span<engine::s
   for (auto const& [vendor, model] : models.vendors_) {
     auto named = false;
     for (auto const& grant : known) {
-      if (agent_contract::for_vendor(grant.models_, vendor).empty()) {
+      if (capabilities::agent_contract::for_vendor(grant.models_, vendor).empty()) {
         continue;
       }
       named = true;

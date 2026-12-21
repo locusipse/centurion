@@ -1,9 +1,9 @@
-module centurion.host.session_claude_observer;
+module centurion.capabilities.session_claude_observer;
 
 import centurion.engine.json;
 import std;
 
-namespace centurion::host::session_claude_observer {
+namespace centurion::capabilities::session_claude_observer {
 namespace {
 
 namespace json = centurion::engine::json;
@@ -170,4 +170,4 @@ auto decode(std::string_view sanitized_json, std::string_view expected_session) 
 
 /// @endcond
 
-} // namespace centurion::host::session_claude_observer
+} // namespace centurion::capabilities::session_claude_observer

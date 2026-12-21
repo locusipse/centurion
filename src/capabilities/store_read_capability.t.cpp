@@ -18,8 +18,8 @@ import centurion.engine.store;
 import centurion.engine.store.sqlite;
 import centurion.engine.workflow;
 import centurion.host;
-import centurion.host.store_capability;
-import centurion.host.store_read_capability;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.store_read_capability;
 import centurion.store;
 
 namespace {
@@ -29,8 +29,8 @@ namespace engine = centurion::engine;
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
 namespace host   = centurion::host;
-namespace sc     = centurion::host::store_capability;
-namespace sr     = centurion::host::store_read_capability;
+namespace sc     = centurion::capabilities::store_capability;
+namespace sr     = centurion::capabilities::store_read_capability;
 namespace store  = centurion::store;
 namespace sqlite = centurion::engine::store::sqlite;
 
