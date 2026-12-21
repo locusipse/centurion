@@ -7,6 +7,11 @@ add_subdirectory(libs/supervisor)
 
 add_subdirectory(libs/capability)
 
+# The host composes the capabilities; no capability imports the host.
+centurion_allow_domain_dependency(host capabilities)
+
+add_subdirectory(capabilities)
+
 add_subdirectory(host)
 
 add_subdirectory(process)
