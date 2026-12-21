@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Every capability stands on one base, `centurion.capability`, which owns who
+  may call it (declared, with no default), the reading of a grant's limits, the
+  refusal helper, the lazily started worker pool and the start-time check of a
+  grant. The host's chain of grant checks is a loop over the capabilities that
+  keeps today's order. Nothing a caller sees changes: failure codes, descriptors,
+  schema digests, retry flags and start refusals are the same, and a test pins
+  each descriptor. `process.exec`, `clock` and `session.run` are declared open
+  to every origin, with the reason recorded in the code.
 - Codex calls run under a permission profile the host writes for each call, in
   place of `--sandbox` (which in Codex 0.179.0 reads the whole disk): a call
   reads its worktree, the grant's `read_dirs`, its own temporary directory, the
