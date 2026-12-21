@@ -1,6 +1,7 @@
 // The trusted entry uses a private database and accepts only a durable session receipt.
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
@@ -156,8 +157,9 @@ auto requests(std::filesystem::path const& database, std::shared_ptr<fixture_cap
           .source_         = source,
           .input_json_     = "{}",
           .limits_json_    = R"({"fixtures":["synthetic"]})",
-          .implementation_ = std::move(implementation),
-          .timeout_        = 4s};
+          .implementation_ = centurion::capability::declare(
+              std::move(implementation), centurion::capability::admission::open("a test double that enforces nothing")),
+          .timeout_ = 4s};
 }
 
 } // namespace

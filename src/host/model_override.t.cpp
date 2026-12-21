@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
@@ -38,10 +39,16 @@ public:
   }
 };
 
+/// The double, declared as the capability it stands in for: open, because it enforces nothing.
+auto declared(std::shared_ptr<cap::capability> inner) -> std::shared_ptr<centurion::capability::declared_capability> {
+  return centurion::capability::declare(std::move(inner),
+                                        centurion::capability::admission::open("a test double that enforces nothing"));
+}
+
 /// What the wrapped capability received when the wrapper was called with @p input.
 auto received(std::map<std::string, std::string, std::less<>> models, std::string_view input) -> std::string {
   auto inner   = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
-  auto wrapped = centurion::host::model_override::wrap(inner, std::move(models));
+  auto wrapped = centurion::host::model_override::wrap(declared(inner), std::move(models));
   CHECK(wrapped->descriptor().name_ == "turn.call");
   auto data     = json::document::parse(input);
   auto limits   = json::document::parse("{}");
@@ -107,7 +114,7 @@ TEST_CASE("a start's model for an old model wins over its model for the vendor",
 
 TEST_CASE("a call whose models cannot be read is refused before the capability sees it", "[host][model_override]") {
   auto inner    = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
-  auto wrapped  = centurion::host::model_override::wrap_chosen(inner, [](cap::capability_context const&) {
+  auto wrapped  = centurion::host::model_override::wrap_chosen(declared(inner), [](cap::capability_context const&) {
     return std::expected<std::optional<store::start_models>, std::string>{std::unexpected(std::string{"unreadable"})};
   });
   auto data     = json::document::parse(R"({"vendor":"claude","model":"sonnet"})");

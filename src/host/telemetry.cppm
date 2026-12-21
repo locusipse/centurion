@@ -8,6 +8,7 @@
 export module centurion.host.telemetry;
 
 import std;
+import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.log;
 import centurion.engine.telemetry;
@@ -89,9 +90,9 @@ public:
 /// `centurion.snapshot.duration` for `workspace.changes`; and logs an agent or session run's start, exit or
 /// failure and a snapshot recorded or failed. The call itself, its input and its result are unchanged.
 /// @param inner The capability.
-/// @return The wrapped capability, with @p inner's descriptor.
-[[nodiscard]] auto observe(std::shared_ptr<engine::capability::capability> inner)
-    -> std::shared_ptr<engine::capability::capability>;
+/// @return The wrapped capability, with @p inner's descriptor and admission.
+[[nodiscard]] auto observe(std::shared_ptr<capability::declared_capability> inner)
+    -> std::shared_ptr<capability::declared_capability>;
 
 /// Returns the capability @p wrapped wraps, or @p wrapped itself when it is not wrapped: what a host that looks a
 /// capability up by its type, such as `serve` binding `spec.review`, casts.

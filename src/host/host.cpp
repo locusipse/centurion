@@ -3,6 +3,7 @@
 module centurion.host;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -293,81 +294,27 @@ auto resolved_store(std::filesystem::path const& database, store_capability::opt
 auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,
                      agent_run::options agent, store_capability::options store, anthropic_turn::settings anthropic)
     -> engine::runtime::runtime_options {
-  store = resolved_store(database, std::move(store));
-  return engine::runtime::runtime_options{
-      .database_   = {.path_ = database.string()},
-      .extensions_ = std::move(extensions),
-      .worker_id_  = std::string(worker_id),
-      .lua_modules_ =
-          {engine::runtime::lua_module{.name_   = std::string{workflow_module},
-                                       .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
-           engine::runtime::lua_module{.name_   = std::string{delivery_module},
-                                       .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)},
-           engine::runtime::lua_module{.name_   = std::string{eval_module},
-                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}},
-      .capabilities_ = {agent_capability::make(agent, store), workspace_capability::make(agent, store),
-                        spec_capability::make(agent, store), store_capability::make(store), store_read_capability::make(store),
-                        workspace_read::make(), turn_capability::make(agent, std::move(store), std::move(anthropic))},
-      .grant_policy_ = [](std::string_view,
-                          std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
-        for (auto const& grant : grants) {
-          if (grant.capability_ == "session.run") {
-            return std::unexpected("session.run is reserved for the Centurion session workflow");
-          }
-          if (grant.capability_ == agent_contract::capability_name) {
-            auto const limits = agent_contract::validate_limits(grant.limits_json_);
-            if (!limits) {
-              return std::unexpected("agent.run limits refused: " + limits.error());
-            }
-            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
-              return std::unexpected("agent.run limits refused: " + on_disk.error());
-            }
-          }
-          if (grant.capability_ == workspace_changes::capability_name) {
-            auto const limits = workspace_changes::validate_limits(grant.limits_json_);
-            if (!limits) {
-              return std::unexpected("workspace.changes limits refused: " + limits.error());
-            }
-            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
-              return std::unexpected("workspace.changes limits refused: " + on_disk.error());
-            }
-          }
-          if (grant.capability_ == turn_contract::capability_name) {
-            if (auto const limits = turn_contract::validate_limits(grant.limits_json_); !limits) {
-              return std::unexpected("turn.call limits refused: " + limits.error());
-            }
-          }
-          if (grant.capability_ == workspace_read::capability_name) {
-            auto const limits = workspace_read::validate_limits(grant.limits_json_);
-            if (!limits) {
-              return std::unexpected("workspace.read limits refused: " + limits.error());
-            }
-            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
-              return std::unexpected("workspace.read limits refused: " + on_disk.error());
-            }
-          }
-          if (grant.capability_ == store_capability::capability_name) {
-            if (auto const limits = store_capability::validate_limits(grant.limits_json_); !limits) {
-              return std::unexpected("store.put limits refused: " + limits.error());
-            }
-          }
-          if (grant.capability_ == store_read_capability::capability_name) {
-            if (auto const limits = store_read_capability::validate_limits(grant.limits_json_); !limits) {
-              return std::unexpected("store.read limits refused: " + limits.error());
-            }
-          }
-          if (grant.capability_ == spec_annotations::capability_name) {
-            auto const limits = spec_annotations::validate_limits(grant.limits_json_);
-            if (!limits) {
-              return std::unexpected("store.document limits refused: " + limits.error());
-            }
-            if (auto on_disk = agent_contract::verify_repository(limits->repository_); !on_disk) {
-              return std::unexpected("store.document limits refused: " + on_disk.error());
-            }
-          }
-        }
-        return {};
-      }};
+  store        = resolved_store(database, std::move(store));
+  auto options = engine::runtime::runtime_options{
+      .database_    = {.path_ = database.string()},
+      .extensions_  = std::move(extensions),
+      .worker_id_   = std::string(worker_id),
+      .lua_modules_ = {
+          engine::runtime::lua_module{.name_   = std::string{workflow_module},
+                                      .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
+          engine::runtime::lua_module{.name_   = std::string{delivery_module},
+                                      .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)},
+          engine::runtime::lua_module{.name_   = std::string{eval_module},
+                                      .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
+  // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`
+  // has no capability in a runtime of this kind: only the session workflow's own runtime grants it.
+  capability::install(options,
+                      {agent_capability::make(agent, store), workspace_capability::make(agent, store),
+                       spec_capability::make(agent, store), store_capability::make(store), store_read_capability::make(store),
+                       workspace_read::make(), turn_capability::make(agent, std::move(store), std::move(anthropic))},
+                      {.order_    = capability::check_order::after,
+                       .reserved_ = {{"session.run", "session.run is reserved for the Centurion session workflow"}}});
+  return options;
 }
 
 auto replay_runtime_options(std::filesystem::path const& database, std::shared_ptr<engine::extension::registry> extensions,

@@ -14,6 +14,7 @@ module centurion.daemon;
 import std;
 import etcli;
 import etcli.run;
+import centurion.capability;
 import centurion.config;
 import centurion.engine.async;
 import centurion.engine.client;
@@ -607,8 +608,8 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
       composed.options_ = host::runtime_options(database, composed.extensions_, agent, store, anthropic_settings());
       if (!eval->models_.empty()) {
         for (auto& each : composed.options_.capabilities_) {
-          if (each->descriptor().name_ == "turn.call") {
-            each = host::model_override::wrap(std::move(each), eval->models_);
+          if (auto declared = capability::as_declared(each); declared && declared->descriptor().name_ == "turn.call") {
+            each = host::model_override::wrap(std::move(declared), eval->models_);
           }
         }
       }

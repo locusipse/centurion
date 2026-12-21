@@ -265,9 +265,9 @@ auto inputs(profile selected) -> std::array<std::string, 3> {
 
 } // namespace
 
-auto run(std::filesystem::path const& directory, profile selected, std::shared_ptr<engine::capability::capability> implementation,
-         std::shared_ptr<live_terminal::registry> terminals, bool first_task_only, bool three_way)
-    -> std::expected<engine::store::workflow_run, std::string> {
+auto run(std::filesystem::path const& directory, profile selected,
+         std::shared_ptr<capability::declared_capability> implementation, std::shared_ptr<live_terminal::registry> terminals,
+         bool first_task_only, bool three_way) -> std::expected<engine::store::workflow_run, std::string> {
   if (!directory.is_absolute() || ::mkdir(directory.c_str(), 0700) != 0) {
     return std::unexpected("Colours requires a new absolute run directory");
   }

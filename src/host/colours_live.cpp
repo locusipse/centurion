@@ -3,6 +3,7 @@
 module centurion.host.colours_live;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
@@ -212,7 +213,7 @@ auto receipt(request const& guest, std::string_view task, std::string_view outco
   return std::unexpected(cap::capability_failure{.code_ = "receipt_error", .message_ = "could not encode the session receipt"});
 }
 
-class live final : public cap::capability {
+class live {
   request                                 _guest;
   std::string_view                        _name;
   std::unique_ptr<async::thread_executor> _executor;
@@ -230,16 +231,25 @@ class live final : public cap::capability {
       .implementation_       = "docker-claude-print"};
 
 public:
+  static constexpr auto admission_policy = capability::admission::open(
+      "it calls only the one reviewed guest it was built for, and refuses any grant that does not name that guest's profile");
+  using limits = json::value;
+
+  /// The grant is compared with the reviewed profile at each call.
+  static auto parse_limits(json::value granted) -> std::expected<json::value, std::string> {
+    return granted;
+  }
+
   explicit live(request guest, std::string_view name, bool dedicated = false)
       : _guest(std::move(guest)), _name(name), _executor(dedicated ? std::make_unique<async::thread_executor>() : nullptr) {
     _descriptor.implementation_ = implementation(_guest);
   }
 
-  auto descriptor() const -> cap::capability_descriptor const& override {
+  auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+  auto run(cap::capability_context context, json::value input, json::value const& granted) -> async::task<cap::call_outcome> {
     auto const request      = session_profile::request{.vendor_      = read_text(input, "vendor"),
                                                        .mode_        = read_text(input, "mode"),
                                                        .fixture_     = read_text(input, "fixture"),
@@ -249,11 +259,11 @@ public:
                                                        .deadline_ms_ = read_deadline(input)};
     auto const keys         = std::array{"vendor", "mode", "fixture", "profile"};
     auto const input_object = input.get_object();
-    auto const limit_object = limits.get_object();
+    auto const limit_object = granted.get_object();
     if (!input_object || input_object->size() != 7 || !limit_object || limit_object->size() != 5 ||
         request.profile_ != profile(_guest) || request.fixture_ != session_profile::fixture_id(_guest.fixture_revision_) ||
-        request.deadline_ms_ > read_deadline(limits) ||
-        !std::ranges::all_of(keys, [&](std::string_view key) { return read_text(input, key) == read_text(limits, key); })) {
+        request.deadline_ms_ > read_deadline(granted) ||
+        !std::ranges::all_of(keys, [&](std::string_view key) { return read_text(input, key) == read_text(granted, key); })) {
       co_return std::unexpected(
           cap::capability_failure{.code_ = "profile_denied", .message_ = "the grant did not allow the profile"});
     }
@@ -358,27 +368,35 @@ public:
   }
 };
 
-class parallel_live final : public cap::capability {
+class parallel_live {
   std::array<std::unique_ptr<live>, 3> _workers;
 
 public:
+  static constexpr auto admission_policy = capability::admission::open(
+      "it hands each call to the one reviewed guest of its task, which refuses a grant that does not name that guest's profile");
+  using limits = json::value;
+
+  static auto parse_limits(json::value granted) -> std::expected<json::value, std::string> {
+    return granted;
+  }
+
   explicit parallel_live(std::array<request, 3> guests) {
     for (std::size_t index = 0; index < _workers.size(); ++index) {
       _workers[index] = std::make_unique<live>(std::move(guests[index]), parallel_names[index], true);
     }
   }
 
-  auto descriptor() const -> cap::capability_descriptor const& override {
+  auto descriptor() const -> cap::capability_descriptor const& {
     return _workers.front()->descriptor();
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
+  auto run(cap::capability_context context, json::value input, json::value const& granted) -> async::task<cap::call_outcome> {
     auto const selected = std::ranges::find(parallel_tasks, read_text(input, "task"));
     if (selected == parallel_tasks.end()) {
       co_return std::unexpected(
           cap::capability_failure{.code_ = "profile_denied", .message_ = "task has no parallel Colours guest"});
     }
-    co_return co_await _workers[static_cast<std::size_t>(selected - parallel_tasks.begin())]->call(context, input, limits);
+    co_return co_await _workers[static_cast<std::size_t>(selected - parallel_tasks.begin())]->run(context, input, granted);
   }
 };
 
@@ -439,7 +457,7 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
       return std::unexpected(guests.error());
     }
     return colours_session::run(invocation.directory_, colours_session::profile::codex_interactive,
-                                std::make_shared<parallel_live>(std::move(*guests)), invocation.terminals_, false, true);
+                                capability::make<parallel_live>(std::move(*guests)), invocation.terminals_, false, true);
   }
   if (auto checked = preflight(invocation, guest_name(invocation)); !checked) {
     return std::unexpected(std::move(checked.error()));
@@ -448,7 +466,7 @@ auto run(request const& invocation) -> std::expected<engine::store::workflow_run
                               interactive(invocation) ? colours_session::profile::codex_interactive
                               : codex(invocation)     ? colours_session::profile::codex_exec
                                                       : colours_session::profile::claude_print,
-                              std::make_shared<live>(invocation, guest_name(invocation)), invocation.terminals_,
+                              capability::make<live>(invocation, guest_name(invocation)), invocation.terminals_,
                               codex(invocation) && !invocation.all_tasks_);
 }
 
@@ -465,8 +483,8 @@ auto run_reviewed(request const& invocation, reviewed_launch review) -> std::exp
   }
   auto prepared              = invocation;
   prepared.fixture_revision_ = session_profile::fixture_revision::workbench;
-  auto const factory =
-      [&](colours_session::preflight_report const& checked) -> std::expected<std::shared_ptr<cap::capability>, std::string> {
+  auto const factory         = [&](colours_session::preflight_report const& checked)
+      -> std::expected<std::shared_ptr<capability::declared_capability>, std::string> {
     auto approval = json::writer{}
                         .begin_object()
                         .key("submission_sha256")
@@ -499,14 +517,14 @@ auto run_reviewed(request const& invocation, reviewed_launch review) -> std::exp
       if (auto checked_guest = preflight(prepared, name); !checked_guest) {
         return std::unexpected(checked_guest.error());
       }
-      return std::make_shared<live>(prepared, name);
+      return capability::make<live>(prepared, name);
     }
 
     auto guests = checked_parallel_guests(prepared);
     if (!guests) {
       return std::unexpected(guests.error());
     }
-    return std::make_shared<parallel_live>(std::move(*guests));
+    return capability::make<parallel_live>(std::move(*guests));
   };
   auto const selected =
       interactive(invocation) ? colours_session::profile::codex_interactive : colours_session::profile::codex_exec;

@@ -3,6 +3,7 @@
 module centurion.host.model_override;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
@@ -15,16 +16,12 @@ namespace {
 namespace cap  = engine::capability;
 namespace json = engine::json;
 
-class overriding final : public cap::capability {
-  std::shared_ptr<cap::capability> _inner;
-  chooser                          _models;
+class overriding final : public centurion::capability::forwarding {
+  chooser _models;
 
 public:
-  overriding(std::shared_ptr<cap::capability> inner, chooser models) : _inner(std::move(inner)), _models(std::move(models)) {
-  }
-
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
-    return _inner->descriptor();
+  overriding(std::shared_ptr<centurion::capability::declared_capability> inner, chooser models)
+      : forwarding(std::move(inner)), _models(std::move(models)) {
   }
 
   auto call(cap::capability_context context, json::value input, json::value limits)
@@ -37,13 +34,13 @@ public:
                                   .retryable_ = false});
     }
     if (!*chosen) {
-      co_return co_await _inner->call(std::move(context), input, limits);
+      co_return co_await inner()->call(std::move(context), input, limits);
     }
     auto const rewritten = apply(**chosen, input);
     if (!rewritten) {
-      co_return co_await _inner->call(std::move(context), input, limits);
+      co_return co_await inner()->call(std::move(context), input, limits);
     }
-    co_return co_await _inner->call(std::move(context), rewritten->root(), limits);
+    co_return co_await inner()->call(std::move(context), rewritten->root(), limits);
   }
 };
 
@@ -80,16 +77,16 @@ auto apply(store::start_models const& models, engine::json::value input) -> std:
   return parsed ? std::optional<json::document>{std::move(*parsed)} : std::nullopt;
 }
 
-auto wrap(std::shared_ptr<engine::capability::capability> inner, std::map<std::string, std::string, std::less<>> models)
-    -> std::shared_ptr<engine::capability::capability> {
+auto wrap(std::shared_ptr<capability::declared_capability> inner, std::map<std::string, std::string, std::less<>> models)
+    -> std::shared_ptr<capability::declared_capability> {
   auto chosen     = store::start_models{};
   chosen.vendors_ = std::move(models);
   return wrap_chosen(std::move(inner),
                      [chosen = std::move(chosen)](cap::capability_context const&) { return std::optional{chosen}; });
 }
 
-auto wrap_chosen(std::shared_ptr<engine::capability::capability> inner, chooser models)
-    -> std::shared_ptr<engine::capability::capability> {
+auto wrap_chosen(std::shared_ptr<capability::declared_capability> inner, chooser models)
+    -> std::shared_ptr<capability::declared_capability> {
   return std::make_shared<overriding>(std::move(inner), std::move(models));
 }
 

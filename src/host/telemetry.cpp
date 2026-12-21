@@ -7,6 +7,7 @@ module;
 module centurion.host.telemetry;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
@@ -193,24 +194,19 @@ auto agent_end_of(json::value receipt, std::string_view outcome) -> agent_end {
 
 /// A capability with its calls observed. Its descriptor is the wrapped capability's, so the engine records the same
 /// contract and the same implementation.
-class observed_capability final : public cap::capability {
-  std::shared_ptr<cap::capability> _inner;
-
+class observed_capability final : public centurion::capability::forwarding {
 public:
-  explicit observed_capability(std::shared_ptr<cap::capability> inner) : _inner(std::move(inner)) {
+  explicit observed_capability(std::shared_ptr<centurion::capability::declared_capability> inner) : forwarding(std::move(inner)) {
   }
 
-  [[nodiscard]] auto inner() const -> std::shared_ptr<cap::capability> const& {
-    return _inner;
-  }
-
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
-    return _inner->descriptor();
+  /// The capability this one observes.
+  [[nodiscard]] auto wrapped() const -> std::shared_ptr<centurion::capability::declared_capability> const& {
+    return inner();
   }
 
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
-    auto const name     = std::string{_inner->descriptor().name_};
+    auto const name     = std::string{inner()->descriptor().name_};
     auto const kind     = kind_of(name);
     auto const run_id   = context.run_id_;
     auto const root_id  = context.root_run_id_.empty() ? context.run_id_ : context.root_run_id_;
@@ -236,7 +232,7 @@ public:
 
     auto const started_at = std::chrono::system_clock::now();
     auto const started    = std::chrono::steady_clock::now();
-    auto       outcome    = co_await _inner->call(std::move(context), input, limits);
+    auto       outcome    = co_await inner()->call(std::move(context), input, limits);
     auto const ended_at   = std::chrono::system_clock::now();
     auto const elapsed    = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
@@ -476,7 +472,7 @@ auto install(engine::telemetry::environment const& lookup, std::string_view serv
   return host_telemetry{};
 }
 
-auto observe(std::shared_ptr<engine::capability::capability> inner) -> std::shared_ptr<engine::capability::capability> {
+auto observe(std::shared_ptr<capability::declared_capability> inner) -> std::shared_ptr<capability::declared_capability> {
   if (!inner || std::dynamic_pointer_cast<observed_capability>(inner)) {
     return inner;
   }
@@ -485,14 +481,17 @@ auto observe(std::shared_ptr<engine::capability::capability> inner) -> std::shar
 
 auto unwrap(std::shared_ptr<engine::capability::capability> wrapped) -> std::shared_ptr<engine::capability::capability> {
   if (auto const observed = std::dynamic_pointer_cast<observed_capability>(wrapped)) {
-    return observed->inner();
+    return observed->wrapped();
   }
   return wrapped;
 }
 
 auto observe_all(std::vector<std::shared_ptr<engine::capability::capability>>& capabilities) -> void {
   for (auto& each : capabilities) {
-    each = observe(std::move(each));
+    // Only a declared capability is wrapped, and every capability this host composes is one.
+    if (auto declared = capability::as_declared(each)) {
+      each = observe(std::move(declared));
+    }
   }
 }
 

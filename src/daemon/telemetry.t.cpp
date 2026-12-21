@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 import std;
+import centurion.capability;
 import centurion.daemon;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -37,6 +38,12 @@ namespace otel   = centurion::engine::telemetry;
 namespace cap    = centurion::engine::capability;
 namespace host   = centurion::host::telemetry;
 namespace fs     = std::filesystem;
+
+// A test double enforces nothing, so it is declared open.
+auto as_open(std::shared_ptr<cap::capability> implementation) -> std::shared_ptr<centurion::capability::declared_capability> {
+  return centurion::capability::declare(std::move(implementation),
+                                        centurion::capability::admission::open("a test double that enforces nothing"));
+}
 
 constexpr auto planted = std::string_view{"PLANTED-a8f3c1-do-not-export"};
 constexpr auto root    = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
@@ -468,7 +475,7 @@ TEST_CASE("without an endpoint a Centurion host installs nothing and nothing rea
     REQUIRE(daemon::write_operation(*here.store_, "local", on, daemon::gate_answer_operation,
                                     R"({"target":"i-1","decision":"approve","request_key":"k-1"})")
                 .has_value());
-    auto const agent = host::observe(std::make_shared<echo_agent>());
+    auto const agent = host::observe(as_open(std::make_shared<echo_agent>()));
     REQUIRE(call_agent(*agent).has_value());
   }
   std::this_thread::sleep_for(std::chrono::milliseconds{200});
@@ -555,7 +562,7 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(std::make_shared<echo_agent>());
+    auto const agent     = host::observe(as_open(std::make_shared<echo_agent>()));
     auto const outcome   = call_agent(*agent);
     REQUIRE(outcome.has_value());
     // The wrapper changes nothing the caller receives.
@@ -613,7 +620,7 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(std::make_shared<refused_agent>());
+    auto const agent     = host::observe(as_open(std::make_shared<refused_agent>()));
     REQUIRE(call_agent(*agent, "", 3).has_value());
   }
   auto const requests = collector.requests();
@@ -659,10 +666,10 @@ TEST_CASE("an agent call's end names its exit code, its signal, who ended it and
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const stopped   = host::observe(std::make_shared<ended_agent>(R"("outcome":"cancelled","exit_code":137)"));
-    auto const deadline  = host::observe(std::make_shared<ended_agent>(R"("outcome":"timed_out","exit_code":137)"));
-    auto const killed    = host::observe(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":137)"));
-    auto const exited    = host::observe(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":3)"));
+    auto const stopped   = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"cancelled","exit_code":137)")));
+    auto const deadline  = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"timed_out","exit_code":137)")));
+    auto const killed    = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":137)")));
+    auto const exited    = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":3)")));
     REQUIRE(call_agent(*stopped, "", 1).has_value());
     REQUIRE(call_agent(*deadline, "", 2).has_value());
     REQUIRE(call_agent(*killed, "", 3).has_value());
@@ -708,9 +715,12 @@ TEST_CASE("a failed check is on its span and in the logs, counted by reason, and
   auto const     probe = std::format(R"({{"argv":["git","{0}"]}})", planted);
   {
     auto const installed = exporting_to(collector);
-    auto const failing   = host::observe(std::make_shared<ended_exec>(R"("exit_status":1,"signal":null,"timed_out":false)"));
-    auto const passing   = host::observe(std::make_shared<ended_exec>(R"("exit_status":0,"signal":null,"timed_out":false)"));
-    auto const timed_out = host::observe(std::make_shared<ended_exec>(R"("exit_status":null,"signal":15,"timed_out":true)"));
+    auto const failing =
+        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":1,"signal":null,"timed_out":false)")));
+    auto const passing =
+        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":0,"signal":null,"timed_out":false)")));
+    auto const timed_out =
+        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":null,"signal":15,"timed_out":true)")));
     REQUIRE(call_agent(*failing, check, 4, "centurion.check@1").has_value());
     REQUIRE(call_agent(*passing, check, 5, "centurion.check@1").has_value());
     REQUIRE(call_agent(*timed_out, check, 6, "centurion.check@1").has_value());
@@ -776,7 +786,7 @@ TEST_CASE("a Codex agent call is observed with its vendor and no cost measuremen
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(std::make_shared<echo_agent>("codex"));
+    auto const agent     = host::observe(as_open(std::make_shared<echo_agent>("codex")));
     auto const outcome   = call_agent(
         *agent,
         R"({"contract":2,"vendor":"codex","model":"gpt-6.2-astra","effort":"low","deadline_ms":60000,"prompt":"review"})");

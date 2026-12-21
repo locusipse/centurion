@@ -3,6 +3,7 @@
 module centurion.process.install;
 
 import std;
+import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -129,18 +130,9 @@ auto install(engine::extension::registry& registry, engine::runtime::runtime_opt
   if (auto authorized = registry.authorize(commit_descriptor.qualified_name(), {std::string{grants::exec_name}}); !authorized) {
     return std::unexpected(std::move(authorized.error()));
   }
-  options.capabilities_.push_back(exec::make_capability(std::move(exec)));
-  options.capabilities_.push_back(clock::make_capability());
-  options.grant_policy_ = [previous = std::move(options.grant_policy_)](
-                              std::string_view                                 principal,
-                              std::span<const engine::store::capability_grant> grants) -> std::expected<void, std::string> {
-    if (previous) {
-      if (auto earlier = previous(principal, grants); !earlier) {
-        return earlier;
-      }
-    }
-    return grants::check_grants(grants);
-  };
+  // Their grants are checked after the grants the options already check: the runtime's, then these.
+  capability::install(options, {exec::make_capability(std::move(exec)), clock::make_capability()},
+                      {.order_ = capability::check_order::after, .reserved_ = {}});
   return {};
 }
 
