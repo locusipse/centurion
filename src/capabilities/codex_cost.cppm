@@ -14,10 +14,12 @@ import centurion.capabilities.agent_contract;
 
 namespace centurion::capabilities::codex_cost {
 
-/// The billing values of a Codex call.
+/// Billed per token and estimated from the list prices.
 export inline constexpr std::string_view list_price_estimate = "codex_list_price_estimate";
-export inline constexpr std::string_view unpriced            = "codex_unpriced";
-export inline constexpr std::string_view subscription        = "subscription";
+/// Billed per token, but the model has no rates: no cost.
+export inline constexpr std::string_view unpriced = "codex_unpriced";
+/// Signed in with a ChatGPT plan: not billed per token, a cost of 0.
+export inline constexpr std::string_view subscription = "subscription";
 
 /// One model's rates in US dollars per million tokens.
 export struct rates {
