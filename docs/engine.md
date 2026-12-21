@@ -8,8 +8,17 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `59873c6` (an engine branch, until its pull request merges). What the recent pins brought, newest first:
+**Pinned:** `69d91c0` (the engine's `main`). What the recent pins brought, newest first:
 
+- `69d91c0`: the engine's `main` up to the merge of its telemetry change. Run
+  and attempt lifecycle signals are taken from the store's commit point; the
+  backlog gauges, the lease, recovery and pruning counters exist; a request is
+  part of the run's trace; an activity's span has the attempt's span as its
+  parent (`span_id_of(attempt_id, 0)`). A failure's code is exported and its
+  message stays on stderr: a log field marked local (`log::field::local`) is
+  dropped by the OTLP sink, and a label value is bounded (`otel::bounded_label`).
+  Centurion's capabilities use the local field and the bounded label for the
+  signals they add.
 - `59873c6`: on top of `dbbf4a9`, `capability::implementation_of(input)`, which the
   effect log calls for the implementation label of each call and which answers
   the descriptor's label by default. Centurion's agent capability answers by
