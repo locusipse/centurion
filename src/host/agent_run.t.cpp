@@ -368,7 +368,10 @@ TEST_CASE("a call past its deadline is stopped and reported", "[host][agent]") {
 }
 
 TEST_CASE("cancellation stops the call", "[host][agent]") {
-  auto const f      = fixture{};
+  auto f = fixture{};
+  // The fake records its processes a moment after it starts, as it does on a loaded machine; a stop requested earlier ends
+  // processes the test has not been told about.
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS_DELAY", "1");
   auto       source = std::stop_source{};
   auto       where  = fixture::scope(uuid());
   where.stop_       = source.get_token();
