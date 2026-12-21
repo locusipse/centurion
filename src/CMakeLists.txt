@@ -9,6 +9,9 @@ add_subdirectory(libs/capability)
 
 # The host composes the capabilities; no capability imports the host.
 centurion_allow_domain_dependency(host capabilities)
+# The daemon serves the capabilities it composes, and the store capabilities write Centurion's store.
+centurion_allow_domain_dependency(daemon capabilities)
+centurion_allow_domain_dependency(capabilities store)
 
 add_subdirectory(capabilities)
 

@@ -36,7 +36,7 @@ namespace wire   = centurion::engine::wire;
 namespace json   = centurion::engine::json;
 namespace otel   = centurion::engine::telemetry;
 namespace cap    = centurion::engine::capability;
-namespace host   = centurion::capabilities::telemetry;
+namespace tel    = centurion::capabilities::telemetry;
 namespace fs     = std::filesystem;
 
 // A test double enforces nothing, so it is declared open.
@@ -164,10 +164,10 @@ auto lookup_of(std::map<std::string, std::string, std::less<>> values) -> otel::
 }
 
 /// Installs Centurion's telemetry against @p collector for the scope's life; ending it flushes everything queued.
-auto exporting_to(fake_collector const& collector) -> host::host_telemetry {
+auto exporting_to(fake_collector const& collector) -> tel::host_telemetry {
   otel::install({});
-  auto installed = host::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", collector.url()}}), host::daemon_service,
-                                 host::stderr_logs::all, [](std::string_view) {});
+  auto installed = tel::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", collector.url()}}), tel::daemon_service,
+                                tel::stderr_logs::all, [](std::string_view) {});
   REQUIRE(installed.exporting());
   return installed;
 }
@@ -322,7 +322,7 @@ public:
   }
   auto call(cap::capability_context context, json::value input, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
-    host::launching(context);
+    tel::launching(context);
     auto const prompt = input.at_key("prompt").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto const model  = input.at_key("model").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto       out    = json::writer{};
@@ -429,10 +429,10 @@ public:
   auto call(cap::capability_context context, json::value, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
     if (_how == how::answers_from_earlier_run) {
-      host::reused(context, "earlier-run");
+      tel::reused(context, "earlier-run");
     } else {
-      host::missed(context, "input_changed");
-      host::launching(context);
+      tel::missed(context, "input_changed");
+      tel::launching(context);
     }
     constexpr auto text = std::string_view{
         R"({"outcome":"completed","vendor":"claude","model":"claude-test","usage":{"input_tokens":11,"output_tokens":7},)"
@@ -472,7 +472,7 @@ public:
   auto call(cap::capability_context context, json::value, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
     if (_how == how::reuse_fails) {
-      host::reused(context, "earlier-run");
+      tel::reused(context, "earlier-run");
     }
     co_return std::unexpected(
         cap::capability_failure{.code_ = "agent_input_refused", .message_ = "the call was refused", .retryable_ = false});
@@ -573,7 +573,7 @@ TEST_CASE("without an endpoint a Centurion host installs nothing and nothing rea
   otel::install({});
   {
     auto const installed =
-        host::install(lookup_of({{"OTEL_SERVICE_NAME", "centuriond"}}), host::daemon_service, host::stderr_logs::all);
+        tel::install(lookup_of({{"OTEL_SERVICE_NAME", "centuriond"}}), tel::daemon_service, tel::stderr_logs::all);
     CHECK_FALSE(installed.exporting());
     CHECK_FALSE(otel::installed());
     bench       here;
@@ -581,7 +581,7 @@ TEST_CASE("without an endpoint a Centurion host installs nothing and nothing rea
     REQUIRE(daemon::write_operation(*here.store_, "local", on, daemon::gate_answer_operation,
                                     R"({"target":"i-1","decision":"approve","request_key":"k-1"})")
                 .has_value());
-    auto const agent = host::observe(as_open(std::make_shared<echo_agent>()));
+    auto const agent = tel::observe(as_open(std::make_shared<echo_agent>()));
     REQUIRE(call_agent(*agent).has_value());
   }
   std::this_thread::sleep_for(std::chrono::milliseconds{200});
@@ -593,8 +593,8 @@ TEST_CASE("an endpoint that is not loopback is refused once and installs nothing
   auto reports = std::vector<std::string>{};
   {
     auto const installed =
-        host::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4318"}}), host::daemon_service,
-                      host::stderr_logs::all, [&](std::string_view message) { reports.emplace_back(message); });
+        tel::install(lookup_of({{"OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4318"}}), tel::daemon_service,
+                     tel::stderr_logs::all, [&](std::string_view message) { reports.emplace_back(message); });
     CHECK_FALSE(installed.exporting());
     CHECK_FALSE(otel::installed());
   }
@@ -668,7 +668,7 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(as_open(std::make_shared<echo_agent>()));
+    auto const agent     = tel::observe(as_open(std::make_shared<echo_agent>()));
     auto const outcome   = call_agent(*agent);
     REQUIRE(outcome.has_value());
     // The wrapper changes nothing the caller receives.
@@ -694,7 +694,7 @@ TEST_CASE("a capability call gets its span and the agent's usage, and no planted
   }
 
   auto const  spans = items_of(requests, "/v1/traces");
-  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("model") == "claude-test");
   CHECK(span->attributes_.at("vendor") == "claude");
@@ -726,7 +726,7 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(as_open(std::make_shared<refused_agent>()));
+    auto const agent     = tel::observe(as_open(std::make_shared<refused_agent>()));
     REQUIRE(call_agent(*agent, "", 3).has_value());
   }
   auto const requests = collector.requests();
@@ -751,7 +751,7 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
   CHECK(denied->span_id_ == exited->span_id_);
 
   auto const  spans = items_of(requests, "/v1/traces");
-  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("position") == "3");
   CHECK(span->span_id_ == denied->span_id_);
@@ -773,12 +773,12 @@ TEST_CASE("a refused command is logged and counted with the layer that refused i
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const claude    = host::observe(as_open(std::make_shared<scripted_agent>(
+    auto const claude    = tel::observe(as_open(std::make_shared<scripted_agent>(
         std::format(R"({{"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
                     R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}},)"
                     R"({{"command":"make test","exit_code":0,"status":"ran"}}],"commands_truncated":false,"tools":[]}})",
                     planted))));
-    auto const codex     = host::observe(as_open(std::make_shared<scripted_agent>(std::format(
+    auto const codex     = tel::observe(as_open(std::make_shared<scripted_agent>(std::format(
         R"({{"outcome":"completed","vendor":"codex","model":"codex-test","permission_denials":[],)"
         R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}}],"commands_truncated":false}})",
         planted))));
@@ -825,7 +825,7 @@ TEST_CASE("a call answered from an earlier run is marked as reused and counts no
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent = host::observe(as_open(std::make_shared<resuming_agent>(resuming_agent::how::answers_from_earlier_run)));
+    auto const agent     = tel::observe(as_open(std::make_shared<resuming_agent>(resuming_agent::how::answers_from_earlier_run)));
     REQUIRE(call_agent(*agent, "", 4).has_value());
   }
   auto const  requests = collector.requests();
@@ -838,7 +838,7 @@ TEST_CASE("a call answered from an earlier run is marked as reused and counts no
   CHECK(find_item(logs, "agent run started", "run_id", root) == nullptr);
   CHECK(find_item(logs, "agent run exited", "run_id", root) == nullptr);
   CHECK(find_item(logs, "agent tool denied", "run_id", root) == nullptr);
-  auto const* span = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  auto const* span = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("reused") == "true");
   CHECK(span->attributes_.at("reuse_source_run") == "earlier-run");
@@ -864,7 +864,7 @@ TEST_CASE("a call that missed in a resumed run is marked as not reused with the 
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(as_open(std::make_shared<resuming_agent>(resuming_agent::how::runs_live_after_a_miss)));
+    auto const agent     = tel::observe(as_open(std::make_shared<resuming_agent>(resuming_agent::how::runs_live_after_a_miss)));
     REQUIRE(call_agent(*agent, "", 5).has_value());
   }
   auto const requests = collector.requests();
@@ -875,7 +875,7 @@ TEST_CASE("a call that missed in a resumed run is marked as not reused with the 
   auto const* exited = find_item(logs, "agent run exited", "resume_miss", "input_changed");
   REQUIRE(exited != nullptr);
   CHECK(exited->attributes_.at("outcome") == "completed");
-  auto const* span = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  auto const* span = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("reused") == "false");
   CHECK(span->attributes_.at("resume_miss") == "input_changed");
@@ -896,8 +896,8 @@ TEST_CASE("a call that ends before its process launches logs no agent run starte
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const refused   = host::observe(as_open(std::make_shared<unlaunched_agent>(unlaunched_agent::how::refused)));
-    auto const failed    = host::observe(as_open(std::make_shared<unlaunched_agent>(unlaunched_agent::how::reuse_fails)));
+    auto const refused   = tel::observe(as_open(std::make_shared<unlaunched_agent>(unlaunched_agent::how::refused)));
+    auto const failed    = tel::observe(as_open(std::make_shared<unlaunched_agent>(unlaunched_agent::how::reuse_fails)));
     CHECK_FALSE(call_agent(*refused, "", 6).has_value());
     CHECK_FALSE(call_agent(*failed, "", 7).has_value());
   }
@@ -916,9 +916,9 @@ TEST_CASE("the end of a call's processes is logged and counted by state", "[daem
     context.root_run_id_ = std::string{root};
     context.attempt_id_  = "attempt-1";
     context.position_    = 2;
-    host::call_processes_ended(context, {.vendor_ = "codex", .found_ = 3, .left_ = {4242}, .leftover_marked_ = true});
+    tel::call_processes_ended(context, {.vendor_ = "codex", .found_ = 3, .left_ = {4242}, .leftover_marked_ = true});
     context.position_ = 3;
-    host::call_processes_ended(context, {.vendor_ = "claude", .found_ = 0});
+    tel::call_processes_ended(context, {.vendor_ = "claude", .found_ = 0});
   }
   auto const  requests = collector.requests();
   auto const  logs     = items_of(requests, "/v1/logs");
@@ -956,10 +956,10 @@ TEST_CASE("an agent call's end names its exit code, its signal, who ended it and
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const stopped   = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"cancelled","exit_code":137)")));
-    auto const deadline  = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"timed_out","exit_code":137)")));
-    auto const killed    = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":137)")));
-    auto const exited    = host::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":3)")));
+    auto const stopped   = tel::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"cancelled","exit_code":137)")));
+    auto const deadline  = tel::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"timed_out","exit_code":137)")));
+    auto const killed    = tel::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":137)")));
+    auto const exited    = tel::observe(as_open(std::make_shared<ended_agent>(R"("outcome":"nonzero_exit","exit_code":3)")));
     REQUIRE(call_agent(*stopped, "", 1).has_value());
     REQUIRE(call_agent(*deadline, "", 2).has_value());
     REQUIRE(call_agent(*killed, "", 3).has_value());
@@ -988,7 +988,7 @@ TEST_CASE("an agent call's end names its exit code, its signal, who ended it and
       CHECK(record->attributes_.at("signal") == end.signal_);
     }
     CHECK(record->attributes_.at("host_pid") == pid);
-    auto const* span = find_item(spans, std::string{host::capability_span}, "ended_by", end.ended_by_);
+    auto const* span = find_item(spans, std::string{tel::capability_span}, "ended_by", end.ended_by_);
     REQUIRE(span != nullptr);
     CHECK(span->span_id_ == record->span_id_);
     CHECK(span->attributes_.at("exit_code") == end.exit_code_);
@@ -1006,11 +1006,11 @@ TEST_CASE("a failed check is on its span and in the logs, counted by reason, and
   {
     auto const installed = exporting_to(collector);
     auto const failing =
-        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":1,"signal":null,"timed_out":false)")));
+        tel::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":1,"signal":null,"timed_out":false)")));
     auto const passing =
-        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":0,"signal":null,"timed_out":false)")));
+        tel::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":0,"signal":null,"timed_out":false)")));
     auto const timed_out =
-        host::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":null,"signal":15,"timed_out":true)")));
+        tel::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":null,"signal":15,"timed_out":true)")));
     REQUIRE(call_agent(*failing, check, 4, "centurion.check@1").has_value());
     REQUIRE(call_agent(*passing, check, 5, "centurion.check@1").has_value());
     REQUIRE(call_agent(*timed_out, check, 6, "centurion.check@1").has_value());
@@ -1044,17 +1044,17 @@ TEST_CASE("a failed check is on its span and in the logs, counted by reason, and
   CHECK(std::ranges::none_of(logs, [](auto const& each) { return each.what_ == "check passed"; }));
 
   auto const  spans = items_of(requests, "/v1/traces");
-  auto const* span  = find_item(spans, std::string{host::capability_span}, "position", "4");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "position", "4");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("capability") == "process.exec");
   CHECK(span->attributes_.at("activity_type") == "centurion.check@1");
   CHECK(span->attributes_.at("exit_status") == "1");
   CHECK(span->attributes_.at("timed_out") == "false");
   CHECK(span->span_id_ == failed->span_id_);
-  auto const* passed = find_item(spans, std::string{host::capability_span}, "position", "5");
+  auto const* passed = find_item(spans, std::string{tel::capability_span}, "position", "5");
   REQUIRE(passed != nullptr);
   CHECK(passed->attributes_.at("exit_status") == "0");
-  auto const* git = find_item(spans, std::string{host::capability_span}, "position", "7");
+  auto const* git = find_item(spans, std::string{tel::capability_span}, "position", "7");
   REQUIRE(git != nullptr);
   CHECK(git->attributes_.at("activity_type") == "centurion.commit@1");
   CHECK(git->attributes_.at("exit_status") == "1");
@@ -1076,7 +1076,7 @@ TEST_CASE("a Codex agent call is observed with its vendor and no cost measuremen
   fake_collector collector;
   {
     auto const installed = exporting_to(collector);
-    auto const agent     = host::observe(as_open(std::make_shared<echo_agent>("codex")));
+    auto const agent     = tel::observe(as_open(std::make_shared<echo_agent>("codex")));
     auto const outcome   = call_agent(
         *agent,
         R"({"contract":2,"vendor":"codex","model":"gpt-6.2-astra","effort":"low","deadline_ms":60000,"prompt":"review"})");
@@ -1085,7 +1085,7 @@ TEST_CASE("a Codex agent call is observed with its vendor and no cost measuremen
   auto const requests = collector.requests();
   REQUIRE_FALSE(requests.empty());
   auto const  spans = items_of(requests, "/v1/traces");
-  auto const* span  = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
   REQUIRE(span != nullptr);
   CHECK(span->attributes_.at("vendor") == "codex");
   CHECK(span->attributes_.at("model") == "gpt-6.2-astra");
@@ -1105,8 +1105,8 @@ TEST_CASE("a command's stderr keeps Centurion's info lines back and passes its w
           "[daemon][telemetry]") {
   namespace logging  = centurion::engine::log;
   auto       written = std::vector<std::string>{};
-  auto const sink    = host::stderr_sink(host::stderr_logs::centurion_warn,
-                                         [&](logging::record const& entry) { written.emplace_back(entry.message_); });
+  auto const sink    = tel::stderr_sink(tel::stderr_logs::centurion_warn,
+                                        [&](logging::record const& entry) { written.emplace_back(entry.message_); });
   auto const none    = std::array<logging::field, 0>{};
   auto const write   = [&](logging::level level, std::string_view component, std::string_view message) {
     sink(logging::record{
@@ -1118,7 +1118,7 @@ TEST_CASE("a command's stderr keeps Centurion's info lines back and passes its w
   CHECK(written == std::vector<std::string>{"operation refused", "runtime opened"});
 
   auto all = std::vector<std::string>{};
-  host::stderr_sink(host::stderr_logs::all, [&](logging::record const& entry) { all.emplace_back(entry.message_); })(
+  tel::stderr_sink(tel::stderr_logs::all, [&](logging::record const& entry) { all.emplace_back(entry.message_); })(
       logging::record{.level_     = logging::level::info,
                       .message_   = "store opened",
                       .time_      = {},
@@ -1148,7 +1148,7 @@ auto watch_turn(std::string_view scenario, std::string const& say,
   auto const stored        = centurion::capabilities::store_capability::options{
       .file_ = where / "store.db", .identity_ = store::identity_of(where / "engine.db"), .probe_ = {}};
   auto       watching = std::atomic<bool>{true};
-  auto const turns    = host::observe(centurion::capabilities::turn_capability::make(settings, stored));
+  auto const turns    = tel::observe(centurion::capabilities::turn_capability::make(settings, stored));
   auto       reader   = std::thread([&] {
     while (watching.load()) {
       if (auto opened = store::open_reader(*stored.file_, stored.identity_); opened && *opened) {
