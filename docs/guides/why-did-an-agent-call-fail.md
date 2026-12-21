@@ -58,7 +58,19 @@ host killed the process on a stop request (the run was cancelled, or the
 process running the attempt was stopping), `host_deadline` on the call's
 deadline, `host_output_limit` on its stdout bound, `signal` for a signal
 from outside the host and `exit` for the vendor's own exit. A capability
-that fails without a result logs `agent run failed` with its `code` instead.
+that fails without a result logs `agent run failed` with its `code` (also as
+`error_code`) instead. `agent run exited` also carries what the call used and
+cost: `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
+`gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_creation.input_tokens`,
+`cost_usd`, `billing`, `num_turns`, `implementation` and `vendor_session_id`.
+A call refused before it launched logs `agent admission refused` (a warning)
+with `refusal`, the name of what was refused (`vendor`, `model`, `effort`,
+`tools`, `budget`, `deadline`, `commands`, `run_tokens`, `isolated_worktrees`,
+`read_dirs` or `other`) and never the reason's text; for `run_tokens` it also
+has `run_tokens_used` and `run_tokens_limit`. The counter
+`centurion.agent.admission_refusals` counts them by vendor and refusal. A
+model turn has its own records, `model turn started` and `model turn exited`
+(or `model turn failed`), in the component `centurion.model`.
 
 In a resumed run `agent run exited` also has `resume_miss`, the reason the
 earlier run did not answer this call. A command the operating system's sandbox
@@ -79,7 +91,21 @@ The call's `centurion.capability` span has `run_id`, `attempt_id` and
 `position`, and for an agent call the same `exit_code`, `signal`, `ended_by`
 and `host_pid` as its log record, and in a resumed run `reused` (true, with
 `reuse_source_run`, for a call answered from the earlier run; false, with
-`resume_miss`, for one that ran live after a miss). Together these name one row of the effect log. The span id is
+`resume_miss`, for one that ran live after a miss). The span also has the call's usage under the GenAI names (`gen_ai.usage.*`),
+`cost_usd`, `billing`, `num_turns`, `implementation` and `vendor_session_id`;
+for an agent call, which sandbox applied (`sandbox` is `claude_sandbox`,
+`codex_profile` or `none`), whether its commands could reach the network
+(`network`), how many directories the grant let it read (`read_dirs`) and its
+commands were denied (`deny_read`) and the grant's workflow (`grant`); and
+`error_code` when the call failed. It is a child of the attempt's span, so the
+trace shows the attempt, its call and the effect in one tree. A snapshot's
+span has `files_changed` and `bytes_changed`, and each commit of a worktree's
+state is the span `centurion.state_store.commit`. `centurion.sandbox.calls`
+counts calls by vendor and sandbox (the host's own git runs under a profile too,
+counted as vendor `host`, sandbox `seatbelt_git`), `centurion.worktrees` counts
+worktrees `created`, `removed` and `kept`, and `centurion.exec.failures` counts
+every failed `process.exec` by activity type and `reason` (`exit`, `signal` or
+`timeout`; `centurion.check.failures` stays for checks). Together these name one row of the effect log. The span id is
 derived from the same three values, so a link from Explorer and a record in
 Loki lead to the same call.
 

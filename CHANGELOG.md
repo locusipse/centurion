@@ -4,6 +4,42 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A Codex call has a cost: an estimate from OpenAI's list prices (the Standard tier,
+  short context, pinned in the code with the page and the day they were read),
+  billed `codex_list_price_estimate`; `codex_unpriced` with no cost for a model
+  the table lacks; `subscription` with a cost of 0 when Codex is signed in with a
+  ChatGPT plan, read once per process from `codex login status`. `[codex]
+  billing` and `[codex_price."MODEL"]` in `config.toml` override the sign-in and
+  add a model's rates. Migration `0017` widens the `model_calls` billing check;
+  rows from before keep `tokens_only`. `centurion run metrics` adds
+  `cost_estimated_usd` and `subscription_calls`. An agent call's receipt and the
+  Lua surface do not change; a turn's result carries the cost and billing.
+  `max_budget_usd` is still refused for Codex. `cache_write_input_tokens` is
+  read when Codex reports it.
+- Telemetry, what to watch for the dashboards. Model turns are observed like
+  agent calls (`model turn started` and `model turn exited`, component
+  `centurion.model`), and `centurion.agent.tokens`, `.cost` and `.duration` gain
+  `kind` (`agent` or `turn`), `billing` (tokens and cost) and `outcome` (duration):
+  a panel for agent calls alone filters `kind="agent"`. The agent and turn spans
+  and the agent exit log carry `gen_ai.usage.*`, `cost_usd`, `billing`,
+  `num_turns`, `implementation` and `vendor_session_id`, and the agent span the
+  sandbox it ran under (`sandbox`, `network`, `read_dirs`, `deny_read`, `grant`).
+  New: `centurion.sandbox.calls`, `centurion.exec.failures` (every failed
+  `process.exec`, by activity type and reason), `centurion.worktrees`,
+  `centurion.agent.admission_refusals` with the log `agent admission refused`
+  (`refusal` names what was refused), `centurion.gate.wait`,
+  `centurion.daemon.starts` and `.retirements`, the span
+  `centurion.state_store.commit`, `files_changed` and `bytes_changed` on a
+  snapshot, and a span `centurion.eval.case` for each eval case. A model's name
+  is `unknown` when empty and goes through the engine's label guard, and the
+  `tool` of a refusal is a Claude tool as it is, `mcp` or `other`. Capability
+  spans are children of the attempt's span (engine pin). No metric is renamed and
+  durations stay in milliseconds.
+- What telemetry exports of a failure is its code. A store error's message,
+  which can hold a path or a statement, was exported by several log records (a model
+  call, a call's state and a resume's notes not recorded, among them); each now
+  logs `error_code`, and the message stays on stderr. Every exported `reason` and
+  `error_code` is a code, and a test checks it.
 - The host module is two: `centurion.capabilities` (`src/capabilities/`) holds the
   capabilities and what they stand on, and `centurion.host` (`src/host/`) keeps
   the composition that registers them. The moved modules are renamed
