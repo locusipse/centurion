@@ -3,12 +3,13 @@
 module centurion.host.spec_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.log;
-import centurion.engine.store;
 import centurion.engine.telemetry;
+import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.spec_annotations;
 import centurion.host.store_capability;
@@ -21,18 +22,12 @@ namespace {
 namespace cap    = engine::capability;
 namespace json   = engine::json;
 namespace async  = engine::async;
-namespace st     = engine::store;
 namespace policy = spec_annotations;
 
 constexpr engine::log::logger spec_log{"centurion.spec"};
 namespace store = centurion::store;
 
-constexpr auto pool_workers  = std::size_t{2};
-constexpr auto pool_capacity = std::size_t{16};
-
-auto refuse(std::string code, std::string message) -> cap::call_outcome {
-  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
-}
+using capability::refuse;
 
 // What a call returns: the result text as the call's value and as what the effect log records. A by-product: the store is the
 // record, and nothing reads the effect log for it.
@@ -45,27 +40,16 @@ auto result_of(std::string const& text) -> cap::call_outcome {
   return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
 }
 
-class spec_annotations_capability final : public cap::capability {
-  cap::capability_descriptor                _descriptor{.name_                 = std::string{policy::capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = policy::input_schema_sha256(),
-                                                        .output_schema_digest_ = policy::result_schema_sha256(),
-                                                        .limits_schema_digest_ = policy::limits_schema_sha256(),
-                                                        .default_              = cap::call_default::run_again,
-                                                        .implementation_       = std::string{policy::implementation}};
-  agent_run::options                        _settings;
-  store_capability::options                 _store;
-  std::once_flag                            _started;
-  std::unique_ptr<async::blocking_executor> _pool;
-
-  // The pool is made on the first call, so a runtime that never reads a spec holds no threads.
-  auto pool() -> async::blocking_executor& {
-    std::call_once(_started, [this] {
-      _pool = std::make_unique<async::blocking_executor>(
-          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
-    });
-    return *_pool;
-  }
+class spec_annotator {
+  cap::capability_descriptor _descriptor{.name_                 = std::string{policy::capability_name},
+                                         .version_              = 1,
+                                         .input_schema_digest_  = policy::input_schema_sha256(),
+                                         .output_schema_digest_ = policy::result_schema_sha256(),
+                                         .limits_schema_digest_ = policy::limits_schema_sha256(),
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = std::string{policy::implementation}};
+  agent_run::options         _settings;
+  store_capability::options  _store;
 
   // The version is written on a connection of its own: open (creating and migrating), write the version and its answers in one
   // transaction, commit, close. `store_unavailable` and `record_conflict` are results; an `answered` the store refuses (the batch
@@ -178,25 +162,30 @@ class spec_annotations_capability final : public cap::capability {
   }
 
 public:
-  spec_annotations_capability(agent_run::options settings, store_capability::options store)
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("spec_admission_refused", "only an installed bundle may read a spec");
+  static constexpr auto pool = capability::pool_size{.workers_ = 2, .capacity_ = 16};
+  using limits               = policy::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return policy::validate_limits(text);
+  }
+
+  /// A start also needs the repository to be on disk.
+  static auto verify_grant(limits const& granted) -> std::expected<void, std::string> {
+    return agent_contract::verify_repository(granted.repository_);
+  }
+
+  spec_annotator(agent_run::options settings, store_capability::options store)
       : _settings(std::move(settings)), _store(std::move(store)) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: the same allowlist as agent.run, for the run's code and for whoever fixed its grants.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("spec_admission_refused", "only an installed bundle may read a spec");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text ? policy::validate_limits(*limits_text)
-                                         : std::expected<policy::limits, std::string>{std::unexpected("the grant is not valid")};
-    if (!granted) {
-      co_return refuse("spec_admission_refused", "the store.document grant is not valid");
-    }
+  auto run(cap::capability_context context, json::value input, limits const& granted, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const input_text = json::minify(input);
     auto const checked    = input_text ? policy::validate_input(*input_text)
                                        : std::expected<policy::call, std::string>{std::unexpected("the input is not valid JSON")};
@@ -208,7 +197,7 @@ public:
       if (!_store.file_) {
         co_return result_of(policy::error_json("store_unavailable"));
       }
-      co_await async::resume_on(pool());
+      co_await async::resume_on(workers.get());
       co_return read_batch(context.root_run_id_, context.run_id_, checked->batch_id_);
     }
 
@@ -216,10 +205,10 @@ public:
     if (!worktree) {
       co_return result_of(policy::error_json("no_worktree"));
     }
-    co_await async::resume_on(pool());
+    co_await async::resume_on(workers.get());
     auto const file = policy::read(
         workspace_changes::request{.worktree_   = *worktree,
-                                   .repository_ = granted->repository_,
+                                   .repository_ = granted.repository_,
                                    .git_        = _settings.git_,
                                    .stop_       = context.cancellation_,
                                    .deadline_   = context.deadline_.value_or(std::chrono::steady_clock::time_point::max())},
@@ -242,8 +231,8 @@ public:
 } // namespace
 
 /// @cond implementation
-auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<spec_annotations_capability>(std::move(settings), std::move(store));
+auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<spec_annotator>(std::move(settings), std::move(store));
 }
 /// @endcond
 
