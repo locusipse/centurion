@@ -15,6 +15,7 @@ namespace {
 
 namespace json = engine::json;
 namespace cap  = engine::capability;
+namespace log  = engine::log;
 
 constexpr engine::log::logger call_log{"centurion.model_calls"};
 
@@ -109,11 +110,15 @@ void record(store_capability::options const& where, store::model_call_row row) {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   auto opened = store::open_writer(*where.file_, where.identity_);
   if (!opened) {
-    call_log.warn("model call not recorded", {{"run_id", row.run_id_}, {"reason", "the store could not be opened"}});
+    call_log.warn("model call not recorded", {{"run_id", row.run_id_},
+                                              {"error_code", store::code_name(opened.error().code())},
+                                              log::field::local("error", opened.error().message())});
     return;
   }
   if (auto written = store::put_model_call(*opened, row); !written) {
-    call_log.warn("model call not recorded", {{"run_id", row.run_id_}, {"reason", written.error().message()}});
+    call_log.warn("model call not recorded", {{"run_id", row.run_id_},
+                                              {"error_code", store::code_name(written.error().code())},
+                                              log::field::local("error", written.error().message())});
   }
 }
 /// @endcond

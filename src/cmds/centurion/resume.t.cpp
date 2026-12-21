@@ -587,7 +587,7 @@ public:
     engine::log::set_sink([this](engine::log::record const& each) {
       auto made = entry{.message_ = std::string{each.message_}, .fields_ = {}};
       for (auto const& field : each.fields_) {
-        if (auto const* text = std::get_if<std::string_view>(&field.value_)) {
+        if (auto const* text = std::get_if<std::string_view>(&field.value_); text != nullptr && !field.local_only_) {
           made.fields_[std::string{field.key_}] = std::string{*text};
         }
       }
@@ -635,8 +635,8 @@ auto check_logged_reasons(std::vector<captured_logs::entry> const& entries, std:
     }
     if (each.message_ == message) {
       ++count;
-      INFO(each.message_ << " reason=" << each.fields_.at("reason"));
-      CHECK(is_code(each.fields_.at("reason")));
+      INFO(each.message_ << " error_code=" << each.fields_.at("error_code"));
+      CHECK(is_code(each.fields_.at("error_code")));
     }
   }
   return count;

@@ -542,6 +542,19 @@ auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
 /// names no file path.
 constexpr engine::log::logger store_log{"centurion.store"};
 
+/// The highest applied version, 0 when none is.
+auto applied_version(std::span<sqlite::migration_status const> versions) -> std::int64_t {
+  auto highest = std::int64_t{0};
+  for (auto const& each : versions) {
+    if (each.applied_) {
+      highest = std::max(highest, static_cast<std::int64_t>(each.version_));
+    }
+  }
+  return highest;
+}
+
+} // namespace
+
 auto code_name(error_code code) -> std::string_view {
   switch (code) {
   case error_code::invalid_input:
@@ -573,19 +586,6 @@ auto code_name(error_code code) -> std::string_view {
   }
   return "unknown";
 }
-
-/// The highest applied version, 0 when none is.
-auto applied_version(std::span<sqlite::migration_status const> versions) -> std::int64_t {
-  auto highest = std::int64_t{0};
-  for (auto const& each : versions) {
-    if (each.applied_) {
-      highest = std::max(highest, static_cast<std::int64_t>(each.version_));
-    }
-  }
-  return highest;
-}
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // Location

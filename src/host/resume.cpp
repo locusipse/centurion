@@ -266,7 +266,8 @@ class resuming final : public centurion::capability::forwarding {
     auto opened = store::open_writer(*_settings.store_file_, _settings.identity_);
     if (!opened) {
       resume_log.warn("the store could not be opened to record a resumed call",
-                      {{"reason", std::string{opened.error().message()}}});
+                      {{"error_code", store::code_name(opened.error().code())},
+                       engine::log::field::local("error", opened.error().message())});
       return std::nullopt;
     }
     return std::move(*opened);
@@ -283,7 +284,8 @@ class resuming final : public centurion::capability::forwarding {
                                                                          .detail_      = std::string{detail},
                                                                          .position_    = std::move(position)});
       if (!written) {
-        resume_log.warn("a resume note could not be recorded", {{"reason", std::string{written.error().message()}}});
+        resume_log.warn("a resume note could not be recorded", {{"error_code", store::code_name(written.error().code())},
+                                                                engine::log::field::local("error", written.error().message())});
       }
     }
   }
@@ -629,7 +631,8 @@ class resuming final : public centurion::capability::forwarding {
     row.source_run_id_      = reused.source_run_;
     row.source_activity_id_ = reused.source_activity_;
     if (auto put = store::put_model_call(*out, row); !put) {
-      resume_log.warn("a reused call could not be recorded", {{"reason", std::string{put.error().message()}}});
+      resume_log.warn("a reused call could not be recorded", {{"error_code", store::code_name(put.error().code())},
+                                                              engine::log::field::local("error", put.error().message())});
     }
   }
 
@@ -657,7 +660,9 @@ class resuming final : public centurion::capability::forwarding {
                                                                        .store_path_   = set.store_.string(),
                                                                        .sequence_     = set.sequence_});
     if (!put) {
-      resume_log.warn("the state of a reused call could not be recorded", {{"reason", std::string{put.error().message()}}});
+      resume_log.warn(
+          "the state of a reused call could not be recorded",
+          {{"error_code", store::code_name(put.error().code())}, engine::log::field::local("error", put.error().message())});
     }
   }
 

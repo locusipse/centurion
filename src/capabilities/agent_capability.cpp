@@ -81,18 +81,20 @@ public:
   /// so a run that resumes from this one can set its worktree to it. A failure is logged and never fails the call: its result
   /// stands, and a resume finds no state after this call.
   void record_state(cap::capability_context const& context, agent_contract::workspace_info const& space) const {
-    auto const fail = [&](std::string_view why) {
-      agent_log.warn("worktree state not recorded", {{"run_id", context.run_id_}, {"reason", std::string{why}}});
+    // The failure's code is exported; its message can name the store's path or a statement, so it stays on stderr.
+    auto const fail = [&](std::string_view code, std::string_view message) {
+      agent_log.warn("worktree state not recorded",
+                     {{"run_id", context.run_id_}, {"error_code", code}, engine::log::field::local("error", message)});
     };
     if (space.state_commit_.empty()) {
-      return fail("the state could not be committed");
+      return fail("state_not_committed", "the state could not be committed");
     }
     if (!_store.file_ || _store.identity_.empty()) {
       return;
     }
     auto writer = centurion::store::open_writer(*_store.file_, _store.identity_);
     if (!writer) {
-      return fail(writer.error().message());
+      return fail(centurion::store::code_name(writer.error().code()), writer.error().message());
     }
     auto const put = centurion::store::put_call_state(*writer, {.root_run_id_  = context.root_run_id_,
                                                                 .run_id_       = context.run_id_,
@@ -102,7 +104,7 @@ public:
                                                                 .store_path_   = space.state_store_,
                                                                 .sequence_     = space.state_sequence_});
     if (!put) {
-      fail(put.error().message());
+      fail(centurion::store::code_name(put.error().code()), put.error().message());
     }
   }
 

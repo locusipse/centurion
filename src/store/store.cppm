@@ -41,6 +41,12 @@ export enum class error_code {
 /// The store's classified error.
 export using error = engine::error::basic_error<error_code>;
 
+/// Returns the name of @p code in `snake_case`, such as `store_unavailable`: what a log record or a metric carries in place
+/// of the error's message, which can hold a file path or a statement.
+/// @param code The code.
+/// @return Its name.
+export [[nodiscard]] auto code_name(error_code code) -> std::string_view;
+
 /// A connection to Centurion's store.
 export using database = engine::store::sqlite::database;
 
