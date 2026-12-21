@@ -3,12 +3,12 @@
 module centurion.host.turn_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.log;
-import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.anthropic_turn;
@@ -25,12 +25,9 @@ namespace {
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
-namespace st    = engine::store;
 namespace turn  = turn_contract;
 
-constexpr auto                pool_workers = std::size_t{4};
 constexpr engine::log::logger turn_log{"centurion.turn"};
-constexpr auto                pool_capacity = std::size_t{16};
 
 auto digest(std::string_view text) -> std::string {
   return engine::crypto::sha256_hex(text);
@@ -134,35 +131,31 @@ auto elapsed_ms(std::chrono::steady_clock::time_point since) -> std::uint64_t {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count());
 }
 
-auto refuse(std::string code, std::string message) -> cap::call_outcome {
-  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
-}
+using capability::refuse;
 
-class turn_capability final : public cap::capability {
-  cap::capability_descriptor                _descriptor{.name_                 = std::string{turn::capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = digest(turn::input_schema_json()),
-                                                        .output_schema_digest_ = digest(turn::result_schema_json()),
-                                                        .limits_schema_digest_ = digest(turn::limits_schema_json()),
-                                                        .default_              = cap::call_default::once,
-                                                        .implementation_       = std::string{turn::implementation}};
-  agent_run::options                        _settings;
-  store_capability::options                 _store;
-  anthropic_turn::settings                  _anthropic;
-  std::once_flag                            _started;
-  std::unique_ptr<async::blocking_executor> _pool;
-
-  // The pool is made on the first call, so a runtime that never calls the agent holds no threads.
-  auto pool() -> async::blocking_executor& {
-    std::call_once(_started, [this] {
-      _pool = std::make_unique<async::blocking_executor>(
-          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
-    });
-    return *_pool;
-  }
+class turn_runner {
+  cap::capability_descriptor _descriptor{.name_                 = std::string{turn::capability_name},
+                                         .version_              = 1,
+                                         .input_schema_digest_  = digest(turn::input_schema_json()),
+                                         .output_schema_digest_ = digest(turn::result_schema_json()),
+                                         .limits_schema_digest_ = digest(turn::limits_schema_json()),
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = std::string{turn::implementation}};
+  agent_run::options         _settings;
+  store_capability::options  _store;
+  anthropic_turn::settings   _anthropic;
 
 public:
-  turn_capability(agent_run::options settings, store_capability::options store, anthropic_turn::settings anthropic)
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("turn_admission_refused", "only an installed bundle may run a model turn");
+  static constexpr auto pool = capability::pool_size{.workers_ = 4, .capacity_ = 16};
+  using limits               = turn::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return turn::validate_limits(text);
+  }
+
+  turn_runner(agent_run::options settings, store_capability::options store, anthropic_turn::settings anthropic)
       : _settings(std::move(settings)), _store(std::move(store)), _anthropic(std::move(anthropic)) {
   }
 
@@ -180,7 +173,8 @@ public:
 
   // An anthropic turn: a coroutine that awaits its transfer on the HTTPS driver and holds no worker of the pool
   // while it waits; only the progress row's writes run on the pool.
-  auto call_anthropic(cap::capability_context context, turn::input call) -> async::task<cap::call_outcome> {
+  auto call_anthropic(cap::capability_context context, turn::input call, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const began        = std::chrono::steady_clock::now();
     auto const vendor_model = std::pair{call.vendor_, call.model_};
     auto const own_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_};
@@ -195,9 +189,9 @@ public:
                                                                   .block_type_       = {},
                                                                   .started_at_ms_    = 0,
                                                                   .last_event_at_ms_ = 0};
-    auto const record       = [this, progress](anthropic_turn::progress const& now) {
+    auto const record       = [this, &workers, progress](anthropic_turn::progress const& now) {
       // Best effort: a full pool drops this write, and the next one a second later carries the same row.
-      (void)pool().try_post([this, progress, now] {
+      (void)workers.get().try_post([this, progress, now] {
         auto const lock = std::scoped_lock{progress->mutex_};
         if (progress->ended_) {
           return;
@@ -228,7 +222,7 @@ public:
     auto text = co_await anthropic_turn::run(
         std::move(call), _anthropic, https::shared_driver(),
         anthropic_turn::turn_facts{.deadline_ = deadline, .call_id_ = digest(context.activity_id_).substr(0, 12)}, record);
-    co_await async::resume_on(pool());
+    co_await async::resume_on(workers.get());
     {
       auto const lock  = std::scoped_lock{progress->mutex_};
       progress->ended_ = true;
@@ -254,29 +248,20 @@ public:
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: an allowlist of the installed bundle, for the run's code and for whoever fixed its grants.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("turn_admission_refused", "only an installed bundle may run a model turn");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text ? turn::validate_limits(*limits_text)
-                                         : std::expected<turn::limits, std::string>{std::unexpected("the grant is not valid")};
-    if (!granted) {
-      co_return refuse("turn_admission_refused", "the turn.call grant is not valid");
-    }
+  auto run(cap::capability_context context, json::value input, limits const& granted, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const input_text = json::minify(input);
-    auto const call_input = input_text ? turn::validate_input(*input_text, *granted)
+    auto const call_input = input_text ? turn::validate_input(*input_text, granted)
                                        : std::expected<turn::input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call_input) {
       co_return refuse("turn_input_refused", call_input.error());
     }
     if (call_input->vendor_ == "anthropic") {
-      co_return co_await call_anthropic(context, *call_input);
+      co_return co_await call_anthropic(context, *call_input, workers);
     }
     auto const codex = call_input->vendor_ == "codex";
 
@@ -292,7 +277,7 @@ public:
         co_return refuse("turn_input_refused", "Centurion's store could not be opened to record the Codex call");
       }
       ledger = std::move(*opened);
-      if (granted->codex_max_run_tokens_) {
+      if (granted.codex_max_run_tokens_) {
         if (!ledger) {
           co_return refuse("turn_input_refused", "the Codex token ceiling needs Centurion's store, and the host has none");
         }
@@ -300,9 +285,9 @@ public:
         if (!used) {
           co_return refuse("turn_input_refused", "the Codex tokens of the run could not be read");
         }
-        if (*used >= *granted->codex_max_run_tokens_) {
+        if (*used >= *granted.codex_max_run_tokens_) {
           co_return refuse("turn_input_refused", std::format("the run's Codex token ceiling is reached: {} of {} tokens used",
-                                                             *used, *granted->codex_max_run_tokens_));
+                                                             *used, *granted.codex_max_run_tokens_));
         }
       }
       if (ledger) {
@@ -319,7 +304,7 @@ public:
                                         .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
                                         .stop_        = context.cancellation_};
     auto const began = std::chrono::steady_clock::now();
-    co_await async::resume_on(pool());
+    co_await async::resume_on(workers.get());
     // The progress row: written on this thread, which runs the turn, at most once a second.
     auto progress         = progress_row{};
     progress.row_         = centurion::store::turn_progress_row{.run_id_           = context.root_run_id_,
@@ -402,8 +387,8 @@ public:
 
 /// @cond implementation
 auto make(agent_run::options settings, store_capability::options store, anthropic_turn::settings anthropic)
-    -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<turn_capability>(std::move(settings), std::move(store), std::move(anthropic));
+    -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<turn_runner>(std::move(settings), std::move(store), std::move(anthropic));
 }
 /// @endcond
 
