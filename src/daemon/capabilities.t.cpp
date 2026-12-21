@@ -6,8 +6,11 @@
 #include <unistd.h>
 
 import std;
+import centurion.capability;
 import centurion.daemon;
+import centurion.engine.async;
 import centurion.engine.capability;
+import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 
@@ -169,4 +172,111 @@ TEST_CASE("a start with several bad grants is refused for the same one first", "
   CHECK(refusal_of({bad_exec, reserved}, here.database()) == "session.run is reserved for the Centurion session workflow");
   CHECK(refusal_of({reserved, bad_agent}, here.database()) == "session.run is reserved for the Centurion session workflow");
   CHECK(refusal_of({{"clock", "{}"}}, here.database()).empty());
+}
+
+namespace {
+
+namespace base = centurion::capability;
+namespace st   = centurion::engine::store;
+
+/// Opens and closes a runtime on @p options, which migrates its database: a wrapper reads the run's start from it before it
+/// delegates, so a call reaches the capability only when the database is there.
+void migrate(centurion::engine::runtime::runtime_options const& options) {
+  auto opened = centurion::engine::runtime::runtime::open(options);
+  REQUIRE(opened.has_value());
+}
+
+/// The three compositions' capabilities, each under the name of its composition.
+auto compositions(fs::path const& directory)
+    -> std::vector<std::pair<std::string, std::vector<std::shared_ptr<cap::capability>>>> {
+  fs::create_directories(directory);
+  auto result = std::vector<std::pair<std::string, std::vector<std::shared_ptr<cap::capability>>>>{};
+  auto live   = daemon::compose(directory / "live.db");
+  REQUIRE(live.has_value());
+  migrate(live->options_);
+  result.emplace_back("the live composition", live->options_.capabilities_);
+  auto eval = daemon::compose_eval(
+      directory / "eval.db",
+      {.replay_ = false, .recordings_ = {}, .store_file_ = directory / "eval-store.db", .models_ = {}, .children_ = {}});
+  REQUIRE(eval.has_value());
+  migrate(eval->options_);
+  result.emplace_back("a live eval", eval->options_.capabilities_);
+  auto replay = daemon::compose_eval(directory / "replay.db", {.replay_     = true,
+                                                               .recordings_ = directory / "none.jsonl",
+                                                               .store_file_ = directory / "replay-store.db",
+                                                               .models_     = {},
+                                                               .children_   = {}});
+  REQUIRE(replay.has_value());
+  migrate(replay->options_);
+  result.emplace_back("a replay eval", replay->options_.capabilities_);
+  return result;
+}
+
+/// Calls @p capability once with a run whose code and grants are @p origin's.
+auto call_from(cap::capability& capability, st::workflow_origin origin) -> cap::call_outcome {
+  auto context                = cap::capability_context{};
+  context.run_id_             = "run";
+  context.root_run_id_        = "run";
+  context.caller_.origin_     = origin;
+  context.granted_by_.origin_ = origin;
+  auto const input            = centurion::engine::json::document::parse("{}");
+  auto const granted          = centurion::engine::json::document::parse("{}");
+  REQUIRE(input.has_value());
+  REQUIRE(granted.has_value());
+  auto executor = centurion::engine::async::thread_executor{};
+  auto scope    = centurion::engine::async::task_scope{executor};
+  auto result   = std::optional<cap::call_outcome>{};
+  auto consume  = [&]() -> centurion::engine::async::task<void> {
+    result = co_await capability.call(std::move(context), input->root(), granted->root());
+  };
+  REQUIRE(scope.spawn(consume()));
+  REQUIRE(scope.join().failures_.empty());
+  REQUIRE(result.has_value());
+  return std::move(*result);
+}
+
+} // namespace
+
+TEST_CASE("every registered capability declares who may call it", "[capability][admission]") {
+  auto const here = scratch{};
+  for (auto const& [composition, capabilities] : compositions(here.path("walk"))) {
+    CAPTURE(composition);
+    REQUIRE_FALSE(capabilities.empty());
+    for (auto const& each : capabilities) {
+      auto const* declared = dynamic_cast<base::declared_capability const*>(each.get());
+      CAPTURE(each->descriptor().name_);
+      REQUIRE(declared != nullptr);
+      auto const& policy = declared->admission_policy();
+      if (policy.is_open()) {
+        CHECK_FALSE(policy.reason().empty());
+        CHECK(policy.code().empty());
+      } else {
+        CHECK_FALSE(policy.code().empty());
+        CHECK_FALSE(policy.message().empty());
+      }
+    }
+  }
+}
+
+TEST_CASE("every capability that admits installed bundles only refuses a call from generated code with its declared code",
+          "[capability][admission]") {
+  auto const here  = scratch{};
+  auto       gated = 0U;
+  for (auto const& [composition, capabilities] : compositions(here.path("generated"))) {
+    CAPTURE(composition);
+    for (auto const& each : capabilities) {
+      auto const& policy = dynamic_cast<base::declared_capability const&>(*each).admission_policy();
+      if (policy.is_open()) {
+        continue;
+      }
+      CAPTURE(each->descriptor().name_);
+      ++gated;
+      auto const refused = call_from(*each, st::workflow_origin::generated);
+      REQUIRE_FALSE(refused.has_value());
+      CHECK(refused.error().code_ == policy.code());
+      CHECK(refused.error().message_ == policy.message());
+      CHECK_FALSE(refused.error().retryable_);
+    }
+  }
+  CHECK(gated > 0);
 }
