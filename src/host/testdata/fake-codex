@@ -23,7 +23,7 @@
 #   big-stream      about 3 MiB of item.updated events, then as ok-text
 #   huge            over 8 MiB of item.updated events
 #   sleep           writes its pid and its child's to FAKE_CODEX_PIDS, then sleeps 30 s
-#   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid to FAKE_CODEX_PIDS, then as
+#   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid and its own to FAKE_CODEX_PIDS, then as
 #                   ok-text: the call ends and the process does not
 #   leave-held      starts a process of its own session that holds a file in the call's TMPDIR open, writes its pid to
 #                   FAKE_CODEX_PIDS, then as ok-text: nothing names it as the call's, so it is not ended
@@ -348,8 +348,9 @@ case "$last" in
   line "$thread"; line "$started"; filler 9000; message 'the answer' 0; completed 300 100 50
   ;;
 *leave-in-group*)
+  # The left process and this shell, the two of the call that can still be there when it ends, before the answer.
   nohup sleep 120 >/dev/null 2>&1 &
-  printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
+  printf '%s\n%s\n' "$!" "$$" >"$FAKE_CODEX_PIDS"
   line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
   ;;
 *leave-held*)

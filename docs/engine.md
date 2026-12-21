@@ -8,20 +8,29 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `e5f8a1d` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `dbbf4a9` (the engine's `main`). What the recent pins brought, newest first:
 
-- `e5f8a1d`: the engine's `main` with one additive read: the admission of a
-  bundle run (`bundle_run_admission`) also names the request key its start
-  carried, so a consumer finds the choices it stored under that key before the
-  run started; a child run has no admission, so a consumer reads its root's.
-  No migration.
-
+- `dbbf4a9`: the engine's command line on
+  [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.2.0, which bounds
+  names (commands, options, positionals, aliases, value names, environment
+  variables, defaults, completion candidates, constraint members and the
+  replacement a deprecation names) by `max_name_`, apart from help text, which
+  `max_text_` bounds alone; a name over `max_name_` fails `etcli::valid`. The
+  engine's own profiles set `max_name_` to 32, and a consumer's profile sets
+  its own: Centurion's tree uses 22 and `centuriond`'s 18, so the binaries no
+  longer store every name at the length of their longest help text. On top of
+  the previous pin (`e86c4bc`), it takes the engine's `main` up to `e5f8a1d`,
+  where the admission of a bundle run (`bundle_run_admission`) also names the
+  request key its start carried, an additive read with no migration. Both
+  changes were needed: the command line change is the one the smaller
+  binaries use, and the request key is how `delivery start --resume` finds the
+  choices it stored under that key before the run started (a child run has no
+  admission, so a consumer reads its root's).
 - `e86c4bc`: the engine's `main` up to `cfcb4d1`, and a client fix: a follow
   that times out cancels its stream on the daemon and reads to its end, so a
   `--wait` that follows a run in five-second slices no longer runs out of the
   connection's 64 open requests after about five minutes
   ([docs/protocol.md](https://github.com/locusipse/centurion-engine/blob/e86c4bc326f88de81b1c36bf27f1d8a516023960/docs/protocol.md)).
-
 - `5f87a06`: the engine's own docs, code comments and formatter settings,
   which change no behaviour; the engine's command line on
   [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.1.0, so its command

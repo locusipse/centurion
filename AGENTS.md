@@ -256,7 +256,8 @@ Register every new README or spec in this table or from a linked document.
   etcli-cpp tree, `tree.cppm` (module `centurion.cmd.centurion.tree`): the
   engine's families (`run` carries `run watch` and `run metrics` as extras of
   the engine's family), `serve`, and Centurion's own commands,
-  in a capacity profile sized to the tree, so its help texts are whole; its
+  in a capacity profile sized to the tree: `max_name_` bounds names and
+  values, `max_text_` help text, so its help texts are whole; its
   constant needs `-fconstexpr-steps` (`CMakeLists.txt`). `application.cpp` binds
   the typed handlers (`<command>_arguments`, read with `field<"--x">`) to the
   tree's paths; `command-surface.txt` lists the commands, positionals and options

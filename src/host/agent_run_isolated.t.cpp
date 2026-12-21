@@ -489,17 +489,20 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
   f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
   auto const since = std::chrono::system_clock::now();
   auto const sent  = std::make_shared<std::vector<int>>();
-  // Every process the host selects is checked against the one the fake wrote down, and its program and start, before it is
-  // signalled; any other is not signalled and fails the test.
+  // The fake writes down every process of the call that can still be there when it ends: the one it left running and its
+  // own shell, which the terminal may not have reaped yet and which is as much the call's as the other. The host may select
+  // either; a process the fake did not write down, or one that began before the test did, is not signalled and fails the test.
+  // Where a process is in the middle of starting its program its name is not yet the final one, so the name is not checked.
   f.settings_.end_process_ = [pids = f.root() / "pids", since, sent](int pid) {
     sent->push_back(pid);
     auto in       = std::ifstream{pids};
-    auto recorded = 0;
-    in >> recorded;
+    auto recorded = std::vector<int>{};
+    for (auto id = 0; in >> id;) {
+      recorded.push_back(id);
+    }
     auto info = proc_bsdinfo{};
-    auto ok   = recorded > 0 && pid == recorded &&
+    auto ok   = pid > 1 && std::ranges::contains(recorded, pid) &&
                 ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
-                std::string_view{info.pbi_comm}.starts_with("sleep") &&
                 static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
                     std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
     CHECK(ok);
@@ -508,13 +511,16 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
   auto const result = runner::run(fixture::scope(uuid()), f.call("leave-in-group", false), f.limits(), f.settings_);
   REQUIRE(result);
   CHECK(result->outcome_ == outcome::completed);
-  auto const left = std::stol(slurp(f.root() / "pids"));
+  auto pids = std::ifstream{f.root() / "pids"};
+  auto left = 0;
+  auto self = 0;
+  REQUIRE((pids >> left >> self));
   for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
     std::this_thread::sleep_for(std::chrono::milliseconds{50});
   }
   CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
-  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only it.
-  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == static_cast<int>(left); }));
+  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only the two.
+  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
 }
 #endif
 

@@ -700,24 +700,26 @@ TEST_CASE("a Codex call past its deadline is stopped with its process group", "[
 
 #ifdef __APPLE__
 // A command of a call can start a process that outlives it. `nohup` keeps it in the call's process group, and when the call
-// ends the host ends it; the test checks each process the host selects is the one the fake wrote down, and no other, before
-// it is signalled.
+// ends the host ends it. The fake writes down the process it left and its own shell, which the terminal may not have reaped
+// yet; the host may select either, and the test checks each one it selects is one of those two and began after the test did
+// before it is signalled. A process still starting its program has not yet taken its final name, so the name is not checked.
 TEST_CASE("a process a Codex call left running in its group ends with the call", "[host][agent][codex]") {
   auto       f             = fixture{};
   auto const since         = std::chrono::system_clock::now();
   auto const sent          = std::make_shared<std::vector<int>>();
-  f.settings_.end_process_ = only_recorded(f.root() / "pids", since, "sleep", sent);
+  f.settings_.end_process_ = only_recorded(f.root() / "pids", since, "", sent);
   auto const result        = f.run(fixture::scope(uuid()), f.call("leave-in-group", R"(,"commands":true)"));
   CHECK(result.outcome_ == outcome::completed);
   auto pids = std::istringstream{read(f.root() / "pids")};
   auto left = 0;
-  REQUIRE(pids >> left);
+  auto self = 0;
+  REQUIRE((pids >> left >> self));
   for (auto wait = 0; wait < 60 && alive(left); ++wait) {
     std::this_thread::sleep_for(50ms);
   }
   CHECK_FALSE(alive(left));
-  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only it.
-  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left; }));
+  // The terminal ends the group itself when its leader ends, and may have taken it first: the host selected only the two.
+  CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
 }
 
 // A process that left the call's group and session is not found, whatever it holds: the call's own sandbox still binds it.

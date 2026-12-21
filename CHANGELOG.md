@@ -37,8 +37,8 @@ What changed in each tagged release of this repository, newest first.
   a process of a call can rewrite, and run under the same profile with lazy
   fetches and transports off; a root with no granted repository has no readable
   worktree. A Claude call's sandbox may not write the worktree's `.git`. A call's process group is ended when the call ends,
-  whatever the outcome, and a process of a Codex call that left the group is
-  found by the profile it runs under and ended; one that cannot be ended stops
+  whatever the outcome, with every process it started that is still in the
+  call's process group or session and began during the call; one that cannot be ended stops
   the recording of its root's worktrees until it is gone. The host's removal of an
   unchanged isolated worktree, the hash of a blob id and the merge that sets a
   worktree to a state run under the same profile (the removal writes only the
@@ -64,6 +64,15 @@ What changed in each tagged release of this repository, newest first.
   its place so another process continues the same prefix (a retried miss keeps its first record, and a call is reused
   only when every earlier state outside its group was answered too), and `run metrics`
   counts reused calls under `reused_calls` and lists why calls were missed.
+- The command trees of `centurion` and `centuriond` store each name and value
+  at its own bound, `max_name_` (22 and 18 characters), and keep `max_text_`
+  for help text, so names no longer take the length of the longest help text.
+  The release `centurion` (`release` preset, macOS arm64, Homebrew LLVM) is
+  smaller: 12,959,360 bytes stripped, from
+  18,441,504 (about 30 per cent), with its `__DATA_CONST` segment at 2.3 MB
+  instead of 7.8 MB; `centuriond` goes from 9,521,248 to 9,438,880 bytes
+  stripped. The engine pin moves to `dbbf4a9` ([docs/engine.md](docs/engine.md)).
+
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
