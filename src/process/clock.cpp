@@ -7,6 +7,8 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.store;
+import centurion.capability;
 import centurion.process.grants;
 
 namespace centurion::process::clock {
@@ -16,11 +18,23 @@ namespace async = engine::async;
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 
-auto fail(std::string code, std::string message) -> cap::call_outcome {
-  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
-}
+/// The clock takes no limits: a grant of it is `{}`.
+struct no_limits {};
 
-class clock_capability final : public cap::capability {
+struct clock_reading {
+  static constexpr auto admission_policy = capability::admission::open(
+      "undecided, see the proposed record: whether a generated workflow may read the clock has not been decided");
+  using limits = no_limits;
+
+  static auto parse_limits(json::value limits) -> std::expected<no_limits, std::string> {
+    return grants::validate_clock_limits(limits).transform([] { return no_limits{}; });
+  }
+
+  static auto check_grant(std::string_view limits_json) -> std::expected<void, std::string> {
+    return grants::check_grants(std::array{engine::store::capability_grant{.capability_  = std::string{grants::clock_name},
+                                                                           .limits_json_ = std::string{limits_json}}});
+  }
+
   cap::capability_descriptor _descriptor{.name_                = std::string{grants::clock_name},
                                          .version_             = 1,
                                          .input_schema_digest_ = engine::crypto::sha256_hex("clock:v1:input {}"),
@@ -30,19 +44,15 @@ class clock_capability final : public cap::capability {
                                          .default_              = cap::call_default::run_again,
                                          .implementation_       = "real"};
 
-public:
-  auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context /*context*/, json::value input, json::value limits)
-      -> async::task<cap::call_outcome> override {
-    if (auto const checked = grants::validate_clock_limits(limits); !checked) {
-      co_return fail("invalid_grant", checked.error());
-    }
+  auto run(cap::capability_context /*context*/, json::value input, no_limits const& /*granted*/)
+      -> async::task<cap::call_outcome> {
     auto const object = input.get_object();
     if (!object || object->size() != 0) {
-      co_return fail("invalid_input", "the input of clock must be {}");
+      co_return capability::refuse("invalid_input", "the input of clock must be {}");
     }
     auto const wall = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
     auto const monotonic =
@@ -56,12 +66,12 @@ public:
                     .end_object()
                     .finish();
     if (!text) {
-      co_return fail("clock_error", "could not write the reading");
+      co_return capability::refuse("clock_error", "could not write the reading");
     }
     auto value    = json::document::parse(*text);
     auto recorded = json::document::parse(*text);
     if (!value || !recorded) {
-      co_return fail("clock_error", "could not write the reading");
+      co_return capability::refuse("clock_error", "could not write the reading");
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
@@ -69,8 +79,8 @@ public:
 
 } // namespace
 
-auto make_capability() -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<clock_capability>();
+auto make_capability() -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<clock_reading>();
 }
 
 } // namespace centurion::process::clock

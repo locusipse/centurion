@@ -40,8 +40,8 @@ export [[nodiscard]] auto commit_input_schema_digest() -> std::string;
 export [[nodiscard]] auto commit_result_schema_digest() -> std::string;
 
 /// Registers and authorizes `centurion.check@1` and `centurion.commit@1` on @p registry, appends the `process.exec` and `clock`
-/// capabilities to `options.capabilities_`, and wraps `options.grant_policy_` so that the previous policy runs first and then
-/// every `process.exec` and `clock` grant is checked.
+/// capabilities to `options.capabilities_`, and adds their grant checks to `options.grant_policy_` so that the previous policy
+/// runs first and then every `process.exec` and `clock` grant is checked.
 /// @param registry The registry the options serve. It must be the registry in `options.extensions_`.
 /// @param options The runtime composition to extend.
 /// @param exec How `process.exec` is built. A runtime that evaluates runs sets `worktree_for_root_run_` (the host's

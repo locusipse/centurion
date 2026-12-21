@@ -3,10 +3,11 @@
 module centurion.host.workspace_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
-import centurion.engine.store;
+import centurion.host.agent_contract;
 import centurion.host.agent_run;
 import centurion.host.store_capability;
 import centurion.host.workspace_changes;
@@ -18,17 +19,8 @@ namespace {
 namespace cap    = engine::capability;
 namespace json   = engine::json;
 namespace async  = engine::async;
-namespace st     = engine::store;
 namespace policy = workspace_changes;
 namespace store  = centurion::store;
-
-constexpr auto pool_workers  = std::size_t{2};
-constexpr auto pool_capacity = std::size_t{16};
-
-auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
-  return std::unexpected(
-      cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable});
-}
 
 // The result of a snapshot as a workflow sees it: the stored snapshot, in the shape `workspace_changes::encode` gives.
 auto snapshot_value(store::workspace_snapshot const& snapshot) -> std::optional<json::document> {
@@ -119,27 +111,16 @@ auto parse_snapshot(std::string_view text, std::string label) -> std::optional<s
   return snapshot;
 }
 
-class workspace_changes_capability final : public cap::capability {
-  cap::capability_descriptor                _descriptor{.name_                 = std::string{policy::capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = policy::input_schema_sha256(),
-                                                        .output_schema_digest_ = policy::result_schema_sha256(),
-                                                        .limits_schema_digest_ = policy::limits_schema_sha256(),
-                                                        .default_              = cap::call_default::run_again,
-                                                        .implementation_       = std::string{policy::implementation}};
-  agent_run::options                        _settings;
-  store_capability::options                 _store;
-  std::once_flag                            _started;
-  std::unique_ptr<async::blocking_executor> _pool;
-
-  // The pool is made on the first call, so a runtime that never reads a workspace holds no threads.
-  auto pool() -> async::blocking_executor& {
-    std::call_once(_started, [this] {
-      _pool = std::make_unique<async::blocking_executor>(
-          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
-    });
-    return *_pool;
-  }
+class workspace_reader {
+  cap::capability_descriptor _descriptor{.name_                 = std::string{policy::capability_name},
+                                         .version_              = 1,
+                                         .input_schema_digest_  = policy::input_schema_sha256(),
+                                         .output_schema_digest_ = policy::result_schema_sha256(),
+                                         .limits_schema_digest_ = policy::limits_schema_sha256(),
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = std::string{policy::implementation}};
+  agent_run::options         _settings;
+  store_capability::options  _store;
 
   // Everything a snapshot call does after it is on a worker: the stored snapshot under the key, else a read of git, which is
   // recorded when it succeeded. Nothing but a successful snapshot is written, and an existing row is never replaced.
@@ -151,17 +132,17 @@ class workspace_changes_capability final : public cap::capability {
     if (stored) {
       auto opened = store::open_reader(*_store.file_, _store.identity_);
       if (!opened) {
-        return refuse("store_unavailable", std::string{opened.error().message()},
-                      opened.error().code() != store::error_code::version_skew);
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()},
+                                             opened.error().code() != store::error_code::version_skew);
       }
       if (*opened) {
         // A workflow acts on what it reads, so it does not read a store that belongs to another engine database.
         if (!(*opened)->warning_.empty()) {
-          return refuse("store_mismatch", (*opened)->warning_);
+          return centurion::capability::refuse("store_mismatch", (*opened)->warning_);
         }
         auto found = store::get_workspace_snapshot((*opened)->connection_, context.root_run_id_, context.run_id_, key);
         if (!found) {
-          return refuse("store_unavailable", std::string{found.error().message()}, true);
+          return centurion::capability::refuse("store_unavailable", std::string{found.error().message()}, true);
         }
         if (*found) {
           return reply(**found);
@@ -181,41 +162,41 @@ class workspace_changes_capability final : public cap::capability {
     }
     auto const document = json::document::parse(text);
     if (!document) {
-      return refuse("workspace_result_refused", "the workspace result could not be encoded");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
     }
     if (document->root().at_key("error").has_value()) {
       // no_worktree and git_failed are values a workflow handles; they record nothing.
       auto value    = json::document::parse(text);
       auto recorded = json::document::parse(text);
       if (!value || !recorded) {
-        return refuse("workspace_result_refused", "the workspace result could not be encoded");
+        return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
       }
       return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
     }
     auto snapshot = parse_snapshot(text, call.label_);
     if (!snapshot) {
-      return refuse("workspace_result_refused", "the workspace result could not be read");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be read");
     }
     if (!stored) {
-      return refuse("store_unavailable",
-                    _store.file_ ? "the host names no engine database for the store" : "no store is configured");
+      return centurion::capability::refuse("store_unavailable", _store.file_ ? "the host names no engine database for the store"
+                                                                             : "no store is configured");
     }
     auto opened = store::open_writer(*_store.file_, _store.identity_);
     if (!opened) {
       switch (opened.error().code()) {
       case store::error_code::store_mismatch:
-        return refuse("store_mismatch", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_mismatch", std::string{opened.error().message()});
       case store::error_code::version_skew:
       case store::error_code::migration_required:
-        return refuse("store_unavailable", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()});
       default:
-        return refuse("store_unavailable", std::string{opened.error().message()}, true);
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()}, true);
       }
     }
     auto put = store::put_workspace_snapshot(*opened, context.root_run_id_, context.run_id_, key, *snapshot);
     if (!put) {
-      return refuse("store_unavailable", std::string{put.error().message()},
-                    put.error().code() != store::error_code::invalid_input);
+      return centurion::capability::refuse("store_unavailable", std::string{put.error().message()},
+                                           put.error().code() != store::error_code::invalid_input);
     }
     return reply(put->stored_);
   }
@@ -224,45 +205,50 @@ class workspace_changes_capability final : public cap::capability {
     auto value    = snapshot_value(row.content_);
     auto recorded = snapshot_reference(row.call_key_, row.sha256_);
     if (!value || !recorded) {
-      return refuse("workspace_result_refused", "the workspace result could not be encoded");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
     }
     return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
 
 public:
-  workspace_changes_capability(agent_run::options settings, store_capability::options store)
+  static constexpr auto admission_policy = capability::admission::installed_bundles_only(
+      "workspace_admission_refused", "only an installed bundle may read the workspace");
+  static constexpr auto pool = capability::pool_size{.workers_ = 2, .capacity_ = 16};
+  using limits               = policy::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return policy::validate_limits(text);
+  }
+
+  /// A start also needs the repository to be on disk.
+  static auto verify_grant(limits const& granted) -> std::expected<void, std::string> {
+    return agent_contract::verify_repository(granted.repository_);
+  }
+
+  workspace_reader(agent_run::options settings, store_capability::options store)
       : _settings(std::move(settings)), _store(std::move(store)) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: the same allowlist as agent.run, for the run's code and for whoever fixed its grants.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("workspace_admission_refused", "only an installed bundle may read the workspace");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text ? policy::validate_limits(*limits_text)
-                                         : std::expected<policy::limits, std::string>{std::unexpected("the grant is not valid")};
-    if (!granted) {
-      co_return refuse("workspace_admission_refused", "the workspace.changes grant is not valid");
-    }
+  auto run(cap::capability_context context, json::value input, limits const& granted, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const input_text = json::minify(input);
     auto const call = input_text ? policy::validate_input(*input_text)
                                  : std::expected<policy::call_input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call) {
       // The label only names the call in the record; it never reaches git.
-      co_return refuse("workspace_input_refused", call.error());
+      co_return centurion::capability::refuse("workspace_input_refused", call.error());
     }
 
     // A call with a branch asks the repository, not the worktree: no worktree exists before the first agent call.
     if (call->branch_) {
-      co_await async::resume_on(pool());
+      co_await async::resume_on(workers.get());
       auto const text = policy::branch_exists(
           policy::request{.worktree_   = {},
-                          .repository_ = granted->repository_,
+                          .repository_ = granted.repository_,
                           .git_        = _settings.git_,
                           .stop_       = context.cancellation_,
                           .deadline_   = context.deadline_.value_or(std::chrono::steady_clock::time_point::max())},
@@ -270,21 +256,21 @@ public:
       auto value    = json::document::parse(text);
       auto recorded = json::document::parse(text);
       if (!value || !recorded) {
-        co_return refuse("workspace_result_refused", "the workspace result could not be encoded");
+        co_return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
       }
       co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
     }
     auto const worktree = agent_run::worktree_path(context.root_run_id_, _settings);
-    co_await async::resume_on(pool());
-    co_return snapshot_call(context, *call, *granted, worktree);
+    co_await async::resume_on(workers.get());
+    co_return snapshot_call(context, *call, granted, worktree);
   }
 };
 
 } // namespace
 
 /// @cond implementation
-auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<workspace_changes_capability>(std::move(settings), std::move(store));
+auto make(agent_run::options settings, store_capability::options store) -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<workspace_reader>(std::move(settings), std::move(store));
 }
 /// @endcond
 

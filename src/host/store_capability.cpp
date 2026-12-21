@@ -3,11 +3,11 @@
 module centurion.host.store_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.engine.store;
 import centurion.store;
 
 namespace centurion::host::store_capability {
@@ -16,11 +16,7 @@ namespace {
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
-namespace st    = engine::store;
 namespace store = centurion::store;
-
-constexpr auto pool_workers  = std::size_t{2};
-constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["record","key","value"],"additionalProperties":false,"properties":{"record":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision","eval_case","eval_summary"]},"key":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"object"}}})"};
@@ -30,10 +26,6 @@ constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["plan","gate","gate_settlement","delivery_request","pull_request","review","decision","eval_case","eval_summary"]}}}})"};
 
 // The failures a call returns. `invalid_input` and the others are the codes a workflow sees.
-auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
-  return std::unexpected(
-      cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable});
-}
 
 auto fixed(std::string_view text) -> std::unexpected<std::string> {
   return std::unexpected{std::string{text}};
@@ -854,44 +846,33 @@ auto result_of(record_kind kind, std::string_view run_id, std::string_view key, 
   return std::move(*document);
 }
 
-class store_put_capability final : public cap::capability {
-  cap::capability_descriptor                _descriptor{.name_                 = std::string{capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = input_schema_sha256(),
-                                                        .output_schema_digest_ = result_schema_sha256(),
-                                                        .limits_schema_digest_ = limits_schema_sha256(),
-                                                        .default_              = cap::call_default::run_again,
-                                                        .implementation_       = std::string{implementation}};
-  options                                   _settings;
-  std::once_flag                            _started;
-  std::unique_ptr<async::blocking_executor> _pool;
-
-  // The pool is made on the first call, so a runtime that never writes a record holds no threads.
-  auto pool() -> async::blocking_executor& {
-    std::call_once(_started, [this] {
-      _pool = std::make_unique<async::blocking_executor>(
-          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
-    });
-    return *_pool;
-  }
+class store_putter {
+  cap::capability_descriptor _descriptor{.name_                 = std::string{capability_name},
+                                         .version_              = 1,
+                                         .input_schema_digest_  = input_schema_sha256(),
+                                         .output_schema_digest_ = result_schema_sha256(),
+                                         .limits_schema_digest_ = limits_schema_sha256(),
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = std::string{implementation}};
+  options                    _settings;
 
   // One write on a connection of its own: open (creating and migrating), write in one transaction, commit, close.
   auto write(record_kind kind, std::string_view run_id, std::string_view writer_run_id, std::string_view key,
              record_value const& value) -> cap::call_outcome {
     if (_settings.identity_.empty()) {
-      return refuse("store_unavailable", "the host names no engine database for the store");
+      return centurion::capability::refuse("store_unavailable", "the host names no engine database for the store");
     }
     // The host is the one writer that always migrates: the run that writes is evaluated here.
     auto opened = store::open_writer(*_settings.file_, _settings.identity_);
     if (!opened) {
       switch (opened.error().code()) {
       case store::error_code::store_mismatch:
-        return refuse("store_mismatch", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_mismatch", std::string{opened.error().message()});
       case store::error_code::version_skew:
       case store::error_code::migration_required:
-        return refuse("store_unavailable", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()});
       default:
-        return refuse("store_unavailable", std::string{opened.error().message()}, true);
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()}, true);
       }
     }
     auto put = std::visit(
@@ -926,11 +907,11 @@ class store_put_capability final : public cap::capability {
     if (!put) {
       switch (put.error().code()) {
       case store::error_code::record_conflict:
-        return refuse("record_conflict", std::string{put.error().message()});
+        return centurion::capability::refuse("record_conflict", std::string{put.error().message()});
       case store::error_code::invalid_input:
-        return refuse("invalid_input", std::string{put.error().message()});
+        return centurion::capability::refuse("invalid_input", std::string{put.error().message()});
       default:
-        return refuse("store_unavailable", std::string{put.error().message()}, true);
+        return centurion::capability::refuse("store_unavailable", std::string{put.error().message()}, true);
       }
     }
     if (_settings.probe_) {
@@ -938,66 +919,67 @@ class store_put_capability final : public cap::capability {
       while (expected > 0 && !_settings.probe_->fail_after_commit_.compare_exchange_weak(expected, expected - 1)) {
       }
       if (expected > 0) {
-        return refuse("store_unavailable", "the store write was committed and the call failed after it (test seam)", true);
+        return centurion::capability::refuse("store_unavailable",
+                                             "the store write was committed and the call failed after it (test seam)", true);
       }
     }
     auto value_doc    = result_of(kind, run_id, key, *put);
     auto recorded_doc = result_of(kind, run_id, key, *put);
     if (!value_doc || !recorded_doc) {
-      return refuse("store_unavailable", "the store result could not be encoded");
+      return centurion::capability::refuse("store_unavailable", "the store result could not be encoded");
     }
     return cap::capability_result{.value_ = std::move(*value_doc), .recorded_ = std::move(*recorded_doc)};
   }
 
 public:
-  explicit store_put_capability(options settings) : _settings(std::move(settings)) {
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("store_admission_refused", "only an installed bundle may write to the store");
+  static constexpr auto pool = capability::pool_size{.workers_ = 2, .capacity_ = 16};
+  using limits               = store_capability::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return validate_limits(text);
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  explicit store_putter(options settings) : _settings(std::move(settings)) {
+  }
+
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: an installed bundle only, for the run's code and for whoever fixed its grants, as agent.run does.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("store_admission_refused", "only an installed bundle may write to the store");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text ? validate_limits(*limits_text)
-                                         : std::expected<store_capability::limits, std::string>{fixed("the grant is not valid")};
-    if (!granted) {
-      co_return refuse("store_admission_refused", "the store.put grant is not valid");
-    }
-
+  auto run(cap::capability_context context, json::value input, limits const& granted, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const object = input.get_object();
     if (!object || object->size() != 3) {
-      co_return refuse("invalid_input", "the input must have exactly record, key and value");
+      co_return centurion::capability::refuse("invalid_input", "the input must have exactly record, key and value");
     }
     for (auto const member : *object) {
       if (member.key_ != "record" && member.key_ != "key" && member.key_ != "value") {
-        co_return refuse("invalid_input", "the input must have exactly record, key and value");
+        co_return centurion::capability::refuse("invalid_input", "the input must have exactly record, key and value");
       }
     }
     auto const name = input.at_key("record").and_then([](json::value const& v) { return v.get<std::string>(); });
     auto const key  = input.at_key("key").and_then([](json::value const& v) { return v.get<std::string>(); });
     auto const body = input.at_key("value");
     if (!name || !key || !body || key->empty() || key->size() > 64) {
-      co_return refuse("invalid_input", "record and key must be strings, and value an object");
+      co_return centurion::capability::refuse("invalid_input", "record and key must be strings, and value an object");
     }
     auto const kind = record_kind_named(*name);
     if (!kind) {
-      co_return refuse("invalid_input", "record is not a kind the store keeps");
+      co_return centurion::capability::refuse("invalid_input", "record is not a kind the store keeps");
     }
     if (!workflow_writes(*kind)) {
       // The CLI writes answers and notes, and the workspace capability writes snapshots, so a workflow cannot forge one.
-      co_return refuse("record_not_writable", "a workflow does not write this kind of record");
+      co_return centurion::capability::refuse("record_not_writable", "a workflow does not write this kind of record");
     }
-    if (!std::ranges::contains(granted->records_, *kind)) {
-      co_return refuse("record_not_granted", "the grant does not allow this kind of record");
+    if (!std::ranges::contains(granted.records_, *kind)) {
+      co_return centurion::capability::refuse("record_not_granted", "the grant does not allow this kind of record");
     }
     auto const body_text = json::minify(*body);
     if (!body_text || body_text->size() > max_value_bytes) {
-      co_return refuse("invalid_input", std::format("value must be an object of at most {} bytes", max_value_bytes));
+      co_return centurion::capability::refuse("invalid_input",
+                                              std::format("value must be an object of at most {} bytes", max_value_bytes));
     }
 
     // One branch per kind; each has its own parser and table.
@@ -1007,13 +989,13 @@ public:
     case record_kind::plan: {
       auto parsed_plan = parse_plan(*body);
       if (!parsed_plan) {
-        co_return refuse("invalid_input", std::move(parsed_plan.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_plan.error()));
       }
       if (auto valid = store::validate(*parsed_plan); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!revision_of(*key)) {
-        co_return refuse("invalid_input", "key must be the revision: digits, no leading zero");
+        co_return centurion::capability::refuse("invalid_input", "key must be the revision: digits, no leading zero");
       }
       content = record_value{std::move(*parsed_plan)};
       break;
@@ -1021,13 +1003,13 @@ public:
     case record_kind::gate: {
       auto parsed_gate = parse_gate(*body);
       if (!parsed_gate) {
-        co_return refuse("invalid_input", std::move(parsed_gate.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_gate.error()));
       }
       if (auto valid = store::validate(*parsed_gate); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (auto valid = store::validate_gate_key(*key); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       content = record_value{std::move(*parsed_gate)};
       break;
@@ -1035,13 +1017,13 @@ public:
     case record_kind::gate_settlement: {
       auto parsed_settlement = parse_settlement(*body);
       if (!parsed_settlement) {
-        co_return refuse("invalid_input", std::move(parsed_settlement.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_settlement.error()));
       }
       if (auto valid = store::validate(*parsed_settlement); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (auto valid = store::validate_gate_key(*key); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       content = record_value{std::move(*parsed_settlement)};
       break;
@@ -1049,13 +1031,13 @@ public:
     case record_kind::delivery_request: {
       auto parsed_request = parse_delivery_request(*body);
       if (!parsed_request) {
-        co_return refuse("invalid_input", std::move(parsed_request.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_request.error()));
       }
       if (auto valid = store::validate(*parsed_request); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (*key != "request") {
-        co_return refuse("invalid_input", "key must be request");
+        co_return centurion::capability::refuse("invalid_input", "key must be request");
       }
       content = record_value{std::move(*parsed_request)};
       break;
@@ -1063,13 +1045,13 @@ public:
     case record_kind::pull_request: {
       auto parsed_request = parse_pull_request(*body);
       if (!parsed_request) {
-        co_return refuse("invalid_input", std::move(parsed_request.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_request.error()));
       }
       if (auto valid = store::validate(*parsed_request); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (*key != "pr") {
-        co_return refuse("invalid_input", "key must be pr");
+        co_return centurion::capability::refuse("invalid_input", "key must be pr");
       }
       content = record_value{std::move(*parsed_request)};
       break;
@@ -1077,13 +1059,13 @@ public:
     case record_kind::review: {
       auto parsed_review = parse_review(*body);
       if (!parsed_review) {
-        co_return refuse("invalid_input", std::move(parsed_review.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_review.error()));
       }
       if (auto valid = store::validate(*parsed_review); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!round_of(*key)) {
-        co_return refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
+        co_return centurion::capability::refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
       }
       content = record_value{std::move(*parsed_review)};
       break;
@@ -1091,13 +1073,13 @@ public:
     case record_kind::decision: {
       auto parsed_decision = parse_decision(*body);
       if (!parsed_decision) {
-        co_return refuse("invalid_input", std::move(parsed_decision.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_decision.error()));
       }
       if (auto valid = store::validate(*parsed_decision); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!round_of(*key)) {
-        co_return refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
+        co_return centurion::capability::refuse("invalid_input", "key must be the round: digits from 1 to 99, no leading zero");
       }
       content = record_value{std::move(*parsed_decision)};
       break;
@@ -1105,19 +1087,20 @@ public:
     case record_kind::eval_case: {
       auto parsed_case = parse_eval_case(*body);
       if (!parsed_case) {
-        co_return refuse("invalid_input", std::move(parsed_case.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_case.error()));
       }
       if (parsed_case->run_) {
         if (!_settings.children_ || !_settings.children_->bound()) {
-          co_return refuse("invalid_input", "this runtime does not name the runs of an eval's cases");
+          co_return centurion::capability::refuse("invalid_input", "this runtime does not name the runs of an eval's cases");
         }
         case_run = std::move(parsed_case->run_);
       }
       if (auto valid = store::validate(parsed_case->value_); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (!position_of(*key)) {
-        co_return refuse("invalid_input", "key must be the case's position: digits from 1 to 64, no leading zero");
+        co_return centurion::capability::refuse("invalid_input",
+                                                "key must be the case's position: digits from 1 to 64, no leading zero");
       }
       content = record_value{std::move(parsed_case->value_)};
       break;
@@ -1125,27 +1108,27 @@ public:
     case record_kind::eval_summary: {
       auto parsed_summary = parse_eval_summary(*body);
       if (!parsed_summary) {
-        co_return refuse("invalid_input", std::move(parsed_summary.error()));
+        co_return centurion::capability::refuse("invalid_input", std::move(parsed_summary.error()));
       }
       if (auto valid = store::validate(*parsed_summary); !valid) {
-        co_return refuse("invalid_input", std::string{valid.error().message()});
+        co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (*key != "summary") {
-        co_return refuse("invalid_input", "key must be summary");
+        co_return centurion::capability::refuse("invalid_input", "key must be summary");
       }
       content = record_value{std::move(*parsed_summary)};
       break;
     }
     default:
-      co_return refuse("record_not_writable", "a workflow does not write this kind of record");
+      co_return centurion::capability::refuse("record_not_writable", "a workflow does not write this kind of record");
     }
     if (!_settings.file_) {
-      co_return refuse("store_unavailable", "no store is configured");
+      co_return centurion::capability::refuse("store_unavailable", "no store is configured");
     }
     if (_settings.probe_) {
       _settings.probe_->puts_.fetch_add(1);
     }
-    co_await async::resume_on(pool());
+    co_await async::resume_on(workers.get());
     if (case_run) {
       // On the capability's own pool: the lookup reads the engine's child groups.
       std::get<store::eval_case>(*content).case_run_id_ =
@@ -1292,8 +1275,8 @@ auto validate_limits_for(std::string_view limits_json, bool (*allowed)(record_ki
   return granted;
 }
 
-auto make(options settings) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<store_put_capability>(std::move(settings));
+auto make(options settings) -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<store_putter>(std::move(settings));
 }
 /// @endcond
 

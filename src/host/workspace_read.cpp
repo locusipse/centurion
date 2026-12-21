@@ -10,11 +10,11 @@ module;
 module centurion.host.workspace_read;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.engine.store;
 import centurion.host.agent_contract;
 import centurion.host.session_stdout;
 
@@ -23,7 +23,6 @@ namespace {
 
 namespace cap  = engine::capability;
 namespace json = engine::json;
-namespace st   = engine::store;
 
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["path"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":262144}}})"};
@@ -34,10 +33,6 @@ constexpr auto limits_schema = std::string_view{
 
 auto fixed(std::string_view reason) -> std::unexpected<std::string> {
   return std::unexpected{std::string{reason}};
-}
-
-auto refuse(std::string code, std::string message) -> cap::call_outcome {
-  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
 }
 
 // True when @p text is well-formed UTF-8: no overlong form, no surrogate, nothing past U+10FFFF.
@@ -163,7 +158,20 @@ auto open_failure(int error, std::string_view path) -> std::string {
   }
 }
 
-class read_capability final : public cap::capability {
+struct read_file {
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("read_admission_refused", "only an installed bundle may read the repository");
+  using limits = workspace_read::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return validate_limits(text);
+  }
+
+  /// A start also needs the repository to be on disk.
+  static auto verify_grant(limits const& granted) -> std::expected<void, std::string> {
+    return agent_contract::verify_repository(granted.repository_);
+  }
+
   cap::capability_descriptor _descriptor{.name_                 = std::string{capability_name},
                                          .version_              = 1,
                                          .input_schema_digest_  = engine::crypto::sha256_hex(input_schema),
@@ -172,31 +180,22 @@ class read_capability final : public cap::capability {
                                          .default_              = cap::call_default::run_again,
                                          .implementation_       = std::string{implementation}};
 
-public:
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input_value, json::value limits_value)
-      -> engine::async::task<cap::call_outcome> override {
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("read_admission_refused", "only an installed bundle may read the repository");
-    }
-    auto const limits_text = json::minify(limits_value);
-    auto const granted     = limits_text ? validate_limits(*limits_text) : fixed("the grant is not valid");
-    if (!granted) {
-      co_return refuse("read_admission_refused", "the workspace.read grant is not valid");
-    }
+  auto run(cap::capability_context /*context*/, json::value input_value, limits const& granted)
+      -> engine::async::task<cap::call_outcome> {
     auto const input_text = json::minify(input_value);
     auto const call       = input_text ? validate_input(*input_text) : fixed("the input is not valid JSON");
     if (!call) {
-      co_return refuse("read_input_refused", call.error());
+      co_return centurion::capability::refuse("read_input_refused", call.error());
     }
-    auto const text     = read(*call, *granted);
+    auto const text     = read(*call, granted);
     auto       value    = json::document::parse(text);
     auto       recorded = json::document::parse(text);
     if (!value || !recorded) {
-      co_return refuse("read_result_refused", "the read result could not be encoded");
+      co_return centurion::capability::refuse("read_result_refused", "the read result could not be encoded");
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
@@ -418,8 +417,8 @@ auto read(input const& call, limits const& granted) -> std::string {
   return std::move(*encoded);
 }
 
-auto make() -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<read_capability>();
+auto make() -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<read_file>();
 }
 /// @endcond
 

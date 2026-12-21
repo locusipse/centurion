@@ -9,6 +9,7 @@
 export module centurion.host.model_override;
 
 import std;
+import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.store;
@@ -31,16 +32,16 @@ export [[nodiscard]] auto apply(store::start_models const& models, engine::json:
 /// @param inner The real `turn.call`.
 /// @param models The model to use for each vendor; a vendor with none is left as asked.
 /// @return The wrapper.
-export [[nodiscard]] auto wrap(std::shared_ptr<engine::capability::capability> inner,
-                               std::map<std::string, std::string, std::less<>> models)
-    -> std::shared_ptr<engine::capability::capability>;
+export [[nodiscard]] auto wrap(std::shared_ptr<capability::declared_capability> inner,
+                               std::map<std::string, std::string, std::less<>>  models)
+    -> std::shared_ptr<capability::declared_capability>;
 
 /// Wraps @p inner, `turn.call` or `agent.run`, for a start's models: the models are read for each call, by the call's root run,
 /// from what its start chose. A call whose models cannot be read is refused `start_choices_unavailable` before anything runs.
 /// @param inner The real capability.
 /// @param models Reads the models of the call's run tree.
 /// @return The wrapper, with @p inner's descriptor.
-export [[nodiscard]] auto wrap_chosen(std::shared_ptr<engine::capability::capability> inner, chooser models)
-    -> std::shared_ptr<engine::capability::capability>;
+export [[nodiscard]] auto wrap_chosen(std::shared_ptr<capability::declared_capability> inner, chooser models)
+    -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::model_override

@@ -35,6 +35,7 @@ export struct configuration {
 /// are, and so is a call of a run that chose neither.
 /// @param options The runtime options whose capabilities are wrapped.
 /// @param settings Where the engine database, the store and the worktrees are.
-export void install(engine::runtime::runtime_options& options, configuration settings);
+/// @return Nothing, or the refusal that names a capability to wrap which declares no admission.
+export auto install(engine::runtime::runtime_options& options, configuration settings) -> std::expected<void, std::string>;
 
 } // namespace centurion::host::resume

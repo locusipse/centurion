@@ -5,7 +5,7 @@
 export module centurion.host.workspace_capability;
 
 import std;
-import centurion.engine.capability;
+import centurion.capability;
 import centurion.host.agent_run;
 import centurion.host.store_capability;
 
@@ -24,6 +24,6 @@ namespace centurion::host::workspace_capability {
 /// @param store The store's file, the engine database's identity and the test probe, as `store.put` takes them.
 /// @return The capability.
 export [[nodiscard]] auto make(agent_run::options settings = {}, store_capability::options store = {})
-    -> std::shared_ptr<engine::capability::capability>;
+    -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::workspace_capability

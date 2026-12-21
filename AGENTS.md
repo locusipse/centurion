@@ -66,6 +66,28 @@ Register every new README or spec in this table or from a linked document.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline, and its test
   fixture tool.
+- `src/libs/capability/`: `centurion.capability`, the base every capability
+  stands on. A capability is a class that satisfies `capability::definition`
+  and is built with `capability::make<T>()`. Its `admission_policy` is required
+  and has no default: `admission::installed_bundles_only(code, message)` or
+  `admission::open(reason)`, where the reason says why every origin may call it.
+  The base owns the admission check (it runs before the grant's limits are
+  read), the parsing of the grant's limits (`limits`, `parse_limits`, and an
+  optional `verify_grant` for a check the start asks for), `failure` and
+  `refuse`, and `lazy_pool`, a worker pool made on first use. A wrapper
+  derives `capability::forwarding`, which forwards the descriptor, the admission,
+  the grant check and `implementation_of` (the implementation an effect row names,
+  which a definition may answer by its input); one that meets a capability with
+  no declaration refuses it (`capability::require_declared`). A substitute or a
+  test double is declared
+  with `capability::declare(implementation, admission)`. `capability::install`
+  registers the capabilities and one grant policy that checks their grants in
+  the order of the groups, each group's grants in the order the start lists
+  them. The tests in `src/daemon/capabilities.t.cpp` walk every composed
+  registry and the `session.run` capabilities for a declared admission, call every
+  installed-bundles-only capability from generated code and from each mix of
+  generated and installed origins, and pin each descriptor and each refusal's
+  code, message and retry flag.
 - `src/process/`: the `process` domain: the `process.exec` and `clock`
   capabilities, the grant checks that go with them and `centurion.process.install`,
   which registers them, `centurion.check@1` and `centurion.commit@1`.

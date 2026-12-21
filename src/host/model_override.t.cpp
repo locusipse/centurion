@@ -3,10 +3,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.host.agent_capability;
 import centurion.host.model_override;
+import centurion.host.resume;
+import centurion.host.telemetry;
 import centurion.host.turn_capability;
 import centurion.store;
 
@@ -38,10 +43,16 @@ public:
   }
 };
 
+/// The double, declared as the capability it stands in for: open, because it enforces nothing.
+auto declared(std::shared_ptr<cap::capability> inner) -> std::shared_ptr<centurion::capability::declared_capability> {
+  return centurion::capability::declare(std::move(inner),
+                                        centurion::capability::admission::open("a test double that enforces nothing"));
+}
+
 /// What the wrapped capability received when the wrapper was called with @p input.
 auto received(std::map<std::string, std::string, std::less<>> models, std::string_view input) -> std::string {
   auto inner   = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
-  auto wrapped = centurion::host::model_override::wrap(inner, std::move(models));
+  auto wrapped = centurion::host::model_override::wrap(declared(inner), std::move(models));
   CHECK(wrapped->descriptor().name_ == "turn.call");
   auto data     = json::document::parse(input);
   auto limits   = json::document::parse("{}");
@@ -107,7 +118,7 @@ TEST_CASE("a start's model for an old model wins over its model for the vendor",
 
 TEST_CASE("a call whose models cannot be read is refused before the capability sees it", "[host][model_override]") {
   auto inner    = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
-  auto wrapped  = centurion::host::model_override::wrap_chosen(inner, [](cap::capability_context const&) {
+  auto wrapped  = centurion::host::model_override::wrap_chosen(declared(inner), [](cap::capability_context const&) {
     return std::expected<std::optional<store::start_models>, std::string>{std::unexpected(std::string{"unreadable"})};
   });
   auto data     = json::document::parse(R"({"vendor":"claude","model":"sonnet"})");
@@ -124,4 +135,89 @@ TEST_CASE("a call whose models cannot be read is refused before the capability s
   REQUIRE_FALSE(outcome->has_value());
   CHECK(outcome->error().code_ == "start_choices_unavailable");
   CHECK(inner->inputs_.empty());
+}
+
+namespace {
+
+/// A capability that is not declared: it says nothing about who may call it.
+class undeclared final : public cap::capability {
+  cap::capability_descriptor _descriptor;
+
+public:
+  explicit undeclared(cap::capability_descriptor descriptor) : _descriptor(std::move(descriptor)) {
+  }
+
+  auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    co_return std::unexpected(cap::capability_failure{.code_ = "unused", .message_ = "unused", .retryable_ = false});
+  }
+};
+
+/// What a capability names as the implementation that answers @p input.
+auto implementation_for(cap::capability const& capability, std::string_view input) -> std::string {
+  auto const data = json::document::parse(input);
+  REQUIRE(data);
+  return capability.implementation_of(data->root());
+}
+
+/// The three wrappers over `agent.run`, and the capability itself, in the order a host stacks them.
+auto wrapped_agents() -> std::vector<std::pair<std::string, std::shared_ptr<cap::capability>>> {
+  auto out = std::vector<std::pair<std::string, std::shared_ptr<cap::capability>>>{};
+  out.emplace_back("the capability itself", centurion::host::agent_capability::make());
+  out.emplace_back("observe", centurion::host::telemetry::observe(centurion::host::agent_capability::make()));
+  out.emplace_back("model_override",
+                   centurion::host::model_override::wrap(centurion::host::agent_capability::make(), {{"claude", "haiku"}}));
+  auto options = centurion::engine::runtime::runtime_options{};
+  options.capabilities_.push_back(centurion::host::agent_capability::make());
+  auto const installed = centurion::host::resume::install(
+      options, {.engine_database_ = "unused.db", .store_file_ = std::nullopt, .identity_ = "unused", .agent_ = {}});
+  REQUIRE(installed);
+  out.emplace_back("resume", options.capabilities_.front());
+  REQUIRE(centurion::host::telemetry::observe_all(options.capabilities_));
+  out.emplace_back("resume under observe", options.capabilities_.front());
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("agent.run's effect row names the vendor's implementation through every wrapper",
+          "[host][model_override][implementation]") {
+  for (auto const& [wrapper, agent] : wrapped_agents()) {
+    CAPTURE(wrapper);
+    CHECK(implementation_for(*agent, R"({"vendor":"claude","contract":2})") == "agent.run/claude-headless@2");
+    CHECK(implementation_for(*agent, R"({"vendor":"codex","contract":2})") == "agent.run/codex-exec@1");
+    CHECK(implementation_for(*agent, R"({"prompt":"p"})") == "agent.run/claude-headless@1");
+  }
+}
+
+TEST_CASE("a capability declared from outside answers for its implementation's name", "[host][model_override][implementation]") {
+  auto       inner   = std::make_shared<recorder>(centurion::host::agent_capability::make()->descriptor());
+  auto const adapted = declared(inner);
+  CHECK(implementation_for(*adapted, "{}") == inner->descriptor().implementation_);
+  CHECK(implementation_for(*centurion::host::telemetry::observe(adapted), "{}") == inner->descriptor().implementation_);
+}
+
+TEST_CASE("a wrapper over a capability that declares no admission refuses it", "[host][model_override][declared]") {
+  auto const plain = std::make_shared<undeclared>(centurion::host::turn_capability::make()->descriptor());
+  {
+    auto       list     = std::vector<std::shared_ptr<cap::capability>>{centurion::host::turn_capability::make(), plain};
+    auto const observed = centurion::host::telemetry::observe_all(list);
+    REQUIRE_FALSE(observed);
+    CHECK(observed.error().contains("turn.call"));
+    CHECK(observed.error().contains("declares no admission"));
+    CHECK(list.back() == plain);
+  }
+  {
+    auto options = centurion::engine::runtime::runtime_options{};
+    options.capabilities_.push_back(plain);
+    auto const installed = centurion::host::resume::install(
+        options, {.engine_database_ = "unused.db", .store_file_ = std::nullopt, .identity_ = "unused", .agent_ = {}});
+    REQUIRE_FALSE(installed);
+    CHECK(installed.error().contains("declares no admission"));
+  }
+  CHECK_FALSE(centurion::capability::require_declared(plain));
+  CHECK(centurion::capability::require_declared(declared(plain)));
 }

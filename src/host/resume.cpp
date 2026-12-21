@@ -3,6 +3,7 @@
 module centurion.host.resume;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
@@ -52,10 +53,6 @@ struct hit {
   std::string                          kept_ref_{};   ///< An isolated call that kept its worktree: the ref in the earlier store.
   std::string                          kept_store_{}; ///< The earlier store that holds it.
 };
-
-auto refuse(std::string code, std::string message) -> cap::call_outcome {
-  return std::unexpected(cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = false});
-}
 
 auto string_at(json::value root, std::string_view key) -> std::optional<std::string> {
   auto found = root.at_key(key).and_then([](json::value const& each) { return each.get<std::string>(); });
@@ -252,15 +249,14 @@ auto owner_and_bundle(view& v, std::string const& root) -> std::expected<std::pa
   return std::pair{(*admission)->principal_, *bundle ? (*bundle)->identity_.name_ : std::string{}};
 }
 
-class resuming final : public cap::capability {
-  std::shared_ptr<cap::capability>                          _inner;
+class resuming final : public centurion::capability::forwarding {
   std::shared_ptr<start_choices::reader>                    _choices;
   configuration                                             _settings;
   std::mutex                                                _mutex;
   std::map<std::string, std::shared_ptr<plan>, std::less<>> _plans;
 
   [[nodiscard]] auto name() const -> std::string const& {
-    return _inner->descriptor().name_;
+    return inner()->descriptor().name_;
   }
 
   auto writer() const -> std::optional<store::database> {
@@ -537,7 +533,7 @@ class resuming final : public cap::capability {
       return miss{"no_source_call", "the earlier run made no call at this position"};
     }
     auto const& row = found->second;
-    if (row.capability_ != name() || row.capability_version_ != _inner->descriptor().version_) {
+    if (row.capability_ != name() || row.capability_version_ != inner()->descriptor().version_) {
       return miss{"no_source_call", "the earlier run's call at this position is another capability"};
     }
     if (row.state_ != st::call_state::finished) {
@@ -703,31 +699,24 @@ class resuming final : public cap::capability {
   }
 
 public:
-  resuming(std::shared_ptr<cap::capability> inner, std::shared_ptr<start_choices::reader> choices, configuration settings)
-      : _inner(std::move(inner)), _choices(std::move(choices)), _settings(std::move(settings)) {
-  }
-
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
-    return _inner->descriptor();
-  }
-
-  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
-    return _inner->implementation_of(input);
+  resuming(std::shared_ptr<centurion::capability::declared_capability> inner, std::shared_ptr<start_choices::reader> choices,
+           configuration settings)
+      : forwarding(std::move(inner)), _choices(std::move(choices)), _settings(std::move(settings)) {
   }
 
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
-    // Admission as the capability checks it: for the run's code and for whoever fixed its grants. A call the capability would
-    // refuse is never answered from the earlier run.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return co_await _inner->call(std::move(context), input, limits);
+    // Admission as the capability declares it. A call the capability would refuse is never answered from the earlier run.
+    if (!admission_policy().admits(context)) {
+      co_return co_await inner()->call(std::move(context), input, limits);
     }
     auto const chosen = _choices->of_run(context.root_run_id_);
     if (!chosen) {
-      co_return refuse("start_choices_unavailable", "the choices of the run's start could not be read: " + chosen.error());
+      co_return centurion::capability::refuse("start_choices_unavailable",
+                                              "the choices of the run's start could not be read: " + chosen.error());
     }
     if (!*chosen || !(*chosen)->resume_run_id_) {
-      co_return co_await _inner->call(std::move(context), input, limits);
+      co_return co_await inner()->call(std::move(context), input, limits);
     }
     // The call as it will be made: with the start's models, and checked against the grant first. A call the grant refuses is
     // the capability's to refuse, never answered from another run.
@@ -823,7 +812,7 @@ public:
             failure = miss{"worktree_state_conflict", advanced.error().detail_};
             break;
           case advance_failure::failed:
-            co_return refuse("resume_restore_failed", advanced.error().detail_);
+            co_return centurion::capability::refuse("resume_restore_failed", advanced.error().detail_);
           }
         } else {
           worktree = !isolated ? std::optional{advanced->worktree_} : std::nullopt;
@@ -852,7 +841,8 @@ public:
         if (value && recorded) {
           co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
         }
-        co_return refuse("resume_result_unreadable", "the earlier run's recorded result could not be read");
+        co_return centurion::capability::refuse("resume_result_unreadable",
+                                                "the earlier run's recorded result could not be read");
       }
       decided = *failure;
     }
@@ -874,17 +864,17 @@ public:
       // Whatever runs live starts from the earlier run's worktree base, even when nothing was answered.
       if (auto const ready = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt); !ready) {
         if (ready.error().kind_ == agent_run::advance_failure::failed) {
-          co_return refuse("resume_restore_failed", ready.error().detail_);
+          co_return centurion::capability::refuse("resume_restore_failed", ready.error().detail_);
         }
       }
     }
-    co_return co_await _inner->call(std::move(context), input, limits);
+    co_return co_await inner()->call(std::move(context), input, limits);
   }
 };
 
 } // namespace
 
-void install(engine::runtime::runtime_options& options, configuration settings) {
+auto install(engine::runtime::runtime_options& options, configuration settings) -> std::expected<void, std::string> {
   auto const source = start_choices::where{
       .engine_database_ = settings.engine_database_, .store_file_ = settings.store_file_, .identity_ = settings.identity_};
   auto const choices = std::make_shared<start_choices::reader>(source);
@@ -893,8 +883,13 @@ void install(engine::runtime::runtime_options& options, configuration settings) 
     if (name != "agent.run" && name != "turn.call") {
       continue;
     }
+    // A capability that declares no admission is refused, not passed over.
+    auto declared = capability::require_declared(each);
+    if (!declared) {
+      return std::unexpected(declared.error());
+    }
     auto models = model_override::wrap_chosen(
-        std::move(each),
+        std::move(*declared),
         [choices](cap::capability_context const& context) -> std::expected<std::optional<store::start_models>, std::string> {
           auto const found = choices->of_run(context.root_run_id_);
           if (!found) {
@@ -907,6 +902,7 @@ void install(engine::runtime::runtime_options& options, configuration settings) 
         });
     each = std::make_shared<resuming>(std::move(models), choices, settings);
   }
+  return {};
 }
 
 } // namespace centurion::host::resume

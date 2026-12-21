@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.client;
@@ -22,18 +23,12 @@ namespace cap     = centurion::engine::capability;
 namespace client  = centurion::engine::client;
 using namespace std::chrono_literals;
 
-class paused_replay final : public cap::capability {
-  std::shared_ptr<cap::capability> _replay;
-
+class paused_replay final : public centurion::capability::forwarding {
 public:
   std::promise<std::string> running_;
   std::promise<void>        resume_;
 
-  explicit paused_replay(std::shared_ptr<cap::capability> replay) : _replay(std::move(replay)) {
-  }
-
-  auto descriptor() const -> cap::capability_descriptor const& override {
-    return _replay->descriptor();
+  explicit paused_replay(std::shared_ptr<centurion::capability::declared_capability> replay) : forwarding(std::move(replay)) {
   }
 
   auto call(cap::capability_context context, json::value input, json::value limits)
@@ -42,7 +37,7 @@ public:
     if (resume_.get_future().wait_for(10s) != std::future_status::ready) {
       co_return std::unexpected(cap::capability_failure{.code_ = "fixture_timeout", .message_ = "query test never resumed"});
     }
-    co_return co_await _replay->call(std::move(context), input, limits);
+    co_return co_await inner()->call(std::move(context), input, limits);
   }
 };
 
@@ -309,7 +304,8 @@ return workflow.complete(workflow.activity("task", "centurion.session_run@1", wo
 
   auto dispatch_setups = 0U;
   auto approved        = std::string{};
-  auto launch = [&](colours::preflight_report const& checked) -> std::expected<std::shared_ptr<cap::capability>, std::string> {
+  auto launch          = [&](colours::preflight_report const& checked)
+      -> std::expected<std::shared_ptr<centurion::capability::declared_capability>, std::string> {
     ++dispatch_setups;
     REQUIRE(std::filesystem::is_regular_file(directory.path() / "positive.db"));
     REQUIRE(std::filesystem::is_regular_file(directory.path() / "negative.db"));

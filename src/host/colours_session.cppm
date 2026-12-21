@@ -3,6 +3,7 @@
 export module centurion.host.colours_session;
 
 import std;
+import centurion.capability;
 import centurion.engine.capability;
 import centurion.engine.store;
 import centurion.host.live_terminal;
@@ -28,7 +29,7 @@ export enum class profile {
 /// @param first_task_only Run only the first fixed worker for live qualification.
 /// @return The settled run, or why the host could not establish a result.
 export [[nodiscard]] auto run(std::filesystem::path const& directory, profile selected,
-                              std::shared_ptr<engine::capability::capability> implementation,
+                              std::shared_ptr<capability::declared_capability> implementation,
                               std::shared_ptr<live_terminal::registry> terminals = {}, bool first_task_only = false,
                               bool three_way = false) -> std::expected<engine::store::workflow_run, std::string>;
 
@@ -55,7 +56,7 @@ export auto preflight(std::filesystem::path const& directory, session_run::submi
 
 /// The fixture's native dispatch setup. Called only after the reviewed replay evidence is retained.
 export using launch_factory =
-    std::function<std::expected<std::shared_ptr<engine::capability::capability>, std::string>(preflight_report const&)>;
+    std::function<std::expected<std::shared_ptr<capability::declared_capability>, std::string>(preflight_report const&)>;
 
 /// Run approved authored Colours bundles after the positive and negative cases pass on the selected profile.
 /// @param directory New absolute directory for replay and live evidence.

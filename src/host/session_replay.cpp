@@ -1,5 +1,6 @@
 module centurion.host.session_replay;
 
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.json;
@@ -168,25 +169,34 @@ using records = std::map<std::string, record, std::less<>>;
   };
 }
 
-class replay final : public cap::capability {
+class replay {
   cap::capability_descriptor const _descriptor{make_descriptor()};
   records const                    _approved;
 
 public:
+  static constexpr auto admission_policy = capability::admission::open(
+      "it answers only from the approved records and runs nothing, and a grant is read against those records");
+  using limits = json::value;
+
+  /// The grant is read by `approved_by`, against the approved records, at each call.
+  static auto parse_limits(json::value granted) -> std::expected<json::value, std::string> {
+    return granted;
+  }
+
   explicit replay(records approved) : _approved(std::move(approved)) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits)
-      -> engine::async::task<cap::call_outcome> override {
+  auto run(cap::capability_context context, json::value input, json::value const& granted)
+      -> engine::async::task<cap::call_outcome> {
     if (context.cancellation_.stop_requested() || (context.deadline_ && std::chrono::steady_clock::now() >= *context.deadline_)) {
       co_return std::unexpected(cap::capability_failure{.code_ = "replay_stopped", .message_ = "the replay call was stopped"});
     }
     auto const wanted = read_request(input);
-    if (!wanted || !approved_by(*wanted, limits)) {
+    if (!wanted || !approved_by(*wanted, granted)) {
       co_return std::unexpected(
           cap::capability_failure{.code_ = "replay_not_authorized", .message_ = "the replay input does not satisfy its grant"});
     }
@@ -224,7 +234,7 @@ auto input_digest(std::string_view input_json) -> std::expected<std::string, std
   return std::unexpected("the replay input is invalid");
 }
 
-auto make(std::vector<record> approved) -> std::expected<std::shared_ptr<engine::capability::capability>, std::string> {
+auto make(std::vector<record> approved) -> std::expected<std::shared_ptr<capability::declared_capability>, std::string> {
   if (approved.empty() || approved.size() > max_records) {
     return std::unexpected("the approved replay record count is outside its bounds");
   }
@@ -238,7 +248,7 @@ auto make(std::vector<record> approved) -> std::expected<std::shared_ptr<engine:
       return std::unexpected("multiple approved replay records name the same input");
     }
   }
-  return std::make_shared<replay>(std::move(indexed));
+  return capability::make<replay>(std::move(indexed));
 }
 /// @endcond
 

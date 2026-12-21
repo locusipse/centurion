@@ -2,6 +2,7 @@
 /// @brief Runs session.run against approved, bounded receipts without launching a terminal or reading live data.
 export module centurion.host.session_replay;
 
+import centurion.capability;
 import centurion.engine.capability;
 import std;
 
@@ -39,6 +40,6 @@ export [[nodiscard]] auto input_digest(std::string_view input_json) -> std::expe
 /// @param approved The bounded set of approved records, with one record per input digest.
 /// @return The replay implementation, or a fixed validation message if the set is invalid.
 export [[nodiscard]] auto make(std::vector<record> approved)
-    -> std::expected<std::shared_ptr<engine::capability::capability>, std::string>;
+    -> std::expected<std::shared_ptr<capability::declared_capability>, std::string>;
 
 } // namespace centurion::host::session_replay

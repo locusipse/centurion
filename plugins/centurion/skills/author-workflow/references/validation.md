@@ -80,6 +80,15 @@ command and proves where a workflow came from, not that anyone reviewed it.
 `script check` still checks a script's first decision, but it cannot exercise
 a call.
 
+Which capabilities refuse a script run: `agent.run`, `turn.call`,
+`workspace.read`, `workspace.changes`, `store.put`, `store.read`,
+`store.document` and `spec.review` do, each with its own admission code.
+`process.exec` and `clock` do not: they check no origin, and a script run that
+holds their grant is served as an installed bundle's run is. That difference is
+not a decision; it is undecided, so write workflows as if every capability
+refused a script run. `session.run` checks no origin either, and only the
+host's controlled session workflow holds its grant.
+
 The refusal codes, none retryable: `agent_input_refused` (the input is
 malformed or outside the grant), `agent_admission_refused` (not an installed
 bundle), `capability_not_granted` (the manifest has no `agent.run` grant) and
@@ -207,8 +216,9 @@ keeps every rule of the previous section and adds these:
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
   `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to
   `src/host/testdata/fake-codex` when a call names Codex, as in the previous
-  section. Never use `script run`: admission refuses a generated origin, and
-  the first call fails with `agent_admission_refused`. Never check against a
+  section. Never use `script run`: `agent.run` admission refuses a generated origin, and
+  the first call fails with `agent_admission_refused` (`process.exec` and `clock`
+  do not check the origin yet, which is undecided). Never check against a
   real `claude` or `codex`.
 - **Tree-wide bounds.** The engine bounds the run and its children together,
   and the library counts none of it: 16 calls (each `agent` call and each

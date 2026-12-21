@@ -9,7 +9,7 @@
 export module centurion.host.replay;
 
 import std;
-import centurion.engine.capability;
+import centurion.capability;
 import centurion.host.recording;
 import centurion.host.store_capability;
 
@@ -30,10 +30,10 @@ export inline constexpr std::string_view not_replayable = "not_replayable";
 /// @param store Centurion's store file and identity, for the `model_calls` row; empty when the host has none.
 /// @return The capability.
 export [[nodiscard]] auto make_turn(std::shared_ptr<recording::file const> recordings, store_capability::options store = {})
-    -> std::shared_ptr<engine::capability::capability>;
+    -> std::shared_ptr<capability::declared_capability>;
 
 /// Builds the substitutes that fail every call `not_replayable`: one for `agent.run` and one for `session.run`.
 /// @return The capabilities, labelled `replay`.
-export [[nodiscard]] auto make_refusals() -> std::vector<std::shared_ptr<engine::capability::capability>>;
+export [[nodiscard]] auto make_refusals() -> std::vector<std::shared_ptr<capability::declared_capability>>;
 
 } // namespace centurion::host::replay

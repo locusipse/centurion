@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Every capability stands on one base, `centurion.capability`, which owns who
+  may call it (declared, with no default), the reading of a grant's limits, the
+  refusal helper, the lazily started worker pool and the start-time check of a
+  grant. The host's chain of grant checks is a loop over the capabilities that
+  keeps today's order. Nothing a caller sees changes: failure codes, descriptors,
+  schema digests, retry flags and start refusals are the same, and a test pins
+  each descriptor. `process.exec`, `clock` and `session.run` are declared open
+  to every origin, with the reason recorded in the code.
 - Four gaps in what an agent call tells the logs, the traces and `run effects`.
   `run effects` names the implementation that answered each `agent.run` call
   (`agent.run/claude-headless@1` or `@2`, `agent.run/codex-exec@1`), where it

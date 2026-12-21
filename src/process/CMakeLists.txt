@@ -20,6 +20,7 @@ centurion_add_module(process
   SOURCES grants.cpp exec.cpp clock.cpp install.cpp "${CMAKE_CURRENT_BINARY_DIR}/check_lua.cpp"
           "${CMAKE_CURRENT_BINARY_DIR}/commit_lua.cpp"
   DEPS
+    centurion::capability
     centurion::supervisor
     centurion_engine::async
     centurion_engine::capability

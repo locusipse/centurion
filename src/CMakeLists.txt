@@ -5,6 +5,8 @@ add_subdirectory(libs/config)
 
 add_subdirectory(libs/supervisor)
 
+add_subdirectory(libs/capability)
+
 add_subdirectory(host)
 
 add_subdirectory(process)

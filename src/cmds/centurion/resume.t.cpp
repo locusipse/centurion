@@ -88,10 +88,11 @@ class world {
 
   void compose() {
     _options = centurion::host::runtime_options(database(), _registry, _agent);
-    centurion::host::resume::install(_options, {.engine_database_ = database(),
-                                                .store_file_      = centurion::store::environment_location(database()),
-                                                .identity_        = centurion::store::identity_of(database()),
-                                                .agent_           = _agent});
+    REQUIRE(centurion::host::resume::install(_options, {.engine_database_ = database(),
+                                                        .store_file_      = centurion::store::environment_location(database()),
+                                                        .identity_        = centurion::store::identity_of(database()),
+                                                        .agent_           = _agent})
+                .has_value());
     if (_with_exec) {
       // The command capability and its check activity, as the daemon adds them after the resume wrapper.
       REQUIRE(centurion::process::install(*_registry, _options,
