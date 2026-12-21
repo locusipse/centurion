@@ -75,13 +75,19 @@ Register every new README or spec in this table or from a linked document.
   read), the parsing of the grant's limits (`limits`, `parse_limits`, and an
   optional `verify_grant` for a check the start asks for), `failure` and
   `refuse`, and `lazy_pool`, a worker pool made on first use. A wrapper
-  derives `capability::forwarding`; a substitute or a test double is declared
+  derives `capability::forwarding`, which forwards the descriptor, the admission,
+  the grant check and `implementation_of` (the implementation an effect row names,
+  which a definition may answer by its input); one that meets a capability with
+  no declaration refuses it (`capability::require_declared`). A substitute or a
+  test double is declared
   with `capability::declare(implementation, admission)`. `capability::install`
   registers the capabilities and one grant policy that checks their grants in
   the order of the groups, each group's grants in the order the start lists
   them. The tests in `src/daemon/capabilities.t.cpp` walk every composed
-  registry for a declared admission, call every installed-bundles-only
-  capability from generated code, and pin each descriptor.
+  registry and the `session.run` capabilities for a declared admission, call every
+  installed-bundles-only capability from generated code and from each mix of
+  generated and installed origins, and pin each descriptor and each refusal's
+  code, message and retry flag.
 - `src/process/`: the `process` domain: the `process.exec` and `clock`
   capabilities, the grant checks that go with them and `centurion.process.install`,
   which registers them, `centurion.check@1` and `centurion.commit@1`.
