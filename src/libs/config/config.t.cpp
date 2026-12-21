@@ -91,6 +91,27 @@ TEST_CASE("values are strings, integers and booleans", "[config]") {
   CHECK(document.find("t", "e")->integer_ == 1);
 }
 
+TEST_CASE("a decimal number is read, with its sign", "[config]") {
+  auto const document = parse_ok("a = 0.075\nb = -1.5\nc = +2.25 # per million\nd = 3\n");
+  CHECK(document.find("", "a")->kind_ == cfg::value_kind::decimal);
+  CHECK(document.find("", "a")->decimal_ == 0.075);
+  CHECK(document.find("", "b")->decimal_ == -1.5);
+  CHECK(document.find("", "c")->decimal_ == 2.25);
+  CHECK(document.find("", "d")->kind_ == cfg::value_kind::integer);
+}
+
+TEST_CASE("a table named by a quoted string holds a model's name with its dots", "[config]") {
+  auto const document = parse_ok("[codex_price.\"gpt-6.1-sol\"]\ninput = 2.5\nas_of = \"2026-12-21\" # day\n"
+                                 "[codex_price.\"odd ] name\"]\ninput = 1\n[codex]\nbilling = \"api\"\n");
+  CHECK(document.names_under("codex_price") == std::vector<std::string>{"gpt-6.1-sol", "odd ] name"});
+  CHECK(document.find_under("codex_price", "gpt-6.1-sol", "input")->decimal_ == 2.5);
+  CHECK(document.find_under("codex_price", "gpt-6.1-sol", "as_of")->string_ == "2026-12-21");
+  CHECK(document.find_under("codex_price", "odd ] name", "input")->integer_ == 1);
+  CHECK(document.find_under("codex_price", "absent", "input") == nullptr);
+  CHECK(document.find("codex", "billing")->string_ == "api");
+  CHECK(document.names_under("codex").empty());
+}
+
 TEST_CASE("basic strings take the usual escapes", "[config]") {
   auto const document = parse_ok(R"(s = "a\tb\n\"q\" \\ \u00e9 \U0001F600 # not a comment" # a comment)");
   CHECK(document.find("", "s")->string_ == "a\tb\n\"q\" \\ \xC3\xA9 \xF0\x9F\x98\x80 # not a comment");
@@ -111,7 +132,13 @@ TEST_CASE("a construct the reader does not support fails with its line", "[confi
                            unsupported{"\n[daemon]\nx = { a = 1 }\n", "3", "inline tables"},
                            unsupported{"x = 'literal'\n", "1", "literal strings"},
                            unsupported{"x = \"\"\"multi\nline\"\"\"\n", "1", "multi-line"},
-                           unsupported{"x = 1.5\n", "1", "not supported"},
+                           unsupported{"x = 1.\n", "1", "both sides"},
+                           unsupported{"x = .5\n", "1", "both sides"},
+                           unsupported{"x = 1e3\n", "1", "not supported"},
+                           unsupported{"[a.\"\"]\n", "1", "is empty"},
+                           unsupported{"[a.\"b\n", "1", "not closed"},
+                           unsupported{"[a.\"b\"c]\n", "1", "name"},
+                           unsupported{"[a.\"b\".c]\n", "1", "name"},
                            unsupported{"x = 1979-05-27\n", "1", "not supported"},
                            unsupported{"x = 0x10\n", "1", "not supported"},
                            unsupported{"[a.b]\n", "1", "dotted table"},

@@ -18,6 +18,7 @@ export inline constexpr std::string_view file_name = "config.toml";
 export enum class value_kind : std::uint8_t {
   string,  ///< A basic string, `"..."`.
   integer, ///< A decimal integer with an optional sign.
+  decimal, ///< A decimal number with a fractional part, such as `0.075`, and an optional sign. No exponent.
   boolean, ///< `true` or `false`.
 };
 
@@ -26,6 +27,7 @@ export struct value {
   value_kind   kind_{value_kind::string}; ///< Which member below holds the value.
   std::string  string_;                   ///< The decoded string when `kind_` is `string`.
   std::int64_t integer_{0};               ///< The number when `kind_` is `integer`.
+  double       decimal_{0.0};             ///< The number when `kind_` is `decimal`.
   bool         boolean_{false};           ///< The flag when `kind_` is `boolean`.
   std::size_t  line_{0};                  ///< The 1-based line of the value.
 };
@@ -44,6 +46,18 @@ public:
   /// Records a table header. @return false when the table is already there.
   /// @param table The table's name.
   auto declare(std::string_view table) -> bool;
+
+  /// The names of the tables written as `[parent."name"]`, in order.
+  /// @param parent The table's bare name.
+  /// @return The decoded names.
+  [[nodiscard]] auto names_under(std::string_view parent) const -> std::vector<std::string>;
+
+  /// Finds one value of a table written as `[parent."name"]`.
+  /// @param parent The table's bare name.
+  /// @param name The decoded name.
+  /// @param key The key.
+  /// @return The value, or null when the table or the key is absent.
+  [[nodiscard]] auto find_under(std::string_view parent, std::string_view name, std::string_view key) const -> value const*;
 
   /// Finds one value.
   /// @param table The table's name.
