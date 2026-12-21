@@ -26,8 +26,6 @@ constexpr auto result_schema = std::string_view{
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["gate_answer","steering_note","model_calls"]}}}})"};
 
-using capability::refuse;
-
 /// The rows a read found, in the order of the keys, and the keys it did not find.
 struct found {
   std::string                                                                                    key_;
@@ -144,12 +142,12 @@ class store_reader {
   auto read(sc::record_kind kind, std::string_view root_run_id, std::string_view caller_run_id,
             std::vector<std::string> const& keys) -> cap::call_outcome {
     if (_settings.identity_.empty()) {
-      return refuse("store_unavailable", "the host names no engine database for the store");
+      return centurion::capability::refuse("store_unavailable", "the host names no engine database for the store");
     }
     auto opened = store::open_reader(*_settings.file_, _settings.identity_);
     if (!opened) {
-      return refuse("store_unavailable", std::string{opened.error().message()},
-                    opened.error().code() != store::error_code::version_skew);
+      return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()},
+                                           opened.error().code() != store::error_code::version_skew);
     }
     auto items   = std::vector<found>{};
     auto missing = std::vector<std::string>{};
@@ -159,7 +157,7 @@ class store_reader {
       // A command shows a warning and reads. A workflow acts on what it reads, so it does not read a store that belongs to
       // another engine database.
       if (!(*opened)->warning_.empty()) {
-        return refuse("store_mismatch", (*opened)->warning_);
+        return centurion::capability::refuse("store_mismatch", (*opened)->warning_);
       }
       auto& connection = (*opened)->connection_;
       for (auto const& key : keys) {
@@ -171,7 +169,7 @@ class store_reader {
           }
           auto rows = store::model_calls(connection, root_run_id);
           if (!rows) {
-            return refuse("store_unavailable", std::string{rows.error().message()}, true);
+            return centurion::capability::refuse("store_unavailable", std::string{rows.error().message()}, true);
           }
           items.push_back(found{.key_ = key, .row_ = store::summarize_model_calls(*rows).total_});
         } else if (kind == sc::record_kind::gate_answer) {
@@ -179,7 +177,7 @@ class store_reader {
           auto const parts = *split_answer_key(key);
           auto       row   = store::get_gate_answer(connection, root_run_id, caller_run_id, parts.gate_key_, parts.answer_id_);
           if (!row) {
-            return refuse("store_unavailable", std::string{row.error().message()}, true);
+            return centurion::capability::refuse("store_unavailable", std::string{row.error().message()}, true);
           }
           if (*row) {
             items.push_back(found{.key_ = key, .row_ = std::move(**row)});
@@ -189,7 +187,7 @@ class store_reader {
         } else {
           auto row = store::get_steering_note(connection, root_run_id, key);
           if (!row) {
-            return refuse("store_unavailable", std::string{row.error().message()}, true);
+            return centurion::capability::refuse("store_unavailable", std::string{row.error().message()}, true);
           }
           // A note is for one run of the tree; another run's note is not found by this one.
           if (*row && (*row)->content_.target_run_id_ == caller_run_id) {
@@ -203,7 +201,7 @@ class store_reader {
     auto value_doc    = result_document(kind, root_run_id, items, missing);
     auto recorded_doc = result_document(kind, root_run_id, items, missing);
     if (!value_doc || !recorded_doc) {
-      return refuse("store_unavailable", "the store result could not be encoded");
+      return centurion::capability::refuse("store_unavailable", "the store result could not be encoded");
     }
     return cap::capability_result{.value_ = std::move(*value_doc), .recorded_ = std::move(*recorded_doc)};
   }
@@ -229,44 +227,45 @@ public:
       -> async::task<cap::call_outcome> {
     auto const object = input.get_object();
     if (!object || object->size() != 2) {
-      co_return refuse("invalid_input", "the input must have exactly record and keys");
+      co_return centurion::capability::refuse("invalid_input", "the input must have exactly record and keys");
     }
     for (auto const member : *object) {
       if (member.key_ != "record" && member.key_ != "keys") {
-        co_return refuse("invalid_input", "the input must have exactly record and keys");
+        co_return centurion::capability::refuse("invalid_input", "the input must have exactly record and keys");
       }
     }
     auto const name = input.at_key("record").and_then([](json::value const& v) { return v.get<std::string>(); });
     auto const list = input.at_key("keys").and_then([](json::value const& v) { return v.get_array(); });
     if (!name || !list) {
-      co_return refuse("invalid_input", "record must be a string and keys a list of strings");
+      co_return centurion::capability::refuse("invalid_input", "record must be a string and keys a list of strings");
     }
     auto const kind = sc::record_kind_named(*name);
     if (!kind || !sc::workflow_reads(*kind)) {
-      co_return refuse("invalid_input", "record is not a kind a workflow reads");
+      co_return centurion::capability::refuse("invalid_input", "record is not a kind a workflow reads");
     }
     if (!std::ranges::contains(granted.records_, *kind)) {
-      co_return refuse("record_not_granted", "the grant does not allow reading this kind of record");
+      co_return centurion::capability::refuse("record_not_granted", "the grant does not allow reading this kind of record");
     }
     if (list->size() < 1 || list->size() > max_keys) {
-      co_return refuse("invalid_input", std::format("keys must be 1 to {} keys", max_keys));
+      co_return centurion::capability::refuse("invalid_input", std::format("keys must be 1 to {} keys", max_keys));
     }
     auto keys = std::vector<std::string>{};
     for (auto const item : *list) {
       auto text = item.get<std::string>();
       if (!text || text->empty() || text->size() > max_key_bytes) {
-        co_return refuse("invalid_input", std::format("each key must be a string of 1 to {} bytes", max_key_bytes));
+        co_return centurion::capability::refuse("invalid_input",
+                                                std::format("each key must be a string of 1 to {} bytes", max_key_bytes));
       }
       if (std::ranges::contains(keys, *text)) {
-        co_return refuse("invalid_input", "keys must not repeat");
+        co_return centurion::capability::refuse("invalid_input", "keys must not repeat");
       }
       if (*kind == sc::record_kind::gate_answer && !split_answer_key(*text)) {
-        co_return refuse("invalid_input", "a gate answer key is the gate key, a slash and the answer id");
+        co_return centurion::capability::refuse("invalid_input", "a gate answer key is the gate key, a slash and the answer id");
       }
       keys.push_back(std::move(*text));
     }
     if (!_settings.file_) {
-      co_return refuse("store_unavailable", "no store is configured");
+      co_return centurion::capability::refuse("store_unavailable", "no store is configured");
     }
     if (_settings.probe_) {
       _settings.probe_->reads_.fetch_add(1);

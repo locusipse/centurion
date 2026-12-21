@@ -16,11 +16,11 @@ namespace cap = engine::capability;
 
 /// A capability that is not built on a definition, declared from outside: it forwards every call to the implementation.
 class adapted final : public declared_capability {
-  std::shared_ptr<cap::capability> _inner;
-  admission                        _policy;
+  std::shared_ptr<engine::capability::capability> _inner;
+  admission                                       _policy;
 
 public:
-  adapted(std::shared_ptr<cap::capability> inner, admission policy) : _inner(std::move(inner)), _policy(policy) {
+  adapted(std::shared_ptr<engine::capability::capability> inner, admission policy) : _inner(std::move(inner)), _policy(policy) {
   }
 
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
@@ -65,11 +65,11 @@ struct group {
 
 } // namespace
 
-auto failure(std::string code, std::string message, bool retryable) -> cap::capability_failure {
+auto failure(std::string code, std::string message, bool retryable) -> engine::capability::capability_failure {
   return cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable};
 }
 
-auto refuse(std::string code, std::string message, bool retryable) -> cap::call_outcome {
+auto refuse(std::string code, std::string message, bool retryable) -> engine::capability::call_outcome {
   return std::unexpected(failure(std::move(code), std::move(message), retryable));
 }
 
@@ -99,11 +99,12 @@ auto forwarding::check_grant(std::string_view limits_json) const -> std::expecte
   return _inner->check_grant(limits_json);
 }
 
-auto declare(std::shared_ptr<cap::capability> implementation, admission policy) -> std::shared_ptr<declared_capability> {
+auto declare(std::shared_ptr<engine::capability::capability> implementation, admission policy)
+    -> std::shared_ptr<declared_capability> {
   return std::make_shared<adapted>(std::move(implementation), policy);
 }
 
-auto as_declared(std::shared_ptr<cap::capability> const& implementation) -> std::shared_ptr<declared_capability> {
+auto as_declared(std::shared_ptr<engine::capability::capability> const& implementation) -> std::shared_ptr<declared_capability> {
   return std::dynamic_pointer_cast<declared_capability>(implementation);
 }
 

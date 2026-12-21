@@ -131,8 +131,6 @@ auto elapsed_ms(std::chrono::steady_clock::time_point since) -> std::uint64_t {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - since).count());
 }
 
-using capability::refuse;
-
 class turn_runner {
   cap::capability_descriptor _descriptor{.name_                 = std::string{turn::capability_name},
                                          .version_              = 1,
@@ -243,7 +241,7 @@ public:
     auto value    = json::document::parse(text);
     auto recorded = json::document::parse(text);
     if (!value || !recorded) {
-      co_return refuse("turn_result_refused", "the turn result could not be encoded");
+      co_return centurion::capability::refuse("turn_result_refused", "the turn result could not be encoded");
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
@@ -258,7 +256,7 @@ public:
     auto const call_input = input_text ? turn::validate_input(*input_text, granted)
                                        : std::expected<turn::input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call_input) {
-      co_return refuse("turn_input_refused", call_input.error());
+      co_return centurion::capability::refuse("turn_input_refused", call_input.error());
     }
     if (call_input->vendor_ == "anthropic") {
       co_return co_await call_anthropic(context, *call_input, workers);
@@ -274,25 +272,28 @@ public:
     if (codex) {
       auto opened = open_store();
       if (!opened) {
-        co_return refuse("turn_input_refused", "Centurion's store could not be opened to record the Codex call");
+        co_return centurion::capability::refuse("turn_input_refused",
+                                                "Centurion's store could not be opened to record the Codex call");
       }
       ledger = std::move(*opened);
       if (granted.codex_max_run_tokens_) {
         if (!ledger) {
-          co_return refuse("turn_input_refused", "the Codex token ceiling needs Centurion's store, and the host has none");
+          co_return centurion::capability::refuse("turn_input_refused",
+                                                  "the Codex token ceiling needs Centurion's store, and the host has none");
         }
         auto const used = centurion::store::codex_tokens(*ledger, context.root_run_id_);
         if (!used) {
-          co_return refuse("turn_input_refused", "the Codex tokens of the run could not be read");
+          co_return centurion::capability::refuse("turn_input_refused", "the Codex tokens of the run could not be read");
         }
         if (*used >= *granted.codex_max_run_tokens_) {
-          co_return refuse("turn_input_refused", std::format("the run's Codex token ceiling is reached: {} of {} tokens used",
-                                                             *used, *granted.codex_max_run_tokens_));
+          co_return centurion::capability::refuse("turn_input_refused",
+                                                  std::format("the run's Codex token ceiling is reached: {} of {} tokens used",
+                                                              *used, *granted.codex_max_run_tokens_));
         }
       }
       if (ledger) {
         if (auto begun = centurion::store::begin_codex_call(*ledger, key); !begun) {
-          co_return refuse("turn_input_refused", "the Codex call could not be recorded");
+          co_return centurion::capability::refuse("turn_input_refused", "the Codex call could not be recorded");
         }
       }
     }
@@ -361,14 +362,14 @@ public:
       }
     }
     if (!ran) {
-      co_return refuse(std::move(ran.error().code_), std::move(ran.error().reason_));
+      co_return centurion::capability::refuse(std::move(ran.error().code_), std::move(ran.error().reason_));
     }
     auto const facts = turn::run_facts{.backend_version_ = ran->backend_version_,
                                        .latency_ms_      = ran->latency_ms_,
                                        .call_id_         = digest(context.activity_id_).substr(0, 12)};
     auto       text  = turn::to_result(*call_input, ran->result_, facts);
     if (!text) {
-      co_return refuse("turn_result_refused", std::move(text.error()));
+      co_return centurion::capability::refuse("turn_result_refused", std::move(text.error()));
     }
     // The finished turn's metrics row: one per attempt, whatever the outcome.
     if (auto const row = model_call_record::of_turn(context, call_input->vendor_, call_input->model_, *text, elapsed_ms(began))) {
@@ -377,7 +378,7 @@ public:
     auto value    = json::document::parse(*text);
     auto recorded = json::document::parse(*text);
     if (!value || !recorded) {
-      co_return refuse("turn_result_refused", "the turn result could not be encoded");
+      co_return centurion::capability::refuse("turn_result_refused", "the turn result could not be encoded");
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }

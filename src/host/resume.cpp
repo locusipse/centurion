@@ -53,8 +53,6 @@ struct hit {
   std::string                          kept_store_{}; ///< The earlier store that holds it.
 };
 
-using capability::refuse;
-
 auto string_at(json::value root, std::string_view key) -> std::optional<std::string> {
   auto found = root.at_key(key).and_then([](json::value const& each) { return each.get<std::string>(); });
   return found ? std::optional<std::string>{std::move(*found)} : std::nullopt;
@@ -713,7 +711,8 @@ public:
     }
     auto const chosen = _choices->of_run(context.root_run_id_);
     if (!chosen) {
-      co_return refuse("start_choices_unavailable", "the choices of the run's start could not be read: " + chosen.error());
+      co_return centurion::capability::refuse("start_choices_unavailable",
+                                              "the choices of the run's start could not be read: " + chosen.error());
     }
     if (!*chosen || !(*chosen)->resume_run_id_) {
       co_return co_await inner()->call(std::move(context), input, limits);
@@ -811,7 +810,7 @@ public:
             failure = miss{"worktree_state_conflict", advanced.error().detail_};
             break;
           case advance_failure::failed:
-            co_return refuse("resume_restore_failed", advanced.error().detail_);
+            co_return centurion::capability::refuse("resume_restore_failed", advanced.error().detail_);
           }
         } else {
           worktree = !isolated ? std::optional{advanced->worktree_} : std::nullopt;
@@ -839,7 +838,8 @@ public:
         if (value && recorded) {
           co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
         }
-        co_return refuse("resume_result_unreadable", "the earlier run's recorded result could not be read");
+        co_return centurion::capability::refuse("resume_result_unreadable",
+                                                "the earlier run's recorded result could not be read");
       }
       decided = *failure;
     }
@@ -861,7 +861,7 @@ public:
       // Whatever runs live starts from the earlier run's worktree base, even when nothing was answered.
       if (auto const ready = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt); !ready) {
         if (ready.error().kind_ == agent_run::advance_failure::failed) {
-          co_return refuse("resume_restore_failed", ready.error().detail_);
+          co_return centurion::capability::refuse("resume_restore_failed", ready.error().detail_);
         }
       }
     }

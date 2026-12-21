@@ -33,8 +33,6 @@ constexpr auto max_argv_count  = std::size_t{256};
 constexpr auto max_argv_bytes  = std::size_t{256U << 10U};
 constexpr auto max_env_bytes   = std::size_t{64U << 10U};
 
-using capability::failure;
-
 /// One open directory, closed when it goes.
 class directory {
   int _fd{-1};
@@ -76,7 +74,9 @@ struct call_input {
 };
 
 auto read_input(json::value input) -> std::expected<call_input, cap::capability_failure> {
-  auto const bad    = [](std::string message) { return std::unexpected(failure("invalid_input", std::move(message))); };
+  auto const bad = [](std::string message) {
+    return std::unexpected(centurion::capability::failure("invalid_input", std::move(message)));
+  };
   auto const object = input.get_object();
   if (!object) {
     return bad("the input of process.exec must be an object");
@@ -157,7 +157,8 @@ auto inside(fs::path const& root, fs::path const& path) -> bool {
 /// Opens the call's working directory for the child to `fchdir` on, after checking it lies inside the worktree.
 auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<directory, cap::capability_failure> {
   auto const outside = [&] {
-    return std::unexpected(failure("cwd_outside_worktree", std::format("cwd {} is not inside the worktree", cwd)));
+    return std::unexpected(
+        centurion::capability::failure("cwd_outside_worktree", std::format("cwd {} is not inside the worktree", cwd)));
   };
   auto const relative = fs::path{cwd};
   if (relative.is_absolute() || relative.has_root_name() || relative.has_root_directory()) {
@@ -169,20 +170,21 @@ auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<d
   auto error    = std::error_code{};
   auto resolved = fs::canonical(worktree / relative, error);
   if (error) {
-    return std::unexpected(failure("invalid_input", std::format("cwd {} does not exist", cwd)));
+    return std::unexpected(centurion::capability::failure("invalid_input", std::format("cwd {} does not exist", cwd)));
   }
   if (!inside(worktree, resolved)) {
     return outside();
   }
   auto const opened = ::open(resolved.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (opened < 0) {
-    return std::unexpected(failure("invalid_input", std::format("cwd {} is not a directory that can be opened", cwd)));
+    return std::unexpected(
+        centurion::capability::failure("invalid_input", std::format("cwd {} is not a directory that can be opened", cwd)));
   }
   // The child's descriptors 0 to 2 are the pipes: keep this one clear of them.
   auto const moved = ::fcntl(opened, F_DUPFD_CLOEXEC, 3);
   ::close(opened);
   if (moved < 0) {
-    return std::unexpected(failure("supervisor_error", "cannot keep the working directory open"));
+    return std::unexpected(centurion::capability::failure("supervisor_error", "cannot keep the working directory open"));
   }
   return directory{moved};
 }
@@ -221,13 +223,13 @@ auto make_result(sup::outcome const& outcome) -> cap::call_outcome {
   writer.end_object();
   auto text = writer.finish();
   if (!text) {
-    return std::unexpected(failure("supervisor_error", "could not write the result"));
+    return std::unexpected(centurion::capability::failure("supervisor_error", "could not write the result"));
   }
   // The value and the record are the same text: the supervisor scrubbed secrets before anything was encoded.
   auto value    = json::document::parse(*text);
   auto recorded = json::document::parse(*text);
   if (!value || !recorded) {
-    return std::unexpected(failure("supervisor_error", "could not write the result"));
+    return std::unexpected(centurion::capability::failure("supervisor_error", "could not write the result"));
   }
   return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
 }
@@ -258,7 +260,7 @@ class exec_runner {
     }
     auto executable = grants::resolve_program(grant, call->argv_.front());
     if (!executable) {
-      return std::unexpected(failure("program_not_granted", std::move(executable.error())));
+      return std::unexpected(centurion::capability::failure("program_not_granted", std::move(executable.error())));
     }
     auto environment = std::vector<sup::environment_entry>{};
     auto secrets     = std::vector<sup::secret>{};
@@ -270,16 +272,18 @@ class exec_runner {
       environment.push_back({.name_ = name, .value_ = value});
       if (std::ranges::find(grant.env_.secret_, name) != grant.env_.secret_.end()) {
         if (std::string_view{value}.size() < grants::min_secret_bytes) {
-          return std::unexpected(failure("invalid_grant", std::format("the value of the secret {} is shorter than {} bytes and "
-                                                                      "cannot be scrubbed from the output",
-                                                                      name, grants::min_secret_bytes)));
+          return std::unexpected(centurion::capability::failure(
+              "invalid_grant", std::format("the value of the secret {} is shorter than {} bytes and "
+                                           "cannot be scrubbed from the output",
+                                           name, grants::min_secret_bytes)));
         }
         secrets.push_back({.name_ = name, .value_ = value});
       }
     }
     for (auto& [name, value] : call->env_) {
       if (std::ranges::find(grant.env_.allow_, name) == grant.env_.allow_.end()) {
-        return std::unexpected(failure("env_not_granted", std::format("the grant does not allow the input to set {}", name)));
+        return std::unexpected(
+            centurion::capability::failure("env_not_granted", std::format("the grant does not allow the input to set {}", name)));
       }
       environment.push_back({.name_ = std::move(name), .value_ = std::move(value)});
     }
@@ -289,16 +293,16 @@ class exec_runner {
     auto       wanted  = ceiling;
     if (call->deadline_ms_) {
       if (*call->deadline_ms_ > static_cast<std::uint64_t>(ceiling.count())) {
-        return std::unexpected(
-            failure("deadline_over_ceiling",
-                    std::format("deadline_ms {} is over the grant's max_deadline_ms {}", *call->deadline_ms_, ceiling.count())));
+        return std::unexpected(centurion::capability::failure(
+            "deadline_over_ceiling",
+            std::format("deadline_ms {} is over the grant's max_deadline_ms {}", *call->deadline_ms_, ceiling.count())));
       }
       wanted = std::chrono::milliseconds{static_cast<std::int64_t>(*call->deadline_ms_)};
     }
     if (context.deadline_) {
       auto const left = std::chrono::ceil<std::chrono::milliseconds>(*context.deadline_ - std::chrono::steady_clock::now());
       if (left <= 0ms) {
-        return std::unexpected(failure("deadline_over_ceiling", "the attempt's own deadline has passed"));
+        return std::unexpected(centurion::capability::failure("deadline_over_ceiling", "the attempt's own deadline has passed"));
       }
       wanted = std::min(wanted, left);
     }
@@ -309,11 +313,12 @@ class exec_runner {
       // it must be a work tree of the granted repository.
       auto const found = _settings.worktree_for_root_run_ ? _settings.worktree_for_root_run_(context.root_run_id_) : std::nullopt;
       if (!found) {
-        return std::unexpected(failure("worktree_missing", "the root run has no worktree yet"));
+        return std::unexpected(centurion::capability::failure("worktree_missing", "the root run has no worktree yet"));
       }
       auto verified = grants::verify_root_run_worktree(grant, *found);
       if (!verified) {
-        return std::unexpected(failure(std::move(verified.error().code_), std::move(verified.error().message_)));
+        return std::unexpected(
+            centurion::capability::failure(std::move(verified.error().code_), std::move(verified.error().message_)));
       }
       worktree = std::move(*verified);
     }
@@ -363,7 +368,7 @@ public:
       co_return std::unexpected(std::move(ready.error()));
     }
     if (context.cancellation_.stop_requested()) {
-      co_return std::unexpected(failure("cancelled", "the call was cancelled before it started"));
+      co_return std::unexpected(centurion::capability::failure("cancelled", "the call was cancelled before it started"));
     }
     // The supervisor blocks. It runs on a thread of this call's own, so the Lua home thread is never held, and the call
     // returns to its caller's executor before it finishes.
@@ -374,15 +379,15 @@ public:
 
     if (!result) {
       auto const code = result.error().code_ == sup::error_code::spawn_failed ? "spawn_failed" : "supervisor_error";
-      co_return std::unexpected(failure(code, std::move(result.error().message_)));
+      co_return std::unexpected(centurion::capability::failure(code, std::move(result.error().message_)));
     }
     if (result->group_ == sup::confirmation::unconfirmed) {
-      co_return std::unexpected(
-          failure("termination_unconfirmed", "a process of the command's group was still alive after SIGKILL"));
+      co_return std::unexpected(centurion::capability::failure("termination_unconfirmed",
+                                                               "a process of the command's group was still alive after SIGKILL"));
     }
     if (result->stopped_) {
       // A once call that was cancelled may have run: never retryable, so it is never repeated by itself.
-      co_return std::unexpected(failure("cancelled", "the call was cancelled while the command ran"));
+      co_return std::unexpected(centurion::capability::failure("cancelled", "the call was cancelled while the command ran"));
     }
     co_return make_result(*result);
   }

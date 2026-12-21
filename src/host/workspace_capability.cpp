@@ -22,8 +22,6 @@ namespace async  = engine::async;
 namespace policy = workspace_changes;
 namespace store  = centurion::store;
 
-using capability::refuse;
-
 // The result of a snapshot as a workflow sees it: the stored snapshot, in the shape `workspace_changes::encode` gives.
 auto snapshot_value(store::workspace_snapshot const& snapshot) -> std::optional<json::document> {
   auto w = json::writer{};
@@ -134,17 +132,17 @@ class workspace_reader {
     if (stored) {
       auto opened = store::open_reader(*_store.file_, _store.identity_);
       if (!opened) {
-        return refuse("store_unavailable", std::string{opened.error().message()},
-                      opened.error().code() != store::error_code::version_skew);
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()},
+                                             opened.error().code() != store::error_code::version_skew);
       }
       if (*opened) {
         // A workflow acts on what it reads, so it does not read a store that belongs to another engine database.
         if (!(*opened)->warning_.empty()) {
-          return refuse("store_mismatch", (*opened)->warning_);
+          return centurion::capability::refuse("store_mismatch", (*opened)->warning_);
         }
         auto found = store::get_workspace_snapshot((*opened)->connection_, context.root_run_id_, context.run_id_, key);
         if (!found) {
-          return refuse("store_unavailable", std::string{found.error().message()}, true);
+          return centurion::capability::refuse("store_unavailable", std::string{found.error().message()}, true);
         }
         if (*found) {
           return reply(**found);
@@ -164,41 +162,41 @@ class workspace_reader {
     }
     auto const document = json::document::parse(text);
     if (!document) {
-      return refuse("workspace_result_refused", "the workspace result could not be encoded");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
     }
     if (document->root().at_key("error").has_value()) {
       // no_worktree and git_failed are values a workflow handles; they record nothing.
       auto value    = json::document::parse(text);
       auto recorded = json::document::parse(text);
       if (!value || !recorded) {
-        return refuse("workspace_result_refused", "the workspace result could not be encoded");
+        return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
       }
       return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
     }
     auto snapshot = parse_snapshot(text, call.label_);
     if (!snapshot) {
-      return refuse("workspace_result_refused", "the workspace result could not be read");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be read");
     }
     if (!stored) {
-      return refuse("store_unavailable",
-                    _store.file_ ? "the host names no engine database for the store" : "no store is configured");
+      return centurion::capability::refuse("store_unavailable", _store.file_ ? "the host names no engine database for the store"
+                                                                             : "no store is configured");
     }
     auto opened = store::open_writer(*_store.file_, _store.identity_);
     if (!opened) {
       switch (opened.error().code()) {
       case store::error_code::store_mismatch:
-        return refuse("store_mismatch", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_mismatch", std::string{opened.error().message()});
       case store::error_code::version_skew:
       case store::error_code::migration_required:
-        return refuse("store_unavailable", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()});
       default:
-        return refuse("store_unavailable", std::string{opened.error().message()}, true);
+        return centurion::capability::refuse("store_unavailable", std::string{opened.error().message()}, true);
       }
     }
     auto put = store::put_workspace_snapshot(*opened, context.root_run_id_, context.run_id_, key, *snapshot);
     if (!put) {
-      return refuse("store_unavailable", std::string{put.error().message()},
-                    put.error().code() != store::error_code::invalid_input);
+      return centurion::capability::refuse("store_unavailable", std::string{put.error().message()},
+                                           put.error().code() != store::error_code::invalid_input);
     }
     return reply(put->stored_);
   }
@@ -207,7 +205,7 @@ class workspace_reader {
     auto value    = snapshot_value(row.content_);
     auto recorded = snapshot_reference(row.call_key_, row.sha256_);
     if (!value || !recorded) {
-      return refuse("workspace_result_refused", "the workspace result could not be encoded");
+      return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
     }
     return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }
@@ -242,7 +240,7 @@ public:
                                  : std::expected<policy::call_input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call) {
       // The label only names the call in the record; it never reaches git.
-      co_return refuse("workspace_input_refused", call.error());
+      co_return centurion::capability::refuse("workspace_input_refused", call.error());
     }
 
     // A call with a branch asks the repository, not the worktree: no worktree exists before the first agent call.
@@ -258,7 +256,7 @@ public:
       auto value    = json::document::parse(text);
       auto recorded = json::document::parse(text);
       if (!value || !recorded) {
-        co_return refuse("workspace_result_refused", "the workspace result could not be encoded");
+        co_return centurion::capability::refuse("workspace_result_refused", "the workspace result could not be encoded");
       }
       co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
     }

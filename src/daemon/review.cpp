@@ -53,13 +53,11 @@ constexpr auto ops = std::array<review_op, 3>{
     review_op{"answer", gate_answer_operation, {"target", "gate", "decision", "reason", ""}},
 };
 
-using capability::refuse;
-
 auto result_of(std::string const& text) -> cap::call_outcome {
   auto value    = json::document::parse(text);
   auto recorded = json::document::parse(text);
   if (!value || !recorded) {
-    return refuse("review_result_refused", "the review result could not be encoded");
+    return centurion::capability::refuse("review_result_refused", "the review result could not be encoded");
   }
   return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
 }
@@ -81,7 +79,7 @@ auto error_result(wire::failure const& failure) -> cap::call_outcome {
       .end_object();
   auto text = out.finish();
   if (!text) {
-    return refuse("review_result_refused", "the review refusal could not be encoded");
+    return centurion::capability::refuse("review_result_refused", "the review refusal could not be encoded");
   }
   return result_of(*text);
 }
@@ -160,25 +158,27 @@ class reviewer {
     // The engine is reached as the principal that owns the calling run's root: its first owner.
     auto owners = host.workflows().run_principals(context.root_run_id_);
     if (!owners) {
-      return refuse("review_unavailable", std::string{owners.error().message()}, true);
+      return centurion::capability::refuse("review_unavailable", std::string{owners.error().message()}, true);
     }
     if (owners->empty()) {
-      return refuse("review_unavailable", std::format("the calling run's root {} has no owner", context.root_run_id_));
+      return centurion::capability::refuse("review_unavailable",
+                                           std::format("the calling run's root {} has no owner", context.root_run_id_));
     }
     if (!_store_file) {
-      return refuse("review_unavailable", "no Centurion store is configured for this database");
+      return centurion::capability::refuse("review_unavailable", "no Centurion store is configured for this database");
     }
     auto opened = store::open_writer(*_store_file, _identity);
     if (!opened) {
-      return refuse(opened.error().code() == store::error_code::store_mismatch ? "store_mismatch" : "review_unavailable",
-                    std::string{opened.error().message()}, opened.error().code() != store::error_code::store_mismatch);
+      return centurion::capability::refuse(
+          opened.error().code() == store::error_code::store_mismatch ? "store_mismatch" : "review_unavailable",
+          std::string{opened.error().message()}, opened.error().code() != store::error_code::store_mismatch);
     }
     auto       on  = in_process_engine(host, owners->front());
     auto const who = write_caller{.principal_ = owners->front(), .bundle_ = context.caller_.name_};
     auto       ran = write_operation(*opened, who, *on, call.operation_, call.args_json_);
     if (!ran) {
       if (ran.error().code_ == wire::status::unavailable) {
-        return refuse("review_unavailable", ran.error().message_, true);
+        return centurion::capability::refuse("review_unavailable", ran.error().message_, true);
       }
       return error_result(ran.error());
     }
@@ -229,12 +229,12 @@ public:
         std::format("review-{}", engine::crypto::sha256_hex(std::format("{}\n{}", context.activity_id_, context.position_)));
     auto const call = args_of(input, key);
     if (!call) {
-      co_return refuse("review_input_refused", call.error());
+      co_return centurion::capability::refuse("review_input_refused", call.error());
     }
     auto* host = _host.load();
     if (host == nullptr) {
-      co_return refuse("review_unavailable",
-                       "spec.review acts only in a process that serves the database and bound it, such as centuriond");
+      co_return centurion::capability::refuse(
+          "review_unavailable", "spec.review acts only in a process that serves the database and bound it, such as centuriond");
     }
     if (auto* on = host->store_executor(); on != nullptr) {
       co_await async::resume_on(*on);

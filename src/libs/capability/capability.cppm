@@ -311,14 +311,21 @@ public:
     return _definition;
   }
 
+  /// Returns the definition's descriptor.
+  /// @return The descriptor.
   [[nodiscard]] auto descriptor() const -> engine::capability::capability_descriptor const& override {
     return _definition.descriptor();
   }
 
+  /// Returns the definition's declared admission.
+  /// @return The declaration.
   [[nodiscard]] auto admission_policy() const -> admission const& override {
     return D::admission_policy;
   }
 
+  /// Checks a grant as the definition reads its limits.
+  /// @param limits_json The grant's limits as JSON text.
+  /// @return Nothing, or the message that refuses the start.
   [[nodiscard]] auto check_grant(std::string_view limits_json) const -> std::expected<void, std::string> override {
     if constexpr (requires { D::check_grant(limits_json); }) {
       return D::check_grant(limits_json);
@@ -350,6 +357,11 @@ public:
     }
   }
 
+  /// Admits the call, reads the grant's limits and runs the definition.
+  /// @param context Where the call comes from.
+  /// @param input The call's input.
+  /// @param limits The grant's limits.
+  /// @return The call's outcome.
   auto call(engine::capability::capability_context context, engine::json::value input, engine::json::value limits)
       -> engine::async::task<engine::capability::call_outcome> override {
     if constexpr (requires { D::before_admission(context); }) {

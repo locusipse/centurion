@@ -35,8 +35,6 @@ auto fixed(std::string_view reason) -> std::unexpected<std::string> {
   return std::unexpected{std::string{reason}};
 }
 
-using capability::refuse;
-
 // True when @p text is well-formed UTF-8: no overlong form, no surrogate, nothing past U+10FFFF.
 auto utf8(std::string_view text) -> bool {
   auto i = std::size_t{};
@@ -191,13 +189,13 @@ struct read_file {
     auto const input_text = json::minify(input_value);
     auto const call       = input_text ? validate_input(*input_text) : fixed("the input is not valid JSON");
     if (!call) {
-      co_return refuse("read_input_refused", call.error());
+      co_return centurion::capability::refuse("read_input_refused", call.error());
     }
     auto const text     = read(*call, granted);
     auto       value    = json::document::parse(text);
     auto       recorded = json::document::parse(text);
     if (!value || !recorded) {
-      co_return refuse("read_result_refused", "the read result could not be encoded");
+      co_return centurion::capability::refuse("read_result_refused", "the read result could not be encoded");
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
   }

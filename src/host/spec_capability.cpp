@@ -27,15 +27,13 @@ namespace policy = spec_annotations;
 constexpr engine::log::logger spec_log{"centurion.spec"};
 namespace store = centurion::store;
 
-using capability::refuse;
-
 // What a call returns: the result text as the call's value and as what the effect log records. A by-product: the store is the
 // record, and nothing reads the effect log for it.
 auto result_of(std::string const& text) -> cap::call_outcome {
   auto value    = json::document::parse(text);
   auto recorded = json::document::parse(text);
   if (!value || !recorded) {
-    return refuse("spec_result_refused", "the spec result could not be encoded");
+    return centurion::capability::refuse("spec_result_refused", "the spec result could not be encoded");
   }
   return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*recorded)};
 }
@@ -69,7 +67,7 @@ class spec_annotator {
     auto opened = store::open_writer(*_store.file_, _store.identity_);
     if (!opened) {
       if (opened.error().code() == store::error_code::store_mismatch) {
-        return refuse("store_mismatch", std::string{opened.error().message()});
+        return centurion::capability::refuse("store_mismatch", std::string{opened.error().message()});
       }
       return result_of(policy::error_json("store_unavailable"));
     }
@@ -103,7 +101,7 @@ class spec_annotator {
       case store::error_code::record_conflict:
         return result_of(policy::error_json("record_conflict"));
       case store::error_code::invalid_input:
-        return refuse("spec_input_refused", std::string{put.error().message()});
+        return centurion::capability::refuse("spec_input_refused", std::string{put.error().message()});
       default:
         return result_of(policy::error_json("store_unavailable"));
       }
@@ -146,7 +144,7 @@ class spec_annotator {
     }
     // A batch is read only from the store of the engine database this host serves.
     if (!(*opened)->warning_.empty()) {
-      return refuse("store_mismatch", (*opened)->warning_);
+      return centurion::capability::refuse("store_mismatch", (*opened)->warning_);
     }
     auto found = store::get_spec_batch((*opened)->connection_, root_run_id, conductor_run_id, id);
     if (!found || !*found) {
@@ -190,7 +188,7 @@ public:
     auto const checked    = input_text ? policy::validate_input(*input_text)
                                        : std::expected<policy::call, std::string>{std::unexpected("the input is not valid JSON")};
     if (!checked) {
-      co_return refuse("spec_input_refused", checked.error());
+      co_return centurion::capability::refuse("spec_input_refused", checked.error());
     }
 
     if (checked->operation_ == policy::operation::batch) {
