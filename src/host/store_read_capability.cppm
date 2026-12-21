@@ -10,7 +10,7 @@
 export module centurion.host.store_read_capability;
 
 import std;
-import centurion.engine.capability;
+import centurion.capability;
 import centurion.host.store_capability;
 
 namespace centurion::host::store_read_capability {
@@ -62,6 +62,6 @@ export [[nodiscard]] auto validate_limits(std::string_view limits_json) -> std::
 /// is never blocked. It takes the same settings as `store.put`, so both name one file and one engine database.
 /// @param settings The store's file, the engine database's identity and the test probe.
 /// @return The capability.
-export [[nodiscard]] auto make(store_capability::options settings = {}) -> std::shared_ptr<engine::capability::capability>;
+export [[nodiscard]] auto make(store_capability::options settings = {}) -> std::shared_ptr<capability::declared_capability>;
 
 } // namespace centurion::host::store_read_capability

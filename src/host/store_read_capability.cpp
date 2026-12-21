@@ -3,11 +3,11 @@
 module centurion.host.store_read_capability;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
-import centurion.engine.store;
 import centurion.host.store_capability;
 import centurion.store;
 
@@ -17,11 +17,7 @@ namespace {
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
-namespace st    = engine::store;
 namespace sc    = store_capability;
-
-constexpr auto pool_workers  = std::size_t{2};
-constexpr auto pool_capacity = std::size_t{16};
 
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["record","keys"],"additionalProperties":false,"properties":{"record":{"enum":["gate_answer","steering_note","model_calls"]},"keys":{"type":"array","minItems":1,"maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":192}}}})"};
@@ -30,10 +26,7 @@ constexpr auto result_schema = std::string_view{
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["records"],"additionalProperties":false,"properties":{"records":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["gate_answer","steering_note","model_calls"]}}}})"};
 
-auto refuse(std::string code, std::string message, bool retryable = false) -> cap::call_outcome {
-  return std::unexpected(
-      cap::capability_failure{.code_ = std::move(code), .message_ = std::move(message), .retryable_ = retryable});
-}
+using capability::refuse;
 
 /// The rows a read found, in the order of the keys, and the keys it did not find.
 struct found {
@@ -137,26 +130,15 @@ auto split_answer_key(std::string_view key) -> std::optional<answer_key> {
   return parts;
 }
 
-class store_read_capability final : public cap::capability {
-  cap::capability_descriptor                _descriptor{.name_                 = std::string{capability_name},
-                                                        .version_              = 1,
-                                                        .input_schema_digest_  = input_schema_sha256(),
-                                                        .output_schema_digest_ = result_schema_sha256(),
-                                                        .limits_schema_digest_ = limits_schema_sha256(),
-                                                        .default_              = cap::call_default::run_again,
-                                                        .implementation_       = std::string{implementation}};
-  sc::options                               _settings;
-  std::once_flag                            _started;
-  std::unique_ptr<async::blocking_executor> _pool;
-
-  // The pool is made on the first call, so a runtime that never reads holds no threads.
-  auto pool() -> async::blocking_executor& {
-    std::call_once(_started, [this] {
-      _pool = std::make_unique<async::blocking_executor>(
-          async::blocking_executor_config{.worker_count_ = pool_workers, .queue_capacity_ = pool_capacity});
-    });
-    return *_pool;
-  }
+class store_reader {
+  cap::capability_descriptor _descriptor{.name_                 = std::string{capability_name},
+                                         .version_              = 1,
+                                         .input_schema_digest_  = input_schema_sha256(),
+                                         .output_schema_digest_ = result_schema_sha256(),
+                                         .limits_schema_digest_ = limits_schema_sha256(),
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = std::string{implementation}};
+  sc::options                _settings;
 
   // One read on a connection of its own. A store that does not exist has nothing recorded: every key is missing.
   auto read(sc::record_kind kind, std::string_view root_run_id, std::string_view caller_run_id,
@@ -227,26 +209,24 @@ class store_read_capability final : public cap::capability {
   }
 
 public:
-  explicit store_read_capability(sc::options settings) : _settings(std::move(settings)) {
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("store_admission_refused", "only an installed bundle may read the store");
+  static constexpr auto pool = capability::pool_size{.workers_ = 2, .capacity_ = 16};
+  using limits               = sc::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return validate_limits(text);
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  explicit store_reader(sc::options settings) : _settings(std::move(settings)) {
+  }
+
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    // Admission: an installed bundle only, for the run's code and for whoever fixed its grants, as store.put does.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("store_admission_refused", "only an installed bundle may read the store");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text
-                                 ? validate_limits(*limits_text)
-                                 : std::expected<sc::limits, std::string>{std::unexpected{std::string{"the grant is not valid"}}};
-    if (!granted) {
-      co_return refuse("store_admission_refused", "the store.read grant is not valid");
-    }
-
+  auto run(cap::capability_context context, json::value input, limits const& granted, capability::lazy_pool& workers)
+      -> async::task<cap::call_outcome> {
     auto const object = input.get_object();
     if (!object || object->size() != 2) {
       co_return refuse("invalid_input", "the input must have exactly record and keys");
@@ -265,7 +245,7 @@ public:
     if (!kind || !sc::workflow_reads(*kind)) {
       co_return refuse("invalid_input", "record is not a kind a workflow reads");
     }
-    if (!std::ranges::contains(granted->records_, *kind)) {
+    if (!std::ranges::contains(granted.records_, *kind)) {
       co_return refuse("record_not_granted", "the grant does not allow reading this kind of record");
     }
     if (list->size() < 1 || list->size() > max_keys) {
@@ -291,7 +271,7 @@ public:
     if (_settings.probe_) {
       _settings.probe_->reads_.fetch_add(1);
     }
-    co_await async::resume_on(pool());
+    co_await async::resume_on(workers.get());
     co_return read(*kind, context.root_run_id_, context.run_id_, keys);
   }
 };
@@ -326,8 +306,8 @@ auto validate_limits(std::string_view limits_json) -> std::expected<store_capabi
   return sc::validate_limits_for(limits_json, sc::workflow_reads);
 }
 
-auto make(store_capability::options settings) -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<store_read_capability>(std::move(settings));
+auto make(store_capability::options settings) -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<store_reader>(std::move(settings));
 }
 /// @endcond
 
