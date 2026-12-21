@@ -18,6 +18,7 @@ centurion_add_module(daemon
     centurion_engine::wire
     centurion::store
   PRIVATE_DEPS
+    centurion::capabilities
     centurion::capability
     centurion::config
     centurion::host
@@ -29,6 +30,7 @@ centurion_add_module(daemon
     centurion_engine::log
     centurion_engine::telemetry
   TEST_DEPS
+    centurion::capabilities
     centurion::host
     centurion_engine::log
     centurion_engine::telemetry

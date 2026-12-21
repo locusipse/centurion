@@ -107,7 +107,7 @@ set -e
 } > "${out}/report.md"
 cat "${out}/rows.txt"
 if [[ ${status} -eq 0 ]]; then
-  echo "live-check: pass on ${version}. Bump claude_live_checked_version in src/host/agent_contract.cppm, citing ${out}/report.md."
+  echo "live-check: pass on ${version}. Bump claude_live_checked_version in src/capabilities/agent_contract.cppm, citing ${out}/report.md."
 else
   echo "live-check: FAIL on ${version}; see ${out}/report.md" >&2
 fi

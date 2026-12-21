@@ -11,9 +11,9 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.host;
-import centurion.host.live_terminal_socket;
-import centurion.host.session_profile;
-import centurion.host.session_replay;
+import centurion.capabilities.live_terminal_socket;
+import centurion.capabilities.session_profile;
+import centurion.capabilities.session_replay;
 import centurion.host.session_run;
 
 namespace centurion::host::colours_session {
@@ -122,14 +122,15 @@ auto write(std::filesystem::path const& file, std::string_view content) -> bool 
 }
 
 auto task_input(profile selected, std::string_view item,
-                session_profile::fixture_revision revision = session_profile::fixture_revision::legacy) -> std::string {
+                capabilities::session_profile::fixture_revision revision =
+                    capabilities::session_profile::fixture_revision::legacy) -> std::string {
   auto const& identity = profiles.at(static_cast<std::size_t>(selected));
   return json::writer{}
       .begin_object()
       .key("deadline_ms")
       .value(deadline_ms)
       .key("fixture")
-      .value(session_profile::fixture_id(revision))
+      .value(capabilities::session_profile::fixture_id(revision))
       .key("mode")
       .value(identity.mode_)
       .key("profile")
@@ -137,7 +138,7 @@ auto task_input(profile selected, std::string_view item,
       .key("task")
       .value(item)
       .key("task_sha256")
-      .value(engine::crypto::sha256_hex(session_profile::approved_task(item, revision).value()))
+      .value(engine::crypto::sha256_hex(capabilities::session_profile::approved_task(item, revision).value()))
       .key("vendor")
       .value(identity.vendor_)
       .end_object()
@@ -145,15 +146,15 @@ auto task_input(profile selected, std::string_view item,
       .value();
 }
 
-auto limits_for(profile selected, session_profile::fixture_revision revision = session_profile::fixture_revision::legacy)
-    -> std::string {
+auto limits_for(profile selected, capabilities::session_profile::fixture_revision revision =
+                                      capabilities::session_profile::fixture_revision::legacy) -> std::string {
   auto const& identity = profiles.at(static_cast<std::size_t>(selected));
   return json::writer{}
       .begin_object()
       .key("deadline_ms")
       .value(deadline_ms)
       .key("fixture")
-      .value(session_profile::fixture_id(revision))
+      .value(capabilities::session_profile::fixture_id(revision))
       .key("mode")
       .value(identity.mode_)
       .key("profile")
@@ -266,15 +267,16 @@ auto inputs(profile selected) -> std::array<std::string, 3> {
 } // namespace
 
 auto run(std::filesystem::path const& directory, profile selected,
-         std::shared_ptr<capability::declared_capability> implementation, std::shared_ptr<live_terminal::registry> terminals,
-         bool first_task_only, bool three_way) -> std::expected<engine::store::workflow_run, std::string> {
+         std::shared_ptr<capability::declared_capability>       implementation,
+         std::shared_ptr<capabilities::live_terminal::registry> terminals, bool first_task_only, bool three_way)
+    -> std::expected<engine::store::workflow_run, std::string> {
   if (!directory.is_absolute() || ::mkdir(directory.c_str(), 0700) != 0) {
     return std::unexpected("Colours requires a new absolute run directory");
   }
-  auto endpoint = std::optional<live_terminal_socket::server>{};
+  auto endpoint = std::optional<capabilities::live_terminal_socket::server>{};
   if (terminals) {
-    auto started =
-        live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals), session_run::principal_name);
+    auto started = capabilities::live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals),
+                                                                     session_run::principal_name);
     if (!started) {
       return std::unexpected(std::move(started.error()));
     }
@@ -315,7 +317,7 @@ struct qualified_replay {
 };
 
 auto qualify(std::filesystem::path const& directory, session_run::submission& candidate, std::string_view worker_name,
-             scenario variant, profile selected, session_profile::fixture_revision revision)
+             scenario variant, profile selected, capabilities::session_profile::fixture_revision revision)
     -> std::expected<qualified_replay, std::string> {
   auto source = std::optional<std::string>{};
   for (auto const& bundle : candidate.bundles_) {
@@ -340,7 +342,7 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
   config.concurrency_ = ordered ? 1U : 3U;
   for (auto const& task : selected_tasks) {
     auto request = task_input(selected, task.task_, revision);
-    auto digest  = session_replay::input_digest(request);
+    auto digest  = capabilities::session_replay::input_digest(request);
     auto object  = json::document::parse(request);
     if (!digest || !object) {
       return std::unexpected("could not encode an approved Colours task");
@@ -349,8 +351,8 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
     config.slots_.push_back({.source_sha256_ = *source, .input_sha256_ = *digest});
     config.records_.push_back(
         {.input_sha256_ = *digest,
-         .task_sha256_  = engine::crypto::sha256_hex(session_profile::approved_task(task.task_, revision).value()),
-         .fixture_      = std::string{session_profile::fixture_id(revision)},
+         .task_sha256_  = engine::crypto::sha256_hex(capabilities::session_profile::approved_task(task.task_, revision).value()),
+         .fixture_      = std::string{capabilities::session_profile::fixture_id(revision)},
          .profile_      = std::string{profiles.at(static_cast<std::size_t>(selected)).name_}});
   }
   auto root_input = input.end_object().finish();
@@ -383,7 +385,7 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
   if (!positive) {
     return std::unexpected("positive preflight: " + positive.error());
   }
-  config.records_[1].result_ = session_replay::outcome::failed;
+  config.records_[1].result_ = capabilities::session_replay::outcome::failed;
   auto negative              = run_case(directory / "negative.db", selected_tasks[1].task_);
   if (!negative) {
     return std::unexpected("negative preflight: " + negative.error());
@@ -399,13 +401,14 @@ auto preflight(std::filesystem::path const& directory, session_run::submission c
   if (selected != profile::codex_interactive && selected != profile::codex_exec) {
     return std::unexpected("authored Colours requires a reviewed Codex profile");
   }
-  return qualify(directory, candidate, worker_name, variant, selected, session_profile::fixture_revision::workbench)
+  return qualify(directory, candidate, worker_name, variant, selected, capabilities::session_profile::fixture_revision::workbench)
       .transform([](qualified_replay&& result) { return std::move(result.report_); });
 }
 
 auto run_after_preflight(std::filesystem::path const& directory, session_run::submission candidate, std::string_view worker_name,
                          scenario variant, profile selected, launch_factory const& launch,
-                         std::shared_ptr<live_terminal::registry> terminals, session_profile::fixture_revision revision)
+                         std::shared_ptr<capabilities::live_terminal::registry> terminals,
+                         capabilities::session_profile::fixture_revision        revision)
     -> std::expected<engine::store::workflow_run, std::string> {
   if (!launch) {
     return std::unexpected("an approved native Colours dispatcher is required");
@@ -442,10 +445,10 @@ auto run_after_preflight(std::filesystem::path const& directory, session_run::su
   if (!capability) {
     return std::unexpected(capability.error());
   }
-  auto endpoint = std::optional<live_terminal_socket::server>{};
+  auto endpoint = std::optional<capabilities::live_terminal_socket::server>{};
   if (terminals) {
-    auto listening =
-        live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals), session_run::principal_name);
+    auto listening = capabilities::live_terminal_socket::server::start(directory / "terminals.sock", std::move(terminals),
+                                                                       session_run::principal_name);
     if (!listening) {
       return std::unexpected(listening.error());
     }

@@ -116,6 +116,8 @@ class BoundaryTest(unittest.TestCase):
 
     def test_a_capability_file_is_scanned(self):
         text = 'export inline constexpr std::string_view capability_name = "tool.run";\n'
+        found = self.check(lambda r: write(r, "src/capabilities/extra_capability.cppm", text))
+        self.assertIn('"tool"', found[0])
         found = self.check(lambda r: write(r, "src/host/extra_capability.cppm", text))
         self.assertIn('"tool"', found[0])
 

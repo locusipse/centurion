@@ -14,7 +14,7 @@ import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.workflow;
 import centurion.host;
-import centurion.host.session_turn;
+import centurion.capabilities.session_turn;
 import impulsor.session;
 import impulsor.session.local;
 import impulsor.session.recording;
@@ -29,7 +29,7 @@ namespace json    = centurion::engine::json;
 namespace rt      = centurion::engine::runtime;
 namespace st      = centurion::engine::store;
 namespace session = impulsor::session;
-namespace turn    = centurion::host::session_turn;
+namespace turn    = centurion::capabilities::session_turn;
 using namespace std::chrono_literals;
 
 constexpr auto capability_name = "test.session_fixture";

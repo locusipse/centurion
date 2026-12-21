@@ -160,7 +160,7 @@ Codex 0.174.0 for the session capability's acceptance runs, which check that
 exact version; that path is separate from this activity, which runs the
 host's `codex`. Each call runs
 `codex exec --json` with your configuration ignored, the features listed in
-`codex_disabled_features` (`src/host/agent_contract.cppm`) turned off by name, web search disabled, project instruction
+`codex_disabled_features` (`src/capabilities/agent_contract.cppm`) turned off by name, web search disabled, project instruction
 files not loaded, the skill catalog off, and `--ephemeral`, under a permission
 profile the host writes for the call, in place of `--sandbox`, which in Codex
 0.179.0 lets a call read the whole disk. The profile (`-c
@@ -312,7 +312,7 @@ on Claude Code's own sandbox and permission rules, which a release can
 change. `make test` runs a companion check with no model call: it fails when
 the installed `claude --help` no longer lists a flag the runner passes, and
 warns when `claude --version` is not `claude_live_checked_version` (in
-`src/host/agent_contract.cppm`), the version that last passed the live check.
+`src/capabilities/agent_contract.cppm`), the version that last passed the live check.
 On that warning, and only deliberately, because it calls the model
 (two `sonnet` calls at low effort, about $0.10), run
 `make live-check-claude OUT=<dir outside the checkout>`. It runs two calls

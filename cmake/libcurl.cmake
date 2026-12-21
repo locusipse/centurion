@@ -3,8 +3,8 @@
 # its certificate store and its security updates. It must be 7.85.0 or later, the first with CURLOPT_PROTOCOLS_STR, and
 # built with HTTPS. Anything else fails the configure with one line naming what to install.
 #
-# Only the module `centurion.host.https` includes curl's headers; `centurion_system::libcurl` is linked by the host library
-# alone.
+# Only the module `centurion.capabilities.https` includes curl's headers; `centurion_system::libcurl` is linked by the
+# capabilities library alone.
 
 include_guard(GLOBAL)
 

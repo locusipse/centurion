@@ -18,7 +18,7 @@ export module centurion.host.resume;
 import std;
 import centurion.engine.capability;
 import centurion.engine.runtime;
-import centurion.host.agent_run;
+import centurion.capabilities.agent_run;
 
 namespace centurion::host::resume {
 
@@ -27,7 +27,7 @@ export struct configuration {
   std::filesystem::path                engine_database_; ///< The engine database the host serves.
   std::optional<std::filesystem::path> store_file_;      ///< Centurion's store; none when the host has none.
   std::string                          identity_;        ///< The engine database's identity, as `store::identity_of` names it.
-  agent_run::options                   agent_;           ///< The agent runner's settings: where the worktrees are, and `git`.
+  capabilities::agent_run::options     agent_;           ///< The agent runner's settings: where the worktrees are, and `git`.
 };
 
 /// Wraps the `agent.run` and `turn.call` capabilities of @p options so that a run's start choices apply: the models it chose

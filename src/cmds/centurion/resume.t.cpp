@@ -16,8 +16,8 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.host;
-import centurion.host.agent_run;
-import centurion.host.call_processes;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.call_processes;
 import centurion.host.resume;
 import centurion.process.install;
 import centurion.store;
@@ -83,7 +83,7 @@ class world {
   engine::async::thread_executor               _executor;
   std::shared_ptr<engine::extension::registry> _registry;
   engine::runtime::runtime_options             _options;
-  centurion::host::agent_run::options          _agent;
+  centurion::capabilities::agent_run::options  _agent;
   bool                                         _with_exec{false};
 
   void compose() {
@@ -126,10 +126,9 @@ public:
     _agent.claude_ = CENTURION_FAKE_CLAUDE;
     _agent.codex_  = CENTURION_FAKE_CODEX;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
-    _agent.end_process_ =
-        centurion::host::call_processes::signal_only_recorded(_root / "pids", std::chrono::system_clock::now(), [](int pid) {
-          FAIL_CHECK("the host selected a process the test did not record: " << pid);
-        });
+    _agent.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
+        _root / "pids", std::chrono::system_clock::now(),
+        [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
     _agent.worktrees_root_ = _root / "state/worktrees";
     _agent.evidence_root_  = _root / "state/evidence";
     _agent.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}, {"FAKE_CODEX_LOG", (_root / "codex.log").string()}};
@@ -165,7 +164,7 @@ public:
     return _root / "state/states";
   }
   [[nodiscard]] auto worktree(std::string const& root_run) const -> fs::path {
-    return *centurion::host::agent_run::worktree_path(root_run, _agent);
+    return *centurion::capabilities::agent_run::worktree_path(root_run, _agent);
   }
   [[nodiscard]] auto store_of(std::string const& root_run) const -> fs::path {
     return states() / (root_run + ".git");

@@ -23,12 +23,12 @@ import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.version;
 import centurion.host;
-import centurion.host.agent_capability;
-import centurion.host.agent_run;
-import centurion.host.call_processes;
-import centurion.host.colours_fixture;
-import centurion.host.live_terminal;
-import centurion.host.live_terminal_socket;
+import centurion.capabilities.agent_capability;
+import centurion.capabilities.agent_run;
+import centurion.capabilities.call_processes;
+import centurion.capabilities.colours_fixture;
+import centurion.capabilities.live_terminal;
+import centurion.capabilities.live_terminal_socket;
 import centurion.store;
 
 namespace {
@@ -105,7 +105,7 @@ namespace {
 
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
-namespace files  = centurion::host::colours_fixture;
+namespace files  = centurion::capabilities::colours_fixture;
 namespace store  = centurion::store;
 
 constexpr std::string_view echo_schema = R"({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})";
@@ -462,7 +462,7 @@ TEST_CASE("the database defaults to <home>/data/centurion.db", "[centurion]") {
 
 TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "[centurion][terminal]") {
   using namespace std::chrono_literals;
-  namespace live = centurion::host::live_terminal;
+  namespace live = centurion::capabilities::live_terminal;
   auto directory = scratch{};
   std::filesystem::permissions(directory.path_, std::filesystem::perms::owner_all);
   auto const path          = directory.path_ / "t.sock";
@@ -474,7 +474,7 @@ TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "
   auto       session       = registry->activate({"run", "activity", "attempt"}, true);
   REQUIRE(session);
   REQUIRE(session->publish({80, 24, "visible terminal frame"}));
-  auto endpoint = centurion::host::live_terminal_socket::server::start(path, registry, "owner");
+  auto endpoint = centurion::capabilities::live_terminal_socket::server::start(path, registry, "owner");
   REQUIRE(endpoint);
   auto const base = centurion::host::runtime_options(":memory:", nullptr);
   auto const list = run_app(base, {"terminal", "list", path.string()});
@@ -498,7 +498,7 @@ TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "
 
 TEST_CASE("the terminal CLI discovers two private runtimes and attaches by session ID", "[centurion][terminal]") {
   using namespace std::chrono_literals;
-  namespace live  = centurion::host::live_terminal;
+  namespace live  = centurion::capabilities::live_terminal;
   auto const root = scratch{};
   std::filesystem::permissions(root.path_, std::filesystem::perms::owner_all);
   auto const one = root.path_ / "one";
@@ -520,8 +520,8 @@ TEST_CASE("the terminal CLI discovers two private runtimes and attaches by sessi
   REQUIRE(second);
   REQUIRE(first->publish({80, 24, "first screen"}));
   REQUIRE(second->publish({80, 24, "second screen"}));
-  auto first_host  = centurion::host::live_terminal_socket::server::start(one / "terminals.sock", left, "owner");
-  auto second_host = centurion::host::live_terminal_socket::server::start(two / "terminals.sock", right, "owner");
+  auto first_host  = centurion::capabilities::live_terminal_socket::server::start(one / "terminals.sock", left, "owner");
+  auto second_host = centurion::capabilities::live_terminal_socket::server::start(two / "terminals.sock", right, "owner");
   REQUIRE(first_host);
   REQUIRE(second_host);
 
@@ -933,11 +933,11 @@ struct agent_bench {
     base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
   }
 
-  auto settings() const -> centurion::host::agent_run::options {
-    auto out    = centurion::host::agent_run::options{};
+  auto settings() const -> centurion::capabilities::agent_run::options {
+    auto out    = centurion::capabilities::agent_run::options{};
     out.claude_ = CENTURION_FAKE_CLAUDE;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
-    out.end_process_ = centurion::host::call_processes::signal_only_recorded(
+    out.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
         space_.path_ / "pids", std::chrono::system_clock::now(),
         [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
     out.codex_          = CENTURION_FAKE_CODEX;
@@ -3452,7 +3452,7 @@ TEST_CASE("known gap: --daemon never interaction answer still answers in-process
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The workspace snapshot `centurion.workspace@1` over the read-only `workspace.changes` capability, and wf.changes,
-// with the fake claude. The git reads themselves are tested in src/host/workspace_changes.t.cpp.
+// with the fake claude. The git reads themselves are tested in src/capabilities/workspace_changes.t.cpp.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -4061,8 +4061,8 @@ TEST_CASE("the database main resolves before parsing is the one the parser gives
 // ---------------------------------------------------------------------------------------------------------------------
 // Spec versions, the revise gate answer and the stored comment batch: wf.spec_version, wf.gate
 // with `revise`, wf.spec_batch and delivery.validate_batch, with the fake claude. The record is Centurion's store, which the
-// tests read back through `centurion.store`. The file read is tested in src/host/spec_annotations.t.cpp and the capability's
-// writes in src/host/spec_capability.t.cpp.
+// tests read back through `centurion.store`. The file read is tested in src/capabilities/spec_annotations.t.cpp and the
+// capability's writes in src/capabilities/spec_capability.t.cpp.
 // ---------------------------------------------------------------------------------------------------------------------
 
 namespace {

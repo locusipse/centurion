@@ -3,7 +3,7 @@
 This guide records how the maintainers run the authenticated Codex exec
 qualification of the [Colours acceptance](../substrate-roadmap.md#colours-session-acceptance);
 it needs the Colours guest image whose ID is pinned in
-[the guest verifier](../../src/host/session_docker.cpp), which is not
+[the guest verifier](../../src/capabilities/session_docker.cpp), which is not
 published. The [image recipe](../../src/host/testdata/colours-guest/Dockerfile)
 is, but building it gives a different image ID, and the verifier refuses that
 image until its ID has been reviewed and pinned in that file. The live viewers

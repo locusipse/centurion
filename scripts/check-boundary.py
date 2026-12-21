@@ -10,7 +10,7 @@ Centurion's application data lives in Centurion's own store. Three classes of fi
   vocabulary  a registration the engine sees (an activity, a capability, a signal, a bundle or module name, an
               interaction's type or prompt, an activity-key template) contains plan, spec, comment, annotation,
               model, prompt, token or tool. The registrations are the strings in the host's and the daemon's C++
-              (src/host and src/daemon: host.cpp and the capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
+              (src/capabilities, src/host and src/daemon: host.cpp and the capability files), the registration constants and workflow-call literals in lua/workflow.lua, and
               the activity-key templates (`"phase-" .. n .. ".name-" .. m`) in lua/*.lua. One signal name
               (`spec.ready`) and one capability name (`spec.review`) are accepted by name as listed exceptions.
   delivery    a key or a name the engine stores for the delivery chain contains one of those words: the key (first
@@ -153,7 +153,8 @@ def check_vocabulary(root: Path) -> list[str]:
         for word in forbidden_in(value):
             findings.append(f"vocabulary\t{rel}:{number}\tthe registration \"{value}\" contains \"{word}\"")
 
-    host_files = source_files(root / "src" / "host", (".cpp", ".cppm"), skip_tests=True)
+    host_files = source_files(root / "src" / "capabilities", (".cpp", ".cppm"), skip_tests=True)
+    host_files += source_files(root / "src" / "host", (".cpp", ".cppm"), skip_tests=True)
     host_files += source_files(root / "src" / "daemon", (".cpp", ".cppm"), skip_tests=True)
     for path in host_files:
         for number, line in enumerate(read(path).splitlines(), 1):

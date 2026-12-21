@@ -141,7 +141,9 @@ party.
 
 - `centurion.host` builds the extension registry of Centurion's activities
   and the runtime options a Centurion process opens the engine with. Its test
-  runs a Lua bundle through an activity on that registry.
+  runs a Lua bundle through an activity on that registry. The capabilities it
+  registers, with their contracts and the processes they start, are
+  `centurion.capabilities`.
 - The `centurion` binary composes the engine's command families
   (`centurion.engine.commands`) with its own commands into one
   compile-time etcli-cpp tree over Centurion's runtime options, so the engine's

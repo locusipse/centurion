@@ -23,7 +23,7 @@ import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import centurion.engine.commands.handlers.shared;
 import centurion.host.recording;
-import centurion.host.store_capability;
+import centurion.capabilities.store_capability;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -739,10 +739,10 @@ auto verdict_count(file_result& result) -> void {
 
 /// Unbinds the lookup of the cases' runs when the runtime it reads is about to go.
 struct unbinder {
-  std::shared_ptr<host::store_capability::child_runs> children_;
+  std::shared_ptr<capabilities::store_capability::child_runs> children_;
   unbinder(unbinder const&)                    = delete;
   auto operator=(unbinder const&) -> unbinder& = delete;
-  explicit unbinder(std::shared_ptr<host::store_capability::child_runs> children) : children_(std::move(children)) {
+  explicit unbinder(std::shared_ptr<capabilities::store_capability::child_runs> children) : children_(std::move(children)) {
   }
   ~unbinder() {
     children_->bind({});
@@ -818,7 +818,7 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   }
   auto const database   = directory / "centurion.db";
   auto const store_file = directory / "store.db";
-  auto const children   = std::make_shared<host::store_capability::child_runs>();
+  auto const children   = std::make_shared<capabilities::store_capability::child_runs>();
   auto       composed   = daemon::compose_eval(database, {.replay_     = !chosen.live_,
                                                           .recordings_ = each.recordings_,
                                                           .store_file_ = store_file,

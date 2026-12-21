@@ -18,7 +18,7 @@ import centurion.host.session_run;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.store;
 import centurion.host.colours_live;
-import centurion.host.live_terminal;
+import centurion.capabilities.live_terminal;
 #endif
 
 namespace centurion::cmd::centurion {
@@ -221,11 +221,11 @@ auto colours_run_reviewed(engine::commands::context& io, colours_run_reviewed_ar
                  "Colours live budget: at most {} sessions, operator estimate {} USD cents, approved ceiling {} USD cents\n",
                  parallel ? 3 : 2, *estimate, *ceiling)
           << std::flush;
-  auto terminals = std::shared_ptr<host::live_terminal::registry>{};
+  auto terminals = std::shared_ptr<capabilities::live_terminal::registry>{};
   if (args.live_terminals_) {
-    terminals = std::make_shared<host::live_terminal::registry>([](std::string_view principal, std::string_view) {
-      return principal == host::session_run::principal_name ? host::live_terminal::access::screen
-                                                            : host::live_terminal::access::denied;
+    terminals = std::make_shared<capabilities::live_terminal::registry>([](std::string_view principal, std::string_view) {
+      return principal == host::session_run::principal_name ? capabilities::live_terminal::access::screen
+                                                            : capabilities::live_terminal::access::denied;
     });
   }
   auto result = host::colours_live::run_reviewed({.socket_          = std::string{args.socket_},

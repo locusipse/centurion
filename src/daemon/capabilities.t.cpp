@@ -14,7 +14,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.host.colours_live;
-import centurion.host.session_replay;
+import centurion.capabilities.session_replay;
 
 namespace {
 
@@ -251,11 +251,12 @@ auto call_from(cap::capability& capability, origins where, std::string_view inpu
 auto session_capabilities() -> std::vector<std::shared_ptr<base::declared_capability>> {
   auto       out    = centurion::host::colours_live::capabilities({});
   auto const digest = std::string(64, 'a');
-  auto       replay = centurion::host::session_replay::make({{.input_sha256_ = digest,
-                                                              .task_sha256_  = digest,
-                                                              .fixture_      = "fixture",
-                                                              .profile_      = "profile",
-                                                              .result_ = centurion::host::session_replay::outcome::completed}});
+  auto       replay =
+      centurion::capabilities::session_replay::make({{.input_sha256_ = digest,
+                                                      .task_sha256_  = digest,
+                                                      .fixture_      = "fixture",
+                                                      .profile_      = "profile",
+                                                      .result_ = centurion::capabilities::session_replay::outcome::completed}});
   REQUIRE(replay.has_value());
   out.push_back(std::move(*replay));
   return out;

@@ -115,7 +115,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # The vendors of agent.run version 2, in the order the grant lists them.
 VENDORS = ("claude", "codex")
 # The tool folders every Codex call's permission profile can read besides its worktree (the host's list, `codex_tool_directories`
-# in src/host/agent_contract.cppm), so a call can run git, a compiler and make; shown with the grant before a run.
+# in src/capabilities/agent_contract.cppm), so a call can run git, a compiler and make; shown with the grant before a run.
 CODEX_TOOL_DIRECTORIES = ("/usr", "/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools")
 # A command prefix of the Claude commands grant: 1 to 32 prefixes of 1 to 8 tokens, each token 1
 # to 128 characters with no shell metacharacter, space or glob.
@@ -3891,7 +3891,7 @@ def number_text(text, line, problem):
 
 # --- Codex schemas ------------------------------------------------------------------------------------------------------
 # The host refuses a Codex call whose schema is outside the strict subset (`strict_schema_violation` in
-# src/host/agent_contract.cpp). `strict_violation` is the same rule; the two are kept in step by the vectors in
+# src/capabilities/agent_contract.cpp). `strict_violation` is the same rule; the two are kept in step by the vectors in
 # src/host/testdata/strict-schema-vectors.json, which the tests of both read.
 
 def pointer_step(base, token):

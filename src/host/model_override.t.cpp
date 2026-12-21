@@ -8,11 +8,11 @@ import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.runtime;
-import centurion.host.agent_capability;
+import centurion.capabilities.agent_capability;
 import centurion.host.model_override;
 import centurion.host.resume;
-import centurion.host.telemetry;
-import centurion.host.turn_capability;
+import centurion.capabilities.telemetry;
+import centurion.capabilities.turn_capability;
 import centurion.store;
 
 namespace {
@@ -51,7 +51,7 @@ auto declared(std::shared_ptr<cap::capability> inner) -> std::shared_ptr<centuri
 
 /// What the wrapped capability received when the wrapper was called with @p input.
 auto received(std::map<std::string, std::string, std::less<>> models, std::string_view input) -> std::string {
-  auto inner   = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
+  auto inner   = std::make_shared<recorder>(centurion::capabilities::turn_capability::make()->descriptor());
   auto wrapped = centurion::host::model_override::wrap(declared(inner), std::move(models));
   CHECK(wrapped->descriptor().name_ == "turn.call");
   auto data     = json::document::parse(input);
@@ -117,7 +117,7 @@ TEST_CASE("a start's model for an old model wins over its model for the vendor",
 }
 
 TEST_CASE("a call whose models cannot be read is refused before the capability sees it", "[host][model_override]") {
-  auto inner    = std::make_shared<recorder>(centurion::host::turn_capability::make()->descriptor());
+  auto inner    = std::make_shared<recorder>(centurion::capabilities::turn_capability::make()->descriptor());
   auto wrapped  = centurion::host::model_override::wrap_chosen(declared(inner), [](cap::capability_context const&) {
     return std::expected<std::optional<store::start_models>, std::string>{std::unexpected(std::string{"unreadable"})};
   });
@@ -166,17 +166,17 @@ auto implementation_for(cap::capability const& capability, std::string_view inpu
 /// The three wrappers over `agent.run`, and the capability itself, in the order a host stacks them.
 auto wrapped_agents() -> std::vector<std::pair<std::string, std::shared_ptr<cap::capability>>> {
   auto out = std::vector<std::pair<std::string, std::shared_ptr<cap::capability>>>{};
-  out.emplace_back("the capability itself", centurion::host::agent_capability::make());
-  out.emplace_back("observe", centurion::host::telemetry::observe(centurion::host::agent_capability::make()));
-  out.emplace_back("model_override",
-                   centurion::host::model_override::wrap(centurion::host::agent_capability::make(), {{"claude", "haiku"}}));
+  out.emplace_back("the capability itself", centurion::capabilities::agent_capability::make());
+  out.emplace_back("observe", centurion::capabilities::telemetry::observe(centurion::capabilities::agent_capability::make()));
+  out.emplace_back("model_override", centurion::host::model_override::wrap(centurion::capabilities::agent_capability::make(),
+                                                                           {{"claude", "haiku"}}));
   auto options = centurion::engine::runtime::runtime_options{};
-  options.capabilities_.push_back(centurion::host::agent_capability::make());
+  options.capabilities_.push_back(centurion::capabilities::agent_capability::make());
   auto const installed = centurion::host::resume::install(
       options, {.engine_database_ = "unused.db", .store_file_ = std::nullopt, .identity_ = "unused", .agent_ = {}});
   REQUIRE(installed);
   out.emplace_back("resume", options.capabilities_.front());
-  REQUIRE(centurion::host::telemetry::observe_all(options.capabilities_));
+  REQUIRE(centurion::capabilities::telemetry::observe_all(options.capabilities_));
   out.emplace_back("resume under observe", options.capabilities_.front());
   return out;
 }
@@ -194,17 +194,17 @@ TEST_CASE("agent.run's effect row names the vendor's implementation through ever
 }
 
 TEST_CASE("a capability declared from outside answers for its implementation's name", "[host][model_override][implementation]") {
-  auto       inner   = std::make_shared<recorder>(centurion::host::agent_capability::make()->descriptor());
+  auto       inner   = std::make_shared<recorder>(centurion::capabilities::agent_capability::make()->descriptor());
   auto const adapted = declared(inner);
   CHECK(implementation_for(*adapted, "{}") == inner->descriptor().implementation_);
-  CHECK(implementation_for(*centurion::host::telemetry::observe(adapted), "{}") == inner->descriptor().implementation_);
+  CHECK(implementation_for(*centurion::capabilities::telemetry::observe(adapted), "{}") == inner->descriptor().implementation_);
 }
 
 TEST_CASE("a wrapper over a capability that declares no admission refuses it", "[host][model_override][declared]") {
-  auto const plain = std::make_shared<undeclared>(centurion::host::turn_capability::make()->descriptor());
+  auto const plain = std::make_shared<undeclared>(centurion::capabilities::turn_capability::make()->descriptor());
   {
-    auto       list     = std::vector<std::shared_ptr<cap::capability>>{centurion::host::turn_capability::make(), plain};
-    auto const observed = centurion::host::telemetry::observe_all(list);
+    auto       list     = std::vector<std::shared_ptr<cap::capability>>{centurion::capabilities::turn_capability::make(), plain};
+    auto const observed = centurion::capabilities::telemetry::observe_all(list);
     REQUIRE_FALSE(observed);
     CHECK(observed.error().contains("turn.call"));
     CHECK(observed.error().contains("declares no admission"));

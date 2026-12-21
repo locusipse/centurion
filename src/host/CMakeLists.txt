@@ -2,9 +2,8 @@
 if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_test_deps
     centurion_engine::capability centurion_engine::workflow centurion_engine::transport impulsor::session_library)
-  set(_centurion_host_session_interfaces colours_live.cppm session_codex_rollout.cppm session_claude_hooks.cppm session_docker.cppm session_guest.cppm session_process.cppm)
-  set(_centurion_host_session_sources colours_live.cpp session_codex_rollout.cpp session_claude_hooks.cpp session_docker.cpp session_guest.cpp session_process.cpp)
-  set(_centurion_host_session_deps impulsor::session_library)
+  set(_centurion_host_session_interfaces colours_live.cppm)
+  set(_centurion_host_session_sources colours_live.cpp)
 endif()
 
 # The workflow library (lua/workflow.lua) and the delivery chain's module (lua/delivery.lua) are
@@ -33,15 +32,16 @@ centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/eval.lua" centurion_host_eval_lua
 set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_cpp}" "${_centurion_eval_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
 
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
-# options a Centurion process opens the engine with.
+# options a Centurion process opens the engine with. The capabilities it registers are `centurion.capabilities`.
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES retained_artifact.cppm call_processes.cppm git_sandbox.cppm state_store.cppm agent_contract.cppm agent_run.cppm agent_capability.cppm workspace_changes.cppm workspace_capability.cppm workspace_read.cppm https.cppm json_check.cppm anthropic_turn.cppm turn_contract.cppm model_call_record.cppm model_override.cppm start_choices.cppm resume.cppm turn_capability.cppm recording.cppm replay.cppm store_capability.cppm store_read_capability.cppm spec_annotations.cppm spec_capability.cppm telemetry.cppm host.cppm colours_fixture.cppm colours_session.cppm live_terminal.cppm live_terminal_discovery.cppm live_terminal_feed.cppm live_terminal_socket.cppm session_claude_observer.cppm session_codex_observer.cppm session_profile.cppm session_replay.cppm session_run.cppm session_stdout.cppm session_turn.cppm
+  INTERFACES start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES retained_artifact.cpp call_processes.cpp git_sandbox.cpp state_store.cpp agent_contract.cpp agent_run.cpp agent_capability.cpp workspace_changes.cpp workspace_capability.cpp workspace_read.cpp https.cpp json_check.cpp anthropic_turn.cpp turn_contract.cpp model_call_record.cpp model_override.cpp start_choices.cpp resume.cpp turn_capability.cpp recording.cpp replay.cpp store_capability.cpp store_read_capability.cpp spec_annotations.cpp spec_capability.cpp telemetry.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_fixture.cpp colours_session.cpp live_terminal.cpp live_terminal_discovery.cpp live_terminal_feed.cpp live_terminal_socket.cpp session_claude_observer.cpp session_codex_observer.cpp session_profile.cpp session_replay.cpp session_run.cpp session_stdout.cpp session_turn.cpp
+  SOURCES start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
+    centurion::capabilities
     centurion::capability
     centurion_engine::async
     centurion_engine::capability
@@ -54,13 +54,11 @@ centurion_add_module(host
     centurion_engine::telemetry
     centurion::store
   PRIVATE_DEPS
-    centurion_system::libcurl
     centurion_engine::activity
     centurion_engine::scheduler
     centurion_engine::transport
     centurion_engine::workflow
     centurion::supervisor
-    ${_centurion_host_session_deps}
   TEST_DEPS
     centurion_engine::activity
     centurion_engine::client
@@ -69,11 +67,6 @@ centurion_add_module(host
     centurion_engine::scheduler
     centurion_engine::store_sqlite
     ${_centurion_host_session_test_deps})
-
-# agent_run builds its real runner only with the session library and is a stub otherwise.
-if(CENTURION_IMPULSOR_SESSION)
-  target_compile_definitions(centurion_host PRIVATE CENTURION_IMPULSOR_SESSION)
-endif()
 
 # The tests run bundles from the source tree.
 if(TARGET centurion_host_tests)

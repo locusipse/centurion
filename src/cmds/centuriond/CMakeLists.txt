@@ -5,6 +5,7 @@ centurion_add_executable(centuriond
   ENTRY main.cpp
   OUTPUT_NAME centuriond
   DEPS
+    centurion::capabilities
     centurion::daemon
     centurion::host
     centurion_engine::telemetry

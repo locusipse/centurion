@@ -10,13 +10,13 @@ import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.runtime;
 import centurion.engine.store;
-import centurion.host.agent_contract;
-import centurion.host.agent_run;
+import centurion.capabilities.agent_contract;
+import centurion.capabilities.agent_run;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.start_choices;
-import centurion.host.telemetry;
-import centurion.host.turn_contract;
+import centurion.capabilities.telemetry;
+import centurion.capabilities.turn_contract;
 import centurion.store;
 
 namespace centurion::host::resume {
@@ -634,17 +634,17 @@ class resuming final : public centurion::capability::forwarding {
   }
 
   /// Who is calling, as the agent runner names it.
-  static auto scope_of(cap::capability_context const& context) -> agent_run::scope {
-    return agent_run::scope{.root_run_id_ = context.root_run_id_,
-                            .run_id_      = context.run_id_,
-                            .activity_id_ = context.activity_id_,
-                            .origin_      = "file",
-                            .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                            .stop_        = context.cancellation_};
+  static auto scope_of(cap::capability_context const& context) -> capabilities::agent_run::scope {
+    return capabilities::agent_run::scope{.root_run_id_ = context.root_run_id_,
+                                          .run_id_      = context.run_id_,
+                                          .activity_id_ = context.activity_id_,
+                                          .origin_      = "file",
+                                          .deadline_ = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
+                                          .stop_     = context.cancellation_};
   }
 
   /// The row that says the resumed root's worktree stood in this state after the reused call, as a live call's row does.
-  void record_call_state(cap::capability_context const& context, agent_run::advanced const& set) const {
+  void record_call_state(cap::capability_context const& context, capabilities::agent_run::advanced const& set) const {
     auto out = writer();
     if (!out) {
       return;
@@ -724,20 +724,20 @@ public:
     auto const effective   = json::minify(rewritten ? rewritten->root() : input);
     auto const limits_text = json::minify(limits);
     auto const agent       = name() == "agent.run";
-    auto       grant       = std::optional<agent_contract::limits>{};
+    auto       grant       = std::optional<capabilities::agent_contract::limits>{};
     auto       isolated    = false;
     auto       valid       = false;
     if (effective && limits_text) {
       if (agent) {
-        if (auto const granted = agent_contract::validate_limits(*limits_text)) {
-          if (auto const call_input = agent_contract::validate_input(*effective, *granted)) {
+        if (auto const granted = capabilities::agent_contract::validate_limits(*limits_text)) {
+          if (auto const call_input = capabilities::agent_contract::validate_input(*effective, *granted)) {
             valid    = true;
             grant    = *granted;
             isolated = call_input->isolation_;
           }
         }
-      } else if (auto const granted = turn_contract::validate_limits(*limits_text)) {
-        valid = turn_contract::validate_input(*effective, *granted).has_value();
+      } else if (auto const granted = capabilities::turn_contract::validate_limits(*limits_text)) {
+        valid = capabilities::turn_contract::validate_input(*effective, *granted).has_value();
       }
     }
     auto const digest  = valid ? recording::input_digest(*effective) : std::unexpected(std::string{"invalid"});
@@ -761,7 +761,7 @@ public:
     // A miss ends the prefix: remembered here, and in a note that a process which continues the run reads. A miss whose place
     // could not be read is kept with an empty one, which no later call is exempt from.
     auto const miss_here = [&](miss const& why) {
-      telemetry::missed(context, why.reason_);
+      capabilities::telemetry::missed(context, why.reason_);
       auto text = std::string{};
       if (why.reason_ != "after_earlier_miss") {
         auto const held = made ? made : known_plan(context.root_run_id_);
@@ -788,19 +788,20 @@ public:
         // the worktree takes the state the earlier run recorded last, whichever of them comes first. `advance` decides that under
         // the root's lock from what it has kept, and the lock here covers the decision and the setting.
         auto const lock   = std::scoped_lock{made->mutex_};
-        auto       source = std::optional<agent_run::source_state>{};
+        auto       source = std::optional<capabilities::agent_run::source_state>{};
         if (reused->state_) {
-          source = agent_run::source_state{.store_        = reused->state_->store_path_,
-                                           .state_ref_    = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
-                                           .state_commit_ = reused->state_->state_commit_,
-                                           .source_sequence_ = reused->state_->sequence_};
+          source = capabilities::agent_run::source_state{
+              .store_           = reused->state_->store_path_,
+              .state_ref_       = std::format("refs/centurion/states/{}", reused->state_->activity_id_),
+              .state_commit_    = reused->state_->state_commit_,
+              .source_sequence_ = reused->state_->sequence_};
         }
         if (!reused->kept_ref_.empty()) {
-          source = agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
+          source = capabilities::agent_run::source_state{.store_ = reused->kept_store_, .kept_ref_ = reused->kept_ref_};
         }
-        auto const advanced = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, source);
+        auto const advanced = capabilities::agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, source);
         if (!advanced) {
-          using agent_run::advance_failure;
+          using capabilities::agent_run::advance_failure;
           switch (advanced.error().kind_) {
           case advance_failure::base_missing:
             failure = miss{"resume_base_missing", advanced.error().detail_};
@@ -834,7 +835,7 @@ public:
           made->reused_.emplace(reused->source_run_, reused->source_activity_);
         }
         record_reuse(context, *effective, *reused);
-        telemetry::reused(context, reused->source_run_);
+        capabilities::telemetry::reused(context, reused->source_run_);
         auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);
         auto       recorded = json::document::parse(text);
@@ -862,8 +863,10 @@ public:
     }
     if (agent && grant && made && !made->refused_) {
       // Whatever runs live starts from the earlier run's worktree base, even when nothing was answered.
-      if (auto const ready = agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt); !ready) {
-        if (ready.error().kind_ == agent_run::advance_failure::failed) {
+      if (auto const ready =
+              capabilities::agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt);
+          !ready) {
+        if (ready.error().kind_ == capabilities::agent_run::advance_failure::failed) {
           co_return centurion::capability::refuse("resume_restore_failed", ready.error().detail_);
         }
       }
