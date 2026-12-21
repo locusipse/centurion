@@ -8,7 +8,13 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `dbbf4a9` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `59873c6` (an engine branch, until its pull request merges). What the recent pins brought, newest first:
+
+- `59873c6`: on top of `dbbf4a9`, `capability::implementation_of(input)`, which the
+  effect log calls for the implementation label of each call and which answers
+  the descriptor's label by default. Centurion's agent capability answers by
+  the call's vendor and contract, so `run effects` names the implementation
+  that answered a call, and its wrappers pass the question on.
 
 - `dbbf4a9`: the engine's command line on
   [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.2.0, which bounds

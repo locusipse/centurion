@@ -23,6 +23,17 @@ export inline constexpr std::string_view implementation = "agent.run/claude-head
 export inline constexpr std::string_view claude_implementation_v2 = "agent.run/claude-headless@2";
 /// The implementation label of a version 2 Codex call.
 export inline constexpr std::string_view codex_implementation = "agent.run/codex-exec@1";
+/// The implementation label of a call under @p contract (1, 2 or 3) by @p vendor: version 1 is Claude's first headless
+/// runner, a version 2 or 3 call is Claude's second or Codex's exec runner.
+/// @param contract The activity's contract version; 1 when the input names none.
+/// @param vendor `claude` or `codex`.
+/// @return The label the effect row and the result's `implementation` carry.
+export [[nodiscard]] constexpr auto implementation_label(std::uint64_t contract, std::string_view vendor) -> std::string_view {
+  if (contract < 2) {
+    return implementation;
+  }
+  return vendor == "codex" ? codex_implementation : claude_implementation_v2;
+}
 /// The capability's contract version: it serves the three activity versions. Version 3 of the activity only widens
 /// the capability's schemas by a third branch, so the recorded capability version stays the one earlier rows carry.
 export inline constexpr std::uint32_t capability_version = 2;
@@ -508,6 +519,14 @@ export struct tool_record {
   std::string                status_;   ///< `ran`, `failed` or `denied`.
 };
 
+/// What ending a call's processes found, for the host's telemetry. It is not part of the encoded result.
+export struct ended_processes {
+  std::size_t      found_{};                ///< The processes of the call's group or session that were found.
+  std::vector<int> left_{};                 ///< Those still there after they were signalled.
+  bool             leftover_marked_{false}; ///< The root's `.leftover` file was written.
+  bool             unread_marked_{false};   ///< The worktree's `.unread` marker was written.
+};
+
 /// The activity's result. `parse` fills the vendor part; the runner fills the rest.
 export struct result {
   outcome                        outcome_{outcome::invalid_stdout}; ///< How the call ended.
@@ -537,6 +556,8 @@ export struct result {
   bool commands_sandbox_only_{false};
   /// Version 2 Codex: the tool folders the call's profile could read (`codex_tool_directories`), empty for Claude.
   std::vector<std::string> tool_directories_{};
+  /// What ending the call's processes found, when the runner looked. Not encoded: it is for telemetry.
+  std::optional<ended_processes> processes_{};
 };
 
 /// Classifies one `claude -p --output-format json` stdout. The first applicable outcome in this order wins: stdout

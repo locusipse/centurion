@@ -113,18 +113,35 @@ auto agent_metrics(json::value result, std::string const& vendor, std::string co
   otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, milliseconds, series(std::nullopt)));
 }
 
-/// The tool names an agent call's result reports: each refused tool use's name, in order, and how
-/// many tool uses it lists other than Bash plus its commands. Targets are never read.
-struct tool_counts {
-  std::vector<std::string> denied_;
-  std::int64_t             uses_{};
+/// One refusal an agent call's result reports: the tool, and the layer that refused it where that is known. Claude Code
+/// refuses through its permission rules, which carry the grant's command prefixes and read directories; Codex declines a
+/// command its permission profile does not allow, which is its sandbox. A command the operating system's sandbox stopped
+/// inside an allowed call is a failed command, not a refusal, and is not counted.
+struct refusal {
+  std::string      tool_;
+  std::string_view layer_;
 };
 
-auto tools_of(json::value result) -> tool_counts {
+/// The refusals an agent call's result reports, in order, and how many tool uses it lists other than Bash plus its
+/// commands. A tool's name and a command's status are read; targets and command texts never are.
+struct tool_counts {
+  std::vector<refusal> denied_;
+  std::int64_t         uses_{};
+};
+
+auto tools_of(json::value result, std::string_view vendor) -> tool_counts {
   auto out = tool_counts{};
   if (auto denials = result.at_key("permission_denials").and_then([](json::value v) { return v.get_array(); })) {
     for (auto const denial : *denials) {
-      out.denied_.push_back(text_at(denial, "tool_name").value_or("unknown"));
+      out.denied_.push_back(refusal{text_at(denial, "tool_name").value_or("unknown"), "permission_rule"});
+    }
+  }
+  // A denied command is in `commands` and not in `permission_denials`: it does not end the call.
+  if (auto commands = result.at_key("commands").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const command : *commands) {
+      if (text_at(command, "status") == std::optional<std::string>{"denied"}) {
+        out.denied_.push_back(vendor == "codex" ? refusal{"command", "sandbox"} : refusal{"Bash", "permission_rule"});
+      }
     }
   }
   for (auto const key : {"tools", "commands"}) {
@@ -133,6 +150,32 @@ auto tools_of(json::value result) -> tool_counts {
     }
   }
   return out;
+}
+
+/// What the capability inside `observe` tells it about one call, by the call's attempt and position: it launched its
+/// process, the call was answered from an earlier run, or it ran live in a resumed run for a reason.
+struct call_mark {
+  bool                  launched_{};
+  bool                  reused_{};
+  std::string           source_run_;
+  std::string           miss_;
+  std::function<void()> on_launch_;
+};
+
+std::mutex                       marks_mutex;
+std::map<std::string, call_mark> marks;
+
+auto mark_key(cap::capability_context const& context) -> std::string {
+  return std::format("{}/{}", context.attempt_id_.empty() ? context.run_id_ : context.attempt_id_, context.position_);
+}
+
+/// Runs @p change on the mark of @p context's call, when `observe` made one.
+void with_mark(cap::capability_context const& context, std::function<void(call_mark&)> const& change) {
+  auto const lock  = std::scoped_lock{marks_mutex};
+  auto const found = marks.find(mark_key(context));
+  if (found != marks.end()) {
+    change(found->second);
+  }
 }
 
 /// How a `process.exec` command ended: its exit status, or the signal that ended it, and whether it
@@ -208,6 +251,10 @@ public:
     return _inner->descriptor();
   }
 
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
+    return _inner->implementation_of(input);
+  }
+
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
     auto const name     = std::string{_inner->descriptor().name_};
@@ -227,10 +274,21 @@ public:
     auto const activity_type = context.activity_type_;
     auto const is_check      = kind == call_kind::exec && activity_type.starts_with(check_activity);
 
-    if (kind == call_kind::agent) {
-      agent_log.in(in_span).info("agent run started",
-                                 {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor_in}, {"model", model_in}});
-    } else if (kind == call_kind::session) {
+    // An agent call's start is logged when its process is about to launch, and only then: a call refused or cancelled before
+    // that, or answered from an earlier run, launches nothing and is not logged as if it did.
+    auto const key = mark_key(context);
+    {
+      auto mark = call_mark{};
+      if (kind == call_kind::agent) {
+        mark.on_launch_ = [=] {
+          agent_log.in(in_span).info("agent run started",
+                                     {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor_in}, {"model", model_in}});
+        };
+      }
+      auto const lock = std::scoped_lock{marks_mutex};
+      marks.insert_or_assign(key, std::move(mark));
+    }
+    if (kind == call_kind::session) {
       session_log.in(in_span).info("session started", {{"run_id", run_id}, {"attempt_id", attempt}});
     }
 
@@ -239,6 +297,16 @@ public:
     auto       outcome    = co_await _inner->call(std::move(context), input, limits);
     auto const ended_at   = std::chrono::system_clock::now();
     auto const elapsed    = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    auto       mark       = call_mark{};
+    {
+      auto const lock  = std::scoped_lock{marks_mutex};
+      auto const found = marks.find(key);
+      if (found != marks.end()) {
+        mark = std::move(found->second);
+        marks.erase(found);
+      }
+    }
+    auto const answered = mark.reused_ && outcome.has_value();
 
     auto result = settled{};
     if (outcome) {
@@ -254,15 +322,29 @@ public:
       model  = text_at(outcome->value_.root(), "model").value_or(model);
     }
 
-    auto const tools = kind == call_kind::agent && outcome ? tools_of(outcome->value_.root()) : tool_counts{};
-    auto const end   = kind == call_kind::agent && outcome ? agent_end_of(outcome->value_.root(), result.outcome_) : agent_end{};
+    auto const live     = kind == call_kind::agent && outcome && !answered;
+    auto const tools    = live ? tools_of(outcome->value_.root(), vendor) : tool_counts{};
+    auto const end      = live ? agent_end_of(outcome->value_.root(), result.outcome_) : agent_end{};
     auto const host_pid = static_cast<std::int64_t>(::getpid());
     auto const ended    = kind == call_kind::exec && outcome ? std::optional{end_of(outcome->value_.root())} : std::nullopt;
     switch (kind) {
     case call_kind::agent:
-      for (auto const& tool : tools.denied_) {
-        agent_log.in(in_span).warn("agent tool denied",
-                                   {{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"tool", tool}});
+      if (answered) {
+        // The result is the earlier call's record: its usage, cost, refusals and exit are not this call's.
+        agent_log.in(in_span).info("agent call reused", {{"run_id", run_id},
+                                                         {"attempt_id", attempt},
+                                                         {"vendor", vendor},
+                                                         {"model", model},
+                                                         {"outcome", result.outcome_},
+                                                         {"source_run_id", mark.source_run_}});
+        break;
+      }
+      for (auto const& refused : tools.denied_) {
+        agent_log.in(in_span).warn("agent tool denied", {{"run_id", run_id},
+                                                         {"attempt_id", attempt},
+                                                         {"vendor", vendor},
+                                                         {"tool", refused.tool_},
+                                                         {"layer", refused.layer_}});
       }
       if (result.failed_) {
         agent_log.in(in_span).error(
@@ -273,41 +355,21 @@ public:
         // that another process's runtime claimed and stopped can be told apart.
         auto const uses    = std::to_string(tools.uses_);
         auto const denials = std::to_string(tools.denied_.size());
-        auto const logger  = agent_log.in(in_span);
-        if (end.exit_code_ && end.signal_) {
-          logger.info("agent run exited", {{"run_id", run_id},
-                                           {"attempt_id", attempt},
-                                           {"vendor", vendor},
-                                           {"model", model},
-                                           {"outcome", result.outcome_},
-                                           {"tool_uses", uses},
-                                           {"tool_denials", denials},
-                                           {"exit_code", *end.exit_code_},
-                                           {"signal", *end.signal_},
-                                           {"ended_by", end.ended_by_},
-                                           {"host_pid", host_pid}});
-        } else if (end.exit_code_) {
-          logger.info("agent run exited", {{"run_id", run_id},
-                                           {"attempt_id", attempt},
-                                           {"vendor", vendor},
-                                           {"model", model},
-                                           {"outcome", result.outcome_},
-                                           {"tool_uses", uses},
-                                           {"tool_denials", denials},
-                                           {"exit_code", *end.exit_code_},
-                                           {"ended_by", end.ended_by_},
-                                           {"host_pid", host_pid}});
-        } else {
-          logger.info("agent run exited", {{"run_id", run_id},
-                                           {"attempt_id", attempt},
-                                           {"vendor", vendor},
-                                           {"model", model},
-                                           {"outcome", result.outcome_},
-                                           {"tool_uses", uses},
-                                           {"tool_denials", denials},
-                                           {"ended_by", end.ended_by_},
-                                           {"host_pid", host_pid}});
+        auto       fields  = std::vector<log::field>{{"run_id", run_id},       {"attempt_id", attempt},      {"vendor", vendor},
+                                                     {"model", model},         {"outcome", result.outcome_}, {"tool_uses", uses},
+                                                     {"tool_denials", denials}};
+        if (end.exit_code_) {
+          fields.emplace_back("exit_code", *end.exit_code_);
         }
+        if (end.exit_code_ && end.signal_) {
+          fields.emplace_back("signal", *end.signal_);
+        }
+        fields.emplace_back("ended_by", end.ended_by_);
+        fields.emplace_back("host_pid", host_pid);
+        if (!mark.miss_.empty()) {
+          fields.emplace_back("resume_miss", mark.miss_);
+        }
+        log::emit(log::level::info, agent_log.component(), "agent run exited", fields, in_span);
       }
       break;
     case call_kind::session:
@@ -360,7 +422,7 @@ public:
       if (kind == call_kind::agent) {
         attributes.push_back(text("vendor", vendor));
         attributes.push_back(text("model", model));
-        if (outcome) {
+        if (live) {
           if (end.exit_code_) {
             attributes.push_back(otel::attribute{.key_ = "exit_code", .value_ = *end.exit_code_});
           }
@@ -370,6 +432,14 @@ public:
           attributes.push_back(text("ended_by", std::string{end.ended_by_}));
           attributes.push_back(otel::attribute{.key_ = "host_pid", .value_ = host_pid});
         }
+      }
+      // In a resumed run: whether the call was answered from the earlier run, and if it ran live, why.
+      if (answered) {
+        attributes.push_back(otel::attribute{.key_ = "reused", .value_ = true});
+        attributes.push_back(text("reuse_source_run", mark.source_run_));
+      } else if (!mark.miss_.empty()) {
+        attributes.push_back(otel::attribute{.key_ = "reused", .value_ = false});
+        attributes.push_back(text("resume_miss", mark.miss_));
       }
       if (ended) {
         if (ended->exit_status_) {
@@ -393,15 +463,19 @@ public:
                             .status_         = result.failed_ ? otel::span_status::error : otel::span_status::unset,
                             .attributes_     = std::move(attributes),
                             .links_          = {}});
-      for (auto const& tool : tools.denied_) {
+      for (auto const& refused : tools.denied_) {
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
-                          {text("vendor", vendor), text("tool", tool)}));
+                          {text("vendor", vendor), text("tool", refused.tool_), text("layer", std::string{refused.layer_})}));
       }
       if (ended && is_check && !ended->passed()) {
         otel::emit(
             metric("centurion.check.failures", "{failure}", otel::instrument::counter, 1, {text("reason", ended->reason())}));
       }
-      if (kind == call_kind::agent && outcome) {
+      if (kind == call_kind::agent && answered) {
+        // Counted apart: the earlier call spent the tokens and the money, and this one took no time.
+        otel::emit(metric("centurion.agent.calls_reused", "{call}", otel::instrument::counter, 1,
+                          {text("vendor", vendor), text("model", model)}));
+      } else if (kind == call_kind::agent && outcome) {
         agent_metrics(outcome->value_.root(), vendor, model, elapsed);
       } else if (kind == call_kind::agent) {
         otel::emit(metric("centurion.agent.duration", "ms", otel::instrument::histogram, elapsed,
@@ -493,6 +567,64 @@ auto unwrap(std::shared_ptr<engine::capability::capability> wrapped) -> std::sha
 auto observe_all(std::vector<std::shared_ptr<engine::capability::capability>>& capabilities) -> void {
   for (auto& each : capabilities) {
     each = observe(std::move(each));
+  }
+}
+
+auto trace_of(engine::capability::capability_context const& context) -> engine::log::trace_context {
+  auto const root = context.root_run_id_.empty() ? context.run_id_ : context.root_run_id_;
+  return log::trace_context{
+      .trace_id_ = otel::trace_id_of(root),
+      .span_id_  = otel::span_id_of(context.attempt_id_.empty() ? context.run_id_ : context.attempt_id_, context.position_ + 1)};
+}
+
+void launching(engine::capability::capability_context const& context) {
+  auto started = std::function<void()>{};
+  with_mark(context, [&started](call_mark& mark) {
+    if (!mark.launched_) {
+      mark.launched_ = true;
+      started        = std::move(mark.on_launch_);
+    }
+  });
+  if (started) {
+    started();
+  }
+}
+
+void reused(engine::capability::capability_context const& context, std::string_view source_run) {
+  with_mark(context, [source_run](call_mark& mark) {
+    mark.reused_     = true;
+    mark.source_run_ = std::string{source_run};
+  });
+}
+
+void missed(engine::capability::capability_context const& context, std::string_view reason) {
+  with_mark(context, [reason](call_mark& mark) { mark.miss_ = std::string{reason}; });
+}
+
+void call_processes_ended(engine::capability::capability_context const& context, processes_end const& end) {
+  auto const found = static_cast<std::int64_t>(end.found_);
+  auto const left  = static_cast<std::int64_t>(end.left_.size());
+  auto const ended = found > left ? found - left : std::int64_t{0};
+  auto       pids  = std::string{};
+  for (auto const pid : end.left_) {
+    pids += (pids.empty() ? "" : ",") + std::to_string(pid);
+  }
+  auto const fields = std::array<log::field, 9>{log::field{"run_id", context.run_id_},
+                                                log::field{"attempt_id", context.attempt_id_},
+                                                log::field{"vendor", end.vendor_},
+                                                log::field{"found", found},
+                                                log::field{"ended", ended},
+                                                log::field{"left", left},
+                                                log::field{"left_pids", pids},
+                                                log::field{"leftover_marker", end.leftover_marked_},
+                                                log::field{"unread_marker", end.unread_marked_}};
+  log::emit(left > 0 || end.unread_marked_ ? log::level::warn : log::level::info, agent_log.component(),
+            "agent call processes ended", fields, trace_of(context));
+  if (otel::installed()) {
+    for (auto const& [state, count] : {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}}) {
+      otel::emit(metric("centurion.agent.call_processes", "{process}", otel::instrument::counter, static_cast<double>(count),
+                        {text("vendor", end.vendor_), text("state", state)}));
+    }
   }
 }
 

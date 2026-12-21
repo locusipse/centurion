@@ -14,6 +14,7 @@ import centurion.host.agent_run;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.start_choices;
+import centurion.host.telemetry;
 import centurion.host.turn_contract;
 import centurion.store;
 
@@ -710,6 +711,10 @@ public:
     return _inner->descriptor();
   }
 
+  [[nodiscard]] auto implementation_of(json::value input) const -> std::string override {
+    return _inner->implementation_of(input);
+  }
+
   auto call(cap::capability_context context, json::value input, json::value limits)
       -> engine::async::task<cap::call_outcome> override {
     // Admission as the capability checks it: for the run's code and for whoever fixed its grants. A call the capability would
@@ -767,6 +772,7 @@ public:
     // A miss ends the prefix: remembered here, and in a note that a process which continues the run reads. A miss whose place
     // could not be read is kept with an empty one, which no later call is exempt from.
     auto const miss_here = [&](miss const& why) {
+      telemetry::missed(context, why.reason_);
       auto text = std::string{};
       if (why.reason_ != "after_earlier_miss") {
         auto const held = made ? made : known_plan(context.root_run_id_);
@@ -839,6 +845,7 @@ public:
           made->reused_.emplace(reused->source_run_, reused->source_activity_);
         }
         record_reuse(context, *effective, *reused);
+        telemetry::reused(context, reused->source_run_);
         auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);
         auto       recorded = json::document::parse(text);

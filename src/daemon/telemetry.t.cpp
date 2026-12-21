@@ -171,6 +171,7 @@ struct item {
   std::map<std::string, std::string, std::less<>> attributes_;
   std::string                                     trace_id_;
   std::string                                     span_id_;
+  std::string                                     severity_; ///< A log record's level, such as `WARN`.
 };
 
 auto string_at(json::value node, std::string_view pointer) -> std::string {
@@ -202,6 +203,7 @@ auto items_of(std::vector<received> const& requests, std::string_view path) -> s
           made.what_     = logs ? string_at(entry, "/body/stringValue") : string_at(entry, "/name");
           made.trace_id_ = string_at(entry, "/traceId");
           made.span_id_  = string_at(entry, "/spanId");
+          made.severity_ = logs ? string_at(entry, "/severityText") : std::string{};
           if (auto attributes = entry.at_key("attributes").and_then([](json::value v) { return v.get_array(); })) {
             for (auto const attribute : *attributes) {
               auto value = string_at(attribute, "/value/stringValue");
@@ -311,8 +313,9 @@ public:
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
     return _descriptor;
   }
-  auto call(cap::capability_context, json::value input, json::value)
+  auto call(cap::capability_context context, json::value input, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
+    host::launching(context);
     auto const prompt = input.at_key("prompt").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto const model  = input.at_key("model").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto       out    = json::writer{};
@@ -363,6 +366,109 @@ public:
           cap::capability_failure{.code_ = "refused_failed", .message_ = "the answer did not parse", .retryable_ = false});
     }
     co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+/// An `agent.run` stand-in that answers with the given result text, which may name a command's text.
+class scripted_agent final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  std::string                _text;
+
+public:
+  explicit scripted_agent(std::string text) : _text(std::move(text)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    auto value  = json::document::parse(_text);
+    auto record = json::document::parse(_text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "scripted_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+/// An `agent.run` stand-in of a resumed run: it answers from an earlier run, or it ran live because the earlier run's call
+/// did not match, and says so to `observe` as the resume wrapper does. Its receipt carries usage and a cost.
+class resuming_agent final : public cap::capability {
+public:
+  enum class how : std::uint8_t { answers_from_earlier_run, runs_live_after_a_miss };
+
+private:
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  how                        _how;
+
+public:
+  explicit resuming_agent(how given) : _how(given) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    if (_how == how::answers_from_earlier_run) {
+      host::reused(context, "earlier-run");
+    } else {
+      host::missed(context, "input_changed");
+      host::launching(context);
+    }
+    constexpr auto text = std::string_view{
+        R"({"outcome":"completed","vendor":"claude","model":"claude-test","usage":{"input_tokens":11,"output_tokens":7},)"
+        R"("cost_usd":0.5,"exit_code":0,"permission_denials":[{"tool_name":"Write"}],"commands":[],"commands_truncated":false})"};
+    auto value  = json::document::parse(text);
+    auto record = json::document::parse(text);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "resuming_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+/// An `agent.run` stand-in whose call fails before its process could launch: refused outright, or marked as answered from an
+/// earlier run and then failing to return that answer.
+class unlaunched_agent final : public cap::capability {
+public:
+  enum class how : std::uint8_t { refused, reuse_fails };
+
+private:
+  cap::capability_descriptor _descriptor{.name_                 = "agent.run",
+                                         .version_              = 2,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::once,
+                                         .implementation_       = "fake"};
+  how                        _how;
+
+public:
+  explicit unlaunched_agent(how given) : _how(given) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    if (_how == how::reuse_fails) {
+      host::reused(context, "earlier-run");
+    }
+    co_return std::unexpected(
+        cap::capability_failure{.code_ = "agent_input_refused", .message_ = "the call was refused", .retryable_ = false});
   }
 };
 
@@ -650,6 +756,190 @@ TEST_CASE("a refused tool use is logged and counted by tool name, the span carri
     }
   }
   CHECK(metrics.contains("centurion.agent.tool_denials"));
+}
+
+// A command the vendor refused is a refusal like a refused tool: the result lists it in `commands` as `denied`, not in
+// `permission_denials`, and it was never counted. Each is logged and counted with the layer that refused it, and its text
+// is never exported.
+TEST_CASE("a refused command is logged and counted with the layer that refused it, and its text is not exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const claude    = host::observe(std::make_shared<scripted_agent>(
+        std::format(R"({{"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
+                    R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}},)"
+                    R"({{"command":"make test","exit_code":0,"status":"ran"}}],"commands_truncated":false,"tools":[]}})",
+                    planted)));
+    auto const codex     = host::observe(std::make_shared<scripted_agent>(std::format(
+        R"({{"outcome":"completed","vendor":"codex","model":"codex-test","permission_denials":[],)"
+        R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}}],"commands_truncated":false}})",
+        planted)));
+    REQUIRE(call_agent(*claude, "", 1).has_value());
+    REQUIRE(call_agent(*codex, "", 2).has_value());
+  }
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+    CHECK_FALSE(request.body_.contains("/tmp/"));
+  }
+  auto const  logs   = items_of(requests, "/v1/logs");
+  auto const* bash   = find_item(logs, "agent tool denied", "tool", "Bash");
+  auto const* sandbx = find_item(logs, "agent tool denied", "tool", "command");
+  REQUIRE(bash != nullptr);
+  REQUIRE(sandbx != nullptr);
+  CHECK(bash->attributes_.at("layer") == "permission_rule");
+  CHECK(bash->attributes_.at("vendor") == "claude");
+  CHECK(sandbx->attributes_.at("layer") == "sandbox");
+  CHECK(sandbx->attributes_.at("vendor") == "codex");
+  auto const* exited = find_item(logs, "agent run exited", "vendor", "claude");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("tool_uses") == "2");
+  CHECK(exited->attributes_.at("tool_denials") == "1");
+  CHECK(bash->span_id_ == exited->span_id_);
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.tool_denials"));
+  CHECK(metrics.contains("permission_rule"));
+  CHECK(metrics.contains("sandbox"));
+}
+
+// A call a resumed run answers from an earlier run is not a launch: its span says it was reused and from which run, its log
+// says `agent call reused` and has no start or exit record, and nothing of the earlier call's usage, cost, duration or
+// refusals is counted again.
+TEST_CASE("a call answered from an earlier run is marked as reused and counts none of the earlier call's usage",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = host::observe(std::make_shared<resuming_agent>(resuming_agent::how::answers_from_earlier_run));
+    REQUIRE(call_agent(*agent, "", 4).has_value());
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* reused   = find_item(logs, "agent call reused", "source_run_id", "earlier-run");
+  REQUIRE(reused != nullptr);
+  CHECK(reused->attributes_.at("vendor") == "claude");
+  CHECK(reused->attributes_.at("run_id") == root);
+  CHECK(find_item(logs, "agent run started", "run_id", root) == nullptr);
+  CHECK(find_item(logs, "agent run exited", "run_id", root) == nullptr);
+  CHECK(find_item(logs, "agent tool denied", "run_id", root) == nullptr);
+  auto const* span = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("reused") == "true");
+  CHECK(span->attributes_.at("reuse_source_run") == "earlier-run");
+  CHECK(span->attributes_.at("outcome") == "completed");
+  CHECK_FALSE(span->attributes_.contains("exit_code"));
+  CHECK_FALSE(span->attributes_.contains("host_pid"));
+  CHECK(span->span_id_ == reused->span_id_);
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.calls_reused"));
+  CHECK_FALSE(metrics.contains("centurion.agent.tokens"));
+  CHECK_FALSE(metrics.contains("centurion.agent.cost"));
+  CHECK_FALSE(metrics.contains("centurion.agent.duration"));
+  CHECK_FALSE(metrics.contains("centurion.agent.tool_denials"));
+}
+
+// A call that ran live in a resumed run says why the earlier run did not answer it, by the reason's name.
+TEST_CASE("a call that missed in a resumed run is marked as not reused with the reason", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = host::observe(std::make_shared<resuming_agent>(resuming_agent::how::runs_live_after_a_miss));
+    REQUIRE(call_agent(*agent, "", 5).has_value());
+  }
+  auto const requests = collector.requests();
+  auto const logs     = items_of(requests, "/v1/logs");
+  auto const spans    = items_of(requests, "/v1/traces");
+  CHECK(find_item(logs, "agent call reused", "run_id", root) == nullptr);
+  CHECK(find_item(logs, "agent run started", "run_id", root) != nullptr);
+  auto const* exited = find_item(logs, "agent run exited", "resume_miss", "input_changed");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("outcome") == "completed");
+  auto const* span = find_item(spans, std::string{host::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("reused") == "false");
+  CHECK(span->attributes_.at("resume_miss") == "input_changed");
+  CHECK(span->attributes_.at("exit_code") == "0");
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.cost"));
+  CHECK_FALSE(metrics.contains("centurion.agent.calls_reused"));
+}
+
+// `agent run started` says a process was launched. A call that ends before that point, refused or cancelled or failing to
+// return an answer it was marked to reuse, logs no start.
+TEST_CASE("a call that ends before its process launches logs no agent run started", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const refused   = host::observe(std::make_shared<unlaunched_agent>(unlaunched_agent::how::refused));
+    auto const failed    = host::observe(std::make_shared<unlaunched_agent>(unlaunched_agent::how::reuse_fails));
+    CHECK_FALSE(call_agent(*refused, "", 6).has_value());
+    CHECK_FALSE(call_agent(*failed, "", 7).has_value());
+  }
+  auto const logs = items_of(collector.requests(), "/v1/logs");
+  CHECK(find_item(logs, "agent run started", "run_id", root) == nullptr);
+}
+
+// Ending a call's processes is on the call's span: how many were found, ended and left over, which are left (their ids are
+// numbers), and whether the markers were written. A call that left none is an info record, one that left some a warning.
+TEST_CASE("the end of a call's processes is logged and counted by state", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    context.position_    = 2;
+    host::call_processes_ended(context, {.vendor_ = "codex", .found_ = 3, .left_ = {4242}, .leftover_marked_ = true});
+    context.position_ = 3;
+    host::call_processes_ended(context, {.vendor_ = "claude", .found_ = 0});
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const* left     = find_item(logs, "agent call processes ended", "vendor", "codex");
+  REQUIRE(left != nullptr);
+  CHECK(left->attributes_.at("found") == "3");
+  CHECK(left->attributes_.at("ended") == "2");
+  CHECK(left->attributes_.at("left") == "1");
+  CHECK(left->attributes_.at("left_pids") == "4242");
+  CHECK(left->attributes_.at("leftover_marker") == "true");
+  CHECK(left->attributes_.at("unread_marker") == "false");
+  CHECK(left->attributes_.at("run_id") == root);
+  CHECK(left->severity_ == "warn");
+  auto const* none = find_item(logs, "agent call processes ended", "vendor", "claude");
+  REQUIRE(none != nullptr);
+  CHECK(none->attributes_.at("found") == "0");
+  CHECK(none->attributes_.at("left") == "0");
+  CHECK(none->attributes_.at("left_pids").empty());
+  CHECK(none->severity_ == "info");
+  CHECK(left->span_id_ != none->span_id_);
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("centurion.agent.call_processes"));
+  CHECK(metrics.contains("\"left\""));
 }
 
 // How an agent's process ended is on its log record and its span: the exit code, the signal when one ended it, who ended

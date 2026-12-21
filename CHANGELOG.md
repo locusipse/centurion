@@ -4,6 +4,24 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Four gaps in what an agent call tells the logs, the traces and `run effects`.
+  `run effects` names the implementation that answered each `agent.run` call
+  (`agent.run/claude-headless@1` or `@2`, `agent.run/codex-exec@1`), where it
+  named `claude-headless@1` for every call: the capability answers the engine's
+  new `implementation_of(input)` (engine pin). A call a resumed run answers from
+  the earlier run has `reused` true and `reuse_source_run` on its span and an
+  `agent call reused` record, logs no `agent run started` or `agent run
+  exited` and adds nothing to `centurion.agent.tokens`, `cost` or `duration`
+  (the counter `centurion.agent.calls_reused` counts it); a call that ran live
+  there has `reused` false and `resume_miss`. `agent run started` is now logged
+  when the call's process is about to launch, and not for a call that ends
+  before. Ending a call's processes is logged as `agent call processes
+  ended` (found, ended and left over, their ids and the `.leftover` and
+  `.unread` markers) and counted in `centurion.agent.call_processes` by state. A refused Bash command and a
+  command Codex declined are logged as `agent tool denied` and counted in
+  `tool_denials`, and every refusal names its `layer` (`permission_rule` or
+  `sandbox`), also on `centurion.agent.tool_denials`
+  ([why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md)).
 - Codex calls run under a permission profile the host writes for each call, in
   place of `--sandbox` (which in Codex 0.179.0 reads the whole disk): a call
   reads its worktree, the grant's `read_dirs`, its own temporary directory, the

@@ -20,6 +20,7 @@ export struct scope {
   std::string origin_;      ///< Origin of the calling definition. Only "file" (an installed bundle) is admitted.
   std::chrono::steady_clock::time_point deadline_{std::chrono::steady_clock::time_point::max()}; ///< The attempt deadline.
   std::stop_token                       stop_{};                                                 ///< Cancels the call.
+  std::function<void()> launching_{}; ///< Called once, right before the agent's process starts; never for a call refused earlier.
 };
 
 /// Host-owned settings. An empty path means "resolve from the environment".

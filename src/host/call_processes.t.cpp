@@ -381,6 +381,31 @@ TEST_CASE("a process that cannot be ended is reported", "[host][call_processes]"
   CHECK(sent == 5);
 }
 
+// What ending reports for the host's log: every process it selected, once each however many rounds it took, and the ones
+// that were still there at the end.
+TEST_CASE("ending a call's processes reports each process found once and those left", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const family = mine.family();
+  auto const what   = calls::probe{.group_ = family[0], .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto const ended  = calls::end_counted(what, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(sorted(ended.found_) == sorted({family[0], family[1], family[2]}));
+  CHECK(ended.left_.empty());
+  for (auto const pid : family) {
+    wait_gone(pid);
+  }
+
+  auto const held  = mine.spawn({.group_ = true});
+  auto const stuck = calls::probe{.group_ = held, .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto const left  = calls::end_counted(stuck, [&](int pid) {
+    REQUIRE(mine.ours(pid));
+    return false;
+  });
+  CHECK(left.found_ == std::vector<int>{held});
+  CHECK(left.left_ == std::vector<int>{held});
+  CHECK(calls::end_counted({}).found_.empty());
+}
+
 // A process id read once may name another process by the time the signal is sent: the process ended and its id was taken. Each
 // process is looked at again right before it is signalled, and one that is gone, or no longer in the call's group or
 // session, or began outside the window, is not signalled.

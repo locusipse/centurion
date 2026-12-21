@@ -101,14 +101,25 @@ auto members(probe const& what) -> std::vector<int> {
 
 auto end(probe const& what, std::function<bool(int)> const& send, std::function<void()> const& after_selection)
     -> std::vector<int> {
+  return end_counted(what, send, after_selection).left_;
+}
+
+auto end_counted(probe const& what, std::function<bool(int)> const& send, std::function<void()> const& after_selection)
+    -> ending {
   auto const signal = send ? send : [](int pid) { return ::kill(pid, SIGKILL) == 0; };
+  auto       seen   = std::vector<int>{};
 #if defined(__APPLE__)
   auto const call = window_of(what);
 #endif
   for (auto round = 1; round <= 5; ++round) {
     auto const found = members(what);
     if (found.empty()) {
-      return {};
+      return {.found_ = std::move(seen), .left_ = {}};
+    }
+    for (auto const pid : found) {
+      if (!std::ranges::contains(seen, pid)) {
+        seen.push_back(pid);
+      }
     }
     if (after_selection) {
       after_selection();
@@ -124,7 +135,8 @@ auto end(probe const& what, std::function<bool(int)> const& send, std::function<
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{20 * round});
   }
-  return members(what);
+  auto left = members(what);
+  return {.found_ = std::move(seen), .left_ = std::move(left)};
 }
 
 auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
