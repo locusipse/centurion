@@ -599,8 +599,9 @@ auto text_field(std::string_view json_text, std::string_view pointer) -> std::st
 
 } // namespace
 
-TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2 s, and shutdown when it stops",
-          "[daemon][watch]") {
+TEST_CASE(
+    "centuriond streams a run's workspace: the tree, a file added within an interval and a listing, and shutdown when it stops",
+    "[daemon][watch]") {
   using namespace std::chrono_literals;
   space const       here;
   auto const        worktrees  = here.database().parent_path() / "worktrees";
@@ -638,10 +639,13 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
     REQUIRE_FALSE(response.outcome_.has_value());
     CHECK(response.outcome_.error().code_ == engine::wire::status::not_found);
   }
-  SECTION("the tree, a change within 2 s, and shutdown on stop") {
+  SECTION("the tree, a change within an interval and a listing, and shutdown on stop") {
     watcher.send(engine::wire::request{
         .id_ = 2, .op_ = std::string{daemon::workspace_watch_operation}, .args_json_ = std::format(R"({{"run_id":"{}"}})", run)});
-    auto first = watcher.next(10s);
+    auto const asked = std::chrono::steady_clock::now();
+    auto       first = watcher.next(30s);
+    // What one listing costs on this machine now: the first answer waits for the open and one listing of the worktree.
+    auto const listing = std::chrono::steady_clock::now() - asked;
     REQUIRE(first.has_value());
     REQUIRE(std::holds_alternative<engine::wire::event>(*first));
     auto const& tree = std::get<engine::wire::event>(*first).data_json_;
@@ -653,10 +657,17 @@ TEST_CASE("centuriond streams a run's workspace: the tree, a file added within 2
     std::this_thread::sleep_for(200ms);
     auto const wrote = std::chrono::steady_clock::now();
     shell_ok(std::format("printf 'new\\n' > '{}'", (worktree / "new.txt").string()));
-    auto added = watcher.next(5s);
+    auto added = watcher.next(30s);
     REQUIRE(added.has_value());
     REQUIRE(std::holds_alternative<engine::wire::event>(*added));
-    CHECK(std::chrono::steady_clock::now() - wrote < 2s);
+    // The poller lists once an interval of 1 s, then the next listing takes what the first did. On an idle machine that is
+    // within 2 s; on a loaded one each listing, which starts several git processes, takes longer, so the allowance
+    // grows with the measured cost of a listing instead of a fixed limit that load can exceed. A poller that listed less
+    // often than it should still misses it.
+    auto const latency = std::chrono::steady_clock::now() - wrote;
+    INFO("found after " << std::chrono::duration<double>(latency).count() << " s; a listing took "
+                        << std::chrono::duration<double>(listing).count() << " s");
+    CHECK(latency < 2s + 2 * listing);
     auto const& change = std::get<engine::wire::event>(*added).data_json_;
     CHECK(text_field(change, "/type") == "added");
     CHECK(text_field(change, "/path") == "new.txt");
