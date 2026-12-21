@@ -3,10 +3,10 @@
 module centurion.host.replay;
 
 import std;
+import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
-import centurion.engine.store;
 import centurion.host.agent_capability;
 import centurion.host.model_call_record;
 import centurion.host.session_replay;
@@ -19,12 +19,10 @@ namespace {
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
-namespace st    = engine::store;
 namespace turn  = turn_contract;
 
 auto refuse(std::string_view code, std::string message) -> cap::call_outcome {
-  return std::unexpected(
-      cap::capability_failure{.code_ = std::string{code}, .message_ = std::move(message), .retryable_ = false});
+  return capability::refuse(std::string{code}, std::move(message));
 }
 
 /// The descriptor of a capability, labelled as a substitute.
@@ -33,37 +31,41 @@ auto substitute_of(cap::capability_descriptor descriptor) -> cap::capability_des
   return descriptor;
 }
 
-class turn_replay final : public cap::capability {
+class turn_replayer {
   cap::capability_descriptor             _descriptor{substitute_of(turn_capability::make()->descriptor())};
   std::shared_ptr<recording::file const> _recordings;
   store_capability::options              _store;
 
 public:
-  turn_replay(std::shared_ptr<recording::file const> recordings, store_capability::options store)
+  // The same admission and grant as the real capability, so a turn that live would refuse is refused in replay too.
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("turn_admission_refused", "only an installed bundle may run a model turn");
+  using limits = turn::limits;
+
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return turn::validate_limits(text);
+  }
+
+  // A stopped replay is told so before anything else is asked of it.
+  static auto before_admission(cap::capability_context const& context) -> std::optional<cap::capability_failure> {
+    if (context.cancellation_.stop_requested()) {
+      return capability::failure("turn_cancelled", "the replayed turn was stopped");
+    }
+    return std::nullopt;
+  }
+
+  turn_replayer(std::shared_ptr<recording::file const> recordings, store_capability::options store)
       : _recordings(std::move(recordings)), _store(std::move(store)) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context context, json::value input, json::value limits) -> async::task<cap::call_outcome> override {
-    auto const began = std::chrono::steady_clock::now();
-    if (context.cancellation_.stop_requested()) {
-      co_return refuse("turn_cancelled", "the replayed turn was stopped");
-    }
-    // The same admission and grant as the real capability, so a turn that live would refuse is refused in replay too.
-    if (context.caller_.origin_ != st::workflow_origin::file || context.granted_by_.origin_ != st::workflow_origin::file) {
-      co_return refuse("turn_admission_refused", "only an installed bundle may run a model turn");
-    }
-    auto const limits_text = json::minify(limits);
-    auto const granted     = limits_text ? turn::validate_limits(*limits_text)
-                                         : std::expected<turn::limits, std::string>{std::unexpected("the grant is not valid")};
-    if (!granted) {
-      co_return refuse("turn_admission_refused", "the turn.call grant is not valid");
-    }
+  auto run(cap::capability_context context, json::value input, limits const& granted) -> async::task<cap::call_outcome> {
+    auto const began      = std::chrono::steady_clock::now();
     auto const input_text = json::minify(input);
-    auto const call_input = input_text ? turn::validate_input(*input_text, *granted)
+    auto const call_input = input_text ? turn::validate_input(*input_text, granted)
                                        : std::expected<turn::input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call_input) {
       co_return refuse("turn_input_refused", call_input.error());
@@ -92,19 +94,28 @@ public:
   }
 };
 
-class refusal final : public cap::capability {
+/// What a capability that cannot be replayed is in a replay runtime: it refuses every call, whoever makes it.
+class refusal {
   cap::capability_descriptor _descriptor;
 
 public:
+  static constexpr auto admission_policy = capability::admission::open(
+      "it refuses every call `not_replayable`, whatever the origin, so admitting one reaches nothing");
+  using limits = std::monostate;
+
+  static auto parse_limits(json::value /*limits*/) -> std::expected<limits, std::string> {
+    return std::monostate{};
+  }
+
   explicit refusal(cap::capability_descriptor descriptor) : _descriptor(substitute_of(std::move(descriptor))) {
   }
 
-  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& {
     return _descriptor;
   }
 
-  auto call(cap::capability_context /*context*/, json::value /*input*/, json::value /*limits*/)
-      -> async::task<cap::call_outcome> override {
+  auto run(cap::capability_context /*context*/, json::value /*input*/, limits const& /*granted*/)
+      -> async::task<cap::call_outcome> {
     co_return refuse(not_replayable, std::format("{} cannot be replayed: it changes a worktree, and a recording cannot; evaluate "
                                                  "a workflow that makes such calls live",
                                                  _descriptor.name_));
@@ -115,14 +126,14 @@ public:
 
 /// @cond implementation
 auto make_turn(std::shared_ptr<recording::file const> recordings, store_capability::options store)
-    -> std::shared_ptr<engine::capability::capability> {
-  return std::make_shared<turn_replay>(std::move(recordings), std::move(store));
+    -> std::shared_ptr<capability::declared_capability> {
+  return capability::make<turn_replayer>(std::move(recordings), std::move(store));
 }
 
-auto make_refusals() -> std::vector<std::shared_ptr<engine::capability::capability>> {
-  auto out = std::vector<std::shared_ptr<engine::capability::capability>>{};
-  out.push_back(std::make_shared<refusal>(agent_capability::make()->descriptor()));
-  out.push_back(std::make_shared<refusal>(session_replay::descriptor()));
+auto make_refusals() -> std::vector<std::shared_ptr<capability::declared_capability>> {
+  auto out = std::vector<std::shared_ptr<capability::declared_capability>>{};
+  out.push_back(capability::make<refusal>(agent_capability::make()->descriptor()));
+  out.push_back(capability::make<refusal>(session_replay::descriptor()));
   return out;
 }
 /// @endcond
