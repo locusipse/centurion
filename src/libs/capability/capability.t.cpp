@@ -119,6 +119,24 @@ struct particular {
   }
 };
 
+/// Installed bundles only, with its own code for a bad grant, so that a bad grant is not an admission refusal.
+struct own_code {
+  static constexpr auto admission_policy = base::admission::installed_bundles_only("own_code_refused", "not yours");
+  static constexpr auto bad_grant_code   = std::string_view{"invalid_grant"};
+  using limits                           = counted_limits;
+  static auto parse_limits(std::string_view text) -> std::expected<limits, std::string> {
+    return parse_count(text);
+  }
+  cap::capability_descriptor _descriptor{descriptor_named("test.own_code")};
+  [[nodiscard]] auto         descriptor() const -> cap::capability_descriptor const& {
+    return _descriptor;
+  }
+  auto run(cap::capability_context /*context*/, json::value /*input*/, limits const& /*granted*/)
+      -> async::task<cap::call_outcome> {
+    co_return answer("{}");
+  }
+};
+
 /// A definition that says nothing about who may call it.
 struct silent {
   using limits = counted_limits;
@@ -243,6 +261,15 @@ TEST_CASE("admission is checked before the grant, and a bad grant is refused as 
   REQUIRE_FALSE(own.has_value());
   CHECK(own.error().code_ == "particular_refused");
   CHECK(own.error().message_ == "the grant takes no limits");
+
+  // A definition's own code keeps admission and the grant apart: a generated run is still refused for admission, a bad
+  // grant is the code the definition names, with the parser's text.
+  auto const coded = base::make<own_code>();
+  CHECK(invoke(*coded, context_of(generated, generated), "{}").error().code_ == "own_code_refused");
+  auto const coded_bad = invoke(*coded, context_of(file, file), R"({"count":"x"})");
+  REQUIRE_FALSE(coded_bad.has_value());
+  CHECK(coded_bad.error().code_ == "invalid_grant");
+  CHECK(coded_bad.error().message_ != "the test.own_code grant is not valid");
 }
 
 TEST_CASE("a refusal that comes before admission keeps its place", "[capability][admission]") {

@@ -341,9 +341,11 @@ class exec_runner {
   }
 
 public:
-  static constexpr auto admission_policy = capability::admission::open(
-      "undecided, see the proposed record: whether a generated workflow may run granted commands has not been decided");
-  using limits = grants::exec_limits;
+  static constexpr auto admission_policy =
+      capability::admission::installed_bundles_only("exec_admission_refused", "only an installed bundle may run granted commands");
+  /// A grant the capability cannot read keeps the code the contract gave it, and the parser's text.
+  static constexpr auto bad_grant_code = std::string_view{"invalid_grant"};
+  using limits                         = grants::exec_limits;
 
   static auto parse_limits(json::value granted) -> std::expected<limits, std::string> {
     return grants::parse_exec_limits(granted);

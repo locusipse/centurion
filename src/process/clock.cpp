@@ -23,7 +23,7 @@ struct no_limits {};
 
 struct clock_reading {
   static constexpr auto admission_policy = capability::admission::open(
-      "undecided, see the proposed record: whether a generated workflow may read the clock has not been decided");
+      "the clock only reads the time: it changes nothing, reads no file and is not secret, so there is nothing to protect");
   using limits = no_limits;
 
   static auto parse_limits(json::value limits) -> std::expected<no_limits, std::string> {

@@ -10,6 +10,7 @@ import std;
 import centurion.engine.async;
 import centurion.engine.capability;
 import centurion.engine.json;
+import centurion.engine.store;
 import centurion.process.exec;
 
 namespace {
@@ -88,6 +89,14 @@ struct observed {
   std::thread::id                  after_;
 };
 
+/// A call from an installed bundle: the capability admits nothing else.
+auto installed_context() -> cap::capability_context {
+  auto context                 = cap::capability_context{};
+  context.caller_.origin_      = centurion::engine::store::workflow_origin::file;
+  context.granted_by_.origin_  = centurion::engine::store::workflow_origin::file;
+  return context;
+}
+
 auto invoke(cap::capability& capability, std::string const& call_input, std::string const& limits, std::stop_token stop = {},
             std::optional<std::chrono::steady_clock::time_point> deadline = {}, std::string root_run = {}) -> observed {
   auto const data         = json::document::parse(call_input);
@@ -100,7 +109,7 @@ auto invoke(cap::capability& capability, std::string const& call_input, std::str
   auto scope   = async::task_scope{caller};
   auto seen    = observed{};
   auto consume = [&]() -> async::task<void> {
-    auto context          = cap::capability_context{};
+    auto context          = installed_context();
     context.cancellation_ = stop;
     context.deadline_     = deadline;
     context.root_run_id_  = root_run;
@@ -184,6 +193,39 @@ TEST_CASE("process.exec describes itself", "[process][exec]") {
   CHECK_FALSE(d.input_schema_digest_.empty());
   CHECK_FALSE(d.output_schema_digest_.empty());
   CHECK_FALSE(d.limits_schema_digest_.empty());
+}
+
+TEST_CASE("a call from a generated workflow is refused before its grant is read", "[process][exec]") {
+  auto const dir        = tree{};
+  auto const capability = centurion::process::exec::make_capability();
+  auto const data       = json::document::parse(input({"--out", "never"}));
+  auto const limits     = json::document::parse(grant(dir.worktree()));
+  REQUIRE(data.has_value());
+  REQUIRE(limits.has_value());
+  auto outcome = std::optional<cap::call_outcome>{};
+  auto caller  = async::thread_executor{};
+  auto scope   = async::task_scope{caller};
+  // Code or grants proposed in a script are each refused, as is a context nobody filled.
+  auto const origin_of = [](bool code_installed, bool grants_installed) {
+    auto context                = installed_context();
+    context.caller_.origin_     = code_installed ? centurion::engine::store::workflow_origin::file
+                                                 : centurion::engine::store::workflow_origin::generated;
+    context.granted_by_.origin_ = grants_installed ? centurion::engine::store::workflow_origin::file
+                                                   : centurion::engine::store::workflow_origin::generated;
+    return context;
+  };
+  for (auto const& context : {origin_of(false, false), origin_of(false, true), origin_of(true, false), cap::capability_context{}}) {
+    auto consume = [&]() -> async::task<void> {
+      outcome = co_await capability->call(context, data->root(), limits->root());
+    };
+    REQUIRE(scope.spawn(consume()));
+    REQUIRE(scope.join().failures_.empty());
+    REQUIRE(outcome.has_value());
+    REQUIRE_FALSE(outcome->has_value());
+    CHECK(outcome->error().code_ == "exec_admission_refused");
+    CHECK(outcome->error().message_ == "only an installed bundle may run granted commands");
+    CHECK_FALSE(outcome->error().retryable_);
+  }
 }
 
 TEST_CASE("a granted command runs and its result is the value and the record", "[process][exec]") {
@@ -564,7 +606,7 @@ TEST_CASE("the call resumes on the caller's executor, and the supervisor runs of
   auto ticks   = std::atomic<int>{};
   auto running = std::atomic<bool>{true};
   auto slow    = [&]() -> async::task<void> {
-    auto const result = co_await capability->call(cap::capability_context{}, data->root(), limits->root());
+    auto const result = co_await capability->call(installed_context(), data->root(), limits->root());
     CHECK(result.has_value());
     running = false;
   };
