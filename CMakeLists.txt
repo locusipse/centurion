@@ -115,8 +115,13 @@ if(BUILD_TESTING)
   add_test(NAME centurion.docs.llvm-toolchain
            COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${PROJECT_BINARY_DIR}/llvm-toolchain-test"
                    -P "${PROJECT_SOURCE_DIR}/scripts/test-llvm-toolchain.cmake")
+  # The architecture check's self-test: each forbidden dependency, linked through the alias consumers use.
+  add_test(NAME centurion.docs.architecture.self-test
+           COMMAND "${CMAKE_COMMAND}" "-DWORK_DIR=${PROJECT_BINARY_DIR}/architecture-test"
+                   -P "${PROJECT_SOURCE_DIR}/scripts/test-architecture.cmake")
   set_tests_properties(centurion.docs.boundary centurion.docs.boundary.self-test
                        centurion.docs.live-check-claude.self-test centurion.docs.llvm-toolchain
+                       centurion.docs.architecture.self-test
                        PROPERTIES LABELS "docs")
 endif()
 
