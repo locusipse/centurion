@@ -522,16 +522,16 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
   auto const f = fixture{};
   for (auto const* vendor : {"claude", "codex"}) {
     CAPTURE(vendor);
-    using clock        = std::chrono::steady_clock;
-    auto       seen    = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
-    auto const call    = valid(request(vendor, user("@turn:turn-slow")));
-    auto const where   = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
-                                       .run_id_      = "run-1",
-                                       .activity_id_ = std::string{"slow-"} + vendor,
-                                       .origin_      = "file"};
-    auto       ran     = runner::run_turn(where, turn::agent_input(call), f.settings_,
-                                          [&](auto const& now) { seen.emplace_back(clock::now(), now); });
-    auto const ended   = clock::now();
+    using clock      = std::chrono::steady_clock;
+    auto       seen  = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
+    auto const call  = valid(request(vendor, user("@turn:turn-slow")));
+    auto const where = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
+                                     .run_id_      = "run-1",
+                                     .activity_id_ = std::string{"slow-"} + vendor,
+                                     .origin_      = "file"};
+    auto       ran   = runner::run_turn(where, turn::agent_input(call), f.settings_,
+                                        [&](auto const& now) { seen.emplace_back(clock::now(), now); });
+    auto const ended = clock::now();
     REQUIRE(ran.has_value());
     auto const text = turn::to_result(call, ran->result_, {ran->backend_version_, ran->latency_ms_, "c0ffee"});
     REQUIRE(text.has_value());
