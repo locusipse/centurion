@@ -447,6 +447,13 @@ auto checked_parallel_guests(request const& invocation) -> std::expected<std::ar
 
 } // namespace
 
+auto capabilities(request const& invocation) -> std::vector<std::shared_ptr<capability::declared_capability>> {
+  auto out = std::vector<std::shared_ptr<capability::declared_capability>>{};
+  out.push_back(capability::make<live>(invocation, guest_name(invocation)));
+  out.push_back(capability::make<parallel_live>(std::array{invocation, invocation, invocation}));
+  return out;
+}
+
 auto run(request const& invocation) -> std::expected<engine::store::workflow_run, std::string> {
   if (invocation.parallel_guests_) {
     if (!interactive(invocation)) {

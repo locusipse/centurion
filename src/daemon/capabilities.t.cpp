@@ -13,6 +13,8 @@ import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.host.colours_live;
+import centurion.host.session_replay;
 
 namespace {
 
@@ -212,15 +214,24 @@ auto compositions(fs::path const& directory)
   return result;
 }
 
-/// Calls @p capability once with a run whose code and grants are @p origin's.
-auto call_from(cap::capability& capability, st::workflow_origin origin) -> cap::call_outcome {
+/// Where a call comes from: the origin of the run's code, and of the definition that fixed its grants.
+struct origins {
+  st::workflow_origin caller_;
+  st::workflow_origin granted_by_;
+};
+
+constexpr auto both_installed = origins{st::workflow_origin::file, st::workflow_origin::file};
+
+/// Calls @p capability once, from @p where, with the input and grant limits given as JSON text.
+auto call_from(cap::capability& capability, origins where, std::string_view input_text = "{}",
+               std::string_view limits_text = "{}") -> cap::call_outcome {
   auto context                = cap::capability_context{};
   context.run_id_             = "run";
   context.root_run_id_        = "run";
-  context.caller_.origin_     = origin;
-  context.granted_by_.origin_ = origin;
-  auto const input            = centurion::engine::json::document::parse("{}");
-  auto const granted          = centurion::engine::json::document::parse("{}");
+  context.caller_.origin_     = where.caller_;
+  context.granted_by_.origin_ = where.granted_by_;
+  auto const input            = centurion::engine::json::document::parse(input_text);
+  auto const granted          = centurion::engine::json::document::parse(limits_text);
   REQUIRE(input.has_value());
   REQUIRE(granted.has_value());
   auto executor = centurion::engine::async::thread_executor{};
@@ -235,6 +246,40 @@ auto call_from(cap::capability& capability, st::workflow_origin origin) -> cap::
   return std::move(*result);
 }
 
+/// The `session.run` capabilities a session workflow's private runtime is served with: the live ones of a guest, and the
+/// replay one, built from one approved record.
+auto session_capabilities() -> std::vector<std::shared_ptr<base::declared_capability>> {
+  auto       out    = centurion::host::colours_live::capabilities({});
+  auto const digest = std::string(64, 'a');
+  auto       replay = centurion::host::session_replay::make({{.input_sha256_ = digest,
+                                                              .task_sha256_  = digest,
+                                                              .fixture_      = "fixture",
+                                                              .profile_      = "profile",
+                                                              .result_ = centurion::host::session_replay::outcome::completed}});
+  REQUIRE(replay.has_value());
+  out.push_back(std::move(*replay));
+  return out;
+}
+
+} // namespace
+
+namespace {
+
+/// Whether @p each says who may call it, as a declaration that is whole.
+void check_declared(std::shared_ptr<cap::capability> const& each) {
+  auto const* declared = dynamic_cast<base::declared_capability const*>(each.get());
+  CAPTURE(each->descriptor().name_);
+  REQUIRE(declared != nullptr);
+  auto const& policy = declared->admission_policy();
+  if (policy.is_open()) {
+    CHECK_FALSE(policy.reason().empty());
+    CHECK(policy.code().empty());
+  } else {
+    CHECK_FALSE(policy.code().empty());
+    CHECK_FALSE(policy.message().empty());
+  }
+}
+
 } // namespace
 
 TEST_CASE("every registered capability declares who may call it", "[capability][admission]") {
@@ -243,40 +288,204 @@ TEST_CASE("every registered capability declares who may call it", "[capability][
     CAPTURE(composition);
     REQUIRE_FALSE(capabilities.empty());
     for (auto const& each : capabilities) {
-      auto const* declared = dynamic_cast<base::declared_capability const*>(each.get());
-      CAPTURE(each->descriptor().name_);
-      REQUIRE(declared != nullptr);
-      auto const& policy = declared->admission_policy();
-      if (policy.is_open()) {
-        CHECK_FALSE(policy.reason().empty());
-        CHECK(policy.code().empty());
-      } else {
-        CHECK_FALSE(policy.code().empty());
-        CHECK_FALSE(policy.message().empty());
-      }
+      check_declared(each);
     }
   }
 }
 
-TEST_CASE("every capability that admits installed bundles only refuses a call from generated code with its declared code",
+TEST_CASE("every session.run capability a session workflow is served with declares who may call it", "[capability][admission]") {
+  auto const capabilities = session_capabilities();
+  REQUIRE(capabilities.size() == 3);
+  for (auto const& each : capabilities) {
+    CAPTURE(each->descriptor().implementation_);
+    CHECK(each->descriptor().name_ == "session.run");
+    check_declared(each);
+  }
+}
+
+TEST_CASE("every capability that admits installed bundles only refuses a call that generated code makes or granted, with its "
+          "declared code",
           "[capability][admission]") {
-  auto const here  = scratch{};
-  auto       gated = 0U;
-  for (auto const& [composition, capabilities] : compositions(here.path("generated"))) {
-    CAPTURE(composition);
-    for (auto const& each : capabilities) {
-      auto const& policy = dynamic_cast<base::declared_capability const&>(*each).admission_policy();
-      if (policy.is_open()) {
-        continue;
-      }
-      CAPTURE(each->descriptor().name_);
-      ++gated;
-      auto const refused = call_from(*each, st::workflow_origin::generated);
+  auto const here      = scratch{};
+  auto       gated     = 0U;
+  auto const generated = st::workflow_origin::generated;
+  auto const installed = st::workflow_origin::file;
+  auto const unwelcome = std::array{origins{generated, generated},  // a script run
+                                    origins{installed, generated},  // an installed bundle under grants a script fixed
+                                    origins{generated, installed}}; // generated code under an installed bundle's grants
+  auto const check_one = [&](std::shared_ptr<cap::capability> const& each) {
+    auto const& policy = dynamic_cast<base::declared_capability const&>(*each).admission_policy();
+    if (policy.is_open()) {
+      return;
+    }
+    CAPTURE(each->descriptor().name_);
+    ++gated;
+    for (auto const where : unwelcome) {
+      CAPTURE(where.caller_, where.granted_by_);
+      auto const refused = call_from(*each, where);
       REQUIRE_FALSE(refused.has_value());
       CHECK(refused.error().code_ == policy.code());
       CHECK(refused.error().message_ == policy.message());
       CHECK_FALSE(refused.error().retryable_);
     }
+  };
+  for (auto const& [composition, capabilities] : compositions(here.path("generated"))) {
+    CAPTURE(composition);
+    for (auto const& each : capabilities) {
+      check_one(each);
+    }
+  }
+  for (auto const& each : session_capabilities()) {
+    check_one(each);
   }
   CHECK(gated > 0);
+}
+
+namespace {
+
+/// One call and what it must be refused with. The strings are those the capabilities gave before they stood on the shared
+/// base, read from the code of that time, so a refactor that changes a code, a message or a retry flag fails here.
+struct refusal_row {
+  std::string_view name_;      ///< The capability.
+  std::string_view when_;      ///< Which call.
+  origins          where_;     ///< Where it comes from.
+  std::string_view input_;     ///< The call's input.
+  std::string_view limits_;    ///< The grant's limits.
+  std::string_view code_;      ///< The failure code.
+  std::string_view message_;   ///< The failure message.
+  bool             retryable_; ///< Whether the call may be repeated.
+};
+
+constexpr auto script = origins{st::workflow_origin::generated, st::workflow_origin::generated};
+
+/// A grant the capability cannot read.
+constexpr auto unreadable = std::string_view{R"({"unknown_key":1})"};
+
+constexpr auto live_refusals = std::array{
+    refusal_row{"agent.run", "a script run", script, "{}", "{}", "agent_admission_refused",
+                "only an installed bundle may run the agent activity", false},
+    refusal_row{"agent.run", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "agent_admission_refused", "the agent.run grant is not valid", false},
+    refusal_row{"turn.call", "a script run", script, "{}", "{}", "turn_admission_refused",
+                "only an installed bundle may run a model turn", false},
+    refusal_row{"turn.call", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "turn_admission_refused", "the turn.call grant is not valid", false},
+    refusal_row{"workspace.read", "a script run", script, "{}", "{}", "read_admission_refused",
+                "only an installed bundle may read the repository", false},
+    refusal_row{"workspace.read", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "read_admission_refused", "the workspace.read grant is not valid", false},
+    refusal_row{"workspace.changes", "a script run", script, "{}", "{}", "workspace_admission_refused",
+                "only an installed bundle may read the workspace", false},
+    refusal_row{"workspace.changes", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "workspace_admission_refused", "the workspace.changes grant is not valid", false},
+    refusal_row{"store.put", "a script run", script, "{}", "{}", "store_admission_refused",
+                "only an installed bundle may write to the store", false},
+    refusal_row{"store.put", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "store_admission_refused", "the store.put grant is not valid", false},
+    refusal_row{"store.read", "a script run", script, "{}", "{}", "store_admission_refused",
+                "only an installed bundle may read the store", false},
+    refusal_row{"store.read", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "store_admission_refused", "the store.read grant is not valid", false},
+    refusal_row{"store.document", "a script run", script, "{}", "{}", "spec_admission_refused",
+                "only an installed bundle may read a spec", false},
+    refusal_row{"store.document", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "spec_admission_refused", "the store.document grant is not valid", false},
+    refusal_row{"spec.review", "a script run", script, "{}", "{}", "review_admission_refused",
+                "only an installed bundle acts as a reviewer workflow", false},
+    refusal_row{"spec.review", "an installed bundle under a grant with limits", both_installed, "{}", unreadable,
+                "review_admission_refused", "the spec.review grant takes no limits", false},
+    // Open: a script run is not refused at admission, and meets the capability's own checks as any other run does.
+    refusal_row{"clock", "a script run, whose grant is unreadable", script, "{}", unreadable, "invalid_grant",
+                "the limits of clock must be {}", false},
+    refusal_row{"clock", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable, "invalid_grant",
+                "the limits of clock must be {}", false},
+    refusal_row{"clock", "a script run with an input that is not {}", script, unreadable, "{}", "invalid_input",
+                "the input of clock must be {}", false},
+    refusal_row{"process.exec", "a script run, whose grant is unreadable", script, "{}", unreadable, "invalid_grant",
+                "the limits have the unknown key 'unknown_key'", false},
+    refusal_row{"process.exec", "an installed bundle with a grant that names nothing", both_installed, "{}", "{}",
+                "invalid_grant", "the limits must give worktree, programs, max_deadline_ms and max_output_bytes", false},
+};
+
+constexpr auto replay_refusals = std::array{
+    refusal_row{"turn.call", "a script run", script, "{}", "{}", "turn_admission_refused",
+                "only an installed bundle may run a model turn", false},
+    refusal_row{"turn.call", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "turn_admission_refused", "the turn.call grant is not valid", false},
+    refusal_row{"agent.run", "any call", script, "{}", "{}", "not_replayable",
+                "agent.run cannot be replayed: it changes a worktree, and a recording cannot; evaluate a workflow that makes "
+                "such calls live",
+                false},
+    refusal_row{"session.run", "any call", both_installed, "{}", "{}", "not_replayable",
+                "session.run cannot be replayed: it changes a worktree, and a recording cannot; evaluate a workflow that makes "
+                "such calls live",
+                false},
+};
+
+/// The `session.run` capabilities, by the name their implementation gives them.
+constexpr auto session_refusals = std::array{
+    refusal_row{"docker-claude-print", "a script run", script, "{}", "{}", "profile_denied",
+                "the grant did not allow the profile", false},
+    refusal_row{"docker-claude-print", "an installed bundle with nothing granted", both_installed, "{}", "{}", "profile_denied",
+                "the grant did not allow the profile", false},
+    refusal_row{"docker-claude-print", "a parallel call with no task", script, "{}", "{}", "profile_denied",
+                "task has no parallel Colours guest", false},
+    refusal_row{"replay", "a script run", script, "{}", "{}", "replay_not_authorized",
+                "the replay input does not satisfy its grant", false},
+    refusal_row{"replay", "an installed bundle with nothing granted", both_installed, "{}", "{}", "replay_not_authorized",
+                "the replay input does not satisfy its grant", false},
+};
+
+/// Calls the capability that @p row names among @p capabilities and checks what it is refused with.
+void expect_refusal(refusal_row const& row, std::vector<std::shared_ptr<cap::capability>> const& capabilities) {
+  CAPTURE(row.name_, row.when_);
+  auto const found = std::ranges::find(capabilities, row.name_, [](auto const& each) { return each->descriptor().name_; });
+  REQUIRE(found != capabilities.end());
+  auto const refused = call_from(**found, row.where_, row.input_, row.limits_);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == row.code_);
+  CHECK(refused.error().message_ == row.message_);
+  CHECK(refused.error().retryable_ == row.retryable_);
+}
+
+} // namespace
+
+TEST_CASE("every capability refuses a call with the code, message and retry flag it gave before the base",
+          "[capability][refusals]") {
+  auto const here = scratch{};
+  auto const sets = compositions(here.path("refusals"));
+  for (auto const& row : live_refusals) {
+    expect_refusal(row, sets[0].second);
+  }
+  for (auto const& row : replay_refusals) {
+    expect_refusal(row, sets[2].second);
+  }
+  // The same table applies to the live eval's capabilities, which are the live composition's without the reviewer's.
+  for (auto const& row : live_refusals) {
+    if (row.name_ != "spec.review") {
+      expect_refusal(row, sets[1].second);
+    }
+  }
+}
+
+TEST_CASE("the session.run capabilities refuse a call with the code and message they gave before the base",
+          "[capability][refusals]") {
+  auto const capabilities = session_capabilities();
+  auto       as_base      = std::vector<std::shared_ptr<cap::capability>>{};
+  for (auto const& each : capabilities) {
+    as_base.push_back(each);
+  }
+  auto const live     = std::vector<std::shared_ptr<cap::capability>>{as_base[0]};
+  auto const parallel = std::vector<std::shared_ptr<cap::capability>>{as_base[1]};
+  auto const replayed = std::vector<std::shared_ptr<cap::capability>>{as_base[2]};
+  for (auto const& row : session_refusals) {
+    auto const& set = row.name_ == "replay" ? replayed : row.when_.starts_with("a parallel") ? parallel : live;
+    // The names are of implementations here, so each capability is called by position.
+    auto const refused = call_from(*set.front(), row.where_, row.input_, row.limits_);
+    CAPTURE(row.name_, row.when_);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code_ == row.code_);
+    CHECK(refused.error().message_ == row.message_);
+    CHECK(refused.error().retryable_ == row.retryable_);
+  }
 }
