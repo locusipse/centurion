@@ -896,6 +896,34 @@ return {
   }
   CHECK(counted == 3.0);
 
+  // One span for each case, under the eval's span: the case's index, the digest of its name, its verdict and a link to the
+  // case's run; the file is named by its digest.
+  CHECK(attribute("path_sha256").size() == 64);
+  auto case_spans = std::vector<otel::span>{};
+  for (auto const& span : seen->spans_) {
+    if (span.name_ == "centurion.eval.case") {
+      case_spans.push_back(span);
+    }
+  }
+  REQUIRE(case_spans.size() == 3);
+  for (auto const& span : case_spans) {
+    auto const get = [&](std::string_view key) -> std::string {
+      for (auto const& each : span.attributes_) {
+        if (each.key_ == key) {
+          return std::visit([](auto const& value) { return std::format("{}", value); }, each.value_);
+        }
+      }
+      return {};
+    };
+    CHECK(span.parent_span_id_ == eval_span->span_id_);
+    CHECK(span.trace_id_ == eval_span->trace_id_);
+    CHECK(get("case_key_sha256").size() == 64);
+    CHECK(get("verdict") == "pass");
+    CHECK_FALSE(get("case_index").empty());
+    CHECK_FALSE(get("duration_ms").empty());
+    CHECK(span.links_.size() == 1);
+  }
+
   // Nothing of the eval's content: not a case name, an input, a note, the file or its folder.
   auto       everything = std::string{};
   auto const add        = [&](otel::attributes const& attributes) {

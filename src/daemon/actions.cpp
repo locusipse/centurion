@@ -314,23 +314,25 @@ public:
 
 /// What a gate answer settles.
 struct chosen {
-  std::string interaction_; ///< The interaction.
-  std::string gate_;        ///< The gate's name; empty for a retry.
-  std::string run_id_;      ///< The run that opened the gate.
-  std::string root_;        ///< The root run the gate is recorded under.
-  std::string key_;         ///< The gate's key.
-  bool        resolved_{};  ///< The target was a run and resolved to this interaction.
-  bool        retry_{};     ///< The target is neither pending nor a run: only a replay of the request key can succeed.
+  std::string  interaction_;    ///< The interaction.
+  std::string  gate_;           ///< The gate's name; empty for a retry.
+  std::string  run_id_;         ///< The run that opened the gate.
+  std::string  root_;           ///< The root run the gate is recorded under.
+  std::string  key_;            ///< The gate's key.
+  std::int64_t opened_at_ms_{}; ///< When the gate was first recorded; 0 for a retry.
+  bool         resolved_{};     ///< The target was a run and resolved to this interaction.
+  bool         retry_{};        ///< The target is neither pending nor a run: only a replay of the request key can succeed.
 };
 
 auto chosen_from(pending_interaction const& item, store::stored_gate const& gate, bool resolved) -> chosen {
-  return chosen{.interaction_ = item.id_,
-                .gate_        = gate.content_.name_,
-                .run_id_      = item.run_id_,
-                .root_        = gate.run_id_,
-                .key_         = gate.gate_key_,
-                .resolved_    = resolved,
-                .retry_       = false};
+  return chosen{.interaction_  = item.id_,
+                .gate_         = gate.content_.name_,
+                .run_id_       = item.run_id_,
+                .root_         = gate.run_id_,
+                .key_          = gate.gate_key_,
+                .opened_at_ms_ = gate.opened_at_ms_,
+                .resolved_     = resolved,
+                .retry_        = false};
 }
 
 auto valid_gate_name(std::string_view name) -> bool {
@@ -370,13 +372,14 @@ auto resolve(run_engine& on, gate_book& book, std::string_view target, std::opti
     if (name) {
       return refusal(wire::status::not_found, std::format("run {} not found", target));
     }
-    return chosen{.interaction_ = std::string{target},
-                  .gate_        = {},
-                  .run_id_      = {},
-                  .root_        = {},
-                  .key_         = {},
-                  .resolved_    = false,
-                  .retry_       = true};
+    return chosen{.interaction_  = std::string{target},
+                  .gate_         = {},
+                  .run_id_       = {},
+                  .root_         = {},
+                  .key_          = {},
+                  .opened_at_ms_ = 0,
+                  .resolved_     = false,
+                  .retry_        = true};
   }
   auto matches = std::vector<std::pair<pending_interaction const*, store::stored_gate>>{};
   for (auto const& item : *all) {
@@ -540,6 +543,9 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     return refusal(wire::status::internal, "the engine's answer is not JSON");
   }
   auto const replayed = flag(result->root(), "replayed");
+  if (!picked->retry_) {
+    note_gate_opened(picked->opened_at_ms_);
+  }
   // The same answer was already there and this request settled nothing.
   if (field(result->root(), "outcome") == "achieved" && !replayed) {
     auto const failure = wire::failure{.code_         = wire::status::conflict,

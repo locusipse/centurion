@@ -615,6 +615,12 @@ struct case_result {
   std::optional<std::string>     note_;
   std::optional<std::string>     run_id_;
   std::vector<store::eval_score> scores_;
+  /// For telemetry: when the verdict was recorded (Unix milliseconds, 0 if none), how long the case took, and what its model
+  /// calls cost with the billing of the first of them.
+  std::int64_t               recorded_at_ms_{};
+  std::int64_t               duration_ms_{};
+  std::optional<double>      cost_usd_;
+  std::optional<std::string> billing_;
 };
 
 struct file_result {
@@ -752,6 +758,7 @@ struct unbinder {
 /// Reads the eval's own store after its run: the verdicts, the model-call sums and each case's run.
 auto read_results(file_result& result, prepared const& each, fs::path const& store_file, std::string const& identity) -> void {
   auto stored  = std::vector<store::stored_eval_case>{};
+  auto calls   = std::vector<store::model_call_row>{};
   auto opened  = store::open_reader(store_file, identity);
   auto summary = std::optional<store::stored_eval_summary>{};
   if (opened && *opened) {
@@ -763,6 +770,7 @@ auto read_results(file_result& result, prepared const& each, fs::path const& sto
     }
     if (auto rows = store::model_calls((*opened)->connection_, result.root_run_id_)) {
       result.metrics_ = store::summarize_model_calls(*rows);
+      calls           = std::move(*rows);
     }
   }
   result.spent_usd_ = result.metrics_.total_.cost_usd_;
@@ -776,6 +784,25 @@ auto read_results(file_result& result, prepared const& each, fs::path const& sto
       entry.note_    = row->content_.note_;
       entry.scores_  = row->content_.scores_;
       entry.run_id_  = row->content_.case_run_id_;
+      // A case ran after the one before it was recorded; the first began with the eval's run.
+      entry.recorded_at_ms_ = row->recorded_at_ms_;
+      auto const before =
+          std::ranges::find_if(stored, [&](auto const& candidate) { return candidate.position_ == position - 1; });
+      entry.duration_ms_ =
+          before != stored.end() ? std::max<std::int64_t>(0, row->recorded_at_ms_ - before->recorded_at_ms_) : std::int64_t{0};
+      if (entry.run_id_) {
+        for (auto const& call : calls) {
+          if (call.caller_run_id_ != *entry.run_id_) {
+            continue;
+          }
+          if (call.cost_usd_) {
+            entry.cost_usd_ = entry.cost_usd_.value_or(0.0) + *call.cost_usd_;
+          }
+          if (!entry.billing_ && call.billing_) {
+            entry.billing_ = call.billing_;
+          }
+        }
+      }
     } else {
       entry.verdict_ = "error";
       entry.note_    = std::format("no verdict was recorded: the eval's run ended {}", result.status_);
@@ -1153,9 +1180,44 @@ void emit_telemetry(file_result const& file, bool live, std::chrono::system_cloc
                  .status_         = file.failed_ + file.errors_ + file.skipped_ > 0 || file.failure_ ? otel::span_status::error
                                                                                                      : otel::span_status::unset,
                  .attributes_ = {text("root_run_id", file.root_run_id_), text("mode", mode),
+                                 text("path_sha256", engine::crypto::sha256_hex(file.file_)),
                                  count("cases", static_cast<std::int64_t>(file.cases_.size())), count("passed", file.passed_),
                                  count("failed", file.failed_), count("errors", file.errors_), count("skipped", file.skipped_)},
                  .links_      = {}});
+  // One span for each case that has a verdict, under the eval's: the case's name stays out, its digest names it.
+  for (auto index = std::size_t{}; index < file.cases_.size(); ++index) {
+    auto const& each = file.cases_[index];
+    if (each.recorded_at_ms_ == 0) {
+      continue;
+    }
+    auto const ended  = std::chrono::system_clock::time_point{std::chrono::milliseconds{each.recorded_at_ms_}};
+    auto const begun  = ended - std::chrono::milliseconds{each.duration_ms_};
+    auto       fields = otel::attributes{count("case_index", static_cast<std::int64_t>(index + 1)),
+                                         text("case_key_sha256", engine::crypto::sha256_hex(each.name_)),
+                                         text("verdict", each.verdict_), count("duration_ms", each.duration_ms_)};
+    if (each.cost_usd_) {
+      fields.push_back(otel::attribute{.key_ = "cost_usd", .value_ = *each.cost_usd_});
+    }
+    if (each.billing_) {
+      fields.push_back(text("billing", *each.billing_));
+    }
+    auto links = std::vector<otel::span_link>{};
+    if (each.run_id_) {
+      links.push_back(
+          otel::span_link{.trace_id_ = otel::trace_id_of(file.root_run_id_), .span_id_ = otel::span_id_of(*each.run_id_, 0)});
+    }
+    otel::emit(otel::span{.trace_id_ = otel::trace_id_of(file.root_run_id_),
+                          .span_id_  = otel::span_id_of("eval-case:" + file.root_run_id_, static_cast<std::uint64_t>(index + 1)),
+                          .parent_span_id_ = otel::span_id_of("eval:" + file.root_run_id_, 0),
+                          .name_           = "centurion.eval.case",
+                          .kind_           = otel::span_kind::internal,
+                          .start_          = begun,
+                          .end_            = ended,
+                          .status_         = each.verdict_ == "pass" || each.verdict_ == "skipped" ? otel::span_status::unset
+                                                                                                   : otel::span_status::error,
+                          .attributes_     = std::move(fields),
+                          .links_          = std::move(links)});
+  }
   for (auto const& [verdict, number] : {std::pair{"pass", file.passed_}, std::pair{"fail", file.failed_},
                                         std::pair{"error", file.errors_}, std::pair{"skipped", file.skipped_}}) {
     if (number > 0) {

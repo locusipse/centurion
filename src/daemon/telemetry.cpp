@@ -33,12 +33,13 @@ constexpr log::logger spec_log{"centurion.spec"};
 
 /// What the operation call on this thread resolved, as its handler noted it.
 struct call_note {
-  bool        active_{};
-  std::string actor_kind_;
-  std::string actor_id_;
-  std::string grant_;
-  std::string run_;
-  std::string root_;
+  bool         active_{};
+  std::string  actor_kind_;
+  std::string  actor_id_;
+  std::string  grant_;
+  std::string  run_;
+  std::string  root_;
+  std::int64_t gate_opened_ms_{};
 };
 
 thread_local call_note current_note{};
@@ -199,6 +200,36 @@ auto note_run(std::string_view run, std::string_view root) -> void {
   current_note.root_ = std::string{root};
 }
 
+auto note_gate_opened(std::int64_t opened_at_ms) -> void {
+  current_note.gate_opened_ms_ = opened_at_ms;
+}
+
+namespace {
+
+auto count(std::string name, std::string unit, std::string label, std::string_view value,
+           std::initializer_list<std::string_view> allowed) -> void {
+  if (!otel::installed()) {
+    return;
+  }
+  auto const known = std::ranges::find(allowed, value) != allowed.end();
+  otel::emit(otel::metric_point{.name_       = std::move(name),
+                                .unit_       = std::move(unit),
+                                .instrument_ = otel::instrument::counter,
+                                .value_      = 1,
+                                .attributes_ = {{.key_ = std::move(label), .value_ = std::string{known ? value : "other"}}},
+                                .time_       = std::chrono::system_clock::now()});
+}
+
+} // namespace
+
+auto count_daemon_start(std::string_view mode) -> void {
+  count("centurion.daemon.starts", "{start}", "mode", mode, {"on_demand", "long_running"});
+}
+
+auto count_daemon_retirement(std::string_view reason) -> void {
+  count("centurion.daemon.retirements", "{retirement}", "reason", reason, {"idle", "stop", "signal", "error"});
+}
+
 auto observed_call(std::string_view operation, std::string_view args_json,
                    std::function<std::expected<std::string, engine::wire::failure>()> const& body)
     -> std::expected<std::string, engine::wire::failure> {
@@ -260,6 +291,21 @@ auto log_write(std::string_view operation, std::string_view result_json) -> void
   auto const  context = run.empty() ? std::optional<log::trace_context>{} : std::optional{otel::run_trace(tree, run)};
   auto const  outcome = text_at(root, "outcome");
   if (operation == gate_answer_operation) {
+    // How long the gate waited, from its being opened to this answer; a replay of an answer waited no more.
+    if (current_note.gate_opened_ms_ > 0 && outcome == "answered" && otel::installed()) {
+      auto const now =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      auto const decision = text_at(root, "decision");
+      otel::emit(otel::metric_point{.name_       = "centurion.gate.wait",
+                                    .unit_       = "ms",
+                                    .instrument_ = otel::instrument::histogram,
+                                    .value_ = static_cast<double>(std::max<std::int64_t>(0, now - current_note.gate_opened_ms_)),
+                                    .attributes_ = {{.key_   = "decision",
+                                                     .value_ = std::string{decision == "approve"  ? "approved"
+                                                                           : decision == "reject" ? "rejected"
+                                                                                                  : "cancelled"}}},
+                                    .time_       = std::chrono::system_clock::now()});
+    }
     gate_log.in(context).info("gate answered", {{"run_id", run},
                                                 {"root_run_id", tree},
                                                 {"gate", text_at(root, "gate")},

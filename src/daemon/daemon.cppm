@@ -592,6 +592,18 @@ auto note_grant(std::string_view grant) -> void;
 /// @param root Its root run.
 auto note_run(std::string_view run, std::string_view root) -> void;
 
+/// Notes, for the operation call running on this thread, when the gate it answers was opened. Module-internal.
+/// @param opened_at_ms When the gate was first recorded, in milliseconds since the epoch.
+auto note_gate_opened(std::int64_t opened_at_ms) -> void;
+
+/// Counts one daemon start, `on_demand` or `long_running`, in `centurion.daemon.starts`.
+/// @param mode How the daemon was started.
+export auto count_daemon_start(std::string_view mode) -> void;
+
+/// Counts one daemon retirement in `centurion.daemon.retirements`.
+/// @param reason `idle`, `stop`, `signal` or `error`.
+export auto count_daemon_retirement(std::string_view reason) -> void;
+
 /// Logs what an accepted write operation did: a gate answered, steering sent, a spec batch sent, a
 /// ready verdict recorded, with ids only. Module-internal.
 /// @param operation The write operation.

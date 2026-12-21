@@ -247,6 +247,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
                                  idle_exit ? std::format("retiring after {} idle, or when interrupted", *idle_exit)
                                            : std::string{"interrupt to stop"});
   invocation.err_.flush();
+  count_daemon_start(idle_exit ? "on_demand" : "long_running");
   daemon_log.info("daemon started", {{"pid", static_cast<std::int64_t>(::getpid())},
                                      {"server", options_server},
                                      {"mode", idle_exit ? std::string_view{"on_demand"} : std::string_view{"long_running"}},
@@ -258,6 +259,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
                                                     : "retiring: idle\n");
+  auto const retired_for = stop_requested.load() ? "signal" : listening->stop_requested() ? "stop" : "idle";
   daemon_log.info("daemon retiring", {{"reason", stop_requested.load()         ? std::string_view{"interrupt"}
                                                  : listening->stop_requested() ? std::string_view{"daemon.stop"}
                                                                                : std::string_view{"idle"}}});
@@ -267,6 +269,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   auto drained = std::async(std::launch::async, [&host] { return host->stop(); });
   if (drained.wait_for(engine::transport::retire_drain_deadline) != std::future_status::ready) {
     // Work still running is abandoned: its leases expire, and the next daemon's recovery takes it over.
+    count_daemon_retirement("error");
     invocation.err_ << std::format("error: the scheduler did not drain within {}; exiting with work abandoned\n",
                                    engine::transport::retire_drain_deadline);
     invocation.err_.flush();
@@ -274,8 +277,10 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   }
   listening->stop();
   if (auto stopped = drained.get(); !stopped) {
+    count_daemon_retirement("error");
     return failed(invocation, stopped.error().message());
   }
+  count_daemon_retirement(retired_for);
   daemon_log.info("daemon retired", {});
   return exit_code::ok;
 }
