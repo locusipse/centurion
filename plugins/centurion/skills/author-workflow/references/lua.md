@@ -282,7 +282,7 @@ The workflow library makes every call through it, so a bundle that uses
 | `model`, `effort` | In the grant's lists for the call's vendor. |
 | `max_budget_usd` | Required for Claude; refused on a Codex call, which reports tokens and no dollars. |
 | `commands` | Optional boolean, default `false`. `true` needs the grant's `commands` entry for the call's vendor. |
-| `schema` | On a Codex call, within the strict subset: every object lists all its properties in `required` and sets `additionalProperties` to `false`, with only `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `description`, `$defs` and `$ref`, and a `type` beside every `const`. Outside it the call is refused `schema_not_strict:<pointer>`. A schema inside the subset works on both vendors. |
+| `schema` | On a Codex call, within the strict subset: every object lists all its properties in `required` and sets `additionalProperties` to `false`, with only `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `description`, `$defs` and `$ref`, and a `type` beside every `const`. Outside it the call is refused `schema_not_strict:<pointer>`. A schema inside the subset works on both vendors. A schema over 16384 bytes is refused for both. The translator makes a literal Codex schema strict and refuses the keywords it cannot (see [Schemas](translation.md#schemas)). |
 
 - **Claude with commands** runs as `agent.run/claude-headless@2`: `Bash`
   under one `Bash(<prefix>:*)` rule per granted prefix, Claude Code's

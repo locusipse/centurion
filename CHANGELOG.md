@@ -72,7 +72,34 @@ What changed in each tagged release of this repository, newest first.
   18,441,504 (about 30 per cent), with its `__DATA_CONST` segment at 2.3 MB
   instead of 7.8 MB; `centuriond` goes from 9,521,248 to 9,438,880 bytes
   stripped. The engine pin moves to `dbbf4a9` ([docs/engine.md](docs/engine.md)).
-
+- `js2lua.py --read-dir` now allows a Codex call, as the host bounds Codex calls
+  by a permission profile that lists the directories (the problem
+  `read_dirs_codex` is gone).
+- `js2lua.py --run` prints the install answers of the accepted version only and
+  names the child bundles it left installed at a version it gave up. An array
+  pattern whose value is not known to be a list is the meaning change
+  `array_pattern_on_list` (a string gives nil, not its characters). A schema
+  with a hexadecimal number is read like any number, and a call whose `vendor`
+  is not a literal leaves its schema unchecked.
+- `js2lua.py --allow-model VENDOR=MODEL` (repeatable) adds a model to the
+  grant for a vendor the script calls, shown with the grant before `--run`
+  installs.
+- The translator reads flat array destructuring, `const [a, , b] = await
+  parallel(...)`: plain names and holes, one evaluation of the value and an
+  indexed read per name. A rest element, a default, a nested pattern and a
+  pattern in a parameter stay refused by name.
+- The translator makes a Codex call's literal schema strict
+  (`additionalProperties: false`, every property in `required`; the meaning
+  change `schema_made_strict`) and refuses what it cannot as
+  `schema_not_strict:<pointer>`, the host's reason, when it translates
+  instead of at the call. A literal schema over 16384 bytes is refused for
+  both vendors (`schema_too_large`). The translator's and the host's rules
+  follow the same test vectors, `src/host/testdata/strict-schema-vectors.json`.
+- `js2lua.py --run` without `--version` installs the bundle at the first
+  version that is new or unchanged (1, 2, ...), so an unchanged script reuses
+  its bundle and an edited one gets the next free version; `--version N` still
+  pins one. Every `main.lua` header records the script's SHA-256 and the
+  translator's version.
 - Every Codex call also turns off `external_agent_memory_import`, so no memory
   from other agents reaches a call; Codex 0.179.0, which has that feature, is
   now the lowest version the runner accepts (it was 0.175.0).
