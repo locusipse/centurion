@@ -111,7 +111,8 @@ auto observe_all(std::vector<std::shared_ptr<engine::capability::capability>>& c
 [[nodiscard]] auto trace_of(engine::capability::capability_context const& context) -> engine::log::trace_context;
 
 /// Tells `observe`, from inside the capability it wraps, that the call's process is about to launch: only then is
-/// `agent run started` logged. Without a wrapper around the call this does nothing.
+/// `agent run started` logged, so a call that ends before launching never logs it. Without a wrapper around the call this does
+/// nothing.
 /// @param context The call.
 void launching(engine::capability::capability_context const& context);
 

@@ -43,12 +43,13 @@ call, query Loki for the run:
 
 `agent run started` is logged when the call's process is about to launch (a
 call a resumed run answers from the earlier run logs `agent call reused` and
-neither `agent run started` nor `agent run exited`), and is followed by one
-`agent tool denied` per refusal, with the `layer` that refused it
-(`permission_rule` or `sandbox`; a refused Bash command or a command Codex
-declined is one), then `agent call processes ended` (how many processes the
-call left that were `found`, `ended` and `left`, with `left_pids` and the
-`leftover_marker` and `unread_marker` written), then
+neither `agent run started` nor `agent run exited`; a call refused or cancelled
+before it launches logs no `agent run started` either). It is followed by
+`agent call processes ended` (how many processes the call left that were
+`found`, `ended` and `left`, with `left_pids` and the `leftover_marker` and
+`unread_marker` written), then one `agent tool denied` per refusal, with the
+`layer` that refused it (`permission_rule` or `sandbox`; a refused Bash command
+or a command Codex declined is one), then
 `agent run exited`, which gives the `outcome` and the counts `tool_uses` and
 `tool_denials`, and how the process ended: `exit_code` (128 + N when signal N
 ended it, so 137 is SIGKILL), `signal`, `ended_by` and `host_pid`, the pid of
@@ -60,9 +61,10 @@ from outside the host and `exit` for the vendor's own exit. A capability
 that fails without a result logs `agent run failed` with its `code` instead.
 
 In a resumed run `agent run exited` also has `resume_miss`, the reason the
-earlier run did not answer this call. A log with a `Write` refusal and no record
-of a refused `cat` means the second was stopped by the operating system's
-sandbox, which the stream shows as a failed command.
+earlier run did not answer this call. A command the operating system's sandbox
+stopped inside an allowed call has no `agent tool denied` record: the log shows
+only the refusals that were recorded, and says nothing about why another
+command failed. Its failure is in the call's result, as a failed command.
 
 A call ended by `host_stop` in a run nobody cancelled was run by another
 process that stopped: every process that runs a database's work claims any

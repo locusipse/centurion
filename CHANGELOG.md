@@ -14,10 +14,10 @@ What changed in each tagged release of this repository, newest first.
   exited` and adds nothing to `centurion.agent.tokens`, `cost` or `duration`
   (the counter `centurion.agent.calls_reused` counts it); a call that ran live
   there has `reused` false and `resume_miss`. `agent run started` is now logged
-  when the call's process is about to launch. Ending a call's processes is
-  logged as `agent call processes ended` (found, ended and left over, their
-  ids and the `.leftover` and `.unread` markers) and counted in
-  `centurion.agent.call_processes` by state. A refused Bash command and a
+  when the call's process is about to launch, and not for a call that ends
+  before. Ending a call's processes is logged as `agent call processes
+  ended` (found, ended and left over, their ids and the `.leftover` and
+  `.unread` markers) and counted in `centurion.agent.call_processes` by state. A refused Bash command and a
   command Codex declined are logged as `agent tool denied` and counted in
   `tool_denials`, and every refusal names its `layer` (`permission_rule` or
   `sandbox`), also on `centurion.agent.tool_denials`

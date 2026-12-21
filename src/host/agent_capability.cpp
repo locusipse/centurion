@@ -180,10 +180,10 @@ public:
                                         .activity_id_ = context.activity_id_,
                                         .origin_      = "file",
                                         .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                                        .stop_        = context.cancellation_};
+                                        .stop_        = context.cancellation_,
+                                        .launching_   = [&context] { telemetry::launching(context); }};
     auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(pool());
-    telemetry::launching(context);
     auto ran = agent_run::run(where, *call_input, *granted, _settings);
     if (ran && ran->processes_) {
       telemetry::call_processes_ended(context, {.vendor_          = call_input->vendor_,

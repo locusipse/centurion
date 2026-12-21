@@ -313,8 +313,9 @@ public:
   [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
     return _descriptor;
   }
-  auto call(cap::capability_context, json::value input, json::value)
+  auto call(cap::capability_context context, json::value input, json::value)
       -> centurion::engine::async::task<cap::call_outcome> override {
+    host::launching(context);
     auto const prompt = input.at_key("prompt").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto const model  = input.at_key("model").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
     auto       out    = json::writer{};

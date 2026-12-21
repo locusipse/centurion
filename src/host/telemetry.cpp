@@ -274,8 +274,8 @@ public:
     auto const activity_type = context.activity_type_;
     auto const is_check      = kind == call_kind::exec && activity_type.starts_with(check_activity);
 
-    // An agent call's start is logged when its process is about to launch, or at its end for a call that never reaches that
-    // point: a call a resumed run answers from an earlier run launches nothing, and is not logged as if it did.
+    // An agent call's start is logged when its process is about to launch, and only then: a call refused or cancelled before
+    // that, or answered from an earlier run, launches nothing and is not logged as if it did.
     auto const key = mark_key(context);
     {
       auto mark = call_mark{};
@@ -307,9 +307,6 @@ public:
       }
     }
     auto const answered = mark.reused_ && outcome.has_value();
-    if (kind == call_kind::agent && !mark.launched_ && !answered && mark.on_launch_) {
-      mark.on_launch_();
-    }
 
     auto result = settled{};
     if (outcome) {
