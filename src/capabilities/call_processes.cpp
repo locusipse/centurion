@@ -322,9 +322,11 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
         continue;
       }
 #endif
-      static_cast<void>(signal(entry.pid_));
-      seen.end_[static_cast<std::size_t>(std::ranges::find(seen.found_, entry.pid_) - seen.found_.begin())] =
-          process_end::signalled;
+      // Only a signal that was sent counts: one the system refused leaves the process as it was, gone or left.
+      if (signal(entry.pid_)) {
+        seen.end_[static_cast<std::size_t>(std::ranges::find(seen.found_, entry.pid_) - seen.found_.begin())] =
+            process_end::signalled;
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{20 * round});
   }
