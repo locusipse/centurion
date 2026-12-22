@@ -23,6 +23,7 @@ export [[nodiscard]] auto responsible_for(int pid) -> std::optional<int>;
 
 /// Whether this system can say which process is responsible for another, and a program can start one with the responsibility
 /// disclaimed.
+/// @return Whether it can.
 export [[nodiscard]] auto responsibility_available() -> bool;
 
 } // namespace centurion::process_identity

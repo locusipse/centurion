@@ -87,10 +87,10 @@ struct run {
 
 /// How the program is started.
 struct setup {
-  std::vector<std::string>                         command_;
-  std::optional<std::vector<std::string>>          environment_{};
-  pid_t                                            host_{0};   ///< 0 for the test itself.
-  std::int64_t                                     seconds_{60};
+  std::vector<std::string>                command_;
+  std::optional<std::vector<std::string>> environment_{};
+  pid_t                                   host_{0}; ///< 0 for the test itself.
+  std::int64_t                            seconds_{60};
 };
 
 /// Starts the program with @p how in a session of its own, its standard output in `output`, and gives its leader. The test is
@@ -101,9 +101,14 @@ auto launch(scratch const& place, setup const& how, known& mine) -> run {
   auto const until  = std::chrono::duration_cast<std::chrono::seconds>(
                           (std::chrono::system_clock::now() + std::chrono::seconds{how.seconds_}).time_since_epoch())
                           .count();
-  auto words = std::vector<std::string>{CENTURION_CALL_ANCHOR, "--report", report.string(), "--host",
-                                        std::to_string(how.host_ == 0 ? ::getpid() : how.host_), "--until",
-                                        std::to_string(until), "--"};
+  auto       words  = std::vector<std::string>{CENTURION_CALL_ANCHOR,
+                                               "--report",
+                                               report.string(),
+                                               "--host",
+                                               std::to_string(how.host_ == 0 ? ::getpid() : how.host_),
+                                               "--until",
+                                               std::to_string(until),
+                                               "--"};
   words.insert(words.end(), how.command_.begin(), how.command_.end());
   auto argv = std::vector<char*>{};
   for (auto& word : words) {
@@ -236,12 +241,12 @@ TEST_CASE("the anchor is responsible for itself and every descendant names it", 
   auto       mine  = known{};
   // Four descendants that detach in different ways, each writing its own id: a child, a session of its own, a double fork and
   // a double fork with an empty environment.
-  auto const perl = std::string{
-      "use POSIX; my ($f, $how) = @ARGV; "
-      "if ($how eq q(session)) { POSIX::setsid(); } "
-      "elsif ($how eq q(double) || $how eq q(empty)) { defined(my $a = fork) or die; exit 0 if $a; POSIX::setsid(); "
-      "defined(my $b = fork) or die; exit 0 if $b; } "
-      "open(my $o, q(>>), $f) or die; print $o \"$$\\n\"; close $o; sleep 120"};
+  auto const perl =
+      std::string{"use POSIX; my ($f, $how) = @ARGV; "
+                  "if ($how eq q(session)) { POSIX::setsid(); } "
+                  "elsif ($how eq q(double) || $how eq q(empty)) { defined(my $a = fork) or die; exit 0 if $a; POSIX::setsid(); "
+                  "defined(my $b = fork) or die; exit 0 if $b; } "
+                  "open(my $o, q(>>), $f) or die; print $o \"$$\\n\"; close $o; sleep 120"};
   auto const pids  = place.path("pids");
   auto const start = std::string{"/usr/bin/perl -e '"} + perl + "' " + pids.string();
   auto const body  = start + " plain & " + start + " session & " + start + " double & /usr/bin/env -i " + start + " empty & wait";

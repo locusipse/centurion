@@ -2,6 +2,7 @@
 /// @brief Runs bounded vendor processes through Impulsor and finalizes their evidence.
 module;
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -239,6 +240,61 @@ auto observe_codex(session::local::local_host& terminal, std::string const& id, 
   return {outcome::cancelled};
 }
 
+// How the call's processes are named: through an anchor program that the system holds responsible for them, or, where that
+// cannot be, through the descendants the host sees start. Gives the mark and, for the second, why.
+struct choice {
+  call_processes::mark mark_{call_processes::mark::none};
+  std::string          reason_{};
+};
+
+auto choose_mark(request const& profile) -> choice {
+#if defined(__APPLE__)
+  if (!profile.end_group_) {
+    return {};
+  }
+  if (profile.mark_ == call_processes::mark::none) {
+    return {};
+  }
+  auto const fallback = [](std::string_view reason) { return choice{call_processes::mark::descendant, std::string{reason}}; };
+  if (profile.mark_ == call_processes::mark::descendant) {
+    return fallback("forced");
+  }
+  if (!call_processes::responsibility_available()) {
+    return fallback("symbols_missing");
+  }
+  if (profile.anchor_.empty() || !profile.anchor_.is_absolute() || ::access(profile.anchor_.c_str(), X_OK) != 0) {
+    return fallback("anchor_missing");
+  }
+  if (profile.report_.empty() || !profile.report_.is_absolute()) {
+    return fallback("report_missing");
+  }
+  if (profile.argv_.size() > 1000) {
+    return fallback("argv_too_long");
+  }
+  return {call_processes::mark::responsibility, {}};
+#else
+  static_cast<void>(profile);
+  return {};
+#endif
+}
+
+// The anchor's arguments in front of the vendor program's own, ending at the call's deadline and 300 seconds, so that an anchor
+// the host never ends does not stay for good.
+auto anchored_argv(request const& profile) -> std::vector<std::string> {
+  auto const left  = std::chrono::duration_cast<std::chrono::seconds>(profile.deadline_ - std::chrono::steady_clock::now());
+  auto const until = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()) +
+                     std::max(left, std::chrono::seconds{0}) + std::chrono::seconds{300};
+  auto       words = std::vector<std::string>{profile.anchor_.string(),   "--report", profile.report_.string(),      "--host",
+                                              std::to_string(::getpid()), "--until",  std::to_string(until.count()), "--"};
+  words.insert(words.end(), profile.argv_.begin(), profile.argv_.end());
+  return words;
+}
+
+auto vendor_outcome(outcome value) -> bool {
+  return value == outcome::completed || value == outcome::blocked || value == outcome::vendor_failed ||
+         value == outcome::invalid_stdout || value == outcome::nonzero_exit;
+}
+
 } // namespace
 
 auto run(request const& profile) -> result {
@@ -262,18 +318,26 @@ auto run(request const& profile) -> result {
   }
   // Before the child exists: every process of the call began after this moment.
   auto const call_began = std::chrono::system_clock::now();
-  auto const launched   = terminal.spawn({.group_id_            = group->group_id_,
-                                          .label_               = "Centurion headless session",
-                                          .cwd_                 = profile.fixture_,
-                                          .command_             = {},
-                                          .env_                 = profile.environment_,
-                                          .size_                = session::size{.cols_ = 80, .rows_ = 24},
-                                          .recording_path_      = profile.recording_,
-                                          .argv_                = profile.argv_,
-                                          .stdout_limit_        = profile.stdout_limit_,
-                                          .recording_policy_    = session::recording_policy{.max_bytes_ = profile.recording_limit_},
-                                          .terminal_replies_    = false,
-                                          .inherit_environment_ = false});
+  auto const mark       = choose_mark(profile);
+  auto const through    = mark.mark_ == call_processes::mark::responsibility;
+  if (through) {
+    // A report left by an earlier call of the same name is not this call's.
+    auto error = std::error_code{};
+    std::filesystem::remove(profile.report_, error);
+  }
+  auto const argv     = through ? anchored_argv(profile) : profile.argv_;
+  auto const launched = terminal.spawn({.group_id_            = group->group_id_,
+                                        .label_               = "Centurion headless session",
+                                        .cwd_                 = profile.fixture_,
+                                        .command_             = {},
+                                        .env_                 = profile.environment_,
+                                        .size_                = session::size{.cols_ = 80, .rows_ = 24},
+                                        .recording_path_      = profile.recording_,
+                                        .argv_                = argv,
+                                        .stdout_limit_        = profile.stdout_limit_,
+                                        .recording_policy_    = session::recording_policy{.max_bytes_ = profile.recording_limit_},
+                                        .terminal_replies_    = false,
+                                        .inherit_environment_ = false});
   if (!launched) {
     auto closed = terminal.close_group(group->group_id_);
     return {closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown};
@@ -294,26 +358,72 @@ auto run(request const& profile) -> result {
     auto const used = profile.leader_(seen);
     group_leader    = used ? std::optional<pid_t>{static_cast<pid_t>(*used)} : std::nullopt;
   }
-  auto result = wait(terminal, launched->session_id_, profile, registration);
+  // Without an anchor the call's descendants are watched from the moment the leader is known.
+  auto tracker = std::optional<call_processes::tracker>{};
+  if (mark.mark_ == call_processes::mark::descendant && group_leader) {
+    tracker.emplace(*group_leader);
+  }
+  auto result         = wait(terminal, launched->session_id_, profile, registration);
+  result.mark_        = mark.mark_;
+  result.mark_reason_ = mark.reason_;
   // Without the leader's id nothing of the call's group is looked for: say so, so a process of the call that is still
   // running is never taken for gone.
   result.leader_unread_ = profile.end_group_ && !group_leader;
   registration.reset();
-  // The group outlives its leader when a command left a process in it. The leader's pid names the group as long as one
-  // member is there; once none is, another process may take the number. So only processes that began before this moment
-  // are ended, and a process that began after it is never signalled.
-  if (group_leader) {
-    auto ending = call_processes::end_counted(
-        {.group_ = *group_leader, .started_ = call_began, .ended_ = std::chrono::system_clock::now()}, profile.end_process_);
-    result.found_ = std::move(ending.found_);
-    result.left_  = std::move(ending.left_);
-  }
   if (result.outcome_ == outcome::timed_out || result.outcome_ == outcome::cancelled) {
-    // The host ends it here, by SIGKILL: the status says so, so a reader can tell this end from the vendor's own.
+    // The host ends it here, by SIGKILL, before it looks for what the call left: the status says so, so a reader can tell this
+    // end from the vendor's own, and the call's leader and program are gone when the call's processes are looked for.
     result.exit_code_ = stop_and_confirm(terminal, launched->session_id_);
     if (!result.exit_code_) {
       result.outcome_ = outcome::unknown;
     }
+  }
+  // The group outlives its leader when a command left a process in it, and a command can leave one that is in no group or
+  // session of the call. The leader's pid names the group as long as one member is there; once none is, another process may
+  // take the number. So only processes that began before this moment are ended, and a process that began after it is never
+  // signalled. The anchor stays alive until they are ended: what it is responsible for is named only while it lives.
+  auto const ended = std::chrono::system_clock::now();
+  auto       marks = call_processes::probe{.group_   = group_leader ? static_cast<int>(*group_leader) : 0,
+                                           .started_ = call_began,
+                                           .ended_   = ended,
+                                           .program_ = through ? profile.anchor_ : std::filesystem::path{}};
+  if (tracker) {
+    marks.tracked_ = tracker->stop();
+  }
+  if (through) {
+    auto const report = call_processes::read_report(profile.report_);
+    if (report && report->anchor_) {
+      marks.anchor_ = report->anchor_;
+    }
+    if (!report || !report->anchor_) {
+      result.anchor_ = call_processes::anchor_state::unread;
+    } else if (report->failed_) {
+      result.anchor_ = call_processes::anchor_state::failed;
+    } else if (report->lost_ || !call_processes::anchor_valid(marks)) {
+      result.anchor_ = call_processes::anchor_state::lost;
+    } else {
+      result.anchor_ = call_processes::anchor_state::kept;
+    }
+    // A call whose program did not run, or whose anchor ended before the program did, has no outcome of its own.
+    if (vendor_outcome(result.outcome_) &&
+        (result.anchor_ == call_processes::anchor_state::unread || result.anchor_ == call_processes::anchor_state::failed ||
+         (report && report->lost_ && !report->vendor_exit_))) {
+      result.outcome_ = outcome::unknown;
+    }
+  }
+  if (group_leader || marks.anchor_ || !marks.tracked_.empty()) {
+    auto ending      = call_processes::end_counted(marks, profile.end_process_);
+    result.found_    = std::move(ending.found_);
+    result.found_by_ = std::move(ending.found_by_);
+    result.left_     = std::move(ending.left_);
+  }
+  if (result.anchor_ == call_processes::anchor_state::kept && !call_processes::end_anchor(marks)) {
+    result.anchor_ = call_processes::anchor_state::failed;
+  }
+  // Without the leader's id, or with an anchor that is not there, not everything of the call was looked for: say so, so a
+  // process of the call that is still running is never taken for gone.
+  if (through && result.anchor_ != call_processes::anchor_state::kept) {
+    result.leader_unread_ = true;
   }
   if (!terminal.close_group(group->group_id_)) {
     if (result.outcome_ != outcome::unknown) {

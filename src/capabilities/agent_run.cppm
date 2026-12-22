@@ -8,6 +8,7 @@ export module centurion.capabilities.agent_run;
 
 import std;
 import centurion.capabilities.agent_contract;
+import centurion.capabilities.call_processes;
 import centurion.capabilities.codex_cost;
 import centurion.capabilities.session_stdout;
 
@@ -35,6 +36,12 @@ export struct options {
   /// Claude Code's temporary trees, whose directories a call with commands may not write; empty
   /// means `/tmp/claude-<uid>` and `/private/tmp/claude-<uid>`. For tests.
   std::vector<std::filesystem::path> claude_temp_roots_{};
+  /// The absolute `centurion-call-anchor` that starts each call's vendor program, so that every process of the call is named
+  /// through it; else CENTURION_CALL_ANCHOR, else the one beside the running program. One that is not there makes the call watch
+  /// its descendants instead, and say so in its log.
+  std::filesystem::path call_anchor_{};
+  /// For a test: the mark every call's processes are named by, instead of the one the system allows.
+  std::optional<call_processes::mark> mark_{};
   /// Sends the signal that ends a process of a call when the call ends; absent, SIGKILL. A test passes one that checks the
   /// process is one it started before it signals.
   std::function<bool(int)> end_process_{};

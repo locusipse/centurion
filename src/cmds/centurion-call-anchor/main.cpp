@@ -24,7 +24,6 @@
 
 import std;
 import etcli;
-import etcli.run;
 import centurion.process_identity;
 
 #if defined(__APPLE__)
@@ -34,32 +33,32 @@ extern char** environ;
 namespace {
 
 constexpr auto tree = etcli::cmd({
-    .name_    = "centurion-call-anchor",
-    .summary_ = "Runs an agent call's program",
-    .options_ = etcli::options(etcli::opt({.long_name_   = "--report",
-                                           .description_ = "File to report the anchor in",
-                                           .value_       = etcli::value_kind::path,
-                                           .required_    = true}),
-                               etcli::opt({.long_name_   = "--host",
-                                           .description_ = "Process id of Centurion",
-                                           .value_       = etcli::value_kind::unsigned_integer,
-                                           .required_    = true}),
-                               etcli::opt({.long_name_   = "--until",
-                                           .description_ = "Epoch second to end at",
-                                           .value_       = etcli::value_kind::unsigned_integer,
-                                           .required_    = true}),
-                               etcli::opt({.long_name_   = "--go",
-                                           .description_ = "Descriptor of the start signal",
-                                           .value_       = etcli::value_kind::unsigned_integer,
-                                           .visibility_  = etcli::visibility::hidden}),
-                               etcli::opt({.long_name_   = "--status",
-                                           .description_ = "Descriptor of the status pipe",
-                                           .value_       = etcli::value_kind::unsigned_integer,
-                                           .visibility_  = etcli::visibility::hidden}),
-                               etcli::opt({.long_name_   = "--group",
-                                           .description_ = "Process group of the call",
-                                           .value_       = etcli::value_kind::unsigned_integer,
-                                           .visibility_  = etcli::visibility::hidden})),
+    .name_        = "centurion-call-anchor",
+    .summary_     = "Runs an agent call's program",
+    .options_     = etcli::options(etcli::opt({.long_name_   = "--report",
+                                               .description_ = "File to report the anchor in",
+                                               .value_       = etcli::value_kind::path,
+                                               .required_    = true}),
+                                   etcli::opt({.long_name_   = "--host",
+                                               .description_ = "Process id of Centurion",
+                                               .value_       = etcli::value_kind::unsigned_integer,
+                                               .required_    = true}),
+                                   etcli::opt({.long_name_   = "--until",
+                                               .description_ = "Epoch second to end at",
+                                               .value_       = etcli::value_kind::unsigned_integer,
+                                               .required_    = true}),
+                                   etcli::opt({.long_name_   = "--go",
+                                               .description_ = "Descriptor of the start signal",
+                                               .value_       = etcli::value_kind::unsigned_integer,
+                                               .visibility_  = etcli::visibility::hidden}),
+                                   etcli::opt({.long_name_   = "--status",
+                                               .description_ = "Descriptor of the status pipe",
+                                               .value_       = etcli::value_kind::unsigned_integer,
+                                               .visibility_  = etcli::visibility::hidden}),
+                                   etcli::opt({.long_name_   = "--group",
+                                               .description_ = "Process group of the call",
+                                               .value_       = etcli::value_kind::unsigned_integer,
+                                               .visibility_  = etcli::visibility::hidden})),
     .positionals_ = etcli::positionals(etcli::pos({.name_          = "command",
                                                    .description_   = "Program and its arguments",
                                                    .value_         = etcli::value_kind::text,
@@ -68,6 +67,19 @@ constexpr auto tree = etcli::cmd({
 });
 
 static_assert(etcli::valid(tree));
+
+// The tree's own indexes: one command, its options in declaration order, one positional.
+constexpr std::size_t root_command  = 0;
+constexpr std::size_t report_option = 0;
+constexpr std::size_t host_option   = 1;
+constexpr std::size_t until_option  = 2;
+constexpr std::size_t go_option     = 3;
+constexpr std::size_t status_option = 4;
+constexpr std::size_t group_option  = 5;
+constexpr std::size_t command_arg   = 0;
+/// The most words a program's command line may have: the default of the parser is 32, which a vendor's own does not fit in.
+constexpr std::size_t command_capacity = 1024;
+constexpr int         exit_usage       = 2;
 
 #if defined(__APPLE__)
 
@@ -268,8 +280,8 @@ auto start_anchor(std::vector<std::string> const& arguments, int go_read, int st
     ::_exit(exit_lost);
   };
   while (true) {
-    auto buffer      = std::array<char, 256>{};
-    auto const count = ::read(status_read, buffer.data(), buffer.size());
+    auto       buffer = std::array<char, 256>{};
+    auto const count  = ::read(status_read, buffer.data(), buffer.size());
     if (count < 0 && errno == EINTR) {
       continue;
     }
@@ -376,8 +388,8 @@ auto start_anchor(std::vector<std::string> const& arguments, int go_read, int st
     auto const remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now);
     if (remaining > std::chrono::nanoseconds::zero() && ::kevent(queue, &change, 1, nullptr, 0, nullptr) == 0 &&
         calls::unique_id(static_cast<int>(host)) == host_unique) {
-      auto limit = timespec{.tv_sec = static_cast<time_t>(remaining.count() / 1'000'000'000),
-                            .tv_nsec = static_cast<long>(remaining.count() % 1'000'000'000)};
+      auto          limit = timespec{.tv_sec  = static_cast<time_t>(remaining.count() / 1'000'000'000),
+                                     .tv_nsec = static_cast<long>(remaining.count() % 1'000'000'000)};
       struct kevent event{};
       while (::kevent(queue, nullptr, 0, &event, 1, &limit) < 0 && errno == EINTR) {
       }
@@ -386,52 +398,69 @@ auto start_anchor(std::vector<std::string> const& arguments, int go_read, int st
   ::_exit(0);
 }
 
-auto start(etcli::invocation<tree, 0> const& call) -> etcli::handler_result {
-  auto const& result = call.result();
-  auto const  report = std::string{std::get<0>(result)};
-  auto const  host   = std::get<1>(result);
-  auto const  until  = std::get<2>(result);
-  auto const  go     = std::get<3>(result);
-  auto const  status = std::get<4>(result);
-  auto const  group  = std::get<5>(result);
-  auto const  command = std::get<6>(result);
-  if (command.empty() || !std::string_view{command.front()}.starts_with('/')) {
-    return std::unexpected(etcli::handler_failure{.name_ = "program_not_absolute", .message_ = "the program must be an absolute path"});
-  }
+/// Runs the role the arguments name.
+[[noreturn]] void start(std::string const& report, std::uint64_t host, std::uint64_t until, std::uint64_t go,
+                        std::uint64_t status, std::uint64_t group, std::span<std::string_view const> command) {
   if (group > 1 && go > 2 && status > 2) {
     anchor(host, until, static_cast<int>(go), static_cast<int>(status), static_cast<pid_t>(group), command);
   }
   trampoline(report, host, until, command);
 }
 
-#else
-
-auto start(etcli::invocation<tree, 0> const&) -> etcli::handler_result {
-  return std::unexpected(etcli::handler_failure{.name_ = "unsupported", .message_ = "this system does not support the anchor"});
-}
-
 #endif
-
-constexpr auto environment = [](std::string_view) -> std::optional<std::string_view> { return std::nullopt; };
 
 } // namespace
 
 /// Runs the anchor, or answers `--version` and `--help`.
 /// @param argc Argument count.
 /// @param argv Arguments, including the program name.
-/// @return The exit code: the program's own when it ran, 127 when it could not be started, 125 when the anchor ended first.
+/// @return The exit code: the program's own when it ran, 127 when it could not be started, 125 when the anchor ended first, 2
+///         for a command line that is not understood.
 auto main(int argc, char const* const* argv) -> int {
-  auto const table     = etcli::handlers<tree>(etcli::on<"">(start));
+  if (argc == 2 && std::string_view{argv[1]} == "--version") {
+    std::println("centurion-call-anchor {}", CENTURION_VERSION);
+    return 0;
+  }
   auto const arguments = etcli::borrowed_arguments::from_process(argc, argv);
-
-  etcli::stdio_writer       standard_out{stdout};
-  etcli::stdio_writer       standard_error{stderr};
-  etcli::environment_lookup lookup{environment};
-
-  return etcli::run(tree, table, arguments,
-                    etcli::run_options{.stdout_             = standard_out,
-                                       .stderr_             = standard_error,
-                                       .version_            = "centurion-call-anchor " CENTURION_VERSION,
-                                       .environment_        = lookup,
-                                       .stdout_is_terminal_ = ::isatty(::fileno(stdout)) != 0});
+  auto const state     = etcli::parse<tree, 4, etcli::default_max_occurrences, command_capacity>(arguments);
+  if (state.help_requested()) {
+    auto             page = std::array<char, 2048>{};
+    etcli::text_sink sink{page};
+    static_cast<void>(etcli::render_help(tree, state.command_index(), sink));
+    std::print("{}", sink.view());
+    return 0;
+  }
+  if (state.failed()) {
+    auto             message = std::array<char, 256>{};
+    etcli::text_sink sink{message};
+    etcli::render_parse_error(tree, state.error(), sink);
+    std::println(std::cerr, "centurion-call-anchor: {}", sink.view());
+    return exit_usage;
+  }
+#if defined(__APPLE__)
+  auto const number = [&](std::size_t option) {
+    return etcli::convert_unsigned_integer(state.option_value(root_command, option));
+  };
+  auto const host  = number(host_option);
+  auto const until = number(until_option);
+  if (!host || !until) {
+    std::println(std::cerr, "centurion-call-anchor: --host and --until need whole numbers");
+    return exit_usage;
+  }
+  auto const go      = number(go_option).value_or(0);
+  auto const status  = number(status_option).value_or(0);
+  auto const group   = number(group_option).value_or(0);
+  auto       command = std::vector<std::string_view>{};
+  for (std::size_t index = 0; index < state.positional_count(command_arg); ++index) {
+    command.push_back(state.positional_value(command_arg, index));
+  }
+  if (command.empty() || !command.front().starts_with('/')) {
+    std::println(std::cerr, "centurion-call-anchor: the program must be an absolute path");
+    return 1;
+  }
+  start(std::string{state.option_value(root_command, report_option)}, *host, *until, go, status, group, command);
+#else
+  std::println(std::cerr, "centurion-call-anchor: this system does not support the anchor");
+  return 127;
+#endif
 }

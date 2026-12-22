@@ -225,7 +225,6 @@ auto settled(calls::probe const& what, std::size_t count) -> std::vector<int> {
   return found;
 }
 
-
 /// A call started as the host starts it: the anchor program as the leader of a session of its own, running a vendor program that
 /// the test gives. The test is the leader's parent. The marks are what the host would build from the anchor's report.
 struct anchored {
@@ -237,8 +236,8 @@ auto start_anchored(started& mine, scratch const& place, std::vector<std::string
   auto const report = place.path("report");
   auto const before = clock_type::now();
   auto const until  = std::chrono::duration_cast<std::chrono::seconds>((clock_type::now() + 120s).time_since_epoch()).count();
-  auto       words  = std::vector<std::string>{CENTURION_CALL_ANCHOR, "--report", report.string(), "--host",
-                                               std::to_string(::getpid()), "--until", std::to_string(until), "--"};
+  auto       words  = std::vector<std::string>{CENTURION_CALL_ANCHOR,      "--report", report.string(),       "--host",
+                                               std::to_string(::getpid()), "--until",  std::to_string(until), "--"};
   words.insert(words.end(), vendor.begin(), vendor.end());
   auto argv = std::vector<char*>{};
   for (auto& word : words) {
@@ -289,9 +288,12 @@ auto written(std::filesystem::path const& file, std::size_t count) -> std::vecto
 /// ends as `sleep`, so a hundred of them are light. @p pause makes the middle process of a double fork wait that many
 /// microseconds before it forks the last one, and @p linger keeps it that many microseconds after.
 auto detaching_program(std::size_t count, int pause, int linger = 0) -> std::string {
-  return "use POSIX; my ($f) = @ARGV; for my $i (0 .. " + std::to_string(count - 1) + ") { my $how = $i % 4; defined(my $a = fork) or die; "
-         "next if $a; POSIX::setsid() if $how >= 1; if ($how >= 2) { select(undef, undef, undef, " + std::to_string(pause) +
-         " / 1e6); defined(my $b = fork) or die; if ($b) { select(undef, undef, undef, " + std::to_string(linger) + " / 1e6); exit 0 } } %ENV = () if $how == 3; open(my $o, q(>>), $f) or die; "
+  return "use POSIX; my ($f) = @ARGV; for my $i (0 .. " + std::to_string(count - 1) +
+         ") { my $how = $i % 4; defined(my $a = fork) or die; "
+         "next if $a; POSIX::setsid() if $how >= 1; if ($how >= 2) { select(undef, undef, undef, " +
+         std::to_string(pause) + " / 1e6); defined(my $b = fork) or die; if ($b) { select(undef, undef, undef, " +
+         std::to_string(linger) +
+         " / 1e6); exit 0 } } %ENV = () if $how == 3; open(my $o, q(>>), $f) or die; "
          "print $o \"$$\\n\"; close $o; exec q(/bin/sleep), q(120); } exit 0";
 }
 
@@ -638,17 +640,18 @@ TEST_CASE("every grandchild of a hundred double forks is found while the anchor 
 // What the call's anchor is not responsible for is never found, whatever the owner runs at the same time: the test's own
 // processes, one that disclaimed the responsibility itself, one a service of the system started.
 TEST_CASE("a process outside the anchor's tree is never found", "[host][call_processes]") {
-  auto const place   = scratch{};
-  auto       mine    = started{};
-  auto const pids    = place.path("pids");
-  auto const inner   = place.path("inner");
-  auto const nested  = place.path("nested");
+  auto const place  = scratch{};
+  auto       mine   = started{};
+  auto const pids   = place.path("pids");
+  auto const inner  = place.path("inner");
+  auto const nested = place.path("nested");
   // The vendor program starts another anchor, which disclaims the responsibility again: what that one starts is its own.
-  auto const script = "echo $$ >> " + pids.string() +
-                      "; /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' " CENTURION_CALL_ANCHOR " --report " + inner.string() +
-                      " --host $$ --until " +
-                      std::to_string(std::chrono::duration_cast<std::chrono::seconds>((clock_type::now() + 100s).time_since_epoch()).count()) +
-                      " -- /bin/sh -c 'echo $$ >> " + nested.string() + "; exec /bin/sleep 60' & wait";
+  auto const script =
+      "echo $$ >> " + pids.string() +
+      "; /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' " CENTURION_CALL_ANCHOR " --report " + inner.string() +
+      " --host $$ --until " +
+      std::to_string(std::chrono::duration_cast<std::chrono::seconds>((clock_type::now() + 100s).time_since_epoch()).count()) +
+      " -- /bin/sh -c 'echo $$ >> " + nested.string() + "; exec /bin/sleep 60' & wait";
   auto const outside = mine.spawn({.session_ = true});
   auto const plain   = mine.spawn();
   auto const call    = start_anchored(mine, place, {"/bin/sh", "-c", script});
@@ -729,8 +732,8 @@ TEST_CASE("once the anchor has ended its mark selects nothing, and the loss is r
   for (auto const pid : ids) {
     CHECK(calls::responsible_for(pid) != std::optional{call.probe_.anchor_->pid_});
   }
-  auto marks    = call.probe_;
-  marks.group_  = 0;
+  auto marks   = call.probe_;
+  marks.group_ = 0;
   CHECK(calls::members(marks).empty());
   CHECK(calls::end_anchor(marks));
   for (auto const pid : ids) {
@@ -758,7 +761,7 @@ TEST_CASE("an anchor whose unique id differs is no anchor", "[host][call_process
   CHECK(calls::end_anchor(marks));
   CHECK(mine.ours(call.probe_.anchor_->pid_));
   // The program must be the one the host started.
-  marks         = call.probe_;
+  marks          = call.probe_;
   marks.program_ = "/bin/sleep";
   CHECK_FALSE(calls::anchor_valid(marks));
   CHECK(calls::anchor_valid(call.probe_));
@@ -777,7 +780,7 @@ TEST_CASE("the anchor is never selected and is ended after the call's processes"
   auto const anchor = call.probe_.anchor_->pid_;
   // The anchor is in the call's session, which names the call's leader; it is still not selected.
   CHECK(::getsid(anchor) == call.leader_);
-  auto sent = std::vector<int>{};
+  auto       sent  = std::vector<int>{};
   auto const ended = calls::end_counted(call.probe_, [&](int pid) {
     sent.push_back(pid);
     return mine.kill_ours(pid);
@@ -812,13 +815,13 @@ TEST_CASE("without the responsibility symbols a setsid child is found as a desce
     ::_exit(126);
   }
   mine.add(leader);
-  auto watch = calls::tracker{leader};
-  auto const ids = written(pids, 4);
+  auto       watch = calls::tracker{leader};
+  auto const ids   = written(pids, 4);
   REQUIRE(ids.size() == 4);
   for (auto const pid : ids) {
     mine.add(pid);
   }
-  auto marks = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = watch.stop()};
+  auto marks    = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = watch.stop()};
   auto selected = calls::selected(marks);
   // The middle processes of the double forks are the leader's descendants too, and may still be there: they are the call's, and
   // the test did not record them, so it signals none of them.

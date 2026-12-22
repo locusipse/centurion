@@ -3,6 +3,7 @@
 export module centurion.capabilities.session_process;
 
 import std;
+import centurion.capabilities.call_processes;
 import centurion.capabilities.live_terminal;
 import centurion.capabilities.session_codex_rollout;
 import centurion.capabilities.session_stdout;
@@ -40,6 +41,16 @@ export struct request {
   /// owner that began after the call did and before its end was seen are ended; a process that left the group and the
   /// session is not reached here.
   bool end_group_{false};
+  /// The program that starts the vendor program as the call's anchor (`centurion-call-anchor`), when the request ends the group.
+  /// Every process the call starts, in whatever session, is then named as the call's through it. Absent or not an executable
+  /// file, or where the system cannot say which process is responsible for another, the host watches the call's descendants
+  /// instead, which misses a process that forks and ends faster than the host can look.
+  std::filesystem::path anchor_{};
+  /// The file the anchor writes its identity in, in a private directory of the host's; a file left there is removed first.
+  std::filesystem::path report_{};
+  /// Names the mark to use instead of choosing one; a test passes `descendant` to run a call as if the system could not say
+  /// which process is responsible for another.
+  std::optional<call_processes::mark> mark_{};
   /// Sends the signal to a process the host selected to end; absent it is SIGKILL. A test passes one that checks the process
   /// is one it started before it signals.
   std::function<bool(int)> end_process_{};
@@ -87,9 +98,16 @@ export struct result {
   /// The processes of the call's group or session that were found when the request asked to end the group, each once: those
   /// ended are the ones not in `left_`.
   std::vector<int> found_{};
-  /// Set when the request asked to end the group and the id of the call's leader could not be read: nothing of the call was
-  /// looked for, so a process of it may still be running.
-  bool leader_unread_{false};
+  /// How each of `found_` was named, in the same order.
+  std::vector<call_processes::found_by> found_by_{};
+  /// Set when the request asked to end the group and the call's processes could not all be looked for: the id of the call's
+  /// leader could not be read, or the call's anchor was lost, unreadable or failed. A process of the call may still be running.
+  bool                         leader_unread_{false};
+  call_processes::mark         mark_{call_processes::mark::none};               ///< How the call's processes were named.
+  call_processes::anchor_state anchor_{call_processes::anchor_state::not_used}; ///< What became of the call's anchor.
+  /// Why the call is tracked by descendants and not through an anchor: `symbols_missing`, `anchor_missing`, `report_missing`,
+  /// `argv_too_long` or `forced`; empty when it is not.
+  std::string mark_reason_{};
 };
 
 /// Runs a single headless process. The caller owns profile enforcement and the fixture's file oracle.

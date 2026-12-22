@@ -26,7 +26,6 @@ namespace {
 using process_identity::responsible_for;
 using process_identity::unique_id;
 
-
 #if defined(__APPLE__)
 /// `proc_bsdinfo`'s status of a process that has ended and awaits its parent.
 constexpr auto zombie = 5U;
@@ -95,12 +94,12 @@ auto anchor_ok(window const& call, probe const& what) -> bool {
       responsible_for(pid) != std::optional{pid}) {
     return false;
   }
-  auto path = std::array<char, 4096>{};
+  auto       path   = std::array<char, 4096>{};
   auto const length = ::proc_pidpath(pid, path.data(), static_cast<std::uint32_t>(path.size()));
   if (length <= 0) {
     return false;
   }
-  auto error          = std::error_code{};
+  auto       error    = std::error_code{};
   auto const expected = std::filesystem::canonical(what.program_, error);
   return !error && std::filesystem::path{std::string_view{path.data(), static_cast<std::size_t>(length)}} == expected;
 }
@@ -139,6 +138,48 @@ auto named(window const& call, probe const& what, bool anchor_valid, int pid) ->
 
 } // namespace
 #endif
+
+auto name(found_by value) -> std::string_view {
+  switch (value) {
+  case found_by::group:
+    return "group";
+  case found_by::session:
+    return "session";
+  case found_by::responsible:
+    return "responsible";
+  case found_by::descendant:
+    return "descendant";
+  }
+  return "group";
+}
+
+auto name(mark value) -> std::string_view {
+  switch (value) {
+  case mark::responsibility:
+    return "responsibility";
+  case mark::descendant:
+    return "descendant";
+  case mark::none:
+    return "none";
+  }
+  return "none";
+}
+
+auto name(anchor_state value) -> std::string_view {
+  switch (value) {
+  case anchor_state::not_used:
+    return "not_used";
+  case anchor_state::kept:
+    return "kept";
+  case anchor_state::lost:
+    return "lost";
+  case anchor_state::unread:
+    return "unread";
+  case anchor_state::failed:
+    return "failed";
+  }
+  return "not_used";
+}
 
 auto anchor_valid(probe const& what) -> bool {
 #if defined(__APPLE__)
@@ -321,12 +362,12 @@ auto read_report(std::filesystem::path const& path) -> std::optional<anchor_repo
 struct tracker::state {
   static constexpr std::size_t watch_limit = 1500;
 
-  int                         queue_{-1};
-  std::mutex                  lock_;
-  std::vector<identity>       seen_;
-  std::vector<pid_t>          watched_;
-  std::thread                 worker_;
-  bool                        stopped_{false};
+  int                   queue_{-1};
+  std::mutex            lock_;
+  std::vector<identity> seen_;
+  std::vector<pid_t>    watched_;
+  std::thread           worker_;
+  bool                  stopped_{false};
 
   /// Starts watching @p pid for forks and exits; false when it could not be (it is gone, or the limit is reached).
   auto watch(pid_t pid) -> bool {

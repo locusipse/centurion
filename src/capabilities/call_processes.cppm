@@ -34,7 +34,8 @@ export struct identity {
   int           pid_{0};    ///< The process id.
   std::uint64_t unique_{0}; ///< The system's unique id of the process.
 
-  /// Compare by both.
+  /// Compares both.
+  /// @return Whether both are equal.
   auto operator==(identity const&) const -> bool = default;
 };
 
@@ -48,7 +49,7 @@ export enum class found_by {
 
 /// A process a round selected and how it was named.
 export struct member {
-  int      pid_{0};      ///< The process id.
+  int      pid_{0};              ///< The process id.
   found_by by_{found_by::group}; ///< The mark that named it.
 };
 
@@ -67,6 +68,19 @@ export enum class anchor_state {
   unread,   ///< Its report could not be read or named a process that is not the anchor.
   failed,   ///< It could not be started, or it could not be ended.
 };
+
+/// The word the log and the metrics use for how a process was named.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(found_by value) -> std::string_view;
+/// The word the log and the metrics use for the mark a call used.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(mark value) -> std::string_view;
+/// The word the log and the metrics use for what became of a call's anchor.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(anchor_state value) -> std::string_view;
 
 /// What Centurion knows of a call's processes.
 export struct probe {
@@ -132,6 +146,7 @@ export using process_identity::unique_id;
 /// Whether the call's anchor is valid now: still there, not ended, the owner's, begun in the window, running the program the
 /// host started, with the unique id its report gave, and responsible for itself.
 /// @param what The call's marks.
+/// @return Whether it is.
 export [[nodiscard]] auto anchor_valid(probe const& what) -> bool;
 
 /// Ends the call's anchor with SIGKILL once its processes are ended, after checking that it is valid, and waits up to two
@@ -162,8 +177,12 @@ public:
   explicit tracker(int leader);
   tracker(tracker const&)                    = delete;
   auto operator=(tracker const&) -> tracker& = delete;
+  /// Moves the watch.
   tracker(tracker&&) noexcept;
+  /// Moves the watch, stopping this one's.
+  /// @return This tracker.
   auto operator=(tracker&&) noexcept -> tracker&;
+  /// Stops watching.
   ~tracker();
 
   /// Stops watching.
