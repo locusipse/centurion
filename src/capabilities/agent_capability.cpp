@@ -187,6 +187,14 @@ public:
     co_await async::resume_on(workers.get());
     auto ran = agent_run::run(where, *call_input, granted, _settings);
     if (ran && ran->processes_) {
+      auto entries = std::vector<telemetry::process_entry>{};
+      for (auto const& each : ran->processes_->processes_) {
+        entries.push_back({.pid_ = each.pid_, .found_by_ = each.found_by_, .start_ms_ = each.start_ms_, .end_ = each.end_});
+      }
+      auto gone = std::vector<telemetry::gone_entry>{};
+      for (auto const& each : ran->processes_->gone_) {
+        gone.push_back({.pid_ = each.pid_, .seen_by_ = each.seen_by_, .start_ms_ = each.start_ms_});
+      }
       telemetry::call_processes_ended(context, {.vendor_          = call_input->vendor_,
                                                 .found_           = ran->processes_->found_,
                                                 .left_            = ran->processes_->left_,
@@ -195,7 +203,11 @@ public:
                                                 .found_by_        = ran->processes_->found_by_,
                                                 .mark_            = ran->processes_->mark_,
                                                 .anchor_          = ran->processes_->anchor_,
-                                                .fallback_        = ran->processes_->fallback_});
+                                                .fallback_        = ran->processes_->fallback_,
+                                                .entries_         = std::move(entries),
+                                                .gone_            = std::move(gone),
+                                                .observed_        = ran->processes_->observed_,
+                                                .poll_ms_         = ran->processes_->poll_ms_});
     }
     if (ledger) {
       // Every end of a launched Codex call finishes its row; a call that reported no usage counts 0 tokens.

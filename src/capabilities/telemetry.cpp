@@ -994,23 +994,46 @@ void call_processes_ended(engine::capability::capability_context const& context,
 #else
   auto const without_anchor = false;
 #endif
-  auto const fields = std::array<log::field, 13>{log::field{"run_id", context.run_id_},
-                                                 log::field{"attempt_id", context.attempt_id_},
-                                                 log::field{"vendor", end.vendor_},
-                                                 log::field{"found", found},
-                                                 log::field{"ended", ended},
-                                                 log::field{"left", left},
-                                                 log::field{"left_pids", pids},
-                                                 log::field{"found_by", by},
-                                                 log::field{"mark", end.mark_},
-                                                 log::field{"anchor", end.anchor_},
-                                                 log::field{"fallback", end.fallback_},
-                                                 log::field{"leftover_marker", end.leftover_marked_},
-                                                 log::field{"unread_marker", end.unread_marked_}};
+  // The first 32 of each list, in the order they were found or seen; the rest are counted. Every word is from a closed set.
+  constexpr auto listed = std::size_t{32};
+  auto           named  = std::string{};
+  for (auto const& each : end.entries_ | std::views::take(listed)) {
+    named += std::format("{}{}:{}:{}:{}", named.empty() ? "" : ",", each.pid_,
+                         closed(each.found_by_, {"group", "session", "responsible", "descendant"}), each.start_ms_,
+                         closed(each.end_, {"signalled", "gone_before_signal", "left"}));
+  }
+  auto gone = std::string{};
+  for (auto const& each : end.gone_ | std::views::take(listed)) {
+    gone += std::format("{}{}:{}:{}", gone.empty() ? "" : ",", each.pid_, closed(each.seen_by_, {"tracked", "polled"}),
+                        each.start_ms_);
+  }
+  auto const omitted      = static_cast<std::int64_t>(end.entries_.size() > listed ? end.entries_.size() - listed : 0);
+  auto const gone_omitted = static_cast<std::int64_t>(end.gone_.size() > listed ? end.gone_.size() - listed : 0);
+  auto const gone_total   = static_cast<std::int64_t>(end.gone_.size());
+  auto const fields       = std::vector<log::field>{log::field{"run_id", context.run_id_},
+                                                    log::field{"attempt_id", context.attempt_id_},
+                                                    log::field{"vendor", end.vendor_},
+                                                    log::field{"found", found},
+                                                    log::field{"ended", ended},
+                                                    log::field{"left", left},
+                                                    log::field{"left_pids", pids},
+                                                    log::field{"found_by", by},
+                                                    log::field{"mark", end.mark_},
+                                                    log::field{"anchor", end.anchor_},
+                                                    log::field{"fallback", end.fallback_},
+                                                    log::field{"leftover_marker", end.leftover_marked_},
+                                                    log::field{"unread_marker", end.unread_marked_},
+                                                    log::field{"processes", named},
+                                                    log::field{"processes_omitted", omitted},
+                                                    log::field{"gone", gone},
+                                                    log::field{"gone_omitted", gone_omitted},
+                                                    log::field{"observed", closed(end.observed_, {"tracked", "polled", "none"})},
+                                                    log::field{"poll_ms", end.poll_ms_}};
   log::emit(left > 0 || end.unread_marked_ || lost_anchor || without_anchor ? log::level::warn : log::level::info,
             agent_log.component(), "agent call processes ended", fields, trace_of(context));
   if (otel::installed()) {
-    for (auto const& [state, count] : {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}}) {
+    for (auto const& [state, count] :
+         {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}, std::pair{"gone", gone_total}}) {
       otel::emit(metric("centurion.agent.call_processes", "{process}", otel::instrument::counter, static_cast<double>(count),
                         {text("vendor", end.vendor_), text("state", state)}));
     }
