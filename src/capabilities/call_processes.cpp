@@ -77,9 +77,14 @@ auto window_of(probe const& what) -> std::optional<window> {
 }
 
 /// Whether @p info is a live process of the owner other than this one that began inside @p call's window.
-auto ours_in_window(window const& call, proc_bsdinfo const& info) -> bool {
+auto ours_since_start(window const& call, proc_bsdinfo const& info) -> bool {
   return info.pbi_pid > 1 && static_cast<pid_t>(info.pbi_pid) != ::getpid() && info.pbi_uid == ::getuid() &&
-         info.pbi_status != zombie && began_at(info) >= call.from_ && began_at(info) <= call.to_;
+         info.pbi_status != zombie && began_at(info) >= call.from_;
+}
+
+/// Whether @p info is of the owner, other than this process, and began inside the window.
+auto ours_in_window(window const& call, proc_bsdinfo const& info) -> bool {
+  return ours_since_start(call, info) && began_at(info) <= call.to_;
 }
 
 /// Whether the anchor is the one the report named and is still the host's own: alive, in the window, the program the host
@@ -104,18 +109,23 @@ auto anchor_ok(window const& call, probe const& what) -> bool {
   return !error && std::filesystem::path{std::string_view{path.data(), static_cast<std::size_t>(length)}} == expected;
 }
 
-/// How @p pid is named as the call's now, as the system shows it: a process of the owner other than this one that began inside
-/// the window and is in the call's group or session, or the anchor's responsibility, or was tracked. Read afresh each time: a
+/// How @p pid is named as the call's now, as the system shows it: a process of the owner other than this one that began after
+/// the call did and is the anchor's responsibility, or, if it began before the window's end, is in the call's group or session
+/// or was tracked. Read afresh each time: a
 /// process id may be taken by another process once the first has ended.
 auto named(window const& call, probe const& what, bool anchor_valid, int pid) -> std::optional<found_by> {
   auto const info = bsd_info(pid);
-  if (!info || !ours_in_window(call, *info)) {
+  if (!info || !ours_since_start(call, *info)) {
     return std::nullopt;
   }
+  // What the anchor holds responsible is named while it lives and is the one the report named, whenever the process began
+  // after the call did: no process id is taken for another there, so a process a sweep round finds forked late is still ended.
+  // The other marks are ids that another process may take once the first is gone, so they stop at the end of the window.
+  auto const late = began_at(*info) > call.to_;
   if (what.anchor_ && what.anchor_->pid_ == pid && unique_id(pid) == std::optional{what.anchor_->unique_}) {
     return std::nullopt; // the anchor is ended by itself, after the processes it holds
   }
-  if (call.group_ != 0) {
+  if (call.group_ != 0 && !late) {
     if (static_cast<pid_t>(info->pbi_pgid) == call.group_) {
       return found_by::group;
     }
@@ -126,7 +136,7 @@ auto named(window const& call, probe const& what, bool anchor_valid, int pid) ->
   if (anchor_valid && responsible_for(pid) == std::optional{what.anchor_->pid_}) {
     return found_by::responsible;
   }
-  if (!what.tracked_.empty()) {
+  if (!what.tracked_.empty() && !late) {
     if (auto const unique = unique_id(pid)) {
       if (std::ranges::contains(what.tracked_, identity{pid, *unique})) {
         return found_by::descendant;

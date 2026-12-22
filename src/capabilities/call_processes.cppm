@@ -89,7 +89,8 @@ export struct probe {
   /// default value means none, and nothing is found.
   std::chrono::system_clock::time_point started_{};
   /// The moment, after the leader's end was seen, up to which a process counts. A process that began later is never the
-  /// call's, whatever its group or session.
+  /// call's by its group, its session or because it was tracked: those ids may be another process's by then. One the anchor
+  /// holds responsible is the call's whenever it began, as long as the anchor is valid.
   std::chrono::system_clock::time_point ended_{};
   /// The call's anchor as its report named it; none when the call has none or it could not be read. It names processes only
   /// while it is valid: alive, the program the host started, its own responsible process, the owner's, and begun in the window.

@@ -295,30 +295,71 @@ auto vendor_outcome(outcome value) -> bool {
          value == outcome::invalid_stdout || value == outcome::nonzero_exit;
 }
 
+// Whether the anchor program failed before it could have started the vendor program, so that nothing of the call ran: no report
+// at all, a report without the anchor's line, or one that names a step before the program's own.
+auto anchor_failed_before_vendor(std::optional<call_processes::anchor_report> const& report) -> bool {
+  if (!report) {
+    return true;
+  }
+  if (report->vendor_exit_ || report->lost_) {
+    return false;
+  }
+  if (!report->anchor_) {
+    return true;
+  }
+  if (!report->failed_) {
+    return false;
+  }
+  auto const step = report->failed_->substr(0, report->failed_->find(' '));
+  return step == "pipe" || step == "spawn-anchor" || step == "disclaim" || step == "report" || step == "go";
+}
+
+/// One launch of the call, and whether it is to be made again without the anchor.
+struct attempt {
+  result result_;
+  bool   relaunch_{false};
+};
+
+auto launch_call(request const& profile, std::optional<choice> const& forced) -> attempt;
+
 } // namespace
 
 auto run(request const& profile) -> result {
+  auto first = launch_call(profile, std::nullopt);
+  if (!first.relaunch_) {
+    return std::move(first.result_);
+  }
+  // The anchor could not be started, so the vendor program never ran: start the call again with its descendants watched, as
+  // when there is no anchor program, and say why. What the first launch recorded was the trampoline's alone.
+  auto error = std::error_code{};
+  std::filesystem::remove(profile.recording_, error);
+  return std::move(launch_call(profile, choice{call_processes::mark::descendant, "anchor_failed"}).result_);
+}
+
+namespace {
+
+auto launch_call(request const& profile, std::optional<choice> const& forced) -> attempt {
   if (profile.stop_.stop_requested()) {
-    return {outcome::cancelled};
+    return attempt{{outcome::cancelled}};
   }
   if (std::chrono::steady_clock::now() >= profile.deadline_) {
-    return {outcome::timed_out};
+    return attempt{{outcome::timed_out}};
   }
   if ((profile.vendor_ != "codex" && profile.vendor_ != "claude") || profile.stdout_limit_ == 0 ||
       profile.stdout_limit_ > stdout_ceiling || profile.recording_limit_ == 0 || profile.recording_limit_ > evidence_ceiling ||
       !profile.fixture_.is_absolute() || !profile.recording_.is_absolute() || profile.argv_.empty() ||
       !std::filesystem::path{profile.argv_.front()}.is_absolute()) {
-    return {outcome::launch_failure};
+    return attempt{{outcome::launch_failure}};
   }
 
   auto terminal = session::local::local_host{};
   auto group    = terminal.open_empty_group("Centurion headless session");
   if (!group) {
-    return {outcome::launch_failure};
+    return attempt{{outcome::launch_failure}};
   }
   // Before the child exists: every process of the call began after this moment.
   auto const call_began = std::chrono::system_clock::now();
-  auto const mark       = choose_mark(profile);
+  auto const mark       = forced ? *forced : choose_mark(profile);
   auto const through    = mark.mark_ == call_processes::mark::responsibility;
   if (through) {
     // A report left by an earlier call of the same name is not this call's.
@@ -340,7 +381,7 @@ auto run(request const& profile) -> result {
                                         .inherit_environment_ = false});
   if (!launched) {
     auto closed = terminal.close_group(group->group_id_);
-    return {closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown};
+    return attempt{{closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown}};
   }
   auto registration = std::optional<live_terminal::registration>{};
   if (profile.live_ && profile.live_->feed_) {
@@ -382,11 +423,12 @@ auto run(request const& profile) -> result {
   // session of the call. The leader's pid names the group as long as one member is there; once none is, another process may
   // take the number. So only processes that began before this moment are ended, and a process that began after it is never
   // signalled. The anchor stays alive until they are ended: what it is responsible for is named only while it lives.
-  auto const ended = std::chrono::system_clock::now();
-  auto       marks = call_processes::probe{.group_   = group_leader ? static_cast<int>(*group_leader) : 0,
-                                           .started_ = call_began,
-                                           .ended_   = ended,
-                                           .program_ = through ? profile.anchor_ : std::filesystem::path{}};
+  auto       relaunch = false;
+  auto const ended    = std::chrono::system_clock::now();
+  auto       marks    = call_processes::probe{.group_   = group_leader ? static_cast<int>(*group_leader) : 0,
+                                              .started_ = call_began,
+                                              .ended_   = ended,
+                                              .program_ = through ? profile.anchor_ : std::filesystem::path{}};
   if (tracker) {
     marks.tracked_ = tracker->stop();
   }
@@ -395,10 +437,14 @@ auto run(request const& profile) -> result {
     if (report && report->anchor_) {
       marks.anchor_ = report->anchor_;
     }
-    if (!report || !report->anchor_) {
-      result.anchor_ = call_processes::anchor_state::unread;
-    } else if (report->failed_) {
+    // Where the anchor could not be started the program never ran, and nothing of the call is left to find but the trampoline's
+    // own: the call is made again, once, by the caller, unless it was ended from outside.
+    relaunch = !forced && result.outcome_ != outcome::timed_out && result.outcome_ != outcome::cancelled &&
+               anchor_failed_before_vendor(report);
+    if (report && report->failed_) {
       result.anchor_ = call_processes::anchor_state::failed;
+    } else if (!report || !report->anchor_) {
+      result.anchor_ = call_processes::anchor_state::unread;
     } else if (report->lost_ || !call_processes::anchor_valid(marks)) {
       result.anchor_ = call_processes::anchor_state::lost;
     } else {
@@ -429,14 +475,16 @@ auto run(request const& profile) -> result {
     if (result.outcome_ != outcome::unknown) {
       result.outcome_ = outcome::evidence_failure;
     }
-    return result;
+    return attempt{std::move(result), relaunch};
   }
   result.recording_sha256_ = cast_digest(profile.recording_, profile.recording_limit_);
   if (!result.recording_sha256_ && result.outcome_ != outcome::unknown) {
     result.outcome_ = outcome::evidence_failure;
   }
-  return result;
+  return attempt{std::move(result), relaunch};
 }
+
+} // namespace
 
 auto run_reviewed_exec(codex_request const& profile) -> result {
   using session_codex_rollout::launch_source;

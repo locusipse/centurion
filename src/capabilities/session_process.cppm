@@ -106,7 +106,8 @@ export struct result {
   call_processes::mark         mark_{call_processes::mark::none};               ///< How the call's processes were named.
   call_processes::anchor_state anchor_{call_processes::anchor_state::not_used}; ///< What became of the call's anchor.
   /// Why the call is tracked by descendants and not through an anchor: `symbols_missing`, `anchor_missing`, `report_missing`,
-  /// `argv_too_long` or `forced`; empty when it is not.
+  /// `argv_too_long`, `forced`, or `anchor_failed` when the anchor program could not start the call and the call was started
+  /// again; empty when it is not.
   std::string mark_reason_{};
 };
 

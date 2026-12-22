@@ -606,6 +606,38 @@ TEST_CASE("a process that called setsid under the anchor is found by its respons
   CHECK(calls::end_anchor(call.probe_));
 }
 
+TEST_CASE("a process the anchor holds that began after the window's end is still selected, and by that mark alone",
+          "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto call = start_anchored(mine, place, script_of("select(undef, undef, undef, 0.8);" + detaching_program(4, 1000), pids));
+  // The window ends now; the vendor program starts its processes after it.
+  call.probe_.ended_ = clock_type::now();
+  auto const ids     = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  auto selected = std::vector<calls::member>{};
+  for (auto round = 0; round < 100 && selected.size() < 4; ++round) {
+    selected = calls::selected(call.probe_);
+    std::this_thread::sleep_for(20ms);
+  }
+  // The plain child is in the call's group too, but the group is not named once the window has ended: all four are the
+  // anchor's.
+  for (auto const& found : selected) {
+    INFO("selected pid " << found.pid_);
+    REQUIRE(mine.ours(found.pid_));
+    CHECK(found.by_ == calls::found_by::responsible);
+  }
+  CHECK(selected.size() == 4);
+  auto const left = calls::end_counted(call.probe_, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(left.left_.empty());
+  CHECK(left.found_.size() == 4);
+  CHECK(calls::end_anchor(call.probe_));
+}
+
 TEST_CASE("every grandchild of a hundred double forks is found while the anchor lives", "[host][call_processes]") {
   auto const place = scratch{};
   auto       mine  = started{};

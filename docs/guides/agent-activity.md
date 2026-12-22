@@ -214,8 +214,7 @@ call is written to your own file.
 process that outlives it. When a call ends, whatever its outcome, for Claude and
 for Codex alike, the host ends the processes it can name as the call's with
 `SIGKILL`. It names a process as the call's only by what Centurion made true of
-it: it is yours, it began after the call did and before the host saw the call's
-leader end, and one of three marks holds. It is in the process group or the
+it: it is yours, it began after the call did, and one of three marks holds. It is in the process group or the
 session the host started the call in (`nohup` jobs and servers a command
 started there). Or the call's anchor is the process the system holds responsible
 for it: the host starts the vendor program through `centurion-call-anchor`, which
@@ -229,8 +228,8 @@ the process is one it saw, by the unique id the system gave it. It reads each of
 your processes' owner, group, session, start time and responsible process from
 the kernel, so a process that renamed itself is found the same. The start window
 matters because a group or session is named by its leader's process id: once no
-member is left, that number can belong to any process that starts later, and one
-that began after the call ended is never signalled. An anchor names processes only
+member is left, that number can belong to any process that starts later, so one that began
+after the call ended is never taken for the call's by them. An anchor names processes only
 while it is valid: alive, running the program the host started, with the unique
 id its report gave, and responsible for itself. The anchor is not counted among the call's
 processes. A process's sandbox profile, its working directory and the files it
@@ -246,7 +245,8 @@ or `not_used`), the ids of those left in `left_pids`, and whether the
 `.leftover` file or the `.unread` marker below was written; it is a warning
 when any process is left, the leader or the anchor could not be read or was
 lost, or on macOS the call had no anchor, in which case `fallback` says why
-(`anchor_missing`, `symbols_missing`, `report_missing`, `argv_too_long`). The
+(`anchor_missing`, `symbols_missing`, `report_missing`, `argv_too_long`, or `anchor_failed`
+when the anchor program could not start and the host started the call again). The
 counter `centurion.agent.call_processes` counts them by vendor and `state`
 (`found`, `ended`, `left`); the found ones are counted again by `found_by`. A call that found none says `found` 0, as when the terminal
 ended the group first. If a process cannot be ended, its id is written to
@@ -279,13 +279,16 @@ path; the call's own commands do not get this, and nothing of it reaches the cal
 The anchor needs two functions of macOS that no header declares, found by name at
 run time; a macOS that lacks them, or a host that cannot find the anchor program
 (`CENTURION_CALL_ANCHOR` names it, else it is the file beside the running
-program), starts the call as before and watches the leader's descendants instead.
+program), or finds that it cannot start it, starts the call as before (the second
+case after the first try, once) and watches the leader's descendants instead.
 That misses a process that forks and ends before the host has looked, which
 fast double forks do. Elsewhere than macOS only the group and the session name a
 call's processes. A process that keeps starting new processes (a fork loop) can
 outrun the signal and the looks made when the call ends, with the same result. The
 processes are looked for when the call ends: one that a surviving process of the call starts
-later is found only while the anchor names it, or if it is still in the call's group or session then. The
+later is found while the anchor names it, whenever it starts; by the group, the
+session or the host's watch it is found only if it began before the host saw the
+call's leader end, because those ids may be another process's by then. The
 start time is read from the system clock, so a clock set back during a call can
 hide a process. Neither the host's own group nor its own session is ever taken
 for a call's. The removal of an unchanged isolated worktree (git deleting the

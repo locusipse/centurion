@@ -122,18 +122,22 @@ auto own_path() -> std::string {
   return path;
 }
 
-/// The wait status of @p pid once it ends, for a process that is not this one's child: as a child's would be, an exit code or
-/// a signal is not available, so only the end is waited for. Where the process is gone already, it returns at once.
-void wait_for_end(int pid) {
+/// Waits for @p pid to end, for a process that is not this one's child: as a child's would be, an exit code or a signal is not
+/// available, so only the end is waited for. Where the process is gone already, or its id now names another process (@p unique
+/// is the unique id it had), it returns at once.
+void wait_for_end(int pid, std::optional<std::uint64_t> unique) {
   auto const queue = ::kqueue();
   if (queue < 0) {
     return;
   }
   struct kevent change{};
   EV_SET(&change, static_cast<std::uintptr_t>(pid), EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
-  struct kevent event{};
-  if (::kevent(queue, &change, 1, &event, 1, nullptr) < 0) {
-    // The process is gone (ESRCH) or cannot be watched: either way there is nothing to wait for.
+  // The id is watched first and the unique id read after: an id taken by another process before the watch began is told by
+  // the unique id, and one taken after it began is a process this watch does not name.
+  if (::kevent(queue, &change, 1, nullptr, 0, nullptr) == 0 && unique && calls::unique_id(pid) == unique) {
+    struct kevent event{};
+    while (::kevent(queue, nullptr, 0, &event, 1, nullptr) < 0 && errno == EINTR) {
+    }
   }
   ::close(queue);
 }
@@ -269,12 +273,13 @@ auto start_anchor(std::vector<std::string> const& arguments, int go_read, int st
   ::close(go_write);
 
   // What the anchor says: `vendor <pid>` once the program runs, then `exit <wait status>` when it ends.
-  auto text   = std::string{};
-  auto vendor = 0;
-  auto lost   = [&]() {
+  auto text          = std::string{};
+  auto vendor        = 0;
+  auto vendor_unique = std::optional<std::uint64_t>{};
+  auto lost          = [&]() {
     // The anchor ended: wait for the program, if it ran, so that the host's leader ends with it, and say so.
     if (vendor > 1) {
-      wait_for_end(vendor);
+      wait_for_end(vendor, vendor_unique);
     }
     write_all(report_fd, "anchor-lost\n");
     ::_exit(exit_lost);
@@ -297,6 +302,7 @@ auto start_anchor(std::vector<std::string> const& arguments, int go_read, int st
       words >> word;
       if (word == "vendor") {
         words >> vendor;
+        vendor_unique = vendor > 1 ? calls::unique_id(vendor) : std::nullopt;
       } else if (word == "failed") {
         auto step  = std::string{};
         auto error = 0;
