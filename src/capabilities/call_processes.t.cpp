@@ -7,7 +7,11 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdlib.h>
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -219,6 +223,81 @@ auto settled(calls::probe const& what, std::size_t count) -> std::vector<int> {
     found = calls::members(what);
   }
   return found;
+}
+
+
+/// A call started as the host starts it: the anchor program as the leader of a session of its own, running a vendor program that
+/// the test gives. The test is the leader's parent. The marks are what the host would build from the anchor's report.
+struct anchored {
+  pid_t        leader_{0};
+  calls::probe probe_{};
+};
+
+auto start_anchored(started& mine, scratch const& place, std::vector<std::string> vendor) -> anchored {
+  auto const report = place.path("report");
+  auto const before = clock_type::now();
+  auto const until  = std::chrono::duration_cast<std::chrono::seconds>((clock_type::now() + 120s).time_since_epoch()).count();
+  auto       words  = std::vector<std::string>{CENTURION_CALL_ANCHOR, "--report", report.string(), "--host",
+                                               std::to_string(::getpid()), "--until", std::to_string(until), "--"};
+  words.insert(words.end(), vendor.begin(), vendor.end());
+  auto argv = std::vector<char*>{};
+  for (auto& word : words) {
+    argv.push_back(word.data());
+  }
+  argv.push_back(nullptr);
+  auto const leader = ::fork();
+  REQUIRE(leader >= 0);
+  if (leader == 0) {
+    ::setsid();
+    ::execv(argv[0], argv.data());
+    ::_exit(126);
+  }
+  mine.add(leader);
+  auto out = anchored{.leader_ = leader};
+  for (auto wait = 0; wait < 600; ++wait) {
+    if (auto const read = calls::read_report(report); read && read->anchor_) {
+      mine.add(read->anchor_->pid_);
+      out.probe_ = {.group_   = leader,
+                    .started_ = before,
+                    .ended_   = clock_type::now() + 1h,
+                    .anchor_  = read->anchor_,
+                    .program_ = CENTURION_CALL_ANCHOR};
+      break;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  REQUIRE(out.probe_.anchor_);
+  return out;
+}
+
+/// The ids a vendor program wrote into @p file, once @p count of them are there or after ten seconds.
+auto written(std::filesystem::path const& file, std::size_t count) -> std::vector<int> {
+  auto ids = std::vector<int>{};
+  for (auto wait = 0; wait < 1000 && ids.size() < count; ++wait) {
+    ids.clear();
+    auto in = std::ifstream{file};
+    for (auto id = 0; in >> id;) {
+      ids.push_back(id);
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return ids;
+}
+
+/// A perl program that starts @p count processes that detach, one way each in turn, and writes each one's id to its first
+/// argument: a plain child, a child in a session of its own, a double fork, and a double fork with an empty environment. Each
+/// ends as `sleep`, so a hundred of them are light. @p pause makes the middle process of a double fork wait that many
+/// microseconds before it forks the last one, and @p linger keeps it that many microseconds after.
+auto detaching_program(std::size_t count, int pause, int linger = 0) -> std::string {
+  return "use POSIX; my ($f) = @ARGV; for my $i (0 .. " + std::to_string(count - 1) + ") { my $how = $i % 4; defined(my $a = fork) or die; "
+         "next if $a; POSIX::setsid() if $how >= 1; if ($how >= 2) { select(undef, undef, undef, " + std::to_string(pause) +
+         " / 1e6); defined(my $b = fork) or die; if ($b) { select(undef, undef, undef, " + std::to_string(linger) + " / 1e6); exit 0 } } %ENV = () if $how == 3; open(my $o, q(>>), $f) or die; "
+         "print $o \"$$\\n\"; close $o; exec q(/bin/sleep), q(120); } exit 0";
+}
+
+/// A scratch directory's own file for a name.
+auto script_of(std::string program, std::filesystem::path const& pids) -> std::vector<std::string> {
+  return {"/usr/bin/perl", "-e", std::move(program), pids.string()};
 }
 
 } // namespace
@@ -481,6 +560,291 @@ TEST_CASE("the hook for a test signals only a process the test recorded, and onl
   CHECK(alive(again));
   std::filesystem::remove_all(dir);
 }
+
+// The anchor is the process the system holds responsible for everything the vendor program starts, in whatever session, for as
+// long as it lives. A process that called `setsid` is in no group or session of the call and is found through it.
+TEST_CASE("a process that called setsid under the anchor is found by its responsible process", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(4, 1000), pids));
+  auto const ids   = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  auto selected = std::vector<calls::member>{};
+  for (auto round = 0; round < 100 && selected.size() < 4; ++round) {
+    selected = calls::selected(call.probe_);
+    std::this_thread::sleep_for(20ms);
+  }
+  for (auto const& found : selected) {
+    INFO("selected pid " << found.pid_);
+    REQUIRE(mine.ours(found.pid_));
+  }
+  // Every one is found. The plain child is in the call's group; the three that left the group and the session are found by
+  // their responsible process.
+  for (auto const pid : ids) {
+    CAPTURE(pid);
+    auto const at = std::ranges::find_if(selected, [&](calls::member const& entry) { return entry.pid_ == pid; });
+    REQUIRE(at != selected.end());
+    CHECK(calls::responsible_for(pid) == std::optional{call.probe_.anchor_->pid_});
+  }
+  CHECK(std::ranges::count_if(selected, [](calls::member const& entry) { return entry.by_ == calls::found_by::group; }) == 1);
+  CHECK(std::ranges::count_if(selected, [](calls::member const& entry) { return entry.by_ == calls::found_by::responsible; }) ==
+        3);
+  auto const left = calls::end_counted(call.probe_, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(left.left_.empty());
+  CHECK(sorted(left.found_) == sorted(ids));
+  CHECK(std::ranges::count(left.found_by_, calls::found_by::responsible) == 3);
+  for (auto const pid : ids) {
+    wait_gone(pid);
+    CHECK_FALSE(alive(pid));
+  }
+  CHECK(calls::end_anchor(call.probe_));
+}
+
+TEST_CASE("every grandchild of a hundred double forks is found while the anchor lives", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  // A hundred detached processes, a quarter of them with no pause at all between the forks, as a loop in a command can be.
+  auto const call = start_anchored(mine, place, script_of(detaching_program(100, 0), pids));
+  auto const ids  = written(pids, 100);
+  REQUIRE(ids.size() == 100);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  auto selected = calls::selected(call.probe_);
+  for (auto round = 0; round < 100 && selected.size() < ids.size(); ++round) {
+    std::this_thread::sleep_for(20ms);
+    selected = calls::selected(call.probe_);
+  }
+  for (auto const& found : selected) {
+    INFO("selected pid " << found.pid_);
+    REQUIRE(mine.ours(found.pid_));
+  }
+  auto found = std::vector<int>{};
+  for (auto const& entry : selected) {
+    found.push_back(entry.pid_);
+  }
+  CHECK(sorted(found) == sorted(ids));
+  auto const ended = calls::end_counted(call.probe_, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(ended.left_.empty());
+  CHECK(ended.found_.size() == ids.size());
+  CHECK(calls::end_anchor(call.probe_));
+}
+
+// What the call's anchor is not responsible for is never found, whatever the owner runs at the same time: the test's own
+// processes, one that disclaimed the responsibility itself, one a service of the system started.
+TEST_CASE("a process outside the anchor's tree is never found", "[host][call_processes]") {
+  auto const place   = scratch{};
+  auto       mine    = started{};
+  auto const pids    = place.path("pids");
+  auto const inner   = place.path("inner");
+  auto const nested  = place.path("nested");
+  // The vendor program starts another anchor, which disclaims the responsibility again: what that one starts is its own.
+  auto const script = "echo $$ >> " + pids.string() +
+                      "; /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' " CENTURION_CALL_ANCHOR " --report " + inner.string() +
+                      " --host $$ --until " +
+                      std::to_string(std::chrono::duration_cast<std::chrono::seconds>((clock_type::now() + 100s).time_since_epoch()).count()) +
+                      " -- /bin/sh -c 'echo $$ >> " + nested.string() + "; exec /bin/sleep 60' & wait";
+  auto const outside = mine.spawn({.session_ = true});
+  auto const plain   = mine.spawn();
+  auto const call    = start_anchored(mine, place, {"/bin/sh", "-c", script});
+  auto const nest    = written(nested, 1);
+  REQUIRE(nest.size() == 1);
+  mine.add(nest.front());
+  if (auto const report = calls::read_report(inner); report && report->anchor_) {
+    mine.add(report->anchor_->pid_);
+  }
+  std::this_thread::sleep_for(200ms);
+  // The vendor program's own shell and the inner trampoline are the call's and are selected; none is signalled here.
+  auto const found = calls::members(call.probe_);
+  CHECK_FALSE(holds(found, outside));
+  CHECK_FALSE(holds(found, plain));
+  CHECK_FALSE(holds(found, nest.front()));
+  CHECK_FALSE(holds(found, ::getpid()));
+  CHECK(calls::responsible_for(nest.front()) != std::optional{call.probe_.anchor_->pid_});
+  CHECK(mine.ours(outside));
+  CHECK(mine.ours(plain));
+  CHECK(mine.ours(nest.front()));
+  CHECK(calls::end_anchor(call.probe_));
+}
+
+TEST_CASE("a job the system's launcher started is not the anchor's", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const label = "centurion.test." + centurion::engine::crypto::random_hex_token().substr(0, 16);
+  auto const call  = start_anchored(mine, place, {"/bin/sh", "-c", "sleep 30"});
+  if (std::system(("/bin/launchctl submit -l " + label + " -- /bin/sleep 60 >/dev/null 2>&1").c_str()) != 0) {
+    SKIP("the system's launcher does not accept a job here");
+  }
+  // The job is removed by its own label, which only this test knows.
+  auto const remove = [&] { std::system(("/bin/launchctl remove " + label + " >/dev/null 2>&1").c_str()); };
+  auto       pid    = 0;
+  for (auto wait = 0; wait < 50 && pid == 0; ++wait) {
+    auto const pipe = ::popen(("/bin/launchctl list " + label + " 2>/dev/null").c_str(), "r");
+    auto       text = std::string{};
+    if (pipe != nullptr) {
+      auto buffer = std::array<char, 512>{};
+      while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
+        text += buffer.data();
+      }
+      ::pclose(pipe);
+    }
+    if (auto const at = text.find("\"PID\" = "); at != std::string::npos) {
+      pid = std::atoi(text.c_str() + at + 8);
+    }
+    std::this_thread::sleep_for(100ms);
+  }
+  if (pid == 0) {
+    remove();
+    SKIP("the job did not start");
+  }
+  auto const found = calls::members(call.probe_);
+  CHECK_FALSE(holds(found, pid));
+  CHECK(calls::responsible_for(pid) != std::optional{call.probe_.anchor_->pid_});
+  remove();
+  CHECK(calls::end_anchor(call.probe_));
+}
+
+TEST_CASE("once the anchor has ended its mark selects nothing, and the loss is reported", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(4, 1000), pids));
+  auto const ids   = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  CHECK(calls::anchor_valid(call.probe_));
+  REQUIRE(mine.kill_ours(call.probe_.anchor_->pid_));
+  for (auto wait = 0; wait < 100 && calls::anchor_valid(call.probe_); ++wait) {
+    std::this_thread::sleep_for(20ms);
+  }
+  CHECK_FALSE(calls::anchor_valid(call.probe_));
+  // The group of the call is empty by now; what the anchor held is attributed to each process itself again.
+  for (auto const pid : ids) {
+    CHECK(calls::responsible_for(pid) != std::optional{call.probe_.anchor_->pid_});
+  }
+  auto marks    = call.probe_;
+  marks.group_  = 0;
+  CHECK(calls::members(marks).empty());
+  CHECK(calls::end_anchor(marks));
+  for (auto const pid : ids) {
+    CHECK(mine.ours(pid));
+  }
+}
+
+TEST_CASE("an anchor whose unique id differs is no anchor", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(4, 1000), pids));
+  auto const ids   = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  CHECK_FALSE(calls::members(call.probe_).empty());
+  auto marks = call.probe_;
+  marks.anchor_->unique_ += 1;
+  marks.group_ = 0;
+  CHECK_FALSE(calls::anchor_valid(marks));
+  CHECK(calls::members(marks).empty());
+  // It is not ended either: a process that is not the anchor is not the host's to kill.
+  CHECK(calls::end_anchor(marks));
+  CHECK(mine.ours(call.probe_.anchor_->pid_));
+  // The program must be the one the host started.
+  marks         = call.probe_;
+  marks.program_ = "/bin/sleep";
+  CHECK_FALSE(calls::anchor_valid(marks));
+  CHECK(calls::anchor_valid(call.probe_));
+}
+
+TEST_CASE("the anchor is never selected and is ended after the call's processes", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(4, 1000), pids));
+  auto const ids   = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  auto const anchor = call.probe_.anchor_->pid_;
+  // The anchor is in the call's session, which names the call's leader; it is still not selected.
+  CHECK(::getsid(anchor) == call.leader_);
+  auto sent = std::vector<int>{};
+  auto const ended = calls::end_counted(call.probe_, [&](int pid) {
+    sent.push_back(pid);
+    return mine.kill_ours(pid);
+  });
+  CHECK_FALSE(holds(sent, anchor));
+  CHECK_FALSE(holds(ended.found_, anchor));
+  CHECK(alive(anchor));
+  CHECK(calls::anchor_valid(call.probe_));
+  CHECK(calls::end_anchor(call.probe_));
+  wait_gone(anchor);
+  CHECK_FALSE(alive(anchor));
+}
+
+// The second mark, for a call started without an anchor: the host watches the leader's descendants as they start, and names a
+// process by the unique id it saw. The middle process of a double fork lives long enough to be seen here.
+TEST_CASE("without the responsibility symbols a setsid child is found as a descendant", "[host][call_processes]") {
+  auto const place  = scratch{};
+  auto       mine   = started{};
+  auto const pids   = place.path("pids");
+  auto const before = clock_type::now();
+  auto       words  = script_of(detaching_program(4, 100'000, 50'000), pids);
+  auto       argv   = std::vector<char*>{};
+  for (auto& word : words) {
+    argv.push_back(word.data());
+  }
+  argv.push_back(nullptr);
+  auto const leader = ::fork();
+  REQUIRE(leader >= 0);
+  if (leader == 0) {
+    ::setsid();
+    ::execv(argv[0], argv.data());
+    ::_exit(126);
+  }
+  mine.add(leader);
+  auto watch = calls::tracker{leader};
+  auto const ids = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  auto marks = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = watch.stop()};
+  auto selected = calls::selected(marks);
+  // The middle processes of the double forks are the leader's descendants too, and may still be there: they are the call's, and
+  // the test did not record them, so it signals none of them.
+  // The plain child is found as the leader's descendant, and so are the ones that went on through a session of their own.
+  for (auto const pid : ids) {
+    CAPTURE(pid);
+    auto const at = std::ranges::find_if(selected, [&](calls::member const& entry) { return entry.pid_ == pid; });
+    REQUIRE(at != selected.end());
+    CHECK(at->by_ == calls::found_by::descendant);
+  }
+  CHECK(calls::end(marks, [&](int pid) { return mine.ours(pid) && ::kill(pid, SIGKILL) == 0; }).size() <= 4);
+}
+
+TEST_CASE("a tracked pid whose unique id changed is not selected", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const other  = mine.spawn({.session_ = true});
+  auto const unique = calls::unique_id(other);
+  REQUIRE(unique);
+  auto marks = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = {{other, *unique}}};
+  CHECK(calls::members(marks) == std::vector<int>{other});
+  marks.tracked_.front().unique_ += 1;
+  CHECK(calls::members(marks).empty());
+  CHECK(alive(other));
+}
+
 #else
 TEST_CASE("no process of a call is found where no mark names one", "[host][call_processes]") {
   CHECK(centurion::capabilities::call_processes::members({}).empty());
