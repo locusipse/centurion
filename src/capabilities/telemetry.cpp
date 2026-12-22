@@ -566,6 +566,8 @@ public:
       {
         auto const sandbox =
             mark.sandbox_ ? closed(mark.sandbox_->sandbox_, {"claude_sandbox", "codex_profile", "none"}) : std::string{"none"};
+        // The fields hold views: the words they name must outlive the records.
+        auto const layer = command_layer("unknown");
         for (auto const& failed : tools.failed_) {
           auto fields =
               std::vector<log::field>{{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"index", failed.index_}};
@@ -573,7 +575,7 @@ public:
             fields.emplace_back("exit_code", *failed.exit_code_);
           }
           fields.emplace_back("sandbox", sandbox);
-          fields.emplace_back("layer", command_layer("unknown"));
+          fields.emplace_back("layer", layer);
           log::emit(log::level::info, agent_log.component(), "agent command failed", fields, in_span);
         }
       }
@@ -1064,6 +1066,7 @@ void call_processes_ended(engine::capability::capability_context const& context,
   auto const omitted      = static_cast<std::int64_t>(end.entries_.size() > listed ? end.entries_.size() - listed : 0);
   auto const gone_omitted = static_cast<std::int64_t>(end.gone_.size() > listed ? end.gone_.size() - listed : 0);
   auto const gone_total   = static_cast<std::int64_t>(end.gone_.size());
+  auto const observed     = closed(end.observed_, {"tracked", "polled", "none"});
   auto const fields       = std::vector<log::field>{log::field{"run_id", context.run_id_},
                                                     log::field{"attempt_id", context.attempt_id_},
                                                     log::field{"vendor", end.vendor_},
@@ -1081,7 +1084,7 @@ void call_processes_ended(engine::capability::capability_context const& context,
                                                     log::field{"processes_omitted", omitted},
                                                     log::field{"gone", gone},
                                                     log::field{"gone_omitted", gone_omitted},
-                                                    log::field{"observed", closed(end.observed_, {"tracked", "polled", "none"})},
+                                                    log::field{"observed", observed},
                                                     log::field{"poll_ms", end.poll_ms_}};
   log::emit(left > 0 || end.unread_marked_ || lost_anchor || without_anchor ? log::level::warn : log::level::info,
             agent_log.component(), "agent call processes ended", fields, trace_of(context));
