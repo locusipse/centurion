@@ -176,6 +176,7 @@ def stop(proc, group):
     deadline = time.monotonic() + 5
     while True:
         proc.poll()  # reaps the leader, so a group of nothing but zombies is seen as gone
+        assert group == proc.pid, "only the group this runner started is signalled"
         try:
             os.killpg(group, signal.SIGKILL if time.monotonic() > deadline else signal.SIGTERM)
         except (ProcessLookupError, PermissionError):

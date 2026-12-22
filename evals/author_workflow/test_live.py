@@ -296,6 +296,14 @@ class ExecuteTest(unittest.TestCase):
             self.assertEqual((os.path.basename(path), used), ("rollout-b.jsonl", 1234))
             self.assertEqual(hosts.rollout_tokens(home, os.path.join(work, "none"), time.time() - 5), (None, 0))
 
+    def test_it_signals_no_group_but_the_one_it_started(self):
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        with self.assertRaises(AssertionError):
+            live.stop(proc, os.getpgrp())
+        self.assertIsNone(proc.poll(), "the process was not signalled")
+
     def test_a_program_that_is_not_there_is_reported(self):
         code, _, err, _ = live.execute(["/no/such/program"], None, dict(os.environ), 5)
         self.assertEqual(code, "unavailable")

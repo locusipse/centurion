@@ -108,7 +108,8 @@ refuses to start unless all of this holds:
   is read from the session's rollout file, which Codex appends a cumulative `token_count` to after each model
   response (the session is kept, no `--ephemeral`, and found by the trial's `work/` folder). The runner polls it
   every second and ends the Codex process group it started when the count passes the ceiling (`token_ceiling`); the
-  30-minute timeout also applies, and a trial whose own final events report more fails the same way;
+  30-minute timeout also applies, and a trial whose own final events report more fails the same way.
+  Each Codex trial leaves its session file in `~/.codex/sessions` (Codex writes it; the runner only reads it);
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is set and something answers there, so the run is observed.
 
 `--dry-run` prints the plan and each command and starts nothing. The hosts run with no key in their environment (they
