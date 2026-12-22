@@ -291,11 +291,29 @@ struct refusal {
   std::string_view layer_;
 };
 
+/// A command of an agent call that the vendor reports as failed. Its text is never read, only its place and its exit code.
+struct failed_command {
+  std::int64_t                index_{};
+  std::optional<std::int64_t> exit_code_{};
+};
+
+/// The layers that may be named for a failed command. The host reads the vendor's result and not the operating system's, so
+/// it cannot tell which layer stopped a command, and the only word is `unknown`.
+constexpr auto command_layers = std::array<std::string_view, 1>{"unknown"};
+
+/// The layer of a failed command as a label: one of `command_layers`, else `other`.
+auto command_layer(std::string_view layer) -> std::string {
+  return std::ranges::find(command_layers, layer) != command_layers.end() ? std::string{layer} : std::string{"other"};
+}
+
 /// The refusals an agent call's result reports, in order, and how many tool uses it lists other than Bash plus its
 /// commands. A tool's name and a command's status are read; targets and command texts never are.
 struct tool_counts {
   std::vector<refusal> denied_;
   std::int64_t         uses_{};
+  /// The commands the vendor reports as failed, by their place in the call's `commands`: no refusal, and the layer that
+  /// stopped one, if any did, is not known to the host.
+  std::vector<failed_command> failed_;
 };
 
 auto tools_of(json::value result, std::string_view vendor) -> tool_counts {
@@ -307,10 +325,20 @@ auto tools_of(json::value result, std::string_view vendor) -> tool_counts {
   }
   // A denied command is in `commands` and not in `permission_denials`: it does not end the call.
   if (auto commands = result.at_key("commands").and_then([](json::value v) { return v.get_array(); })) {
+    auto index = std::int64_t{0};
     for (auto const command : *commands) {
       if (text_at(command, "status") == std::optional<std::string>{"denied"}) {
         out.denied_.push_back(vendor == "codex" ? refusal{"command", "sandbox"} : refusal{"Bash", "permission_rule"});
+      } else if (text_at(command, "status") == std::optional<std::string>{"failed"}) {
+        auto code = std::optional<std::int64_t>{};
+        if (auto exit = command.at_key("exit_code")) {
+          if (auto number = exit->get<std::int64_t>()) {
+            code = *number;
+          }
+        }
+        out.failed_.push_back({index, code});
       }
+      ++index;
     }
   }
   for (auto const key : {"tools", "commands"}) {
@@ -535,6 +563,20 @@ public:
                                                          {"tool", refused.tool_},
                                                          {"layer", refused.layer_}});
       }
+      {
+        auto const sandbox =
+            mark.sandbox_ ? closed(mark.sandbox_->sandbox_, {"claude_sandbox", "codex_profile", "none"}) : std::string{"none"};
+        for (auto const& failed : tools.failed_) {
+          auto fields =
+              std::vector<log::field>{{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"index", failed.index_}};
+          if (failed.exit_code_) {
+            fields.emplace_back("exit_code", *failed.exit_code_);
+          }
+          fields.emplace_back("sandbox", sandbox);
+          fields.emplace_back("layer", command_layer("unknown"));
+          log::emit(log::level::info, agent_log.component(), "agent command failed", fields, in_span);
+        }
+      }
       if (result.failed_) {
         agent_log.in(in_span).error("agent run failed", {{"run_id", run_id},
                                                          {"attempt_id", attempt},
@@ -677,6 +719,10 @@ public:
           }
           attributes.push_back(text("ended_by", std::string{end.ended_by_}));
           attributes.push_back(otel::attribute{.key_ = "host_pid", .value_ = host_pid});
+          if (!tools.failed_.empty()) {
+            attributes.push_back(
+                otel::attribute{.key_ = "commands_failed", .value_ = static_cast<std::int64_t>(tools.failed_.size())});
+          }
         }
       }
       // In a resumed run: whether the call was answered from the earlier run, and if it ran live, why.
@@ -735,6 +781,14 @@ public:
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
                           {text("vendor", vendor_label(vendor)), text("tool", tool_label(refused.tool_)),
                            text("layer", std::string{refused.layer_})}));
+      }
+      for (auto const& failed : tools.failed_) {
+        static_cast<void>(failed);
+        otel::emit(
+            metric("centurion.agent.command_failures", "{failure}", otel::instrument::counter, 1,
+                   {text("vendor", vendor_label(vendor)),
+                    text("sandbox", mark.sandbox_ ? closed(mark.sandbox_->sandbox_, {"claude_sandbox", "codex_profile", "none"})
+                                                  : std::string{"none"})}));
       }
       if (ended && !ended->passed()) {
         otel::emit(metric("centurion.exec.failures", "{failure}", otel::instrument::counter, 1,
