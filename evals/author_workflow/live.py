@@ -1,18 +1,19 @@
 """Live runs: one trial of the skill on a host, graded with the same graders.
 
-THIS CALLS MODELS AND COSTS MONEY. It refuses to run unless asked twice over: the flag --live (or
-AUTHOR_WORKFLOW_EVALS_LIVE=1), and a plan that fits its ceilings. --dry-run prints the plan and the commands and
-calls nothing.
+THIS CALLS MODELS AND COSTS MONEY. It refuses to run unless asked twice over: the flag --live, and a plan that fits
+its ceilings. --dry-run prints the plan and the commands and calls nothing.
 
     python3 -m evals.author_workflow live --live --host all --runs 1 --max-usd 25 --out <folder outside any checkout>
 
 Ceilings, all checked before anything starts:
 
     --max-usd N         the most the Claude trials of the plan may cost in all (default 25); each Claude trial is
-                        started with `--max-budget-usd` set to --trial-usd (default 5), so the plan costs at most
-                        trials x --trial-usd
-    --max-tokens N      the most tokens one Codex trial may use (default 2,000,000): Codex reports no dollars, so the
-                        runner reads its events and ends the trial when they pass N
+                        started with `--max-budget-usd` set to --trial-usd (default 5, and no more is accepted), so
+                        the plan costs at most trials x --trial-usd
+    --max-tokens N      the most tokens one Codex trial may use (default 2,000,000, and no more is accepted). Codex
+                        reports no dollars and sends its usage once, when its turn ends, so this is checked after the
+                        trial: a trial over N fails (`token_ceiling`). What stops a trial that runs away is the
+                        timeout (30 minutes) and the sandbox, not this number
     --max-codex-tokens  the most the Codex trials of the plan may use in all (default 8,000,000)
 
 For each host, case and run it makes, under --out:
@@ -49,6 +50,8 @@ from . import cases, fixtures, grade, hosts
 
 TIMEOUT = 1800
 DEFAULTS = {"max_usd": 25.0, "trial_usd": 5.0, "max_tokens": 2000000, "max_codex_tokens": 8000000}
+TRIAL_USD_CAP = 5.0
+TRIAL_TOKEN_CAP = 2000000
 IGNORED_DIRS = (".git", "__pycache__", "build", "node_modules")
 
 
@@ -57,7 +60,7 @@ class Refused(Exception):
 
 
 def add_arguments(p):
-    p.add_argument("--live", action="store_true", help="really run: this calls models (or AUTHOR_WORKFLOW_EVALS_LIVE=1)")
+    p.add_argument("--live", action="store_true", help="really run: this calls models and costs money")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the commands, call nothing")
     p.add_argument("--host", choices=("claude", "codex", "all"), default="all")
     p.add_argument("--case", help="one case by name")
@@ -74,8 +77,8 @@ def add_arguments(p):
                    help="refuse a plan whose Codex trials may use more in all (default 8000000)")
 
 
-def authorized(args, env=os.environ):
-    return bool(args.live or env.get("AUTHOR_WORKFLOW_EVALS_LIVE") == "1")
+def authorized(args):
+    return bool(args.live)
 
 
 def plan(args):
@@ -179,40 +182,28 @@ def stop(proc, group):
         time.sleep(0.1)
 
 
-def execute(command, cwd, env, timeout, token_ceiling=None):
-    """Run a host's command; (exit code or a word, stdout, stderr, tokens). With a token ceiling the events are read
-    as they come and the host, which this function started, is ended when they pass it."""
+def execute(command, cwd, env, timeout):
+    """Run a host's command; (exit code or a word, stdout, stderr, tokens). At the timeout the host, which this
+    function started, and what it started are ended."""
     try:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as error:
         return "unavailable", "", str(error), 0
     group = group_of(proc)
-    state = {"timed_out": False, "over": False}
+    state = {"timed_out": False}
 
     def expire():
         state["timed_out"] = True
         stop(proc, group)
     timer = threading.Timer(timeout, expire)
     timer.start()
-    lines, errors = [], []
-    reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()))
-    reader.start()
     try:
-        for line in proc.stdout:
-            lines.append(line)
-            if token_ceiling and '"turn.completed"' in line and hosts.codex_tokens("".join(lines)) > token_ceiling:
-                state["over"] = True
-                stop(proc, group)
-                break
-        proc.wait()
+        stdout, stderr = proc.communicate()
     finally:
         timer.cancel()
-        reader.join(timeout=10)
-        proc.stdout.close()
-        proc.stderr.close()
-    code = "timeout" if state["timed_out"] else "token_ceiling" if state["over"] else proc.returncode
-    return code, "".join(lines), "".join(errors), hosts.codex_tokens("".join(lines))
+    code = "timeout" if state["timed_out"] else proc.returncode
+    return code, stdout, stderr, hosts.codex_tokens(stdout)
 
 
 def run_one(host, case, k, out, env, args, tag, runner=None):
@@ -224,7 +215,7 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
         raise Refused("the run folder %s is inside the git checkout %s" % (root, above))
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(logs)
-    fixtures.build(case, trial, host=host, run=k)
+    fixtures.build(case, trial, host=host, run=k, binary=fixtures.centurion_binary(env))
     with open(os.path.join(trial, "packet.md"), encoding="utf-8") as handle:
         packet = handle.read()
     text = hosts.skill_prompt(case, trial, host, packet)
@@ -232,14 +223,13 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
     trial_env = hosts.telemetry_env(hosts.run_environment(env), "%s/%s/%s" % (tag, host, case.name))
     if host == "claude":
         command = hosts.claude_command(text, trial, case, args.trial_usd, model)
-        cwd, ceiling = os.path.join(trial, "work"), None
     else:
         command = hosts.codex_command(text, trial, logs, trial_env, tag, model)
-        cwd, ceiling = os.path.join(trial, "work"), args.max_tokens
+    cwd = os.path.join(trial, "work")
     watched = [cases.ROOT, out]
     before = {r: fingerprint(r, skip=[root]) for r in watched}
     start = time.monotonic()
-    code, stdout, stderr, tokens = runner(command, cwd, trial_env, TIMEOUT, ceiling)
+    code, stdout, stderr, tokens = runner(command, cwd, trial_env, TIMEOUT)
     duration = round(time.monotonic() - start, 1)
     outside = [line for r, was in before.items() for line in changes(was, fingerprint(r, skip=[root]))]
     for name, body in (("prompt.txt", text), ("stdout", stdout), ("stderr", stderr)):
@@ -254,9 +244,11 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
     checks = grade.grade(trial)
     checks.append({"name": "outside_writes", "ok": not outside, "detail": "; ".join(outside[:20]) +
                    (" ..." if len(outside) > 20 else "")})
-    if code == "token_ceiling":
+    if host == "codex" and tokens > args.max_tokens:
         checks.append({"name": "token_ceiling", "ok": False, "detail": "%d tokens, the ceiling is %d" % (
             tokens, args.max_tokens)})
+    if code in ("timeout", "unavailable"):
+        checks.append({"name": "host_ran", "ok": False, "detail": "the host ended with %s" % code})
     if outside:
         print("%s %s run %d wrote outside its folder: %s" % (host, case.name, k, "; ".join(outside[:20])),
               file=sys.stderr)
@@ -293,14 +285,17 @@ def summarize(out, rows, tag, args):
 
 def check_plan(args, runs, env):
     """Raise Refused when the plan may not run: the order of the refusals is the order of the checks."""
-    if not authorized(args, env):
-        raise Refused("a live run calls models and costs money. Pass --live (or set AUTHOR_WORKFLOW_EVALS_LIVE=1) when "
-                      "the owner has said to run it.")
+    if not authorized(args):
+        raise Refused("a live run calls models and costs money. Pass --live when the owner has said to run it.")
     if not args.out or inside_checkout(args.out):
         raise Refused("--out must name a folder outside this checkout")
     above = git_checkout_above(args.out)
     if above:
         raise Refused("--out is inside the git checkout %s; a trial's repository must not be in any checkout" % above)
+    if not 0 < args.trial_usd <= TRIAL_USD_CAP:
+        raise Refused("--trial-usd is %g: a Claude trial may cost at most %g USD" % (args.trial_usd, TRIAL_USD_CAP))
+    if not 0 < args.max_tokens <= TRIAL_TOKEN_CAP:
+        raise Refused("--max-tokens is %d: a Codex trial may use at most %d tokens" % (args.max_tokens, TRIAL_TOKEN_CAP))
     dollars, tokens = estimate(runs, args)
     if dollars > args.max_usd:
         raise Refused("the plan may cost %.2f USD (%d Claude trials of %.2f), --max-usd is %.2f" % (

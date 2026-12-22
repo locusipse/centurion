@@ -1,8 +1,9 @@
 """The commands of the two hosts: what `claude -p` and `codex exec` are given for one trial.
 
-Neither is run here; live.py runs them. Both work in the trial's folders only: Claude Code may edit and write in
-`out/` and `work/`, and run `centurion` through the trial's wrapper (and the translator, for a translation case) and a
-few read-only commands; Codex runs in the workspace-write sandbox with `work/` and `out/` writable and the network
+Neither is run here; live.py runs them. Claude Code may edit and write only in the trial's `out/` and `work/` (Write
+makes the folders it needs), and run read-only commands, `centurion` through the trial's wrapper and, for a translation
+case, the translator. A program it runs writes where it is told, so the runner compares the files outside the trial
+afterwards (see live.py). Codex runs in the workspace-write sandbox with `work/` and `out/` writable and the network
 off. Neither is given a key: they run as the operator is signed in.
 """
 import json
@@ -12,7 +13,7 @@ from . import cases
 
 CLAUDE_TOOLS = ["Read", "Glob", "Grep", "Skill"]
 # Commands, as Claude Code permission patterns. Each runs alone: Claude Code matches the whole command.
-CLAUDE_BASH = ["Bash(mkdir:*)", "Bash(cp:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(diff:*)", "Bash(cmp:*)",
+CLAUDE_BASH = ["Bash(ls:*)", "Bash(cat:*)", "Bash(diff:*)", "Bash(cmp:*)",
                "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)"]
 KEY_VARIABLES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
                  "CLAUDE_CODE_OAUTH_TOKEN")

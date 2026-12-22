@@ -200,11 +200,16 @@ def saved_trial(case, kind, trial, binary=None):
     files of `recorded/<case>/<kind>/out` laid over it (a failing candidate holds only what it does differently).
     The spec snapshot is the case's spec, copied byte for byte, so no saved candidate holds a copy of its own."""
     build(case, trial, host="saved", binary=binary)
+    lay_saved(case, kind, trial)
+    return trial
+
+
+def lay_saved(case, kind, trial):
+    """Put the saved candidate `kind` into the trial's out/ (see saved_trial)."""
     shutil.copy(case.spec_path, os.path.join(trial, "out", "spec.md"))
     adopt(trial, os.path.join(case.recorded, "pass", "out"))
     if kind != "pass":
         adopt(trial, os.path.join(case.recorded, kind, "out"))
-    return trial
 
 
 def read(trial):

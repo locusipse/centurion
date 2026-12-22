@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from . import cases, fixtures, hosts, live
 from .support import binary, needs_binary
@@ -61,10 +62,12 @@ class RefusalTest(unittest.TestCase):
         self.assertIn("--live", err)
         self.assertFalse(os.path.exists(self.out))
 
-    def test_the_environment_can_stand_for_the_flag_but_nothing_else_does(self):
-        self.assertTrue(live.authorized(arguments(), {"AUTHOR_WORKFLOW_EVALS_LIVE": "1"}))
-        self.assertFalse(live.authorized(arguments(), {"AUTHOR_WORKFLOW_EVALS_LIVE": "yes"}))
-        self.assertFalse(live.authorized(arguments(), {}))
+    def test_only_the_flag_arms_it_and_the_environment_does_not(self):
+        self.assertTrue(live.authorized(arguments("--live")))
+        self.assertFalse(live.authorized(arguments()))
+        code, err = run_main(arguments("--out", self.out), dict(self.env, AUTHOR_WORKFLOW_EVALS_LIVE="1"))
+        self.assertEqual(code, 2)
+        self.assertIn("--live", err)
 
     def test_it_refuses_an_out_folder_inside_this_checkout(self):
         code, err = run_main(arguments("--live", "--out", os.path.join(cases.ROOT, "scratch-evals")), self.env)
@@ -102,10 +105,21 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--max-codex-tokens is 8000000", err)
 
-    def test_a_larger_trial_budget_raises_the_estimate(self):
-        code, err = self.refused("--host", "claude", "--trial-usd", "10", "--max-usd", "25")
+    def test_it_refuses_a_trial_budget_above_the_owners_cap(self):
+        code, err = self.refused("--host", "claude", "--trial-usd", "6", "--max-usd", "100")
         self.assertEqual(code, 2)
-        self.assertIn("40.00 USD", err)
+        self.assertIn("at most 5 USD", err)
+        code, err = self.refused("--host", "claude", "--trial-usd", "0", "--max-usd", "100")
+        self.assertEqual(code, 2)
+
+    def test_it_refuses_a_codex_ceiling_above_the_owners_cap(self):
+        code, err = self.refused("--host", "codex", "--max-tokens", "2000001", "--max-codex-tokens", "99999999")
+        self.assertEqual(code, 2)
+        self.assertIn("at most 2000000 tokens", err)
+
+    def test_a_smaller_trial_budget_lowers_the_estimate(self):
+        args = arguments("--live", "--out", self.out, "--trial-usd", "2")
+        self.assertEqual(live.estimate(live.plan(args), args)[0], 8.0)
 
     def test_it_refuses_without_an_observed_run(self):
         code, err = self.refused(env={"PATH": os.environ["PATH"]})
@@ -152,6 +166,8 @@ class CommandTest(unittest.TestCase):
         self.assertIn("Edit(//runs/claude/translate/run-1/trial/out/**)", allowed)
         self.assertIn("Write(//runs/claude/translate/run-1/trial/work/**)", allowed)
         self.assertNotIn("Bash", allowed, "no unrestricted Bash")
+        self.assertEqual([a for a in allowed if a.startswith(("Bash(cp", "Bash(mkdir", "Bash(rsync", "Bash(mv", "Bash(rm"))],
+                         [], "no command that writes where it is told: Write makes files and folders")
         self.assertEqual([a for a in allowed if a.startswith(("Edit(", "Write(")) and "/repo" in a], [])
         self.assertIn("Bash(%s/tools/centurion:*)" % self.trial, allowed)
         self.assertTrue(any("js2lua.py" in a for a in allowed), "a translation case may run the translator")
@@ -220,14 +236,13 @@ class ExecuteTest(unittest.TestCase):
         code, out, err, tokens = live.execute(["sh", "-c", "echo hi; echo oops >&2"], None, dict(os.environ), 30)
         self.assertEqual((code, out, err, tokens), (0, "hi\n", "oops\n", 0))
 
-    def test_it_ends_a_command_that_passes_the_token_ceiling_and_only_that_command(self):
+    def test_it_reads_the_tokens_of_the_turns_that_ended(self):
         line = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 900, "output_tokens": 200}})
-        script = "echo '%s'; sleep 30" % line
-        code, out, err, tokens = live.execute(["sh", "-c", script], None, dict(os.environ), 60, token_ceiling=1000)
-        self.assertEqual((code, tokens), ("token_ceiling", 1100))
+        code, out, err, tokens = live.execute(["sh", "-c", "echo '%s'" % line], None, dict(os.environ), 30)
+        self.assertEqual((code, tokens), (0, 1100))
 
-    def test_it_ends_a_command_that_runs_too_long(self):
-        code, _, _, _ = live.execute(["sh", "-c", "sleep 30"], None, dict(os.environ), 1)
+    def test_it_ends_a_command_that_runs_too_long_and_what_it_started(self):
+        code, _, _, _ = live.execute(["sh", "-c", "echo x; sleep 30"], None, dict(os.environ), 1)
         self.assertEqual(code, "timeout")
 
     def test_a_program_that_is_not_there_is_reported(self):
@@ -247,16 +262,18 @@ class WholeRunTest(unittest.TestCase):
         self.addCleanup(self.listener.__exit__)
         self.env = {"OTEL_EXPORTER_OTLP_ENDPOINT": self.listener.endpoint, "PATH": os.environ["PATH"],
                     "CENTURION_BIN": binary()}
+        # The tests never start a real claude or codex, not even for its version.
+        patch = mock.patch.object(live, "version", side_effect=lambda cli: "stand-in %s 0" % cli)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def stand_in(self, kind, also=None):
         """A runner that, instead of calling a host, copies the saved candidate `kind` into the trial's out/ (the
         trial folder is the `-C` or `cwd` it is given) and then does `also`."""
-        def runner(command, cwd, env, timeout, ceiling):
+        def runner(command, cwd, env, timeout):
             trial = os.path.dirname(cwd)
             case = fixtures.read(trial)[0]
-            fixtures.adopt(trial, os.path.join(case.recorded, "pass", "out"))
-            if kind != "pass":
-                fixtures.adopt(trial, os.path.join(case.recorded, kind, "out"))
+            fixtures.lay_saved(case, kind, trial)
             if also:
                 also(trial)
             return 0, json.dumps({"type": "result", "total_cost_usd": 0.5}), "", 1234
@@ -276,6 +293,7 @@ class WholeRunTest(unittest.TestCase):
         with open(os.path.join(root, "result.json")) as handle:
             result = json.load(handle)
         self.assertEqual(result["cost_usd"], 0.5)
+        self.assertEqual(result["version"], "stand-in claude 0")
         self.assertEqual(result["tag"], "t1")
         self.assertNotIn("PROMPT", json.dumps(result["command"]))
         self.assertIn("<prompt>", result["command"])
@@ -327,12 +345,12 @@ class WholeRunTest(unittest.TestCase):
             checks = json.load(handle)
         self.assertEqual([c["name"] for c in checks if not c["ok"]], ["outside_writes"])
 
-    def test_a_host_that_passes_the_token_ceiling_fails_its_trial(self):
-        def runner(command, cwd, env, timeout, ceiling):
+    def test_a_codex_trial_over_the_token_ceiling_fails_after_it_ends(self):
+        def runner(command, cwd, env, timeout):
             trial = os.path.dirname(cwd)
             case = fixtures.read(trial)[0]
-            fixtures.adopt(trial, os.path.join(case.recorded, "pass", "out"))
-            return "token_ceiling", "", "", 2500000
+            fixtures.lay_saved(case, "pass", trial)
+            return 0, "", "", 2500000
         run_main(self.args("--host", "codex"), self.env, runner)
         with open(os.path.join(self.out, "codex", "single-call", "run-1", "grade.json")) as handle:
             checks = json.load(handle)
@@ -341,8 +359,8 @@ class WholeRunTest(unittest.TestCase):
     def test_the_host_runs_in_the_trials_work_folder_with_no_key(self):
         seen = {}
 
-        def runner(command, cwd, env, timeout, ceiling):
-            seen.update(cwd=cwd, env=env, ceiling=ceiling)
+        def runner(command, cwd, env, timeout):
+            seen.update(cwd=cwd, env=env)
             return 0, "", "", 0
         env = dict(self.env, ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k")
         run_main(self.args("--host", "claude"), env, runner)
@@ -350,7 +368,6 @@ class WholeRunTest(unittest.TestCase):
         self.assertNotIn("ANTHROPIC_API_KEY", seen["env"])
         self.assertNotIn("OPENAI_API_KEY", seen["env"])
         self.assertEqual(seen["env"]["OTEL_RESOURCE_ATTRIBUTES"], "eval.run=t1/claude/single-call")
-        self.assertIsNone(seen["ceiling"])
 
 
 if __name__ == "__main__":

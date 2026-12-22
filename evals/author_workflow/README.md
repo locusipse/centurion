@@ -100,16 +100,19 @@ when the translator changes its output, the saved bundle has to be made again.
 [live.py](live.py) runs one trial per host, case and run, and grades it with the same graders. **It calls models.** It
 refuses to start unless all of this holds:
 
-- `--live` (or `AUTHOR_WORKFLOW_EVALS_LIVE=1`) is given;
+- `--live` is given (nothing else, no environment variable, arms it);
 - `--out` is outside this checkout and outside any git checkout, since a trial holds a repository of its own;
 - the plan fits its ceilings: `--max-usd` (default 25) for the Claude trials, each started with `--max-budget-usd`
-  set to `--trial-usd` (default 5), and `--max-codex-tokens` (default 8,000,000) for the Codex trials, each ended
-  by the runner when its events pass `--max-tokens` (default 2,000,000), since Codex reports no dollars;
+  set to `--trial-usd` (default 5, and a larger value is refused), and `--max-codex-tokens` (default 8,000,000) for
+  the Codex trials. Codex reports no dollars and sends its usage once, when its turn ends, so `--max-tokens`
+  (default 2,000,000, and a larger value is refused) is checked after the trial: a trial over it fails
+  (`token_ceiling`). What ends a Codex trial that runs away is the 30-minute timeout and the sandbox;
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is set and something answers there, so the run is observed.
 
 `--dry-run` prints the plan and each command and starts nothing. The hosts run with no key in their environment (they
 are signed in as you are), and no stored key or setup token is used. Claude Code runs `claude -p` with the plugin from
-this checkout, permission rules that allow edits only in the trial's `out/` and `work/`, and no unrestricted `Bash`.
+this checkout, permission rules that allow edits only in the trial's `out/` and `work/`, read-only commands and no unrestricted
+`Bash`.
 Codex runs `codex exec --ignore-user-config` in the workspace-write sandbox with the network off, told to read the
 skill's file and follow it. Every trial's telemetry carries `eval.run=<tag>/<host>/<case>` (`--tag`).
 
