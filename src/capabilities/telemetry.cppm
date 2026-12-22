@@ -93,8 +93,9 @@ auto flush(std::chrono::milliseconds timeout) -> bool;
 /// Wraps @p inner so that each call emits a `centurion.capability` span with the capability, its
 /// outcome and, for `agent.run`, the vendor and the model; records `centurion.agent.tokens`, `centurion.agent.cost` and
 /// `centurion.agent.duration` from an agent call's receipt, `centurion.session.duration` for `session.run` and
-/// `centurion.snapshot.duration` for `workspace.changes`; and logs an agent or session run's start, exit or
-/// failure and a snapshot recorded or failed. The call itself, its input and its result are unchanged.
+/// `centurion.snapshot.duration` for `workspace.changes`, `centurion.workspace.takes` for `workspace.take`; and logs an agent or
+/// session run's start, exit or failure and a snapshot recorded or failed. The call itself, its input and its result are
+/// unchanged.
 /// @param inner The capability.
 /// @return The wrapped capability, with @p inner's descriptor and admission.
 [[nodiscard]] auto observe(std::shared_ptr<capability::declared_capability> inner)
@@ -170,6 +171,23 @@ struct sandbox_note {
 /// @param context The call.
 /// @param note The sandbox.
 void sandboxed(engine::capability::capability_context const& context, sandbox_note note);
+
+/// What a take of an isolated call's kept work came to: ids and counts only, never a path.
+struct take_note {
+  std::string kept_activity_id_; ///< The isolated call whose work was taken.
+  std::string kept_commit_;      ///< The state it kept, or empty when the take did not merge.
+  std::string state_commit_;     ///< The state the root's worktree is in after the take, or empty when it did not merge.
+  std::size_t conflicts_{};      ///< How many paths conflicted.
+  std::size_t files_{};          ///< How many paths the take changed in the worktree.
+  bool        conflicted_{};     ///< The merge conflicted and changed nothing.
+};
+
+/// Tells `observe`, from inside the capability it wraps, what a take came to: it becomes attributes of the call's span (ids and
+/// counts), the log records `kept work taken` and `kept work conflict`, and `centurion.workspace.takes`. Without a wrapper
+/// around the call this does nothing.
+/// @param context The call.
+/// @param note The take.
+void took(engine::capability::capability_context const& context, take_note note);
 
 /// An agent call refused before it launched.
 struct admission_refusal {

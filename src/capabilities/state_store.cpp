@@ -13,6 +13,9 @@ namespace {
 
 using namespace std::chrono_literals;
 
+/// The tree of no file, which git knows without storing it.
+constexpr auto empty_tree = std::string_view{"4b825dc642cb6eb9a060e54bf8d69288fbd48f0"};
+
 /// The ids git is given for every state, so one state is the same commit every time.
 constexpr auto identity_date = std::string_view{"2000-01-01T00:00:00+0000"};
 
@@ -104,7 +107,22 @@ auto store::run(std::vector<std::string> arguments, environment const& env, conf
   if (error) {
     return std::nullopt;
   }
+  auto const done = _git(hardened(std::move(arguments)), env, timeout, allowed);
+  return done && done->exit_ == 0 ? std::optional{done->out_} : std::nullopt;
+}
+
+auto store::run_reporting(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
+                          std::chrono::milliseconds timeout) const -> std::optional<git_result> {
+  auto error = std::error_code{};
+  std::filesystem::create_directories(_path / "tmp", error);
+  if (error) {
+    return std::nullopt;
+  }
   return _git(hardened(std::move(arguments)), env, timeout, allowed);
+}
+
+auto store::store_only() const -> confinement {
+  return confinement{.read_ = borrowed(), .write_ = {_path}, .files_ = {}};
 }
 
 auto store::record(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
@@ -257,6 +275,105 @@ auto store::repository_has(std::string_view commit) const -> bool {
       .has_value();
 }
 
+auto store::merge(std::string_view base, std::string_view ours, std::string_view theirs) const -> std::optional<merged> {
+  if (!commit_id(base) || !commit_id(ours) || !commit_id(theirs)) {
+    return std::nullopt;
+  }
+  // The attributes come from the empty tree: the store has no `HEAD`, so none are read from the store, and none from a state,
+  // whose
+  // `.gitattributes` could ask for a driver that makes a conflict clean. `-z` prints the tree and the paths NUL-ended, unquoted.
+  auto const done = run_reporting({"-c", "attr.tree=" + std::string{empty_tree}, "-c", "core.attributesFile=/dev/null", "-C",
+                                   _path.string(), "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages",
+                                   "--merge-base=" + std::string{base}, std::string{ours}, std::string{theirs}},
+                                  lookup_environment(), store_only(), 120s);
+  if (!done || (done->exit_ != 0 && done->exit_ != 1)) {
+    return std::nullopt;
+  }
+  auto fields = std::vector<std::string>{};
+  for (auto const part : std::views::split(std::string_view{done->out_}, '\0')) {
+    fields.emplace_back(part.begin(), part.end());
+  }
+  if (fields.empty() || !commit_id(std::string_view{fields.front()})) {
+    return std::nullopt;
+  }
+  auto out = merged{.tree_ = std::move(fields.front()), .clean_ = done->exit_ == 0, .conflicts_ = {}};
+  for (auto at = std::size_t{1}; at < fields.size(); ++at) {
+    if (!fields[at].empty()) {
+      out.conflicts_.push_back(std::move(fields[at]));
+    }
+  }
+  if (out.clean_ && !out.conflicts_.empty()) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+auto store::commit(std::string_view tree, std::vector<std::string> const& parents) const -> std::optional<std::string> {
+  if (!commit_id(tree) ||
+      !std::ranges::all_of(parents, [](std::string const& each) { return commit_id(std::string_view{each}); })) {
+    return std::nullopt;
+  }
+  auto arguments = std::vector<std::string>{"-C", _path.string(), "commit-tree", "--no-gpg-sign", std::string{tree}};
+  for (auto const& parent : parents) {
+    arguments.push_back("-p");
+    arguments.push_back(parent);
+  }
+  arguments.insert(arguments.end(), {"-m", "Centurion: the state of a worktree"});
+  auto env = lookup_environment();
+  for (auto const* who : {"AUTHOR", "COMMITTER"}) {
+    env.emplace_back(std::format("GIT_{}_NAME", who), "Centurion");
+    env.emplace_back(std::format("GIT_{}_EMAIL", who), "centurion@localhost");
+    env.emplace_back(std::format("GIT_{}_DATE", who), std::string{identity_date});
+  }
+  auto const made = run(std::move(arguments), env, store_only());
+  return commit_id(made) ? made : std::nullopt;
+}
+
+auto store::tree_of(std::string_view commit) const -> std::optional<std::string> {
+  if (!commit_id(commit)) {
+    return std::nullopt;
+  }
+  auto const found = run({"-C", _path.string(), "rev-parse", "--verify", "--quiet", std::format("{}^{{tree}}", commit)},
+                         lookup_environment(), store_only());
+  return commit_id(found) ? found : std::nullopt;
+}
+
+auto store::parents_of(std::string_view commit) const -> std::optional<std::vector<std::string>> {
+  if (!commit_id(commit)) {
+    return std::nullopt;
+  }
+  // `rev-list --parents -n 1` prints the commit and then its parents on one line.
+  auto const line =
+      run({"-C", _path.string(), "rev-list", "--parents", "-n", "1", std::string{commit}}, lookup_environment(), store_only());
+  if (!line) {
+    return std::nullopt;
+  }
+  auto words = std::vector<std::string>{};
+  for (auto const part : std::views::split(std::string_view{*line}, ' ')) {
+    words.emplace_back(part.begin(), part.end());
+  }
+  if (words.empty() || words.front() != commit ||
+      !std::ranges::all_of(words, [](std::string const& each) { return commit_id(std::string_view{each}); })) {
+    return std::nullopt;
+  }
+  words.erase(words.begin());
+  return words;
+}
+
+auto store::changed(std::string_view from, std::string_view to) const -> std::optional<std::size_t> {
+  if (!commit_id(from) || !commit_id(to)) {
+    return std::nullopt;
+  }
+  auto const names =
+      run({"-C", _path.string(), "diff-tree", "-r", "--name-only", "-z", "--no-renames", std::string{from}, std::string{to}},
+          lookup_environment(), store_only());
+  if (!names) {
+    return std::nullopt;
+  }
+  return static_cast<std::size_t>(
+      std::ranges::count_if(std::views::split(std::string_view{*names}, '\0'), [](auto part) { return !part.empty(); }));
+}
+
 auto open(git_runner git, environment base, std::filesystem::path const& states_root, std::string_view root_run_id,
           std::filesystem::path const& objects) -> std::optional<store> {
   auto const path       = path_of(states_root, root_run_id);
@@ -268,8 +385,9 @@ auto open(git_runner git, environment base, std::filesystem::path const& states_
   }
   if (!std::filesystem::exists(path, error)) {
     auto const env = closed(base);
-    if (!git(hardened({"init", "--bare", "--quiet", "--template=", path.string()}), env, 30s,
-             confinement{.read_ = {}, .write_ = {path}, .files_ = {}})) {
+    if (auto const made = git(hardened({"init", "--bare", "--quiet", "--template=", path.string()}), env, 30s,
+                              confinement{.read_ = {}, .write_ = {path}, .files_ = {}});
+        !made || made->exit_ != 0) {
       return std::nullopt;
     }
     std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);

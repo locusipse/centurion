@@ -28,12 +28,25 @@ export using environment = std::vector<std::pair<std::string, std::string>>;
 /// write.
 export using confinement = git_sandbox::confinement;
 
+/// What one run of `git` ended with.
+export struct git_result {
+  int         exit_{}; ///< Its exit status.
+  std::string out_;    ///< Its standard output with the trailing line ends cut.
+};
+
 /// Runs `git` with @p arguments and exactly @p env, in no particular directory, waiting at most @p timeout, and
 /// confined to @p allowed: it must not read or write anything else.
-/// @return The trimmed standard output when it exits 0, else nothing.
+/// @return What it ended with, or nothing when it could not be run or was stopped.
 export using git_runner =
-    std::function<std::optional<std::string>(std::vector<std::string> const& arguments, environment const& env,
-                                             std::chrono::milliseconds timeout, confinement const& allowed)>;
+    std::function<std::optional<git_result>(std::vector<std::string> const& arguments, environment const& env,
+                                            std::chrono::milliseconds timeout, confinement const& allowed)>;
+
+/// What a merge of two states made.
+export struct merged {
+  std::string              tree_;      ///< The merged tree, which holds the conflicts' markers when the merge is not clean.
+  bool                     clean_{};   ///< Whether the merge had no conflict.
+  std::vector<std::string> conflicts_; ///< The paths in conflict, in git's order; none when clean.
+};
 
 /// The path of a root run's store: `<states_root>/<root_run_id>.git`.
 /// @param states_root The directory that holds the stores.
@@ -99,6 +112,39 @@ public:
   /// @return Whether it is an object of the repository.
   [[nodiscard]] auto repository_has(std::string_view commit) const -> bool;
 
+  /// Merges two states three ways, in the store alone: the merged blobs and tree are written to the store, no ref is made, and
+  /// neither a worktree nor the repository is read or changed. No attribute file is read, from the host or from either state, so
+  /// a merge driver a state's `.gitattributes` names (the `union` driver would hide a conflict) never runs, and the
+  /// store's own configuration names no driver. A conflict is a result; a git that fails or is stopped is not.
+  /// @param base The commit both states come from.
+  /// @param ours The state that stands.
+  /// @param theirs The state to bring in.
+  /// @return The merge, or nothing when an id is not a commit of the store or git failed.
+  [[nodiscard]] auto merge(std::string_view base, std::string_view ours, std::string_view theirs) const -> std::optional<merged>;
+
+  /// Commits @p tree with the fixed author `Centurion <centurion@localhost>` and the date 2000-01-01, so the same tree with the
+  /// same parents is the same commit. Nothing but the store is written.
+  /// @param tree A tree of the store.
+  /// @param parents The commits it follows, in order.
+  /// @return The commit, or nothing when git failed.
+  [[nodiscard]] auto commit(std::string_view tree, std::vector<std::string> const& parents) const -> std::optional<std::string>;
+
+  /// The tree of a commit.
+  /// @param commit A commit id.
+  /// @return The tree, or nothing when it is not a commit of the store.
+  [[nodiscard]] auto tree_of(std::string_view commit) const -> std::optional<std::string>;
+
+  /// The parents of a commit, in order.
+  /// @param commit A commit id.
+  /// @return The parents (none for a root commit), or nothing when it is not a commit of the store.
+  [[nodiscard]] auto parents_of(std::string_view commit) const -> std::optional<std::vector<std::string>>;
+
+  /// How many paths differ between two commits.
+  /// @param from A commit id.
+  /// @param to A commit id.
+  /// @return The count, or nothing when git failed.
+  [[nodiscard]] auto changed(std::string_view from, std::string_view to) const -> std::optional<std::size_t>;
+
 private:
   [[nodiscard]] auto commit_state(std::filesystem::path const& worktree, std::filesystem::path const& index,
                                   std::string_view head, std::string_view parent) const -> std::optional<std::string>;
@@ -106,6 +152,12 @@ private:
       -> environment;
   [[nodiscard]] auto run(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
                          std::chrono::milliseconds timeout = std::chrono::seconds{30}) const -> std::optional<std::string>;
+  /// Like `run`, with the exit status: a git that ran and failed is a result, not nothing.
+  [[nodiscard]] auto run_reporting(std::vector<std::string> arguments, environment const& env, confinement const& allowed,
+                                   std::chrono::milliseconds timeout = std::chrono::seconds{30}) const
+      -> std::optional<git_result>;
+  /// What a command that names only the store may read and write: the objects it borrows, and the store.
+  [[nodiscard]] auto store_only() const -> confinement;
   /// The environment of a command that names only the store: its own directory, its scratch and no other configuration.
   [[nodiscard]] auto lookup_environment() const -> environment;
   /// The objects the store borrows, from its `objects/info/alternates`.

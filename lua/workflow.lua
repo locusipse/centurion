@@ -58,6 +58,9 @@ wf.AGENT_ACTIVITY_V1 = "centurion.agent@1"
 -- The activity wf.changes uses: a read-only snapshot of the root run's worktree.
 wf.WORKSPACE_ACTIVITY = "centurion.workspace@1"
 
+-- The activity wf.take uses: the merge of an isolated call's kept work into the root run's shared worktree.
+wf.TAKE_ACTIVITY = "centurion.take@1"
+
 -- The activity wf.spec_version and wf.spec_batch use: the record of a spec version and the read of a comment batch, both in
 -- Centurion's store.
 wf.DOCUMENT_ACTIVITY = "centurion.store-document@1"
@@ -102,6 +105,7 @@ local SPEC_TIMEOUT_MS = 120000 -- the version's git read ends within a minute
 local SPEC_PATH_MAX_BYTES = 256
 local CHANGES_LABEL_MAX_BYTES = 128
 local CHANGES_TIMEOUT_MS = 120000 -- the snapshot's git read ends within a minute
+local TAKE_TIMEOUT_MS = 120000 -- the merge's git commands end within a minute
 local MAX_CONCURRENCY = 256
 local DEFAULT_CONCURRENCY = 4
 
@@ -852,6 +856,50 @@ function wf.changes(label)
     return nil, reply
   end
   return reply
+end
+
+-- Takes the work an isolated call kept into the run's shared worktree. @p workspace is the `workspace` of an isolated call's
+-- reply. Work kept in a worktree of its own is otherwise out of every other call's reach, and the host merges it, three ways
+-- against the state the isolated call began from, in the root run's own store: the repository gains no object and no ref. The
+-- call needs a `workspace.take` grant ({repository}, the same repository as `agent.run`) in the bundle's manifest, and runs
+-- the `centurion.take@1` activity under the key phase-N.take-M. It returns
+--   {outcome = "taken" | "unchanged", kept_commit, base_commit, state_commit, files}
+-- where `files` counts the paths the take changed in the worktree and `unchanged` says the worktree already held the work. When
+-- @p workspace is nil or the call kept nothing (it changed no file, or it was not isolated) it returns `{outcome =
+-- "nothing_kept"}` and makes no call. A merge that conflicts changes nothing and ends the run `take_conflict`, whose message
+-- names the call and the paths in conflict; `try` of a translated script, or a pcall, catches it. The same goes for
+-- `take_nothing_kept`, `take_worktree_busy`, `take_worktree_changed` and `take_failed`. The kept worktree stays where it is.
+-- Takes of several calls are made in the order they are written, one after the other: write the order. Sequential only:
+-- refused inside a parallel thunk, which only describes its call.
+-- @param workspace The `workspace` of an isolated call's reply, or nil.
+function wf.take(workspace)
+  if collecting then
+    refuse("take_in_thunk", "take() cannot run inside a parallel thunk: take after the parallel call")
+  end
+  if workspace == nil then
+    return { outcome = "nothing_kept" }
+  end
+  if type(workspace) ~= "table" then
+    refuse("invalid_take", "take takes the workspace of an isolated call's reply")
+  end
+  if workspace.kept ~= true or type(workspace.ref) ~= "string" then
+    return { outcome = "nothing_kept" }
+  end
+  local prefix = "refs/centurion/calls/"
+  local id = string.sub(workspace.ref, #prefix + 1)
+  if string.sub(workspace.ref, 1, #prefix) ~= prefix
+    or regex.find(id, [[^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$]]) == nil then
+    refuse("invalid_take", "the workspace names no call that kept its work")
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".take-" .. sequence
+  local body, error_json = workflow.try_activity(key, wf.TAKE_ACTIVITY, json.encode({ activity_id = id }),
+    { attempt_timeout_ms = TAKE_TIMEOUT_MS, retry = { max_attempts = 1 } })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), "take call " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  return json.decode(body)
 end
 
 -- True when @p path is a UTF-8 string of 1 to 256 bytes without a control character that does not start with a slash.

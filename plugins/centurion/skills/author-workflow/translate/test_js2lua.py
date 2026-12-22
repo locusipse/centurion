@@ -1312,6 +1312,18 @@ class IsolationTest(unittest.TestCase):
                                    "/abs/repo", "haiku", "low", isolated_worktrees=3)
         self.assertEqual(json.loads(bounded["files"]["bundle.json"])["grants"][0]["limits"]["isolated_worktrees"], 3)
 
+    def test_an_isolated_call_is_never_followed_by_a_take(self):
+        # Claude Code hands back the worktree and merges nothing, so the translation takes nothing either: the kept work
+        # stays where it is, and the grant names no capability to take it.
+        for source in ("const r = await agent('Edit it', " + self.CALL + ")\nreturn r\n",
+                       "const r = await parallel([() => agent('a', " + self.CALL + "), () => agent('b', " + self.CALL
+                       + ")])\nreturn r\n"):
+            result = translate_script(source)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("take", result["files"]["main.lua"])
+            grants = json.loads(result["files"]["bundle.json"])["grants"]
+            self.assertEqual([grant["capability"] for grant in grants].count("workspace.take"), 0, grants)
+
     def test_a_script_without_isolation_keeps_a_version_2_grant(self):
         result = translate_script("const r = await agent('Edit it', { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
                                   "return r\n")

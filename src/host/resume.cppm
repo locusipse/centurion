@@ -1,5 +1,5 @@
 /// @file
-/// @brief Resuming a run from an earlier run's calls: a wrapper around `agent.run` and `turn.call` that answers a call from the
+/// @brief Resuming a run from an earlier run's calls: a wrapper around `agent.run`, `turn.call` and `workspace.take` that answers a call from the
 /// earlier run's recorded result when the call is unchanged.
 ///
 /// A start that names a run to resume from (`delivery start --resume RUN`) stores it with its other choices; the wrapper reads
@@ -9,7 +9,9 @@
 /// digest is the same, which finished `completed` with a recorded output that is the value the activity got. The first call
 /// that finds none ends the prefix: every later position runs live, except the other items of the group the miss is in. A reused
 /// call returns the recorded result and writes a `model_calls` row with `implementation = reuse`, cost 0 and the source run and
-/// activity. Why a call was not reused is written as a resume note.
+/// activity. A take (`workspace.take`) answered from the earlier run writes no `model_calls` row: the worktree state it set,
+/// which names the call that answered it, is its record. A take that changed nothing left its worktree's own state and is
+/// answered the same way. Why a call was not reused is written as a resume note.
 ///
 /// The resumed root's worktree is made from the state RUN's store holds after the last reused call, when the first live agent
 /// call needs it.
@@ -30,9 +32,9 @@ export struct configuration {
   capabilities::agent_run::options     agent_;           ///< The agent runner's settings: where the worktrees are, and `git`.
 };
 
-/// Wraps the `agent.run` and `turn.call` capabilities of @p options so that a run's start choices apply: the models it chose
-/// replace its script's, and a run it resumes from answers the calls that are unchanged. Other capabilities are left as they
-/// are, and so is a call of a run that chose neither.
+/// Wraps the `agent.run`, `turn.call` and `workspace.take` capabilities of @p options so that a run's start choices apply: the
+/// models it chose replace its script's, and a run it resumes from answers the calls that are unchanged. Other capabilities are
+/// left as they are, and so is a call of a run that chose neither.
 /// @param options The runtime options whose capabilities are wrapped.
 /// @param settings Where the engine database, the store and the worktrees are.
 /// @return Nothing, or the refusal that names a capability to wrap which declares no admission.

@@ -40,6 +40,7 @@ gRPC.
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py) |
 | Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
+| Taking the work an isolated call kept into the shared worktree (`wf.take`, `workspace.take`, `centurion.take@1`): the merge, its refusals, its resume | [Agent activity guide: Take kept work](docs/guides/agent-activity.md), [Lua reference: version 3](plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call) |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md), [bundles](plugins/centurion/delivery/README.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -152,7 +153,9 @@ Register every new README or spec in this table or from a linked document.
   permission profile the host writes for each call (`agent_contract::codex_profile_config`; the repository's git directory
   is read-only in it) that `codex sandbox` checks once per process, with no model; `state_store` is the bare
   repository of worktree states for each root run, `states/<root run id>.git`, the only place Centurion commits a
-  worktree's state, which never writes the repository's git directory; `git_sandbox` applies a Seatbelt profile
+  worktree's state, which never writes the repository's git directory and merges an isolated call's kept work into the
+  root's worktree for `workspace_take` (`agent_run::take`, `git merge-tree` in the store, under the root's lock);
+  `git_sandbox` applies a Seatbelt profile
   (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording, the workspace
   snapshot, the daemon's reads of a worktree and the removal of an unchanged isolated worktree), and `call_processes` finds a call's processes by the marks Centurion set (its process group or session, owner and a start between the call's start and its end), never by a sandbox profile, a directory or an open file, to end them with the call, and gives a test the hook (`signal_only_recorded`) that signals only a process the test recorded;
   `codex_cost` prices a Codex call from OpenAI's list prices, pinned with the page and day they were read, and
@@ -216,11 +219,12 @@ Register every new README or spec in this table or from a linked document.
   rewrites the model of that vendor's turns before the real capability sees
   them; any other turn passes unchanged. `start_choices` reads what a
   `delivery start` chose (models, a run to resume from) from the store under
-  the run's request key, and `resume` wraps `agent.run` and `turn.call` to
+  the run's request key, and `resume` wraps `agent.run`, `turn.call` and `workspace.take` to
   answer an unchanged call from that run's recorded result: it keeps each miss
   with its place in `resume_notes`, sets the root's worktree through
   `agent_run::advance` (under the root's lock, through `state_store`) at every
-  reused call, and writes the `call_states` and `model_calls` rows.
+  reused call, and writes the `call_states` rows (naming the call that answered
+  each) and, for all but a take, the `model_calls` rows.
 - `src/daemon/`: `centurion.daemon`, `centuriond`'s composition: the
   activity registry and runtime options `centurion` and `centuriond` share,
   their global defaults (the daemon `--daemon auto` starts is `centuriond`,

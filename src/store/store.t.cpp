@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0017_codex_billing).
-constexpr auto migration_count = 17;
+/// How many migrations the store has (0001_plan to 0018_call_state_sources).
+constexpr auto migration_count = 18;
 
 /// A directory that exists for one test.
 class directory {
@@ -505,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0018_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0018_later.down.sql", "drop table later;");
+    scripts.emplace_back("0019_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0019_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -956,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0018_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0018_later.down.sql", "drop table later;");
+      scripts.emplace_back("0019_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0019_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2981,7 +2981,8 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
              script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014") ||
-             script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017");
+             script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017") ||
+             script.first.starts_with("0018");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3178,7 +3179,7 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
              script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
-             script.first.starts_with("0017");
+             script.first.starts_with("0017") || script.first.starts_with("0018");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3290,7 +3291,7 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015") ||
-             script.first.starts_with("0016") || script.first.starts_with("0017");
+             script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3341,14 +3342,15 @@ TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // then 0017
   REQUIRE(set.revert(*db).has_value()); // then 0016
   REQUIRE(set.revert(*db).has_value()); // then 0015
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 3);
+  CHECK(out->value_or(0) == migration_count - 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
-  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 4);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 5);
 
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
@@ -3439,7 +3441,7 @@ TEST_CASE("a store from before migration 0014 has recorded no model call", "[sto
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
-             script.first.starts_with("0017");
+             script.first.starts_with("0017") || script.first.starts_with("0018");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3561,11 +3563,12 @@ TEST_CASE("migration 0015 goes down and up again, and its tables start empty", "
   CHECK(scalar(*db, "select count(*) from eval_cases") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // then 0017
   REQUIRE(set.revert(*db).has_value()); // then 0016
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 2);
+  CHECK(out->value_or(0) == migration_count - 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('eval_cases', 'eval_summaries')") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -3703,7 +3706,8 @@ TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][ev
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017");
+      return script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017") ||
+             script.first.starts_with("0018");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3742,10 +3746,11 @@ TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones 
               .has_value());
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0017 first
+  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // then 0017
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 1);
+  CHECK(out->value_or(0) == migration_count - 2);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('start_choices', 'call_states', 'resume_notes')") == 0);
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
@@ -3777,9 +3782,10 @@ TEST_CASE("migration 0017 keeps every model call going up, and a Codex row of th
   CHECK_FALSE(store::put_model_call(*db, bad).has_value());
 
   auto const set = migrator_for(owned_scripts());
-  auto       out = set.revert(*db);
+  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count);
+  CHECK(out->value_or(0) == migration_count - 1);
   CHECK(scalar(*db, "select count(*) from model_calls") == 4);
   CHECK(scalar(*db, "select count(*) from model_calls where billing = 'tokens_only' and cost_usd is null") == 3);
   CHECK(scalar(*db, "select count(*) from model_calls where billing = 'cli_reported' and cost_usd = 0.25") == 1);
@@ -3791,6 +3797,108 @@ TEST_CASE("migration 0017 keeps every model call going up, and a Codex row of th
   subscription.billing_  = "subscription";
   subscription.cost_usd_ = 0.0;
   REQUIRE(store::put_model_call(*db, subscription).has_value());
+}
+
+TEST_CASE("migration 0018 keeps every call state going up and loses only the names of the calls that answered them going down",
+          "[store][migrate][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const state = [](std::string activity, char commit, std::uint64_t sequence) {
+    return store::call_state_row{.root_run_id_  = "root-1",
+                                 .run_id_       = "run-1",
+                                 .activity_id_  = std::move(activity),
+                                 .base_commit_  = std::string(40, 'b'),
+                                 .state_commit_ = std::string(40, commit),
+                                 .store_path_   = "/states/root-1.git",
+                                 .sequence_     = sequence};
+  };
+  REQUIRE(store::put_call_state(*db, state("act-1", 'a', 1)).has_value());
+  auto answered                = state("act-2", 'c', 2);
+  answered.source_run_id_      = "earlier-1";
+  answered.source_activity_id_ = "earlier-act";
+  REQUIRE(store::put_call_state(*db, answered).has_value());
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == migration_count);
+  CHECK(scalar(*db, "select count(*) from call_states") == 2);
+  CHECK(scalar(*db, "select count(*) from pragma_table_info('call_states') where name like 'source_%'") == 0);
+  CHECK(scalar(*db, "select count(*) from call_states where activity_id = 'act-2' and state_commit = '" + std::string(40, 'c') +
+                        "'") == 1);
+
+  REQUIRE(store::migrate(*db).has_value());
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
+  CHECK(scalar(*db, "select count(*) from call_states") == 2);
+  CHECK(scalar(*db, "select count(*) from call_states where source_run_id is null and source_activity_id is null") == 2);
+  REQUIRE(store::put_call_state(*db, state("act-3", 'd', 3)).has_value());
+}
+
+TEST_CASE("a call state names the call of the earlier run that answered it, or none, and both names or neither",
+          "[store][resume]") {
+  directory const dir;
+  auto            db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  auto const state = [](std::string activity, char commit, std::uint64_t sequence) {
+    return store::call_state_row{.root_run_id_  = "root-1",
+                                 .run_id_       = "run-1",
+                                 .activity_id_  = std::move(activity),
+                                 .base_commit_  = std::string(40, 'b'),
+                                 .state_commit_ = std::string(40, commit),
+                                 .store_path_   = "/states/root-1.git",
+                                 .sequence_     = sequence};
+  };
+  REQUIRE(store::put_call_state(*db, state("act-1", 'a', 1)).has_value());
+  auto answered                = state("act-2", 'c', 2);
+  answered.source_run_id_      = "earlier-1";
+  answered.source_activity_id_ = "earlier-act";
+  REQUIRE(store::put_call_state(*db, answered).has_value());
+  // The same row again is a no-op.
+  CHECK(store::put_call_state(*db, answered).has_value());
+
+  auto rows = store::call_states(*db, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 2);
+  CHECK_FALSE(rows->at(0).source_run_id_.has_value());
+  CHECK_FALSE(rows->at(0).source_activity_id_.has_value());
+  CHECK(rows->at(1).source_run_id_ == std::optional<std::string>{"earlier-1"});
+  CHECK(rows->at(1).source_activity_id_ == std::optional<std::string>{"earlier-act"});
+
+  auto half           = state("act-3", 'd', 3);
+  half.source_run_id_ = "earlier-1";
+  CHECK(store::put_call_state(*db, half).error().code() == store::error_code::invalid_input);
+  auto empty                = state("act-3", 'd', 3);
+  empty.source_run_id_      = "";
+  empty.source_activity_id_ = "earlier-act";
+  CHECK(store::put_call_state(*db, empty).error().code() == store::error_code::invalid_input);
+  auto long_name                = state("act-3", 'd', 3);
+  long_name.source_run_id_      = std::string(129, 'r');
+  long_name.source_activity_id_ = "earlier-act";
+  CHECK(store::put_call_state(*db, long_name).error().code() == store::error_code::invalid_input);
+  CHECK(scalar(*db, "select count(*) from call_states") == 2);
+}
+
+TEST_CASE("a store from before migration 0018 reads its call states with no source", "[store][resume]") {
+  directory const dir;
+  {
+    auto scripts = owned_scripts();
+    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0018"); });
+    auto set = migrator_for(scripts);
+    auto db  = raw_open(dir.path());
+    REQUIRE(set.run(db).has_value());
+    run(db, "insert into call_states (root_run_id, run_id, activity_id, base_commit, state_commit, store_path, sequence, "
+            "recorded_at_ms) values ('root-1', 'run-1', 'act-1', '" +
+                std::string(40, 'b') + "', '" + std::string(40, 'a') + "', '/states/root-1.git', 1, 5)");
+  }
+  auto opened = store::open_reader(dir.path(), identity);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->has_value());
+  auto rows = store::call_states((*opened)->connection_, "root-1");
+  REQUIRE(rows.has_value());
+  REQUIRE(rows->size() == 1);
+  CHECK_FALSE(rows->front().source_run_id_.has_value());
+  CHECK_FALSE(rows->front().source_activity_id_.has_value());
 }
 
 TEST_CASE("a reused call names the call that answered it, and no other call does", "[store][model_calls][resume]") {
@@ -4036,8 +4144,9 @@ TEST_CASE("a store from before migration 0016 has no start choices, call states 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts,
-                  [](auto const& script) { return script.first.starts_with("0016") || script.first.starts_with("0017"); });
+    std::erase_if(scripts, [](auto const& script) {
+      return script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018");
+    });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());

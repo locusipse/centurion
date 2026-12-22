@@ -33,7 +33,7 @@ constexpr log::logger check_log{"centurion.check"};
 constexpr std::string_view check_activity = "centurion.check@";
 
 /// What a capability's calls are, for the logs and metrics only some of them get.
-enum class call_kind : std::uint8_t { agent, turn, session, snapshot, exec, other };
+enum class call_kind : std::uint8_t { agent, turn, session, snapshot, take, exec, other };
 
 auto kind_of(std::string_view name) -> call_kind {
   if (name == "agent.run") {
@@ -47,6 +47,9 @@ auto kind_of(std::string_view name) -> call_kind {
   }
   if (name == "workspace.changes") {
     return call_kind::snapshot;
+  }
+  if (name == "workspace.take") {
+    return call_kind::take;
   }
   if (name == "process.exec") {
     return call_kind::exec;
@@ -331,6 +334,8 @@ struct call_mark {
   std::optional<double> cost_;
   /// The sandbox the call ran under, when the capability tells.
   std::optional<sandbox_note> sandbox_;
+  /// What a take came to, when the capability tells.
+  std::optional<take_note> take_;
 };
 
 std::mutex                       marks_mutex;
@@ -598,6 +603,20 @@ public:
         workspace_log.in(in_span).info("workspace snapshot recorded", {{"run_id", run_id}, {"attempt_id", attempt}});
       }
       break;
+    case call_kind::take:
+      if (mark.take_ && mark.take_->conflicted_) {
+        workspace_log.in(in_span).warn("kept work conflict", {{"run_id", run_id},
+                                                              {"attempt_id", attempt},
+                                                              {"kept_activity_id", mark.take_->kept_activity_id_},
+                                                              {"conflicts", static_cast<std::int64_t>(mark.take_->conflicts_)}});
+      } else if (mark.take_ && !result.failed_) {
+        workspace_log.in(in_span).info("kept work taken", {{"run_id", run_id},
+                                                           {"attempt_id", attempt},
+                                                           {"kept_activity_id", mark.take_->kept_activity_id_},
+                                                           {"outcome", result.outcome_},
+                                                           {"files", static_cast<std::int64_t>(mark.take_->files_)}});
+      }
+      break;
     case call_kind::exec:
       // Only a failure is logged: a check's own git calls exit 0 or make the activity raise, and a passing check's span
       // says how it ended.
@@ -687,6 +706,18 @@ public:
           attributes.push_back(otel::attribute{.key_ = "bytes_changed", .value_ = static_cast<std::int64_t>(diff->size())});
         }
       }
+      if (kind == call_kind::take && mark.take_) {
+        // Ids and counts only: never a path, a diff or a conflict's message.
+        attributes.push_back(text("kept_activity_id", mark.take_->kept_activity_id_));
+        if (!mark.take_->state_commit_.empty()) {
+          attributes.push_back(text("state_commit", mark.take_->state_commit_));
+          attributes.push_back(text("kept_commit", mark.take_->kept_commit_));
+          attributes.push_back(otel::attribute{.key_ = "files", .value_ = static_cast<std::int64_t>(mark.take_->files_)});
+        }
+        if (mark.take_->conflicted_) {
+          attributes.push_back(otel::attribute{.key_ = "conflicts", .value_ = static_cast<std::int64_t>(mark.take_->conflicts_)});
+        }
+      }
       if (!activity_type.empty()) {
         attributes.push_back(text("activity_type", activity_type));
       }
@@ -729,6 +760,13 @@ public:
       } else if (kind == call_kind::session) {
         otel::emit(
             metric("centurion.session.duration", "ms", otel::instrument::histogram, elapsed, {text("outcome", result.outcome_)}));
+      } else if (kind == call_kind::take) {
+        otel::emit(metric(
+            "centurion.workspace.takes", "{take}", otel::instrument::counter, 1,
+            {text("outcome", mark.take_ && mark.take_->conflicted_
+                                 ? std::string{"conflict"}
+                                 : closed(result.outcome_, {"taken", "unchanged", "take_nothing_kept", "take_worktree_busy",
+                                                            "take_worktree_changed", "take_failed"}))}));
       } else if (kind == call_kind::snapshot) {
         otel::emit(metric("centurion.snapshot.duration", "ms", otel::instrument::histogram, elapsed,
                           {text("outcome", result.outcome_)}));
@@ -891,6 +929,10 @@ auto agent_sandbox(std::string_view vendor, bool commands_granted, std::size_t r
           .network_   = false,
           .read_dirs_ = read_dirs,
           .deny_read_ = deny_read};
+}
+
+void took(engine::capability::capability_context const& context, take_note note) {
+  with_mark(context, [&](call_mark& mark) { mark.take_ = std::move(note); });
 }
 
 void sandboxed(engine::capability::capability_context const& context, sandbox_note note) {

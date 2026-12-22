@@ -47,6 +47,14 @@ export [[nodiscard]] auto add_agent_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_workspace_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the take activity `centurion.take@1`: a Lua activity over the `workspace.take` capability, which a
+/// runtime opened with `runtime_options` serves. It brings the work an isolated agent call kept into the root run's shared
+/// worktree, in the root's own store, and returns what it took. It is idempotent: the same take again finds the work there.
+/// @param registry The registry to add it to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_take_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// Registers and authorizes the store activity `centurion.store@1`: a Lua activity over the `store.put`
 /// capability, which a runtime opened with `runtime_options` serves. It writes one record to Centurion's own store under
 /// the call's root run and returns once the write is committed. It is idempotent: the same record again changes nothing.

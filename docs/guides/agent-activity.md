@@ -429,15 +429,62 @@ and, when kept, `workspace.head_commit`, `workspace.ref` and `workspace.store`
 `workspace.base_commit` the base state, a commit of the store (the root's own
 `HEAD` when its worktree had no change). A later call cannot `git merge` a kept
 commit: the repository does not hold it, and a Codex call cannot write the
-repository's git directory. You take kept work by hand, for example with
-`git --git-dir=STORE diff BASE HEAD_COMMIT`, or by copying files from the kept
-worktree; the workflow cannot merge it yet.
+repository's git directory. The workflow brings kept work into the root's
+shared worktree with `wf.take(workspace)` (see below), or you take it by hand,
+for example with `git --git-dir=STORE diff BASE HEAD_COMMIT`, or by copying
+files from the kept worktree.
 Replay reads the recorded result and never makes, checks or removes a
 worktree. The workspace snapshot and `process.exec` still read the root's
 worktree only. A workflow-library call passes `isolation = "worktree"`
 ([Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call)),
 and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
 (`library/agent-call-v3`).
+
+**Take kept work.** `wf.take(workspace)` takes the `workspace` of an isolated
+call's reply and merges the work it kept into the root run's shared worktree,
+through `centurion.take@1` over the `workspace.take` capability (a grant of
+`{repository}`, as `workspace.changes` has; an installed bundle only). The
+workflow sends the call's id and nothing else; the host finds the kept commit
+under `refs/centurion/calls/<id>` and its base, the commit the call's
+worktree was set to, in the root's own store. Under the root's lock it records
+the shared worktree as a state, merges that state with the kept commit over the
+base in the store (`git merge-tree --write-tree`, which writes only to the
+store: the repository gains no object and no ref, and the kept worktree is not
+read), and sets the shared worktree to the merge. It runs under the same
+confinement as every other git call of the store, with no attribute file read,
+so no merge driver runs and `.gitattributes` cannot turn a conflict into a
+success. Only the files the two states differ in are written, and the worktree's
+index is never touched. The merge commit has the worktree's state and the kept
+commit as parents, is named by `refs/centurion/states/<take activity>` and
+`refs/centurion/worktree`, and has its own row in `call_states`. The result
+is `{outcome, kept_commit, base_commit, state_commit, files}`; `outcome` is
+`taken`, or `unchanged` when the worktree already holds the work (a take made
+again, or work the worktree already had): nothing is written to the worktree, and its own
+state is the take's state, in a place of its own, with a `call_states` row.
+`wf.take(nil)`, and a `workspace` that kept nothing (a call that changed no
+file, or that was not isolated), return `{outcome = "nothing_kept"}` and make no
+call.
+
+A take that cannot be made changes nothing (the refs it moved go back to the
+worktree's own state, and the place it took is not used again) and ends the run, catchably, with
+one of these codes: `take_conflict` (the message names the call, the number of
+paths and the first of them within 2 KiB), `take_nothing_kept` (the id names no
+kept work of this root), `take_worktree_busy` (a process of an earlier call may
+still write the worktree, as for a state recording), `take_worktree_changed`
+(a file the take writes changed after the worktree was recorded) and
+`take_failed`. A conflict is the author's to resolve: a script that wants to
+carry on catches it, takes the other calls first or runs the conflicting work
+again in the shared worktree. Several takes are made in the order they are written
+(`for _, w in ipairs(workspaces) do wf.take(w) end`); a take in a parallel group
+(a child bundle that calls the activity) is serialized by the lock, and the order
+among its items is not defined. `wf.take` is refused inside a `wf.parallel` thunk.
+The kept worktree stays where it is after a take: removing it is the clean up
+below. Translated scripts take nothing: Claude Code merges no isolated work
+either, so `isolation: 'worktree'` is translated as a call that keeps its work.
+Telemetry: the call's span has `kept_activity_id`, `kept_commit`, `state_commit`,
+`files` and `conflicts` (counts and ids, never a path, a diff or the message);
+the log has `kept work taken` or `kept work conflict` (component
+`centurion.workspace`), and `centurion.workspace.takes` counts takes by outcome.
 
 **Clean up.** Nothing removes a worktree but an unchanged isolated one. Remove a kept worktree only when no
 process of the call that ran in it is alive: a process of the call that left its group and session may
@@ -548,9 +595,20 @@ before it was answered in this run too (`earlier_call_skipped` otherwise): a cal
 this run no longer makes, or makes as another kind of call, leaves its edits out of
 the worktree, and a later call must not stand on them.
 
+A take is answered like a shared agent call: from the `workspace.take` call of
+`RUN` at the same place with the same input (the id of the isolated call, which the
+reused isolated call keeps), when it ended `taken`. The worktree is set to the state
+`RUN`'s take left, and the new run's `call_states` row for the take names the earlier run
+and its activity (`source_run_id`, `source_activity_id`; the row of an agent call
+answered from `RUN` names them too), so a process that continues the run counts the take
+as answered. A take answers no `model_calls` row. A take that ended `unchanged` is
+answered the same way, with the worktree's own state it left. If the isolated call was
+answered, the kept commit is in the new run's store, and a take made live there (one the
+earlier run did not make) merges it.
+
 A shared-worktree call inside a parallel group is reused only when no other item of
 the group in `RUN` made a shared-worktree call, an `agent.run` call without
-`isolation: 'worktree'` or any `process.exec` call (`group_sibling_state` otherwise),
+`isolation: 'worktree'`, any `workspace.take` call or any `process.exec` call (`group_sibling_state` otherwise),
 whatever became of that call: one that completed, failed, was cancelled or recorded
 no state may still have edited the worktree that a later item's state holds. The
 items of a group are answered at once and in any order, so when one is answered it
