@@ -22,6 +22,7 @@ import centurion.engine.log;
 import centurion.engine.store;
 import centurion.engine.telemetry;
 import centurion.engine.wire;
+import centurion.capabilities.agent_capability;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
 import centurion.capabilities.git_sandbox;
@@ -2118,3 +2119,76 @@ TEST_CASE("the words of the process record are closed", "[daemon][telemetry]") {
   CHECK(ended->attributes_.at("observed") == "other");
   check_label_sets(points_of(requests));
 }
+
+#if defined(CENTURION_IMPULSOR_SESSION) && defined(__APPLE__)
+// A command of the call is refused a write by the system's sandbox while it runs, as a sandboxed Claude call's commands are. The
+// system logs the refusal and the host reads it live: the record of the call's processes says how it looked and how many it saw.
+TEST_CASE("a call whose child is refused a write records a logged denial", "[daemon][telemetry][sandbox_log]") {
+  if (!fs::exists("/usr/bin/sandbox-exec")) {
+    SKIP("sandbox-exec is not installed on this host");
+  }
+  auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto       error = std::error_code{};
+  auto const where = fs::canonical(pattern, error);
+  REQUIRE_FALSE(error);
+  auto const repository = where / "repo";
+  auto const denied     = where / "denied";
+  REQUIRE(fs::create_directories(repository));
+  REQUIRE(fs::create_directories(denied));
+  REQUIRE(std::system(("cd '" + repository.string() +
+                       "' && git init -q -b main && echo notes >NOTES.md && git add -A && git "
+                       "-c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init")
+                          .c_str()) == 0);
+  auto settings         = centurion::capabilities::agent_run::options{};
+  settings.claude_      = CENTURION_FAKE_CLAUDE;
+  settings.call_anchor_ = CENTURION_CALL_ANCHOR;
+  // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+  settings.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
+      where / "pids", std::chrono::system_clock::now(),
+      [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
+  settings.worktrees_root_ = where / "worktrees";
+  settings.evidence_root_  = where / "evidence";
+  settings.environment_    = {{"FAKE_CLAUDE_DENIED", denied.string()}};
+  auto const agent         = tel::observe(centurion::capabilities::agent_capability::make(settings));
+  auto       input         = json::document::parse(
+      R"({"vendor":"claude","prompt":"refused-write","model":"haiku","effort":"low","max_budget_usd":0.5,"deadline_ms":60000})");
+  auto limits = json::document::parse(std::format(
+      R"({{"repository":"{}","vendors":["claude"],"models":["haiku"],"efforts":["low"],"tools":["Read","Grep","Glob","Edit"],)"
+      R"("max_budget_usd":2,"max_deadline_ms":1200000}})",
+      repository.string()));
+  REQUIRE(input.has_value());
+  REQUIRE(limits.has_value());
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       executor  = centurion::engine::async::thread_executor{};
+    auto       scope     = centurion::engine::async::task_scope{executor};
+    auto       result    = std::optional<cap::call_outcome>{};
+    auto       consume   = [&]() -> centurion::engine::async::task<void> {
+      auto context                = cap::capability_context{};
+      context.run_id_             = std::string{root};
+      context.root_run_id_        = std::string{root};
+      context.activity_id_        = "phase-0.agent-1";
+      context.attempt_id_         = "attempt-1";
+      context.caller_.origin_     = centurion::engine::store::workflow_origin::file;
+      context.granted_by_.origin_ = centurion::engine::store::workflow_origin::file;
+      result                      = co_await agent->call(std::move(context), input->root(), limits->root());
+    };
+    REQUIRE(scope.spawn(consume()));
+    REQUIRE(scope.join().failures_.empty());
+    REQUIRE(result.has_value());
+    INFO((result->has_value() ? std::string{} : result->error().message_));
+    REQUIRE(result->has_value());
+  }
+  auto const  logs  = items_of(collector.requests(), "/v1/logs");
+  auto const* ended = find_item(logs, "agent call processes ended", "vendor", "claude");
+  REQUIRE(ended != nullptr);
+  REQUIRE(ended->attributes_.contains("sandbox_log"));
+  CHECK(ended->attributes_.at("sandbox_log") == "streamed");
+  REQUIRE(ended->attributes_.contains("sandbox_denials"));
+  CHECK(std::stoi(ended->attributes_.at("sandbox_denials")) >= 1);
+  CHECK(ended->attributes_.at("sandbox_operations").contains("file-write"));
+  fs::remove_all(where, error);
+}
+#endif
