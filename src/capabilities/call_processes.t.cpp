@@ -298,15 +298,18 @@ auto written(std::filesystem::path const& file, std::size_t count) -> std::vecto
 /// A perl program that starts @p count processes that detach, one way each in turn, and writes each one's id to its first
 /// argument: a plain child, a child in a session of its own, a double fork, and a double fork with an empty environment. Each
 /// ends as `sleep`, so a hundred of them are light. @p pause makes the middle process of a double fork wait that many
-/// microseconds before it forks the last one, and @p linger keeps it that many microseconds after.
-auto detaching_program(std::size_t count, int pause, int linger = 0) -> std::string {
+/// microseconds before it forks the last one. When @p gate is a path, the leader and each middle process stay until that file
+/// exists (for at most ten seconds) and only then end.
+auto detaching_program(std::size_t count, int pause, std::string const& gate = {}) -> std::string {
+  auto const hold =
+      gate.empty() ? std::string{} : "for (1 .. 1000) { last if -e q(" + gate + "); select(undef, undef, undef, 0.01) } ";
   return "use POSIX; my ($f) = @ARGV; for my $i (0 .. " + std::to_string(count - 1) +
          ") { my $how = $i % 4; defined(my $a = fork) or die; "
          "next if $a; POSIX::setsid() if $how >= 1; if ($how >= 2) { select(undef, undef, undef, " +
-         std::to_string(pause) + " / 1e6); defined(my $b = fork) or die; if ($b) { select(undef, undef, undef, " +
-         std::to_string(linger) +
-         " / 1e6); exit 0 } } %ENV = () if $how == 3; open(my $o, q(>>), $f) or die; "
-         "print $o \"$$\\n\"; close $o; exec q(/bin/sleep), q(120); } exit 0";
+         std::to_string(pause) + " / 1e6); defined(my $b = fork) or die; if ($b) { " + hold +
+         "exit 0 } } %ENV = () if $how == 3; open(my $o, q(>>), $f) or die; "
+         "print $o \"$$\\n\"; close $o; exec q(/bin/sleep), q(120); } " +
+         hold + "exit 0";
 }
 
 /// A scratch directory's own file for a name.
@@ -839,13 +842,15 @@ TEST_CASE("the anchor is never selected and is ended after the call's processes"
 }
 
 // The second mark, for a call started without an anchor: the host watches the leader's descendants as they start, and names a
-// process by the unique id it saw. The middle process of a double fork lives long enough to be seen here.
+// process by the unique id it saw. The leader and the middle processes of the double forks stay until the tracker has stopped:
+// a parent that forks and ends at once, before the tracker lists its children, is the miss the tracker accepts.
 TEST_CASE("without the responsibility symbols a setsid child is found as a descendant", "[host][call_processes]") {
   auto const place  = scratch{};
   auto       mine   = started{};
   auto const pids   = place.path("pids");
   auto const before = clock_type::now();
-  auto       words  = script_of(detaching_program(4, 100'000, 50'000), pids);
+  auto const gate   = place.path("gate");
+  auto       words  = script_of(detaching_program(4, 100'000, gate.string()), pids);
   auto       argv   = std::vector<char*>{};
   for (auto& word : words) {
     argv.push_back(word.data());
@@ -865,7 +870,10 @@ TEST_CASE("without the responsibility symbols a setsid child is found as a desce
   for (auto const pid : ids) {
     mine.add(pid);
   }
-  auto marks    = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = watch.stop()};
+  auto marks = calls::probe{.started_ = before, .ended_ = clock_type::now() + 1h, .tracked_ = watch.stop()};
+  // The parents end now, and the leader is reaped before the host selects, as it is when a call ends.
+  std::ofstream{gate};
+  REQUIRE(::waitpid(leader, nullptr, 0) == leader);
   auto selected = calls::selected(marks);
   // The middle processes of the double forks are the leader's descendants too, and may still be there: they are the call's, and
   // the test did not record them, so it signals none of them.
