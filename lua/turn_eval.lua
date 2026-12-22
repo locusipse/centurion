@@ -157,14 +157,16 @@ return {
       end
       return true
     end,
-    -- One call is metered, by the vendor the case named; Codex reports tokens and no price.
+    -- One call is metered, by the vendor the case named; Codex reports tokens and no price, so its cost is
+    -- an estimate from the list prices, nothing for a subscription, or null (recordings made before the
+    -- estimate say `tokens_only`).
     metered = function(case, output)
       local call = output.model_calls and output.model_calls[1]
       if call == nil or call.vendor ~= case.input.vendor then
         return 0.0, "no call for " .. case.input.vendor
       end
-      if call.vendor == "codex" and call.cost_usd ~= nil and call.billing ~= "tokens_only" then
-        return 0.0, "codex was priced"
+      if call.vendor == "codex" and call.billing == "cli_reported" then
+        return 0.0, "codex was priced by its CLI"
       end
       return 1.0, "the call was metered by " .. call.vendor
     end,

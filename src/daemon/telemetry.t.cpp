@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sqlite3.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -23,6 +24,9 @@ import centurion.engine.telemetry;
 import centurion.engine.wire;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
+import centurion.capabilities.git_sandbox;
+import centurion.capabilities.state_store;
+import centurion.capabilities.model_call_record;
 import centurion.capabilities.store_capability;
 import centurion.capabilities.telemetry;
 import centurion.capabilities.turn_capability;
@@ -37,6 +41,7 @@ namespace json   = centurion::engine::json;
 namespace otel   = centurion::engine::telemetry;
 namespace cap    = centurion::engine::capability;
 namespace tel    = centurion::capabilities::telemetry;
+namespace record = centurion::capabilities::model_call_record;
 namespace fs     = std::filesystem;
 
 // A test double enforces nothing, so it is declared open.
@@ -46,7 +51,9 @@ auto as_open(std::shared_ptr<cap::capability> implementation) -> std::shared_ptr
 }
 
 constexpr auto planted = std::string_view{"PLANTED-a8f3c1-do-not-export"};
-constexpr auto root    = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
+/// A directory name the test puts in a store's path, so that an error naming the path names it.
+constexpr auto planted_path = std::string_view{"PLANTED-path-4d2e91"};
+constexpr auto root         = std::string_view{"01980000-0000-7000-8000-0000000000ab"};
 
 /// One request the fake collector received.
 struct received {
@@ -178,7 +185,8 @@ struct item {
   std::map<std::string, std::string, std::less<>> attributes_;
   std::string                                     trace_id_;
   std::string                                     span_id_;
-  std::string                                     severity_; ///< A log record's level, such as `WARN`.
+  std::string                                     parent_id_; ///< A span's parent.
+  std::string                                     severity_;  ///< A log record's level, such as `WARN`.
 };
 
 auto string_at(json::value node, std::string_view pointer) -> std::string {
@@ -206,11 +214,12 @@ auto items_of(std::vector<received> const& requests, std::string_view path) -> s
         auto entries = scope.at_key(logs ? "logRecords" : "spans").and_then([](json::value v) { return v.get_array(); });
         REQUIRE(entries.has_value());
         for (auto const entry : *entries) {
-          auto made      = item{};
-          made.what_     = logs ? string_at(entry, "/body/stringValue") : string_at(entry, "/name");
-          made.trace_id_ = string_at(entry, "/traceId");
-          made.span_id_  = string_at(entry, "/spanId");
-          made.severity_ = logs ? string_at(entry, "/severityText") : std::string{};
+          auto made       = item{};
+          made.what_      = logs ? string_at(entry, "/body/stringValue") : string_at(entry, "/name");
+          made.trace_id_  = string_at(entry, "/traceId");
+          made.span_id_   = string_at(entry, "/spanId");
+          made.parent_id_ = string_at(entry, "/parentSpanId");
+          made.severity_  = logs ? string_at(entry, "/severityText") : std::string{};
           if (auto attributes = entry.at_key("attributes").and_then([](json::value v) { return v.get_array(); })) {
             for (auto const attribute : *attributes) {
               auto value = string_at(attribute, "/value/stringValue");
@@ -221,6 +230,12 @@ auto items_of(std::vector<received> const& requests, std::string_view path) -> s
                 if (auto number =
                         attribute.at_pointer("/value/intValue").and_then([](json::value v) { return v.get<std::string>(); })) {
                   value = *number;
+                }
+              }
+              if (value.empty()) {
+                if (auto real =
+                        attribute.at_pointer("/value/doubleValue").and_then([](json::value v) { return v.get<double>(); })) {
+                  value = std::format("{}", *real);
                 }
               }
               made.attributes_[string_at(attribute, "/key")] = value;
@@ -542,7 +557,7 @@ public:
 };
 
 auto call_agent(cap::capability& agent, std::string_view request = "", std::uint64_t position = 0,
-                std::string_view activity_type = "") -> cap::call_outcome {
+                std::string_view activity_type = "", std::string_view granted_by = "") -> cap::call_outcome {
   auto input  = json::document::parse(request.empty() ? std::format(R"({{"prompt":"{}","model":"claude-test"}})", planted)
                                                       : std::string{request});
   auto limits = json::document::parse("{}");
@@ -552,13 +567,14 @@ auto call_agent(cap::capability& agent, std::string_view request = "", std::uint
   auto scope    = centurion::engine::async::task_scope{executor};
   auto result   = std::optional<cap::call_outcome>{};
   auto consume  = [&]() -> centurion::engine::async::task<void> {
-    auto context           = cap::capability_context{};
-    context.run_id_        = std::string{root};
-    context.root_run_id_   = std::string{root};
-    context.attempt_id_    = "attempt-1";
-    context.position_      = position;
-    context.activity_type_ = std::string{activity_type};
-    result                 = co_await agent.call(std::move(context), input->root(), limits->root());
+    auto context              = cap::capability_context{};
+    context.run_id_           = std::string{root};
+    context.root_run_id_      = std::string{root};
+    context.attempt_id_       = "attempt-1";
+    context.position_         = position;
+    context.activity_type_    = std::string{activity_type};
+    context.granted_by_.name_ = std::string{granted_by};
+    result                    = co_await agent.call(std::move(context), input->root(), limits->root());
   };
   REQUIRE(scope.spawn(consume()));
   REQUIRE(scope.join().failures_.empty());
@@ -1229,4 +1245,615 @@ TEST_CASE("a Claude turn's row shows the tool calls its reply asks for, not Stru
   CHECK(asked);
   CHECK_FALSE(plumbing);
 #endif
+}
+
+namespace {
+
+/// Whether @p text is a code: lowercase words joined by underscores, as a failure's name is.
+auto is_code(std::string_view text) -> bool {
+  return !text.empty() && text.front() >= 'a' && text.front() <= 'z' && std::ranges::all_of(text, [](char letter) {
+    return (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') || letter == '_';
+  });
+}
+
+/// Checks that every log record and span of @p requests that carries a `reason` or an `error_code` carries a code.
+auto check_codes_only(std::vector<received> const& requests) -> void {
+  for (auto const* path : {"/v1/logs", "/v1/traces"}) {
+    for (auto const& each : items_of(requests, path)) {
+      for (auto const* key : {"reason", "error_code"}) {
+        if (auto const found = each.attributes_.find(key); found != each.attributes_.end()) {
+          INFO(each.what_ << " " << key << "=" << found->second);
+          CHECK(is_code(found->second));
+        }
+      }
+    }
+  }
+}
+
+} // namespace
+
+// A store's failure message can hold the store's path or a statement. What is exported names the failure's code.
+TEST_CASE("a model call that could not be recorded is exported as a code, never the store's message", "[daemon][telemetry]") {
+  auto pattern = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const     where = fs::path{pattern};
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       row       = store::model_call_row{.run_id_        = std::string{root},
+                                                 .caller_run_id_ = std::string{root},
+                                                 .activity_id_   = "a-1",
+                                                 .attempt_id_    = "attempt-1",
+                                                 .kind_          = "agent",
+                                                 .vendor_        = "claude",
+                                                 .model_         = "claude-test",
+                                                 .outcome_       = "completed"};
+    // The store cannot be created: its directory does not exist, and the message names the path.
+    auto options      = centurion::capabilities::store_capability::options{};
+    options.identity_ = "/engine/t.db";
+    options.file_     = where / planted_path / "missing" / "store.db";
+    record::record(options, row);
+    // The store opens and a statement fails, and the message holds text the statement's trigger planted.
+    auto const file = where / "store.db";
+    {
+      auto made = store::open_writer(file, "/engine/t.db", store::migration_mode::apply);
+      REQUIRE(made.has_value());
+      REQUIRE(sqlite3_exec(made->native_handle(),
+                           "create trigger refuse_model_calls before insert on model_calls begin select raise(abort, '"
+                           "PLANTED-statement-9b1c'); end",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    options.file_ = file;
+    record::record(options, row);
+  }
+  auto error = std::error_code{};
+  fs::remove_all(where, error);
+  auto const requests = collector.requests();
+  REQUIRE_FALSE(requests.empty());
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted_path));
+    CHECK_FALSE(request.body_.contains("PLANTED-statement-9b1c"));
+  }
+  auto const logs = items_of(requests, "/v1/logs");
+  CHECK(std::ranges::count_if(logs, [](item const& each) { return each.what_ == "model call not recorded"; }) == 2);
+  check_codes_only(requests);
+}
+
+namespace {
+
+/// One metric point the collector received: the instrument's name and the series' attributes.
+struct point {
+  std::string                                     name_;
+  std::map<std::string, std::string, std::less<>> attributes_;
+};
+
+/// Every metric point of @p requests.
+auto points_of(std::vector<received> const& requests) -> std::vector<point> {
+  auto found = std::vector<point>{};
+  for (auto const& request : requests) {
+    if (request.path_ != "/v1/metrics") {
+      continue;
+    }
+    auto document = json::document::parse(request.body_);
+    REQUIRE(document.has_value());
+    auto resources = document->root().at_key("resourceMetrics").and_then([](json::value v) { return v.get_array(); });
+    REQUIRE(resources.has_value());
+    for (auto const resource : *resources) {
+      auto scopes = resource.at_key("scopeMetrics").and_then([](json::value v) { return v.get_array(); });
+      REQUIRE(scopes.has_value());
+      for (auto const scope : *scopes) {
+        auto metrics = scope.at_key("metrics").and_then([](json::value v) { return v.get_array(); });
+        REQUIRE(metrics.has_value());
+        for (auto const metric : *metrics) {
+          auto const name = string_at(metric, "/name");
+          for (auto const* shape : {"sum", "histogram", "gauge"}) {
+            auto points =
+                metric.at_pointer(std::string{"/"} + shape + "/dataPoints").and_then([](json::value v) { return v.get_array(); });
+            if (!points) {
+              continue;
+            }
+            for (auto const entry : *points) {
+              auto made  = point{.name_ = name, .attributes_ = {}};
+              auto attrs = entry.at_key("attributes").and_then([](json::value v) { return v.get_array(); });
+              if (attrs) {
+                for (auto const attribute : *attrs) {
+                  made.attributes_[string_at(attribute, "/key")] = string_at(attribute, "/value/stringValue");
+                }
+              }
+              found.push_back(std::move(made));
+            }
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/// Whether some point named @p name has every attribute of @p wanted.
+auto has_point(std::vector<point> const& points, std::string_view name,
+               std::initializer_list<std::pair<std::string_view, std::string_view>> wanted) -> bool {
+  return std::ranges::any_of(points, [&](point const& each) {
+    return each.name_ == name && std::ranges::all_of(wanted, [&](auto const& pair) {
+             auto const found = each.attributes_.find(pair.first);
+             return found != each.attributes_.end() && found->second == pair.second;
+           });
+  });
+}
+
+/// The labels each of Centurion's own metrics may have: every other key on a series is a failure.
+auto allowed_labels() -> std::map<std::string, std::set<std::string>, std::less<>> {
+  return {{"centurion.agent.tokens", {"vendor", "model", "kind", "billing", "direction"}},
+          {"centurion.agent.cost", {"vendor", "model", "kind", "billing"}},
+          {"centurion.agent.duration", {"vendor", "model", "kind", "outcome"}},
+          {"centurion.agent.tool_denials", {"vendor", "tool", "layer"}},
+          {"centurion.agent.calls_reused", {"vendor", "model"}},
+          {"centurion.agent.call_processes", {"vendor", "state"}},
+          {"centurion.agent.admission_refusals", {"vendor", "refusal"}},
+          {"centurion.sandbox.calls", {"vendor", "sandbox"}},
+          {"centurion.exec.failures", {"activity_type", "reason"}},
+          {"centurion.check.failures", {"reason"}},
+          {"centurion.worktrees", {"action"}},
+          {"centurion.gate.wait", {"decision"}},
+          {"centurion.daemon.starts", {"mode"}},
+          {"centurion.daemon.retirements", {"reason"}}};
+}
+
+/// Checks that every series of a metric Centurion adds has only the labels it may, and that none holds the planted text.
+auto check_label_sets(std::vector<point> const& points) -> void {
+  auto const allowed = allowed_labels();
+  for (auto const& each : points) {
+    auto const found = allowed.find(each.name_);
+    if (found == allowed.end()) {
+      continue;
+    }
+    for (auto const& [key, value] : each.attributes_) {
+      INFO(each.name_ << " " << key << "=" << value);
+      CHECK(found->second.contains(key));
+      CHECK_FALSE(value.contains(planted));
+    }
+  }
+}
+
+auto hex_of(otel::span_id id) -> std::string {
+  auto out = std::string{};
+  for (auto const byte : id) {
+    out += std::format("{:02x}", static_cast<unsigned>(byte));
+  }
+  return out;
+}
+
+/// A capability of @p name that answers with @p result, after telling `observe` what @p tell does.
+class canned final : public cap::capability {
+  cap::capability_descriptor                          _descriptor;
+  std::string                                         _result;
+  std::function<void(cap::capability_context const&)> _tell;
+
+public:
+  canned(std::string name, std::string result, std::function<void(cap::capability_context const&)> tell = {})
+      : _descriptor{.name_                 = std::move(name),
+                    .version_              = 1,
+                    .input_schema_digest_  = "",
+                    .output_schema_digest_ = "",
+                    .limits_schema_digest_ = "",
+                    .default_              = cap::call_default::once,
+                    .implementation_       = "fake"},
+        _result(std::move(result)), _tell(std::move(tell)) {
+  }
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context context, json::value, json::value)
+      -> centurion::engine::async::task<cap::call_outcome> override {
+    tel::launching(context);
+    if (_tell) {
+      _tell(context);
+    }
+    auto value  = json::document::parse(_result);
+    auto record = json::document::parse(_result);
+    if (!value || !record) {
+      co_return std::unexpected(
+          cap::capability_failure{.code_ = "canned_failed", .message_ = "the answer did not parse", .retryable_ = false});
+    }
+    co_return cap::capability_result{.value_ = std::move(*value), .recorded_ = std::move(*record)};
+  }
+};
+
+constexpr auto claude_receipt =
+    R"({"outcome":"completed","vendor":"claude","model":"sonnet","implementation":"agent.run/claude-headless@2",)"
+    R"("session_id":"sess-7","num_turns":3,"usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":5,)"
+    R"("cache_write_tokens":7},"cost_usd":0.5,"permission_denials":[]})";
+
+} // namespace
+
+TEST_CASE("an agent call's span and exit log carry its usage under the GenAI names, and its series say kind, billing and outcome",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = tel::observe(as_open(std::make_shared<canned>("agent.run", claude_receipt)));
+    REQUIRE(call_agent(*agent).has_value());
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* span     = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("gen_ai.usage.input_tokens") == "100");
+  CHECK(span->attributes_.at("gen_ai.usage.output_tokens") == "20");
+  CHECK(span->attributes_.at("gen_ai.usage.cache_read.input_tokens") == "5");
+  CHECK(span->attributes_.at("gen_ai.usage.cache_creation.input_tokens") == "7");
+  CHECK(span->attributes_.at("cost_usd") == "0.5");
+  CHECK(span->attributes_.at("billing") == "cli_reported");
+  CHECK(span->attributes_.at("num_turns") == "3");
+  CHECK(span->attributes_.at("implementation") == "agent.run/claude-headless@2");
+  CHECK(span->attributes_.at("vendor_session_id") == "sess-7");
+  // The span is a child of the attempt's span, whose id the engine fixes from the attempt.
+  CHECK(span->parent_id_ == hex_of(otel::span_id_of("attempt-1", 0)));
+
+  auto const  logs   = items_of(requests, "/v1/logs");
+  auto const* exited = find_item(logs, "agent run exited", "outcome", "completed");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("gen_ai.usage.input_tokens") == "100");
+  CHECK(exited->attributes_.at("gen_ai.usage.cache_creation.input_tokens") == "7");
+  CHECK(exited->attributes_.at("cost_usd") == "0.500000");
+  CHECK(exited->attributes_.at("billing") == "cli_reported");
+  CHECK(exited->attributes_.at("num_turns") == "3");
+  CHECK(exited->attributes_.at("vendor_session_id") == "sess-7");
+
+  auto const points = points_of(requests);
+  CHECK(has_point(
+      points, "centurion.agent.tokens",
+      {{"vendor", "claude"}, {"model", "sonnet"}, {"kind", "agent"}, {"billing", "cli_reported"}, {"direction", "input"}}));
+  CHECK(has_point(points, "centurion.agent.cost", {{"kind", "agent"}, {"billing", "cli_reported"}}));
+  CHECK(has_point(points, "centurion.agent.duration", {{"kind", "agent"}, {"outcome", "completed"}}));
+  check_label_sets(points);
+  check_codes_only(requests);
+}
+
+TEST_CASE(
+    "a model turn is observed like an agent call: started and exited logs, usage and cost by kind, an empty model as unknown",
+    "[daemon][telemetry]") {
+  constexpr auto turn =
+      R"({"outcome":"completed","stop_reason":"end_turn","content":[],"model_calls":[{"kind":"model","vendor":"codex",)"
+      R"("model":"","usage":{"input_tokens":300,"output_tokens":50,"cache_read_tokens":100,"cache_write_tokens":null},)"
+      R"("cost_usd":0.00364,"billing":"codex_list_price_estimate","latency_ms":12}]})";
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const model     = tel::observe(as_open(std::make_shared<canned>("turn.call", turn)));
+    REQUIRE(call_agent(*model, R"({"vendor":"codex","model":"gpt-6-luna","messages":[]})").has_value());
+    REQUIRE(call_agent(*model, R"({"vendor":"codex","messages":[]})", 1).has_value());
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* span     = find_item(spans, std::string{tel::capability_span}, "capability", "turn.call");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("vendor") == "codex");
+  CHECK(span->attributes_.at("gen_ai.usage.input_tokens") == "300");
+  CHECK(span->attributes_.at("billing") == "codex_list_price_estimate");
+  CHECK(span->attributes_.at("stop_reason") == "end_turn");
+
+  auto const  logs    = items_of(requests, "/v1/logs");
+  auto const* started = find_item(logs, "model turn started", "vendor", "codex");
+  REQUIRE(started != nullptr);
+  CHECK(started->attributes_.at("component") == "centurion.model");
+  CHECK(started->attributes_.at("model") == "gpt-6-luna");
+  auto const* exited = find_item(logs, "model turn exited", "model", "gpt-6-luna");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("stop_reason") == "end_turn");
+  CHECK(exited->attributes_.at("gen_ai.usage.input_tokens") == "300");
+  CHECK(exited->attributes_.at("billing") == "codex_list_price_estimate");
+  CHECK(exited->attributes_.at("cost_usd") == "0.003640");
+  CHECK_FALSE(exited->attributes_.at("latency_ms").empty());
+
+  auto const points = points_of(requests);
+  CHECK(
+      has_point(points, "centurion.agent.tokens",
+                {{"kind", "turn"}, {"model", "gpt-6-luna"}, {"billing", "codex_list_price_estimate"}, {"direction", "output"}}));
+  CHECK(has_point(points, "centurion.agent.cost", {{"kind", "turn"}, {"billing", "codex_list_price_estimate"}}));
+  CHECK(has_point(points, "centurion.agent.duration", {{"kind", "turn"}, {"model", "gpt-6-luna"}, {"outcome", "completed"}}));
+  CHECK(has_point(points, "centurion.agent.duration", {{"kind", "turn"}, {"model", "unknown"}}));
+  check_label_sets(points);
+}
+
+TEST_CASE("a Codex call's billing and estimated cost reach its span and series, though its receipt carries neither",
+          "[daemon][telemetry]") {
+  constexpr auto receipt =
+      R"({"outcome":"completed","vendor":"codex","model":"gpt-6-luna","implementation":"agent.run/codex-exec@1",)"
+      R"("usage":{"input_tokens":300,"output_tokens":50,"cache_read_tokens":100},"permission_denials":[]})";
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const priced =
+        tel::observe(as_open(std::make_shared<canned>("agent.run", receipt, [](cap::capability_context const& context) {
+          tel::billed(context, "codex_list_price_estimate", 0.00364);
+        })));
+    auto const plan = tel::observe(as_open(std::make_shared<canned>(
+        "agent.run", receipt, [](cap::capability_context const& context) { tel::billed(context, "subscription", 0.0); })));
+    auto const unpriced =
+        tel::observe(as_open(std::make_shared<canned>("agent.run", receipt, [](cap::capability_context const& context) {
+          tel::billed(context, "codex_unpriced", std::nullopt);
+        })));
+    REQUIRE(call_agent(*priced, R"({"vendor":"codex","model":"gpt-6-luna"})", 0).has_value());
+    REQUIRE(call_agent(*plan, R"({"vendor":"codex","model":"gpt-6-luna"})", 1).has_value());
+    REQUIRE(call_agent(*unpriced, R"({"vendor":"codex","model":"gpt-6-luna"})", 2).has_value());
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* first    = find_item(spans, std::string{tel::capability_span}, "billing", "codex_list_price_estimate");
+  REQUIRE(first != nullptr);
+  CHECK(first->attributes_.at("cost_usd") == "0.00364");
+  auto const* second = find_item(spans, std::string{tel::capability_span}, "billing", "subscription");
+  REQUIRE(second != nullptr);
+  CHECK(second->attributes_.at("cost_usd") == "0");
+  auto const* third = find_item(spans, std::string{tel::capability_span}, "billing", "codex_unpriced");
+  REQUIRE(third != nullptr);
+  CHECK_FALSE(third->attributes_.contains("cost_usd"));
+
+  auto const points = points_of(requests);
+  CHECK(has_point(points, "centurion.agent.cost", {{"vendor", "codex"}, {"billing", "codex_list_price_estimate"}}));
+  CHECK(has_point(points, "centurion.agent.cost", {{"vendor", "codex"}, {"billing", "subscription"}}));
+  CHECK_FALSE(has_point(points, "centurion.agent.cost", {{"billing", "codex_unpriced"}}));
+  CHECK(
+      has_point(points, "centurion.agent.tokens", {{"vendor", "codex"}, {"billing", "codex_unpriced"}, {"direction", "input"}}));
+  check_label_sets(points);
+}
+
+TEST_CASE("an agent call's sandbox is on its span and counted, as counts and names and never a path", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const claude =
+        tel::observe(as_open(std::make_shared<canned>("agent.run", claude_receipt, [](cap::capability_context const& context) {
+          tel::sandboxed(context, {.sandbox_ = "claude_sandbox", .network_ = false, .read_dirs_ = 2, .deny_read_ = 3});
+        })));
+    auto const bare =
+        tel::observe(as_open(std::make_shared<canned>("agent.run", claude_receipt, [](cap::capability_context const& context) {
+          tel::sandboxed(context, {.sandbox_ = "none", .network_ = false, .read_dirs_ = 0, .deny_read_ = 0});
+        })));
+    REQUIRE(call_agent(*claude, "", 0, "", "delivery").has_value());
+    REQUIRE(call_agent(*bare, "", 1).has_value());
+    tel::worktree("created");
+    tel::worktree("kept");
+    tel::worktree(planted);
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* span     = find_item(spans, std::string{tel::capability_span}, "sandbox", "claude_sandbox");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("network") == "false");
+  CHECK(span->attributes_.at("read_dirs") == "2");
+  CHECK(span->attributes_.at("deny_read") == "3");
+  CHECK(span->attributes_.at("grant") == "delivery");
+  auto const* none = find_item(spans, std::string{tel::capability_span}, "sandbox", "none");
+  REQUIRE(none != nullptr);
+  CHECK(none->attributes_.at("network") == "false");
+
+  auto const points = points_of(requests);
+  CHECK(has_point(points, "centurion.sandbox.calls", {{"vendor", "claude"}, {"sandbox", "claude_sandbox"}}));
+  CHECK(has_point(points, "centurion.sandbox.calls", {{"vendor", "claude"}, {"sandbox", "none"}}));
+  CHECK(has_point(points, "centurion.worktrees", {{"action", "created"}}));
+  CHECK(has_point(points, "centurion.worktrees", {{"action", "kept"}}));
+  CHECK(has_point(points, "centurion.worktrees", {{"action", "other"}}));
+  check_label_sets(points);
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+}
+
+TEST_CASE("a refused tool is a closed label: Claude's tools as they are, any MCP tool as mcp, any other as other",
+          "[daemon][telemetry]") {
+  constexpr auto receipt =
+      R"({"outcome":"blocked","vendor":"claude","model":"sonnet","permission_denials":[{"tool_name":"mcp__PLANTED-a8f3c1-do-not-export__go"},)"
+      R"({"tool_name":"Read"},{"tool_name":"PLANTED-a8f3c1-do-not-export"}]})";
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = tel::observe(as_open(std::make_shared<canned>("agent.run", receipt)));
+    REQUIRE(call_agent(*agent).has_value());
+  }
+  auto const points = points_of(collector.requests());
+  CHECK(has_point(points, "centurion.agent.tool_denials", {{"tool", "mcp"}}));
+  CHECK(has_point(points, "centurion.agent.tool_denials", {{"tool", "Read"}}));
+  CHECK(has_point(points, "centurion.agent.tool_denials", {{"tool", "other"}}));
+  check_label_sets(points);
+}
+
+TEST_CASE("every process.exec that fails is counted by its activity type and reason, and a check is counted as before",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const exec      = tel::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":2,"timed_out":false)")));
+    auto const timeout   = tel::observe(as_open(std::make_shared<ended_exec>(R"("exit_status":null,"timed_out":true)")));
+    REQUIRE(call_agent(*exec, "{}", 0, "centurion.deploy@1").has_value());
+    REQUIRE(call_agent(*timeout, "{}", 1, "centurion.check@1").has_value());
+    REQUIRE(call_agent(*exec, "{}", 2, "").has_value());
+  }
+  auto const points = points_of(collector.requests());
+  CHECK(has_point(points, "centurion.exec.failures", {{"activity_type", "centurion.deploy@1"}, {"reason", "exit"}}));
+  CHECK(has_point(points, "centurion.exec.failures", {{"activity_type", "centurion.check@1"}, {"reason", "timeout"}}));
+  CHECK(has_point(points, "centurion.exec.failures", {{"activity_type", "unknown"}, {"reason", "exit"}}));
+  CHECK(has_point(points, "centurion.check.failures", {{"reason", "timeout"}}));
+  CHECK_FALSE(has_point(points, "centurion.check.failures", {{"reason", "exit"}}));
+  check_label_sets(points);
+}
+
+TEST_CASE("a refused agent call is logged with what was refused and counted, and the reason's text is not exported",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    tel::admission_refused(context, {.vendor_ = "codex", .refusal_ = "model", .error_code_ = "agent_input_refused"});
+    tel::admission_refused(context, {.vendor_           = "codex",
+                                     .refusal_          = "run_tokens",
+                                     .error_code_       = "agent_input_refused",
+                                     .run_tokens_used_  = 900,
+                                     .run_tokens_limit_ = 800});
+    tel::admission_refused(
+        context, {.vendor_ = std::string{planted}, .refusal_ = std::string{planted}, .error_code_ = "agent_input_refused"});
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const* model    = find_item(logs, "agent admission refused", "refusal", "model");
+  REQUIRE(model != nullptr);
+  CHECK(model->severity_ == "warn");
+  CHECK(model->attributes_.at("vendor") == "codex");
+  CHECK(model->attributes_.at("error_code") == "agent_input_refused");
+  auto const* tokens = find_item(logs, "agent admission refused", "refusal", "run_tokens");
+  REQUIRE(tokens != nullptr);
+  CHECK(tokens->attributes_.at("run_tokens_used") == "900");
+  CHECK(tokens->attributes_.at("run_tokens_limit") == "800");
+
+  // The vendor and the refusal come from the call's input: the log names them from the closed sets too, so planted text in
+  // either leaves no trace in a log body or a log attribute.
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto const* planted_refusal = find_item(logs, "agent admission refused", "vendor", "other");
+  REQUIRE(planted_refusal != nullptr);
+  CHECK(planted_refusal->attributes_.at("refusal") == "other");
+
+  auto const points = points_of(requests);
+  CHECK(has_point(points, "centurion.agent.admission_refusals", {{"vendor", "codex"}, {"refusal", "model"}}));
+  CHECK(has_point(points, "centurion.agent.admission_refusals", {{"vendor", "codex"}, {"refusal", "run_tokens"}}));
+  CHECK(has_point(points, "centurion.agent.admission_refusals", {{"vendor", "other"}, {"refusal", "other"}}));
+  check_label_sets(points);
+}
+
+TEST_CASE("a snapshot's span says how many files and bytes it holds and no file or diff is exported", "[daemon][telemetry]") {
+  auto const snapshot = std::format(
+      R"({{"base_commit":"a","head":"b","files":[{{"path":"{0}"}},{{"path":"x"}}],"diff":"{0}","truncated":false}})", planted);
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const changes   = tel::observe(as_open(std::make_shared<canned>("workspace.changes", snapshot)));
+    REQUIRE(call_agent(*changes).has_value());
+  }
+  auto const requests = collector.requests();
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "capability", "workspace.changes");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("files_changed") == "2");
+  CHECK(span->attributes_.at("bytes_changed") == std::to_string(planted.size()));
+}
+
+TEST_CASE("a gate's wait, a daemon's start and its retirement are counted with closed labels", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const  installed = exporting_to(collector);
+    bench       here;
+    fake_engine on;
+    REQUIRE(daemon::write_operation(*here.store_, "local", on, daemon::gate_answer_operation,
+                                    R"({"target":"i-1","decision":"reject","request_key":"k-9"})")
+                .has_value());
+    daemon::count_daemon_start("on_demand");
+    daemon::count_daemon_start("long_running");
+    daemon::count_daemon_start(std::string{planted});
+    for (auto const* why : {"idle", "stop", "signal", "error"}) {
+      daemon::count_daemon_retirement(why);
+    }
+  }
+  auto const points = points_of(collector.requests());
+  CHECK(has_point(points, "centurion.gate.wait", {{"decision", "rejected"}}));
+  CHECK(has_point(points, "centurion.daemon.starts", {{"mode", "on_demand"}}));
+  CHECK(has_point(points, "centurion.daemon.starts", {{"mode", "long_running"}}));
+  CHECK(has_point(points, "centurion.daemon.starts", {{"mode", "other"}}));
+  for (auto const* why : {"idle", "stop", "signal", "error"}) {
+    CHECK(has_point(points, "centurion.daemon.retirements", {{"reason", why}}));
+  }
+  check_label_sets(points);
+}
+
+TEST_CASE("a retiring daemon logs a reason from the closed set, and a flush sends what is queued while it is installed",
+          "[daemon][telemetry]") {
+  fake_collector collector;
+  auto const     installed = exporting_to(collector);
+  for (auto const* why : {"idle", "stop", "signal", "error"}) {
+    daemon::log_daemon_retiring(why);
+  }
+  daemon::log_daemon_retiring(planted);
+  // As a daemon that did not drain does before it exits without running destructors: nothing waits for the pipeline's end.
+  REQUIRE(tel::flush(std::chrono::seconds{5}));
+  auto const requests = collector.requests();
+  auto const logs     = items_of(requests, "/v1/logs");
+  for (auto const* why : {"idle", "stop", "signal", "error"}) {
+    CHECK(find_item(logs, "daemon retiring", "reason", why) != nullptr);
+  }
+  CHECK(find_item(logs, "daemon retiring", "reason", "other") != nullptr);
+  CHECK(find_item(logs, "daemon retiring", "reason", "daemon.stop") == nullptr);
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+}
+
+TEST_CASE("an agent call reports the sandbox it was granted, and its commands never reach the network", "[daemon][telemetry]") {
+  auto const claude = tel::agent_sandbox("claude", true, 2, 3);
+  CHECK(claude.sandbox_ == "claude_sandbox");
+  CHECK_FALSE(claude.network_);
+  CHECK(claude.read_dirs_ == 2);
+  CHECK(claude.deny_read_ == 3);
+  // No commands were granted, so there are none that could reach the network, whatever process the call itself is.
+  auto const bare = tel::agent_sandbox("claude", false, 0, 0);
+  CHECK(bare.sandbox_ == "none");
+  CHECK_FALSE(bare.network_);
+  auto const codex = tel::agent_sandbox("codex", false, 1, 0);
+  CHECK(codex.sandbox_ == "codex_profile");
+  CHECK_FALSE(codex.network_);
+}
+
+// The host's own git is no vendor's call: it is told on the span of the commit it made, by the confinement it ran under, and
+// not counted in `centurion.sandbox.calls`, whose vendors are a closed set.
+TEST_CASE("a state commit's span names the confinement git ran under and no path", "[daemon][telemetry]") {
+  namespace states = centurion::capabilities::state_store;
+  auto pattern     = (fs::temp_directory_path() / "ctl-XXXXXX").string();
+  REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+  auto const where = fs::path{pattern};
+  auto const bare  = where / (std::string{root} + ".git");
+  fs::create_directories(bare);
+  auto const tree   = std::string(40, 'a');
+  auto const base   = std::string(40, 'b');
+  auto const commit = std::string(40, 'c');
+  auto const parent = std::string(40, 'd');
+  auto const runner = [&](std::vector<std::string> const& arguments, states::environment const&, std::chrono::milliseconds,
+                          states::confinement const&) -> std::optional<std::string> {
+    auto const has = [&](std::string_view word) { return std::ranges::find(arguments, word) != arguments.end(); };
+    if (has("write-tree")) {
+      return tree;
+    }
+    if (has("rev-parse")) {
+      return base;
+    }
+    if (has("commit-tree")) {
+      return commit;
+    }
+    return std::string{};
+  };
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const made      = states::store{runner, {}, bare}.record(where / "tree", where / "index", parent, parent);
+    CHECK(made == commit);
+  }
+  auto const  requests = collector.requests();
+  auto const  spans    = items_of(requests, "/v1/traces");
+  auto const* span     = find_item(spans, "centurion.state_store.commit", "root_run_id", root);
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("outcome") == "recorded");
+  CHECK(span->attributes_.at("sandbox") == centurion::capabilities::git_sandbox::name());
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(where.string()));
+  }
+  auto const points = points_of(requests);
+  CHECK_FALSE(has_point(points, "centurion.sandbox.calls", {{"vendor", "host"}}));
+  std::error_code error;
+  fs::remove_all(where, error);
 }

@@ -330,8 +330,27 @@ the report; on a failure, the failing row names what changed.
 root run's Codex calls may use (cached input included), checked before each
 Codex launch. Codex reports no dollars, so a Codex call takes no
 `max_budget_usd` and its result has no `cost_usd`; the deadline and the token
-ceiling bound it. The rules are in the
+ceiling bound it. What it cost is an estimate (see *What a Codex call cost*
+below). The rules are in the
 [validation reference](../../plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands).
+
+**What a Codex call cost.** The host prices a Codex call's tokens from a table of
+OpenAI's list prices, the Standard tier at the short context rates, kept in
+`src/capabilities/codex_cost.cpp` with the page they were read from and the day.
+The estimate is the call's uncached input, cached input, cache writes (at 1.25
+times the input rate) and output, each at its rate per million tokens. How it
+is billed follows how Codex is signed in, read once per process from the first
+line of `codex login status`: with an API key a call is
+`codex_list_price_estimate`, or `codex_unpriced` with no cost when the model is
+not in the table; with a ChatGPT plan it is `subscription` and costs 0. Two
+settings in `~/.centurion/config.toml` change that: `[codex] billing = "api"`
+or `"subscription"` skips the check, and `[codex_price."MODEL"]` with `input`,
+`cached_input` and `output` (USD per million tokens) adds or replaces a model's
+rates. The estimate and its billing are in the call's `model_calls` row, a turn's
+result, `centurion run metrics` (`cost_estimated_usd` and `subscription_calls`
+beside the cost), and the call's span, log and `centurion.agent.cost`. It is
+not a charge: the vendor's own bill is the record. Rows written before the
+estimate say `tokens_only`.
 
 **The example.** The
 [build-then-review example](../../plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua)
@@ -562,6 +581,10 @@ tells them apart too: a reused call's span has `reused` true and
 `centurion.agent.calls_reused` counts it, while `centurion.agent.tokens`,
 `centurion.agent.cost` and `centurion.agent.duration` count only calls that ran
 (the recorded result of a reused call still carries the earlier call's usage).
+Those three series also count model turns: they carry `kind` (`agent` or
+`turn`), tokens and cost carry `billing`, duration carries `outcome`, and a
+panel for agent calls alone filters `kind="agent"`. A turn is logged as `model
+turn started` and `model turn exited` (component `centurion.model`).
 A call that ran live in a resumed run has `reused` false and `resume_miss`, the
 reason's name (such as `input_changed`), on its span and its `agent run exited`
 record; `agent run started` is logged when the process is about to launch.

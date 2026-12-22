@@ -16,7 +16,7 @@ namespace json = engine::json;
 constexpr auto input_schema = std::string_view{
     R"({"type":"object","required":["vendor","model","effort","messages","deadline_ms"],"additionalProperties":false,"properties":{"vendor":{"enum":["claude","codex","anthropic"]},"model":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"effort":{"enum":["low","medium","high","xhigh","max"]},"system":{"type":"string","minLength":1,"maxLength":16384},"messages":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","required":["role","content"],"additionalProperties":false,"properties":{"role":{"enum":["user","assistant"]},"content":{"type":"array","minItems":1,"items":{"type":"object","required":["type"],"properties":{"type":{"enum":["text","json","tool_use","tool_result","opaque"]}}}}}}},"tools":{"type":"array","maxItems":32,"items":{"type":"object","required":["name","description","input_schema"],"additionalProperties":false,"properties":{"name":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"},"description":{"type":"string","minLength":1,"maxLength":4096},"input_schema":{"type":"object"}}}},"response_schema":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000}}})"};
 constexpr auto result_schema = std::string_view{
-    R"({"type":"object","required":["outcome","content","model_calls"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","refused","backend_unavailable","rate_limited","budget_exceeded","invalid_output","vendor_action_used","vendor_failed","deadline_exceeded","cancelled","evidence_failure"]},"reason":{"type":"string"},"retry_after_ms":{"type":"integer","minimum":0},"content":{"type":"array"},"stop_reason":{"enum":["end_turn","tool_use"]},"structured":{},"model_calls":{"type":"array","maxItems":1,"items":{"type":"object","required":["kind","vendor","model","latency_ms"],"properties":{"kind":{"const":"model"},"vendor":{"enum":["claude","codex","anthropic"]},"model":{"type":"string"},"usage":{"type":"object"},"cost_usd":{"type":["number","null"]},"billing":{"enum":["cli_reported","tokens_only","api_list_price","api_unpriced"]},"latency_ms":{"type":"integer","minimum":0},"backend_version":{"type":["string","null"]}}}},"extras":{"type":"object"}}})"};
+    R"({"type":"object","required":["outcome","content","model_calls"],"additionalProperties":false,"properties":{"outcome":{"enum":["completed","refused","backend_unavailable","rate_limited","budget_exceeded","invalid_output","vendor_action_used","vendor_failed","deadline_exceeded","cancelled","evidence_failure"]},"reason":{"type":"string"},"retry_after_ms":{"type":"integer","minimum":0},"content":{"type":"array"},"stop_reason":{"enum":["end_turn","tool_use"]},"structured":{},"model_calls":{"type":"array","maxItems":1,"items":{"type":"object","required":["kind","vendor","model","latency_ms"],"properties":{"kind":{"const":"model"},"vendor":{"enum":["claude","codex","anthropic"]},"model":{"type":"string"},"usage":{"type":"object"},"cost_usd":{"type":["number","null"]},"billing":{"enum":["cli_reported","tokens_only","api_list_price","api_unpriced","codex_list_price_estimate","codex_unpriced","subscription"]},"latency_ms":{"type":"integer","minimum":0},"backend_version":{"type":["string","null"]}}}},"extras":{"type":"object"}}})"};
 constexpr auto limits_schema = std::string_view{
     R"({"type":"object","required":["vendors","models","efforts","max_deadline_ms"],"additionalProperties":false,"properties":{"vendors":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"enum":["claude","codex","anthropic"]}},"models":{"type":"object"},"efforts":{"type":"object"},"max_budget_usd":{"type":"number","exclusiveMinimum":0,"maximum":20},"max_deadline_ms":{"type":"integer","minimum":1000,"maximum":1500000},"max_run_tokens":{"type":"object","required":["codex"],"additionalProperties":false,"properties":{"codex":{"type":"integer","minimum":1}}}}})"};
 
@@ -752,13 +752,17 @@ auto to_result(input const& call, agent_contract::result const& ran, run_facts c
       count("cache_write_tokens", ran.usage_->cache_write_tokens_);
       w.end_object();
     }
+    // Codex reports tokens and no cost: the host's estimate, or none, is the call's cost.
+    auto const cost = call.vendor_ == "codex" ? (ran.billed_ ? ran.billed_->cost_usd_ : std::nullopt) : ran.cost_usd_;
     w.key("cost_usd");
-    if (ran.cost_usd_) {
-      w.value(*ran.cost_usd_);
+    if (cost) {
+      w.value(*cost);
     } else {
       w.null();
     }
-    w.key("billing").value(call.vendor_ == "codex" ? "tokens_only" : "cli_reported");
+    w.key("billing").value(call.vendor_ != "codex"
+                               ? std::string_view{"cli_reported"}
+                               : std::string_view{ran.billed_ ? std::string_view{ran.billed_->billing_} : "codex_unpriced"});
     w.key("latency_ms").value(facts.latency_ms_);
     w.key("backend_version");
     if (facts.backend_version_) {

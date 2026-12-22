@@ -121,7 +121,8 @@ Register every new README or spec in this table or from a linked document.
   (migration `0013_turn_progress_content`; a reader of a
   store from before 0013 reads the row without them), one `model_calls` row
   for each finished model turn and agent call, with its vendor, model,
-  outcome, tokens, cost, billing and latency, and `summarize_model_calls`,
+  outcome, tokens, cost, billing (the Codex estimate's values from migration `0017_codex_billing`) and latency,
+  and `summarize_model_calls`,
   which sums a run tree's rows by vendor and model
   (migration `0014_model_calls`; a reader of a store from before 0014 finds
   none), the eval records, one `eval_cases` row for each scored case (with its
@@ -154,7 +155,10 @@ Register every new README or spec in this table or from a linked document.
   worktree's state, which never writes the repository's git directory; `git_sandbox` applies a Seatbelt profile
   (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording, the workspace
   snapshot, the daemon's reads of a worktree and the removal of an unchanged isolated worktree), and `call_processes` finds a call's processes by the marks Centurion set (its process group or session, owner and a start between the call's start and its end), never by a sandbox profile, a directory or an open file, to end them with the call, and gives a test the hook (`signal_only_recorded`) that signals only a process the test recorded;
-  `agent_capability`
+  `codex_cost` prices a Codex call from OpenAI's list prices, pinned with the page and day they were read, and
+  decides its billing from how Codex is signed in (`config.toml`'s `[codex]` and `[codex_price."MODEL"]` override
+  both); the call's receipt does not carry the result (`result::billed_` is for the row, a turn's result and
+  telemetry). `agent_capability`
   checks a Codex call against the grant's `max_run_tokens` from the store
   before it launches. `model_call_record` builds the `model_calls` row of a
   finished call, from a turn's result or an agent call's receipt, and writes it
@@ -184,8 +188,10 @@ Register every new README or spec in this table or from a linked document.
   `CENTURION_OTLP_ALLOW_REMOTE=1`, and its log sink beside stderr; the
   `centurion` command keeps Centurion's info records off its stderr), and
   `observe`, the wrapper `compose` puts around every capability: a
-  `centurion.capability` span per call, the agent's token, cost and duration
-  metrics from its receipt, and the agent, session and snapshot logs; a
+  `centurion.capability` span per call (a child of the attempt's span), the agent's and the model turn's
+  token, cost and duration metrics, usage under the GenAI names on the span and the exit log, and the agent,
+  model, session and snapshot logs; the capability tells `observe` what its result lacks (`launching`, `reused`,
+  `missed`, `billed`, `sandboxed`), and a label is a closed set or goes through the engine's guard; a
   span names the calling activity's type, a
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.

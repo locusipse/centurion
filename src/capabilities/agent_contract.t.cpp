@@ -722,3 +722,43 @@ TEST_CASE("a live tool use's target: a command's program, a file's path, never m
   REQUIRE(longer.has_value());
   CHECK(longer->size() <= 512);
 }
+
+TEST_CASE("a refusal is named by what it refused, and the name is closed", "[agent_contract][refusal]") {
+  // Reasons the validation gives for real inputs.
+  CHECK(contract::refusal_of(reason(
+            R"({"vendor":"claude","prompt":"hello","model":"opus","effort":"low","max_budget_usd":0.5,"deadline_ms":600000})")) ==
+        "model");
+  CHECK(
+      contract::refusal_of(reason(
+          R"({"vendor":"claude","prompt":"hello","model":"haiku","effort":"max","max_budget_usd":0.5,"deadline_ms":600000})")) ==
+      "effort");
+  CHECK(contract::refusal_of(reason(
+            R"({"vendor":"claude","prompt":"hello","model":"haiku","effort":"low","max_budget_usd":9,"deadline_ms":600000})")) ==
+        "budget");
+  CHECK(contract::refusal_of(reason(
+            R"({"vendor":"claude","prompt":"hello","model":"haiku","effort":"low","max_budget_usd":0.5,"deadline_ms":1})")) ==
+        "deadline");
+  CHECK(
+      contract::refusal_of(reason(
+          R"({"vendor":"claude","prompt":"hello","model":"haiku","effort":"low","max_budget_usd":0.5,"deadline_ms":600000,"tools":["Write"]})")) ==
+      "tools");
+  CHECK(
+      contract::refusal_of(reason(
+          R"({"vendor":"claude","prompt":"hello","model":"haiku","effort":"low","max_budget_usd":0.5,"deadline_ms":600000,"surprise":1})")) ==
+      "other");
+  // Reasons the runner and the capability give.
+  CHECK(contract::refusal_of("vendor must be claude or codex and granted") == "vendor");
+  CHECK(contract::refusal_of("model is not granted for the vendor") == "model");
+  CHECK(contract::refusal_of("effort is not granted for the vendor") == "effort");
+  CHECK(contract::refusal_of("a tool is not granted") == "tools");
+  CHECK(contract::refusal_of("Edit or Write on codex needs the grant's commands.codex") == "tools");
+  CHECK(contract::refusal_of("max_budget_usd is refused for codex, which has no budget") == "budget");
+  CHECK(contract::refusal_of("deadline_ms must be an integer from 1000 to the grant's max_deadline_ms") == "deadline");
+  CHECK(contract::refusal_of("commands are not granted for the vendor") == "commands");
+  CHECK(contract::refusal_of("isolation needs a version 3 grant whose isolated_worktrees is above 0") == "isolated_worktrees");
+  CHECK(contract::refusal_of("the run's isolated worktrees are used: 2 of 2") == "isolated_worktrees");
+  CHECK(contract::refusal_of("the run's Codex token ceiling is reached: 9 of 8 tokens used") == "run_tokens");
+  CHECK(contract::refusal_of("a read directory must be an existing directory") == "read_dirs");
+  CHECK(contract::refusal_of("prompt must be 1 to 65536 bytes of UTF-8 without NUL") == "other");
+  CHECK(contract::refusal_of("") == "other");
+}

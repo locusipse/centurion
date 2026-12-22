@@ -158,6 +158,28 @@ auto read_value(std::string_view text, std::size_t line) -> std::expected<value,
       if (digits.starts_with('+')) {
         digits.remove_prefix(1);
       }
+      if (auto const dot = digits.find('.'); dot != std::string_view::npos) {
+        auto const whole    = digits.substr(0, dot);
+        auto const fraction = digits.substr(dot + 1);
+        auto const numeric  = [](std::string_view part) {
+          return !part.empty() && std::ranges::all_of(part, [](char c) { return c >= '0' && c <= '9'; });
+        };
+        if (!numeric(whole.starts_with('-') ? whole.substr(1) : whole) || !numeric(fraction)) {
+          return std::unexpected(
+              std::format("the value '{}' is not supported: a decimal number has digits on both sides of the point", token));
+        }
+        auto number              = 0.0;
+        auto const [stop, state] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        if (state != std::errc{} || stop != digits.data() + digits.size()) {
+          return std::unexpected(std::format("the number '{}' is out of range", token));
+        }
+        entry.kind_    = value_kind::decimal;
+        entry.decimal_ = number;
+        if (!only_comment(rest)) {
+          return std::unexpected("only a comment may follow a value on its line");
+        }
+        return entry;
+      }
       auto number              = std::int64_t{0};
       auto const [stop, state] = std::from_chars(digits.data(), digits.data() + digits.size(), number);
       auto const decimal       = !digits.empty() && std::ranges::all_of(digits.substr(digits.starts_with('-') ? 1 : 0),
@@ -191,6 +213,21 @@ auto document::declare(std::string_view table) -> bool {
   return _tables.try_emplace(std::string{table}).second;
 }
 
+auto document::names_under(std::string_view parent) const -> std::vector<std::string> {
+  auto const prefix = std::string{parent} + ".";
+  auto       names  = std::vector<std::string>{};
+  for (auto const& [name, _] : _tables) {
+    if (name.starts_with(prefix)) {
+      names.push_back(name.substr(prefix.size()));
+    }
+  }
+  return names;
+}
+
+auto document::find_under(std::string_view parent, std::string_view name, std::string_view key) const -> value const* {
+  return find(std::string{parent} + "." + std::string{name}, key);
+}
+
 auto document::find(std::string_view table, std::string_view key) const -> value const* {
   auto const named = _tables.find(table);
   if (named == _tables.end()) {
@@ -221,19 +258,34 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
       if (line.starts_with("[[")) {
         return fail("arrays of tables are not supported");
       }
-      auto const close = line.find(']');
-      if (close == std::string_view::npos) {
-        return fail("a table header is not closed");
+      // `[name]`, or `[name."quoted"]` for a table named by a string such as a model's name, whose dots are not a path.
+      auto const open = trim(line.substr(1));
+      auto const bare =
+          open.substr(0, open.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"));
+      auto after  = open.substr(bare.size());
+      auto header = std::string{bare};
+      if (after.starts_with(".\"")) {
+        auto quoted = read_basic_string(after.substr(1));
+        if (!quoted) {
+          return fail(quoted.error());
+        }
+        if (quoted->text_.empty()) {
+          return fail("a quoted table name is empty");
+        }
+        header += "." + quoted->text_;
+        after = quoted->rest_;
+      } else if (after.starts_with('.')) {
+        return fail("dotted table names are not supported");
       }
-      auto const header = trim(line.substr(1, close - 1));
-      if (header.empty() || !std::ranges::all_of(header, is_bare_key_character)) {
-        return fail(header.find('.') != std::string_view::npos ? "dotted table names are not supported"
-                                                               : "a table name is letters, digits, '_' and '-'");
+      after = trim(after);
+      if (bare.empty() || !after.starts_with(']')) {
+        return fail(open.find(']') == std::string_view::npos ? "a table header is not closed"
+                                                             : "a table name is letters, digits, '_' and '-'");
       }
-      if (!only_comment(line.substr(close + 1))) {
+      if (!only_comment(after.substr(1))) {
         return fail("only a comment may follow a table header on its line");
       }
-      table = std::string{header};
+      table = header;
       if (!result.declare(table)) {
         return fail(std::format("the table [{}] is written twice", table));
       }

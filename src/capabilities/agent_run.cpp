@@ -15,6 +15,7 @@ module centurion.capabilities.agent_run;
 
 import std;
 import centurion.capabilities.agent_contract;
+import centurion.capabilities.codex_cost;
 import centurion.capabilities.git_sandbox;
 import centurion.capabilities.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
@@ -189,8 +190,8 @@ struct captured {
 
 /// Runs a short helper to completion with its stdout captured, stdin and stderr on /dev/null, and an explicit
 /// environment. A helper that outlives its timeout is killed.
-auto capture(std::vector<std::string> const& argv, environment const& env, std::chrono::milliseconds timeout)
-    -> std::optional<captured> {
+auto capture(std::vector<std::string> const& argv, environment const& env, std::chrono::milliseconds timeout,
+             bool with_stderr = false) -> std::optional<captured> {
   constexpr auto limit = std::size_t{65'536};
   int            pipes[2];
   if (::pipe(pipes) != 0) {
@@ -203,7 +204,11 @@ auto capture(std::vector<std::string> const& argv, environment const& env, std::
   ::posix_spawn_file_actions_init(&actions);
   ::posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
   ::posix_spawn_file_actions_adddup2(&actions, pipes[1], 1);
-  ::posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+  if (with_stderr) {
+    ::posix_spawn_file_actions_adddup2(&actions, pipes[1], 2);
+  } else {
+    ::posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+  }
   auto args = std::vector<char*>{};
   for (auto const& arg : argv) {
     args.push_back(const_cast<char*>(arg.c_str()));
@@ -1106,6 +1111,48 @@ auto profile_findings() -> std::map<std::string, bool>& {
   return findings;
 }
 
+/// How a Codex installation is signed in, by Codex executable, the owner's Codex home and the environment the host adds, so
+/// one process asks each once.
+auto sign_ins() -> std::map<std::string, codex_cost::sign_in>& {
+  static auto known = std::map<std::string, codex_cost::sign_in>{};
+  return known;
+}
+
+/// How the owner's Codex is signed in: the configuration's word when it gives one, else the first line of `codex login status`
+/// run with the call's environment, once per installation in a process. Nothing else of the output is kept. A probe that cannot
+/// run, or a sign-in that does not name a ChatGPT plan, is an API sign-in.
+auto codex_sign_in(options const& settings, std::filesystem::path const& codex, environment const& env) -> codex_cost::sign_in {
+  if (settings.codex_cost_.billing_) {
+    return *settings.codex_cost_.billing_;
+  }
+  static auto guard = std::mutex{};
+  auto        key   = codex.string() + "\n" + owner_codex_home().value_or(std::filesystem::path{}).string() + "\n";
+  for (auto const& [name, value] : settings.environment_) {
+    key += name + "=" + value + "\n";
+  }
+  auto const lock = std::lock_guard{guard};
+  if (auto const known = sign_ins().find(key); known != sign_ins().end()) {
+    return known->second;
+  }
+  auto const probe = capture({codex.string(), "login", "status"}, env, 15s, true);
+  auto       how   = codex_cost::sign_in::api;
+  if (probe && probe->code_ == 0) {
+    how = codex_cost::sign_in_of(std::string_view{probe->out_}.substr(0, probe->out_.find('\n')));
+  }
+  sign_ins().emplace(std::move(key), how);
+  return how;
+}
+
+/// Decides how a Codex call that reached its vendor was billed, from its model and usage. A call that never launched has none.
+void bill_codex(options const& settings, std::filesystem::path const& codex, environment const& env, std::string_view requested,
+                agent_contract::result& out) {
+  if (out.outcome_ == agent_contract::outcome::launch_failure) {
+    return;
+  }
+  auto const model = out.model_ && !out.model_->empty() ? std::string_view{*out.model_} : requested;
+  out.billed_      = codex_cost::bill(settings.codex_cost_, codex_sign_in(settings, codex, env), model, out.usage_);
+}
+
 /// Whether the installed Codex holds the permission profile: `codex sandbox` under the profile reads a file inside its
 /// worktree, cannot read a file outside it and cannot write one outside it. Run once per Codex installation in a process,
 /// before its first call; a Codex that reads or writes outside, or that cannot read the inside file (a version that does
@@ -1329,6 +1376,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
       out.structured_.reset();
     }
   }
+  bill_codex(settings, *codex, env, call.model_, out);
   return out;
 }
 
@@ -1396,16 +1444,17 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
     return out;
   }
 
-  auto bytes   = std::string{};
-  auto request = session_process::request{
+  auto bytes        = std::string{};
+  auto denied_reads = scratch ? claude_deny_read(*place, where) : std::vector<std::filesystem::path>{};
+  out.denied_reads_ = denied_reads.size();
+  auto request      = session_process::request{
       .vendor_    = "claude",
       .fixture_   = tree->path_,
       .recording_ = cast,
-      .argv_      = agent_contract::argv(claude->string(), call,
-                                         scratch ? agent_contract::claude_sandbox_paths{scratch->path(),
-                                                                                        claude_deny_write(settings, tree->path_),
-                                                                                        claude_deny_read(*place, where)}
-                                                 : agent_contract::claude_sandbox_paths{}),
+      .argv_      = agent_contract::argv(
+          claude->string(), call,
+          scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings, tree->path_), denied_reads}
+                  : agent_contract::claude_sandbox_paths{}),
       .environment_  = env,
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
@@ -1618,6 +1667,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
       }
     };
   }
+  if (where.launching_) {
+    where.launching_();
+  }
   auto const started = std::chrono::steady_clock::now();
   auto const ended   = supervisor::run({.executable_   = *program,
                                         .argv_         = std::move(argv),
@@ -1675,6 +1727,9 @@ auto launch_turn(scope const& where, agent_contract::input const& call, options 
       out.result_.answer_.reset();
       out.result_.structured_.reset();
     }
+  }
+  if (codex) {
+    bill_codex(settings, *program, env, call.model_, out.result_);
   }
   return out;
 }

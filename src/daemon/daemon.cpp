@@ -28,6 +28,7 @@ import centurion.engine.wire;
 import centurion.host;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
+import centurion.capabilities.codex_cost;
 import centurion.host.model_override;
 import centurion.host.recording;
 import centurion.host.resume;
@@ -53,6 +54,9 @@ extern "C" auto centurion_daemon_request_stop(int) -> void {
 
 // How often `serve` checks for an interrupt, and `serve stop` whether the daemon has exited.
 constexpr auto poll = std::chrono::milliseconds{20};
+
+/// The longest the exporter is given to send what is queued before a daemon that did not drain exits without destructors.
+constexpr auto retire_flush_deadline = std::chrono::seconds{2};
 
 // The global options that take a value, as `engine::commands::add_globals` declares them.
 constexpr auto valued_globals = std::array<std::string_view, 4>{"--database", "--principal", "--daemon", "--daemon-wait"};
@@ -246,6 +250,7 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
                                  idle_exit ? std::format("retiring after {} idle, or when interrupted", *idle_exit)
                                            : std::string{"interrupt to stop"});
   invocation.err_.flush();
+  count_daemon_start(idle_exit ? "on_demand" : "long_running");
   daemon_log.info("daemon started", {{"pid", static_cast<std::int64_t>(::getpid())},
                                      {"server", options_server},
                                      {"mode", idle_exit ? std::string_view{"on_demand"} : std::string_view{"long_running"}},
@@ -257,24 +262,28 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   invocation.err_ << (stop_requested.load()         ? "stopping\n"
                       : listening->stop_requested() ? "stopping: daemon.stop\n"
                                                     : "retiring: idle\n");
-  daemon_log.info("daemon retiring", {{"reason", stop_requested.load()         ? std::string_view{"interrupt"}
-                                                 : listening->stop_requested() ? std::string_view{"daemon.stop"}
-                                                                               : std::string_view{"idle"}}});
+  auto const retired_for = stop_requested.load() ? "signal" : listening->stop_requested() ? "stop" : "idle";
+  log_daemon_retiring(retired_for);
   invocation.err_.flush();
   listening->retire();
   static_cast<void>(listening->wait_retiring(std::chrono::seconds{1}));
   auto drained = std::async(std::launch::async, [&host] { return host->stop(); });
   if (drained.wait_for(engine::transport::retire_drain_deadline) != std::future_status::ready) {
     // Work still running is abandoned: its leases expire, and the next daemon's recovery takes it over.
+    count_daemon_retirement("error");
     invocation.err_ << std::format("error: the scheduler did not drain within {}; exiting with work abandoned\n",
                                    engine::transport::retire_drain_deadline);
     invocation.err_.flush();
+    // The exit skips every destructor, so the exporter's queue, with the retirement just counted, is sent first.
+    static_cast<void>(capabilities::telemetry::flush(retire_flush_deadline));
     std::_Exit(static_cast<int>(exit_code::failure));
   }
   listening->stop();
   if (auto stopped = drained.get(); !stopped) {
+    count_daemon_retirement("error");
     return failed(invocation, stopped.error().message());
   }
+  count_daemon_retirement(retired_for);
   daemon_log.info("daemon retired", {});
   return exit_code::ok;
 }
@@ -448,6 +457,41 @@ auto load_settings() -> std::expected<settings, std::string> {
       loaded.anthropic_ca_bundle_ = (home / found->string_).string();
     }
   }
+  // `[codex] billing` says how Codex is signed in, so that `codex login status` is not asked; `[codex_price."MODEL"]` replaces
+  // or adds a model's rates, in US dollars per million tokens.
+  if (auto const* found = document->find("codex", "billing")) {
+    if (found->kind_ != config::value_kind::string || (found->string_ != "api" && found->string_ != "subscription")) {
+      return std::unexpected(std::format("{}:{}: [codex] billing is \"api\" or \"subscription\"", path.string(), found->line_));
+    }
+    loaded.codex_.billing_ =
+        found->string_ == "api" ? capabilities::codex_cost::sign_in::api : capabilities::codex_cost::sign_in::subscription;
+  }
+  for (auto const& model : document->names_under("codex_price")) {
+    auto rates = capabilities::codex_cost::rates{};
+    for (auto const& [key, slot] : {std::pair{"input", &rates.input_}, std::pair{"cached_input", &rates.cached_input_},
+                                    std::pair{"output", &rates.output_}}) {
+      auto const* found = document->find_under("codex_price", model, key);
+      if (found == nullptr) {
+        return std::unexpected(std::format("{}: [codex_price.\"{}\"] has no {}", path.string(), model, key));
+      }
+      auto const number = found->kind_ == config::value_kind::decimal   ? found->decimal_
+                          : found->kind_ == config::value_kind::integer ? static_cast<double>(found->integer_)
+                                                                        : -1.0;
+      if (!(number >= 0.0)) {
+        return std::unexpected(
+            std::format("{}:{}: [codex_price.\"{}\"] {} is a non-negative number of US dollars per million tokens", path.string(),
+                        found->line_, model, key));
+      }
+      *slot = number;
+    }
+    if (auto const* day = document->find_under("codex_price", model, "as_of")) {
+      if (day->kind_ != config::value_kind::string) {
+        return std::unexpected(std::format("{}:{}: [codex_price.\"{}\"] as_of is a string", path.string(), day->line_, model));
+      }
+      rates.as_of_ = day->string_;
+    }
+    loaded.codex_.prices_.insert_or_assign(model, std::move(rates));
+  }
   return loaded;
 }
 
@@ -580,7 +624,8 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
   }
   // One set of agent settings serves `agent.run`, `workspace.changes` and the root-run worktree of `process.exec`, so the three
   // name one directory. The store's file is derived from @p database.
-  auto const agent = capabilities::agent_run::options{};
+  auto agent        = capabilities::agent_run::options{};
+  agent.codex_cost_ = settings_or_standard().codex_;
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
     // The models a start chose, and the run it resumes from, apply to every call of a run's tree.

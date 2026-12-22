@@ -3,8 +3,12 @@
 module centurion.capabilities.state_store;
 
 import std;
+import centurion.engine.telemetry;
+import centurion.capabilities.git_sandbox;
 
 namespace centurion::capabilities::state_store {
+
+namespace otel = engine::telemetry;
 namespace {
 
 using namespace std::chrono_literals;
@@ -105,6 +109,33 @@ auto store::run(std::vector<std::string> arguments, environment const& env, conf
 
 auto store::record(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
                    std::string_view parent) const -> std::optional<std::string> {
+  auto const began = std::chrono::system_clock::now();
+  auto       made  = commit_state(worktree, index, head, parent);
+  if (otel::installed()) {
+    // The store is `<root run id>.git`: its span is a child of the root run's span, in its trace, and names no path.
+    auto const root = _path.stem().string();
+    auto const when = std::chrono::duration_cast<std::chrono::nanoseconds>(began.time_since_epoch()).count();
+    otel::emit(otel::span{
+        .trace_id_       = otel::trace_id_of(root),
+        .span_id_        = otel::span_id_of(std::format("{}/{}", _path.string(), when), 0),
+        .parent_span_id_ = otel::span_id_of(root, 0),
+        .name_           = "centurion.state_store.commit",
+        .kind_           = otel::span_kind::internal,
+        .start_          = began,
+        .end_            = std::chrono::system_clock::now(),
+        .status_         = made ? otel::span_status::unset : otel::span_status::error,
+        .attributes_ = {otel::attribute{.key_ = "root_run_id", .value_ = root},
+                        otel::attribute{.key_   = "outcome",
+                                        .value_ = std::string{!made ? "failed" : (*made == parent ? "unchanged" : "recorded")}},
+                        // Every git command of the store runs through the runner under the confinement it names.
+                        otel::attribute{.key_ = "sandbox", .value_ = std::string{git_sandbox::name()}}},
+        .links_      = {}});
+  }
+  return made;
+}
+
+auto store::commit_state(std::filesystem::path const& worktree, std::filesystem::path const& index, std::string_view head,
+                         std::string_view parent) const -> std::optional<std::string> {
   auto const env   = environment_for(worktree, index);
   auto const at    = worktree.string();
   auto       error = std::error_code{};

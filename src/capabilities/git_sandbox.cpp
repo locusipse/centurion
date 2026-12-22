@@ -181,4 +181,12 @@ auto command(std::vector<std::string> argv, confinement const& allowed) -> std::
 #endif
 }
 
+auto name() -> std::string_view {
+#if defined(__APPLE__)
+  return "seatbelt_git";
+#else
+  return "none";
+#endif
+}
+
 } // namespace centurion::capabilities::git_sandbox

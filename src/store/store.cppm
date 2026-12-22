@@ -41,6 +41,12 @@ export enum class error_code {
 /// The store's classified error.
 export using error = engine::error::basic_error<error_code>;
 
+/// Returns the name of @p code in `snake_case`, such as `store_unavailable`: what a log record or a metric carries in place
+/// of the error's message, which can hold a file path or a statement.
+/// @param code The code.
+/// @return Its name.
+export [[nodiscard]] auto code_name(error_code code) -> std::string_view;
+
 /// A connection to Centurion's store.
 export using database = engine::store::sqlite::database;
 
@@ -631,7 +637,8 @@ export struct model_call_row {
   std::optional<std::uint64_t> cache_read_tokens_{};  ///< Input tokens read from cache, when reported.
   std::optional<std::uint64_t> cache_write_tokens_{}; ///< Input tokens written to cache, when reported.
   std::optional<double>        cost_usd_{};           ///< The cost in US dollars; empty when the call is unpriced.
-  /// `cli_reported`, `tokens_only`, `api_list_price` or `api_unpriced`; empty when no call reached the vendor.
+  /// `cli_reported`, `api_list_price`, `api_unpriced`, `codex_list_price_estimate`, `codex_unpriced` or `subscription`;
+  /// `tokens_only` in a row written before Codex calls were priced; empty when no call reached the vendor.
   std::optional<std::string> billing_{};
   std::uint64_t              latency_ms_{}; ///< The call's duration.
   /// `real`; `replay` for a call answered from a recording; `reuse` for a call answered from an earlier run's recorded result.
@@ -666,7 +673,9 @@ export struct model_call_totals {
   std::optional<std::uint64_t> output_tokens_{};      ///< The sum of the reported output tokens.
   std::optional<std::uint64_t> cache_read_tokens_{};  ///< The sum of the reported cache-read tokens.
   std::optional<std::uint64_t> cache_write_tokens_{}; ///< The sum of the reported cache-write tokens.
-  double                       cost_usd_{};           ///< The sum of the priced calls' costs.
+  double                       cost_usd_{};           ///< The sum of the priced calls' costs, estimated ones included.
+  double                       cost_estimated_usd_{}; ///< The part of `cost_usd_` that is a list-price estimate (Codex).
+  std::uint64_t                subscription_calls_{}; ///< Calls billed to a plan, not per token: cost 0, counted apart.
   std::uint64_t                unpriced_calls_{};     ///< Calls with no cost.
   std::optional<std::uint64_t> latency_p50_ms_{};     ///< The median latency (nearest rank); empty with no call.
   std::optional<std::uint64_t> latency_p95_ms_{};     ///< The 95th percentile latency (nearest rank); empty with no call.

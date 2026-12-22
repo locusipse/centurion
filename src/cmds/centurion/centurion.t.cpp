@@ -1,5 +1,6 @@
 // The `centurion` command tree: the engine's command families run Lua workflows that call activities on Centurion's
 // registry, and `version` prints both versions.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -1350,8 +1351,9 @@ return workflow.complete(json.encode(outcomes))
       CHECK(row.kind_ == "agent");
       CHECK(row.vendor_ == "codex");
       CHECK(row.outcome_ == "completed");
-      CHECK(row.billing_ == "tokens_only");
-      CHECK_FALSE(row.cost_usd_.has_value());
+      CHECK(row.billing_ == "codex_list_price_estimate");
+      // 300 uncached at 8.00, 200 cached at 0.40 and 100 output at 40.00 per million tokens.
+      CHECK(row.cost_usd_.value_or(0.0) == Catch::Approx(0.00648));
       CHECK(row.input_tokens_ == 500);
       CHECK(row.output_tokens_ == 100);
     }

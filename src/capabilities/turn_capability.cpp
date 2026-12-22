@@ -16,6 +16,7 @@ import centurion.capabilities.https;
 import centurion.capabilities.model_call_record;
 import centurion.capabilities.session_stdout;
 import centurion.capabilities.store_capability;
+import centurion.capabilities.telemetry;
 import centurion.capabilities.turn_contract;
 import centurion.store;
 
@@ -175,6 +176,8 @@ public:
       -> async::task<cap::call_outcome> {
     auto const began        = std::chrono::steady_clock::now();
     auto const vendor_model = std::pair{call.vendor_, call.model_};
+    // The request goes out next: only now is the turn logged as started.
+    telemetry::launching(context);
     auto const own_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_};
     auto const deadline     = std::min(own_deadline, context.deadline_.value_or(std::chrono::steady_clock::time_point::max()));
     auto       progress     = std::make_shared<progress_row>();
@@ -303,7 +306,8 @@ public:
                                         .activity_id_ = context.activity_id_,
                                         .origin_      = "file",
                                         .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                                        .stop_        = context.cancellation_};
+                                        .stop_        = context.cancellation_,
+                                        .launching_   = [&context] { telemetry::launching(context); }};
     auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(workers.get());
     // The progress row: written on this thread, which runs the turn, at most once a second.

@@ -16,6 +16,7 @@ import centurion.engine.extension;
 import centurion.engine.runtime;
 import centurion.engine.transport;
 import centurion.engine.wire;
+import centurion.capabilities.codex_cost;
 import centurion.capabilities.store_capability;
 import centurion.store;
 
@@ -44,13 +45,16 @@ export struct settings {
   std::chrono::milliseconds  idle_exit_;             ///< `[daemon] idle_exit`, else `on_demand_idle_exit`.
   std::optional<std::string> anthropic_base_url_{};  ///< `[anthropic] base_url`: the API's own, or a loopback `http://` server.
   std::optional<std::string> anthropic_ca_bundle_{}; ///< `[anthropic] ca_bundle`, against the home: a CA bundle file.
+  capabilities::codex_cost::settings codex_{};       ///< `[codex] billing` and each `[codex_price."MODEL"]`.
 };
 
 /// Reads the home's `config.toml` (a missing file is an empty one).
 /// @return The settings, or an error that names the file and the line of what the reader cannot read, or of a
 ///         `[daemon]` value of the wrong kind (`database` and `idle_exit` are strings, `idle_exit` a duration such as `5m`),
 ///         or of an `[anthropic]` value that is not allowed (`base_url` is `https://api.anthropic.com` or a loopback
-///         `http://` server, `ca_bundle` a non-empty path).
+///         `http://` server, `ca_bundle` a non-empty path), or of a `[codex]` or `[codex_price."MODEL"]` value that is not
+///         allowed (`billing` is `api` or `subscription`; `input`, `cached_input` and `output` are non-negative numbers
+///         in US dollars per million tokens and `as_of` a string).
 export [[nodiscard]] auto load_settings() -> std::expected<settings, std::string>;
 
 /// Where the engine database of a command line came from, in the order of the rule.
@@ -587,6 +591,22 @@ auto note_grant(std::string_view grant) -> void;
 /// @param run The run.
 /// @param root Its root run.
 auto note_run(std::string_view run, std::string_view root) -> void;
+
+/// Notes, for the operation call running on this thread, when the gate it answers was opened. Module-internal.
+/// @param opened_at_ms When the gate was first recorded, in milliseconds since the epoch.
+auto note_gate_opened(std::int64_t opened_at_ms) -> void;
+
+/// Counts one daemon start, `on_demand` or `long_running`, in `centurion.daemon.starts`.
+/// @param mode How the daemon was started.
+export auto count_daemon_start(std::string_view mode) -> void;
+
+/// Counts one daemon retirement in `centurion.daemon.retirements`.
+/// @param reason `idle`, `stop`, `signal` or `error`.
+export auto count_daemon_retirement(std::string_view reason) -> void;
+
+/// Logs that the daemon is retiring, with the reason from the same closed set as the counter.
+/// @param reason `idle`, `stop`, `signal` or `error`; anything else is logged as `other`.
+export auto log_daemon_retiring(std::string_view reason) -> void;
 
 /// Logs what an accepted write operation did: a gate answered, steering sent, a spec batch sent, a
 /// ready verdict recorded, with ids only. Module-internal.

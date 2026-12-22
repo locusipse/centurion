@@ -131,7 +131,10 @@ replies.
 
 ## Watch it
 
-Telemetry has the span `centurion.eval` and the counter `centurion.eval.cases`,
-with ids, the mode and counts; never a name, input, output or note. The
+Telemetry has the span `centurion.eval`, with the digest of the file's path, a
+span `centurion.eval.case` under it for each case with a verdict (its index, the
+digest of its name, its verdict, duration, cost and billing, and a link to the
+case's run) and the counter `centurion.eval.cases`, with ids, the mode and
+counts; never a name, input, output or note. The
 report has the cases, scores, notes and metrics, and `centurion run metrics`
 reads the eval's store the same way for any root run in it.

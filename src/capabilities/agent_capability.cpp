@@ -81,18 +81,20 @@ public:
   /// so a run that resumes from this one can set its worktree to it. A failure is logged and never fails the call: its result
   /// stands, and a resume finds no state after this call.
   void record_state(cap::capability_context const& context, agent_contract::workspace_info const& space) const {
-    auto const fail = [&](std::string_view why) {
-      agent_log.warn("worktree state not recorded", {{"run_id", context.run_id_}, {"reason", std::string{why}}});
+    // The failure's code is exported; its message can name the store's path or a statement, so it stays on stderr.
+    auto const fail = [&](std::string_view code, std::string_view message) {
+      agent_log.warn("worktree state not recorded",
+                     {{"run_id", context.run_id_}, {"error_code", code}, engine::log::field::local("error", message)});
     };
     if (space.state_commit_.empty()) {
-      return fail("the state could not be committed");
+      return fail("state_not_committed", "the state could not be committed");
     }
     if (!_store.file_ || _store.identity_.empty()) {
       return;
     }
     auto writer = centurion::store::open_writer(*_store.file_, _store.identity_);
     if (!writer) {
-      return fail(writer.error().message());
+      return fail(centurion::store::code_name(writer.error().code()), writer.error().message());
     }
     auto const put = centurion::store::put_call_state(*writer, {.root_run_id_  = context.root_run_id_,
                                                                 .run_id_       = context.run_id_,
@@ -102,7 +104,7 @@ public:
                                                                 .store_path_   = space.state_store_,
                                                                 .sequence_     = space.state_sequence_});
     if (!put) {
-      fail(put.error().message());
+      fail(centurion::store::code_name(put.error().code()), put.error().message());
     }
   }
 
@@ -126,6 +128,10 @@ public:
                                 ? policy::validate_input(*input_text, granted)
                                 : std::expected<policy::input, std::string>{std::unexpected("the input is not valid JSON")};
     if (!call_input) {
+      auto const vendor = input.at_key("vendor").and_then([](json::value v) { return v.get<std::string>(); });
+      telemetry::admission_refused(context, {.vendor_     = vendor.value_or(""),
+                                             .refusal_    = std::string{policy::refusal_of(call_input.error())},
+                                             .error_code_ = "agent_input_refused"});
       co_return centurion::capability::refuse("agent_input_refused", call_input.error());
     }
     auto const codex = call_input->vendor_ == "codex";
@@ -153,6 +159,11 @@ public:
           co_return centurion::capability::refuse("agent_input_refused", "the Codex tokens of the run could not be read");
         }
         if (*used >= *granted.codex_max_run_tokens_) {
+          telemetry::admission_refused(context, {.vendor_           = call_input->vendor_,
+                                                 .refusal_          = "run_tokens",
+                                                 .error_code_       = "agent_input_refused",
+                                                 .run_tokens_used_  = *used,
+                                                 .run_tokens_limit_ = *granted.codex_max_run_tokens_});
           co_return centurion::capability::refuse("agent_input_refused",
                                                   std::format("the run's Codex token ceiling is reached: {} of {} tokens used",
                                                               *used, *granted.codex_max_run_tokens_));
@@ -193,6 +204,11 @@ public:
       }
     }
     if (!ran) {
+      if (ran.error().code_ == "agent_input_refused") {
+        telemetry::admission_refused(context, {.vendor_     = call_input->vendor_,
+                                               .refusal_    = std::string{policy::refusal_of(ran.error().reason_)},
+                                               .error_code_ = ran.error().code_});
+      }
       co_return centurion::capability::refuse(std::move(ran.error().code_), std::move(ran.error().reason_));
     }
     ran->contract_ = call_input->contract_;
@@ -201,7 +217,19 @@ public:
       record_state(context, *ran->workspace_);
     }
     // The finished call's metrics row: one per attempt, whatever the outcome.
-    model_call_record::record(_store, model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began)));
+    auto const row = model_call_record::of_agent(context, *call_input, *ran, elapsed_ms(began));
+    if (ran->outcome_ != agent_contract::outcome::launch_failure) {
+      if (call_input->vendor_ == "codex") {
+        telemetry::billed(context, row.billing_.value_or(""), row.cost_usd_);
+      }
+      telemetry::sandboxed(context, telemetry::agent_sandbox(call_input->vendor_, call_input->commands_,
+                                                             call_input->read_dirs_.size(), ran->denied_reads_));
+    }
+    if (ran->workspace_ && ran->workspace_->isolated_) {
+      telemetry::worktree("created");
+      telemetry::worktree(ran->workspace_->kept_ ? "kept" : "removed");
+    }
+    model_call_record::record(_store, row);
     auto text = policy::to_json(std::move(*ran));
     if (!text) {
       co_return centurion::capability::refuse("agent_result_refused", std::move(text.error()));

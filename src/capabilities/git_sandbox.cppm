@@ -41,4 +41,9 @@ export [[nodiscard]] auto profile(confinement const& allowed, std::filesystem::p
 export [[nodiscard]] auto command(std::vector<std::string> argv, confinement const& allowed)
     -> std::optional<std::vector<std::string>>;
 
+/// The name `command` gives the confinement it applies, for the observation of a call that ran confined: `seatbelt_git` on
+/// macOS, `none` where `command` confines nothing.
+/// @return The name.
+export [[nodiscard]] auto name() -> std::string_view;
+
 } // namespace centurion::capabilities::git_sandbox

@@ -680,8 +680,12 @@ auto codex_reader::line(std::string_view text) -> bool {
     s.turn_.usage_.input_tokens_      = *field<std::uint64_t>(values, "input_tokens");
     s.turn_.usage_.output_tokens_     = *field<std::uint64_t>(values, "output_tokens");
     s.turn_.usage_.cache_read_tokens_ = *field<std::uint64_t>(values, "cached_input_tokens");
-    s.live_.usage_                    = s.turn_.usage_;
-    s.phase_                          = codex_phase::completed;
+    // Reported only by a Codex that writes the cache; absent, none were written.
+    if (auto const written = field<std::uint64_t>(values, "cache_write_input_tokens")) {
+      s.turn_.usage_.cache_write_tokens_ = *written;
+    }
+    s.live_.usage_ = s.turn_.usage_;
+    s.phase_       = codex_phase::completed;
   } else if (*type == "turn.failed" && s.phase_ == codex_phase::active) {
     auto const error = root.at_key("error");
     if (!error || !has_text(*error, "message")) {

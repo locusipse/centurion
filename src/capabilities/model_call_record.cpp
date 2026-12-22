@@ -15,6 +15,7 @@ namespace {
 
 namespace json = engine::json;
 namespace cap  = engine::capability;
+namespace log  = engine::log;
 
 constexpr engine::log::logger call_log{"centurion.model_calls"};
 
@@ -97,7 +98,12 @@ auto of_agent(cap::capability_context const& context, agent_contract::input cons
     row.cache_write_tokens_ = ran.usage_->cache_write_tokens_;
   }
   row.cost_usd_ = ran.cost_usd_;
-  row.billing_  = call.vendor_ == "codex" ? "tokens_only" : "cli_reported";
+  row.billing_  = "cli_reported";
+  if (call.vendor_ == "codex") {
+    // Codex reports tokens and no cost: the host's estimate, or none, says what the call cost.
+    row.cost_usd_ = ran.billed_ ? ran.billed_->cost_usd_ : std::nullopt;
+    row.billing_  = ran.billed_ ? ran.billed_->billing_ : std::string{"codex_unpriced"};
+  }
   return row;
 }
 
@@ -109,11 +115,15 @@ void record(store_capability::options const& where, store::model_call_row row) {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   auto opened = store::open_writer(*where.file_, where.identity_);
   if (!opened) {
-    call_log.warn("model call not recorded", {{"run_id", row.run_id_}, {"reason", "the store could not be opened"}});
+    call_log.warn("model call not recorded", {{"run_id", row.run_id_},
+                                              {"error_code", store::code_name(opened.error().code())},
+                                              log::field::local("error", opened.error().message())});
     return;
   }
   if (auto written = store::put_model_call(*opened, row); !written) {
-    call_log.warn("model call not recorded", {{"run_id", row.run_id_}, {"reason", written.error().message()}});
+    call_log.warn("model call not recorded", {{"run_id", row.run_id_},
+                                              {"error_code", store::code_name(written.error().code())},
+                                              log::field::local("error", written.error().message())});
   }
 }
 /// @endcond
