@@ -987,6 +987,61 @@ TEST_CASE("a tracked process that exits before the sweep is gone and never signa
   CHECK(calls::name(calls::observation::none) == "none");
 }
 
+// A signal that fails is not a signal sent: a process the host failed to signal and that ended by itself was never signalled.
+TEST_CASE("a signal that fails is not recorded as sent", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const held   = mine.spawn({.group_ = true});
+  auto const what   = calls::probe{.group_ = held, .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto const ended  = calls::end_counted(what, [&](int pid) {
+    // The system refuses the signal here, and the process ends by itself a moment later.
+    REQUIRE(mine.kill_ours(pid));
+    wait_ended(pid);
+    return false;
+  });
+  REQUIRE(ended.found_ == std::vector<int>{held});
+  CHECK(ended.end_.front() == calls::process_end::gone_before_signal);
+  CHECK(ended.left_.empty());
+}
+
+// The tracker reads each descendant's start when it first sees it, so a tracked process that ended is listed with when it began.
+TEST_CASE("a tracked process that ended is gone with the start time the tracker read", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto       words  = std::vector<std::string>{"/bin/sh", "-c", "/bin/sleep 0.4 & wait"};
+  auto       argv   = std::vector<char*>{};
+  for (auto& word : words) {
+    argv.push_back(word.data());
+  }
+  argv.push_back(nullptr);
+  auto const leader = ::fork();
+  REQUIRE(leader >= 0);
+  if (leader == 0) {
+    ::setsid();
+    ::execv(argv[0], argv.data());
+    ::_exit(126);
+  }
+  mine.add(leader);
+  auto watch = calls::tracker{leader};
+  std::this_thread::sleep_for(1500ms);
+  auto const seen = watch.stop();
+  REQUIRE_FALSE(seen.empty());
+  for (auto const& each : seen) {
+    CHECK(each.start_us_ >= std::chrono::duration_cast<std::chrono::microseconds>(before.time_since_epoch()).count());
+  }
+  auto const what = calls::probe{.started_     = before,
+                                 .ended_       = clock_type::now() + 1h,
+                                 .tracked_     = seen,
+                                 .observed_    = seen,
+                                 .observation_ = calls::observation::tracked};
+  auto const gone = calls::gone(what);
+  REQUIRE_FALSE(gone.empty());
+  for (auto const& each : gone) {
+    CHECK(each.start_us_ > 0);
+    CHECK(each.by_ == calls::observation::tracked);
+  }
+}
+
 TEST_CASE("a process the host never observed is in neither list", "[host][call_processes]") {
   auto       mine   = started{};
   auto const before = clock_type::now();

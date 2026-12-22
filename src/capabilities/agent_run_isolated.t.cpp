@@ -717,6 +717,10 @@ TEST_CASE("without the anchor program a call tracks descendants and says so", "[
     CHECK(result->processes_->processes_.front().found_by_ == "descendant");
     CHECK(result->processes_->processes_.front().end_ == "signalled");
     CHECK(result->processes_->observed_ == "tracked");
+    for (auto const& each : result->processes_->gone_) {
+      CHECK(each.seen_by_ == "tracked");
+      CHECK(each.start_ms_ > 0);
+    }
     // The process is the test's own: end it only if it is shown to have begun after the test did and to be perl.
     auto info = proc_bsdinfo{};
     if (::kill(static_cast<pid_t>(left), 0) == 0 &&
