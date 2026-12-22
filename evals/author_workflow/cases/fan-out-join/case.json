@@ -1,0 +1,27 @@
+{
+  "name": "fan-out-join",
+  "title": "Three read-only reviews in the workflow library's parallel call, joined; one of them on Codex",
+  "spec": "spec.md",
+  "acceptance": ["AC-1", "AC-2", "AC-3", "AC-4"],
+  "engine_version": "lua-5.5-v11",
+  "input": {"focus": "the total function"},
+  "library": true,
+  "agent": {
+    "vendors": ["claude", "codex"],
+    "tools": ["Read", "Grep", "Glob"],
+    "commands": [],
+    "max_budget_usd": 1,
+    "max_deadline_ms": 300000,
+    "max_run_tokens": {"codex": 500000}
+  },
+  "exec": null,
+  "calls": 3,
+  "paths": [
+    {"name": "success", "script": {"claude": ["ok-text", "ok-text"], "codex": ["ok-text"]},
+     "status": "completed", "calls": {"claude": 2, "codex": 1}, "lengths": {"reviews": 3, "failures": 0}},
+    {"name": "one-review-fails", "script": {"claude": ["ok-text", "error"], "codex": ["ok-text"]},
+     "status": "completed", "calls": {"claude": 2, "codex": 1}, "lengths": {"reviews": 2, "failures": 1}},
+    {"name": "no-review-completes", "script": {"claude": ["error", "error"], "codex": ["error"]},
+     "status": "failed", "calls": {"claude": 2, "codex": 1}}
+  ]
+}

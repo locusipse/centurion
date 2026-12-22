@@ -1,0 +1,26 @@
+{
+  "name": "translate",
+  "title": "Translate a Claude Code workflow script with js2lua.py and review what changes meaning",
+  "spec": "spec.md",
+  "acceptance": ["AC-1", "AC-2", "AC-3", "AC-4"],
+  "engine_version": "lua-5.5-v11",
+  "input": {"focus": "the shelf"},
+  "library": true,
+  "translate": {"script": "inputs/review.js"},
+  "agent": {
+    "vendors": ["claude"],
+    "tools": ["Read", "Grep", "Glob"],
+    "commands": [],
+    "max_budget_usd": 0.5,
+    "max_deadline_ms": 300000,
+    "max_run_tokens": {}
+  },
+  "exec": null,
+  "calls": 4,
+  "paths": [
+    {"name": "success", "script": {"claude": ["ok-findings", "ok-findings", "ok-findings", "ok-verdict"]},
+     "status": "completed", "calls": {"claude": 4}, "result": {"done": true, "reviewed": 3}},
+    {"name": "verify-fails", "script": {"claude": ["ok-findings", "ok-findings", "ok-findings", "edit-then-error"]},
+     "status": "failed", "calls": {"claude": 4}}
+  ]
+}

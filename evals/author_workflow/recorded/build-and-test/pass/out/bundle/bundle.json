@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "apply-and-test",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {}
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "@REPO@",
+        "vendors": ["claude"],
+        "models": {"claude": ["haiku"]},
+        "efforts": {"claude": ["low"]},
+        "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+        "max_budget_usd": 1,
+        "max_deadline_ms": 300000
+      }
+    },
+    {
+      "capability": "process.exec",
+      "limits": {
+        "worktree": {"root_run": true, "repository": "@REPO@"},
+        "programs": ["/usr/bin/make"],
+        "max_deadline_ms": 300000,
+        "max_output_bytes": 1048576
+      }
+    }
+  ]
+}

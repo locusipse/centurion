@@ -19,6 +19,13 @@ What changed in each tagged release of this repository, newest first.
   has `commands_failed`. It is no refusal and `tool_denials` does not count it:
   the host cannot say which layer stopped a command. The command's text is never
   logged.
+- Evals of the author-workflow skill and the workflow-author agent, in `evals/author_workflow/`
+  (Python standard library and `unittest`; not installed with the plugin). Four cases (a single
+  call, a fan-out with a join, a build and test with `centurion.check@1`, a translation) have
+  graders that call no model: they install the candidate bundle in a fresh database, run it on the
+  fake `claude` and the fake `codex`, and check its grants, spec snapshot and handoff. `make
+  test-all` runs this model-free layer. A live runner for Claude Code and Codex refuses without
+  `--live`, above its cost ceilings and without a reachable OpenTelemetry endpoint.
 - `wf.take(workspace)` merges the work an isolated call kept into the root run's
   shared worktree. It calls the new activity `centurion.take@1` over the new
   capability `workspace.take` (a `{repository}` grant, installed bundles only),
