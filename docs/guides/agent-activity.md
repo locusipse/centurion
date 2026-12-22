@@ -248,8 +248,30 @@ lost, or on macOS the call had no anchor, in which case `fallback` says why
 (`anchor_missing`, `symbols_missing`, `report_missing`, `argv_too_long`, or `anchor_failed`
 when the anchor program could not start and the host started the call again). The
 counter `centurion.agent.call_processes` counts them by vendor and `state`
-(`found`, `ended`, `left`); the found ones are counted again by `found_by`. A call that found none says `found` 0, as when the terminal
-ended the group first. If a process cannot be ended, its id is written to
+(`found`, `ended`, `left`, `gone`); the found ones are counted again by `found_by`. A call that found none says `found` 0, as when the terminal
+ended the group first.
+
+The record also names the processes, by number and closed word, never by command
+line or path. `processes` lists each found process as
+`pid:found_by:start_ms:end`, where `start_ms` is when it began (milliseconds since
+the epoch) and `end` is how it ended: `signalled` (the host sent the signal),
+`gone_before_signal` (it ended after it was found and before its signal, so none
+was sent) or `left` (it was still there after the last round). Past 32 the rest are
+only counted in `processes_omitted`. A process that ended before the host looked
+is told apart from one that never started only where the host saw it during the
+call. With an anchor the host lists, once a second, the processes the system holds
+the anchor responsible for (`observed=polled`); without one it keeps the
+descendants it saw start (`observed=tracked`); `observed=none` says it watched
+nothing. A process seen that way and absent at the end (ended, awaiting its
+parent, or its process id taken by another process) is listed in `gone` as
+`pid:seen_by:start_ms`, the first 32 with the rest in `gone_omitted`, and counted
+in state `gone`; the host never signals one. The list is observation only: it
+names no process as the call's, so a process is ended only by the marks above.
+`poll_ms` is the time the host spent listing. What cannot be told: a process that
+started and ended between two listings (under a second) or between two forks the
+host saw is in neither list, and a call with `observed=none` has no `gone`. Many
+of the `gone` entries are the ordinary shells and tools of the call's commands,
+which end by themselves. If a process cannot be ended, its id is written to
 `<worktrees root>/<root run id>.leftover`, and while any process listed there is
 alive no state of that root's worktrees is recorded: an isolated call of the
 root is refused `worktree_failed`, and a kept worktree is kept with no ref. The

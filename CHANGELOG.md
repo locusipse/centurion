@@ -4,6 +4,21 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `agent call processes ended` names the processes of a call: `processes` lists
+  each one the host found as `pid:found_by:start_ms:end` (`signalled`,
+  `gone_before_signal` or `left`), and `gone` lists, as `pid:seen_by:start_ms`,
+  the ones the host saw during the call and found gone at the sweep, so a
+  process that ended first is no longer taken for one that never started. A
+  call with an anchor now lists, once a second, the processes the system holds
+  the anchor responsible for (`observed=polled`, with the time it took in
+  `poll_ms`); the list is observation only and never selects or signals a
+  process. `centurion.agent.call_processes` has the new state `gone`.
+- A command the vendor reports as failed logs `agent command failed` (info) with
+  its `index`, `exit_code`, `sandbox` and `layer=unknown`, and is counted in the
+  new `centurion.agent.command_failures` by vendor and sandbox; the call's span
+  has `commands_failed`. It is no refusal and `tool_denials` does not count it:
+  the host cannot say which layer stopped a command. The command's text is never
+  logged.
 - `wf.take(workspace)` merges the work an isolated call kept into the root run's
   shared worktree. It calls the new activity `centurion.take@1` over the new
   capability `workspace.take` (a `{repository}` grant, installed bundles only),

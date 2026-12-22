@@ -163,6 +163,30 @@ auto name(found_by value) -> std::string_view {
   return "group";
 }
 
+auto name(process_end value) -> std::string_view {
+  switch (value) {
+  case process_end::signalled:
+    return "signalled";
+  case process_end::gone_before_signal:
+    return "gone_before_signal";
+  case process_end::left:
+    return "left";
+  }
+  return "left";
+}
+
+auto name(observation value) -> std::string_view {
+  switch (value) {
+  case observation::tracked:
+    return "tracked";
+  case observation::polled:
+    return "polled";
+  case observation::none:
+    return "none";
+  }
+  return "none";
+}
+
 auto name(mark value) -> std::string_view {
   switch (value) {
   case mark::responsibility:
@@ -221,7 +245,23 @@ auto selected(probe const& what) -> std::vector<member> {
   auto const valid = anchor_ok(*call, what);
   for (auto const pid : pids) {
     if (auto const by = named(*call, what, valid, pid)) {
-      out.push_back({pid, *by});
+      auto const info = bsd_info(pid);
+      out.push_back({pid, *by, info ? began_at(*info) : 0});
+    }
+  }
+#else
+  static_cast<void>(what);
+#endif
+  return out;
+}
+
+auto gone(probe const& what) -> std::vector<sighting> {
+  auto out = std::vector<sighting>{};
+#if defined(__APPLE__)
+  for (auto const& seen : what.observed_) {
+    auto const info = bsd_info(seen.pid_);
+    if (!info || info->pbi_status == zombie || unique_id(seen.pid_) != std::optional{seen.unique_}) {
+      out.push_back({seen.pid_, seen.start_us_, what.observation_});
     }
   }
 #else
@@ -252,6 +292,14 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
 #endif
   for (auto round = 1; round <= 5; ++round) {
     auto const found = selected(what);
+    if (round == 1) {
+      // Read right after the first selection, so that a process is in one list: one still there was selected if the call's
+      // marks name it, and one that ended since is gone and not found.
+      seen.gone_ = gone(what);
+      std::erase_if(seen.gone_, [&](sighting const& each) {
+        return std::ranges::any_of(found, [&](member const& entry) { return entry.pid_ == each.pid_; });
+      });
+    }
     if (found.empty()) {
       return seen;
     }
@@ -259,6 +307,9 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
       if (!std::ranges::contains(seen.found_, entry.pid_)) {
         seen.found_.push_back(entry.pid_);
         seen.found_by_.push_back(entry.by_);
+        seen.start_us_.push_back(entry.start_us_);
+        // Until a signal is sent it ended before it: a process that is still there after the last round is `left`.
+        seen.end_.push_back(process_end::gone_before_signal);
       }
     }
     if (after_selection) {
@@ -271,11 +322,20 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
         continue;
       }
 #endif
-      static_cast<void>(signal(entry.pid_));
+      // Only a signal that was sent counts: one the system refused leaves the process as it was, gone or left.
+      if (signal(entry.pid_)) {
+        seen.end_[static_cast<std::size_t>(std::ranges::find(seen.found_, entry.pid_) - seen.found_.begin())] =
+            process_end::signalled;
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{20 * round});
   }
   seen.left_ = members(what);
+  for (auto const pid : seen.left_) {
+    if (auto const at = std::ranges::find(seen.found_, pid); at != seen.found_.end()) {
+      seen.end_[static_cast<std::size_t>(at - seen.found_.begin())] = process_end::left;
+    }
+  }
   return seen;
 }
 
@@ -414,7 +474,8 @@ struct tracker::state {
         // Watch first: a fork after the registration is reported, and the listing below finds the ones before it.
         static_cast<void>(watch(child));
         if (auto const unique = unique_id(child)) {
-          auto const mark = identity{child, *unique};
+          auto const info = bsd_info(child);
+          auto const mark = identity{child, *unique, info ? began_at(*info) : 0};
           if (!std::ranges::contains(seen_, mark)) {
             seen_.push_back(mark);
           }
@@ -503,6 +564,130 @@ auto tracker::operator=(tracker&&) noexcept -> tracker& = default;
 tracker::~tracker()                                     = default;
 
 auto tracker::stop() -> std::vector<identity> {
+  return {};
+}
+#endif
+
+#if defined(__APPLE__)
+/// What a poll keeps: the thread that lists, and what it has seen.
+struct responsibility_poll::state {
+  static constexpr std::size_t seen_limit = 4096;
+
+  std::filesystem::path       report_;
+  std::chrono::milliseconds   interval_;
+  std::mutex                  lock_;
+  std::condition_variable_any wake_;
+  std::vector<identity>       seen_;
+  std::chrono::milliseconds   spent_{};
+  std::optional<identity>     anchor_;
+  bool                        stopped_{false};
+  std::jthread                worker_;
+
+  /// Reads the anchor from the report, once it names a process that is its own responsible process.
+  void find_anchor() {
+    auto const report = read_report(report_);
+    if (!report || !report->anchor_) {
+      return;
+    }
+    auto const pid = report->anchor_->pid_;
+    if (unique_id(pid) == std::optional{report->anchor_->unique_} && responsible_for(pid) == std::optional{pid}) {
+      anchor_ = report->anchor_;
+    }
+  }
+
+  /// Lists the processes of the owner that the anchor is responsible for and records each one not recorded.
+  void list() {
+    if (!anchor_ || unique_id(anchor_->pid_) != std::optional{anchor_->unique_}) {
+      return; // the anchor has ended: its process id may be another process's now
+    }
+    auto count = ::proc_listallpids(nullptr, 0);
+    if (count <= 0) {
+      return;
+    }
+    auto pids = std::vector<pid_t>(static_cast<std::size_t>(count) + 64);
+    count     = ::proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+    if (count <= 0) {
+      return;
+    }
+    pids.resize(static_cast<std::size_t>(count));
+    for (auto const pid : pids) {
+      if (pid <= 1 || pid == anchor_->pid_ || pid == ::getpid() || responsible_for(pid) != std::optional{anchor_->pid_}) {
+        continue;
+      }
+      auto const info = bsd_info(pid);
+      auto const mark = unique_id(pid);
+      if (!info || !mark || info->pbi_uid != ::getuid()) {
+        continue;
+      }
+      auto const guard = std::lock_guard{lock_};
+      if (seen_.size() < seen_limit && !std::ranges::contains(seen_, identity{pid, *mark})) {
+        seen_.push_back({pid, *mark, began_at(*info)});
+      }
+    }
+  }
+
+  void once() {
+    auto const began = std::chrono::steady_clock::now();
+    if (!anchor_) {
+      find_anchor();
+    }
+    list();
+    auto const guard = std::lock_guard{lock_};
+    spent_ += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+  }
+
+  void run(std::stop_token stop) {
+    auto const first = std::chrono::steady_clock::now();
+    while (!stop.stop_requested()) {
+      once();
+      // Until the report names the anchor, look again soon, for the first second only: what starts in the first moments of the
+      // call is the most likely to be gone by the end, and an anchor that never names itself is not worth reading the file for
+      // a hundred times a second.
+      auto const soon  = !anchor_ && std::chrono::steady_clock::now() - first < std::chrono::seconds{1};
+      auto const wait  = soon ? std::min(interval_, std::chrono::milliseconds{10}) : interval_;
+      auto       guard = std::unique_lock{lock_};
+      wake_.wait_for(guard, stop, wait, [] { return false; });
+    }
+    once();
+  }
+};
+
+responsibility_poll::responsibility_poll(std::filesystem::path report, std::chrono::milliseconds interval)
+    : _state(std::make_unique<state>()) {
+  _state->report_   = std::move(report);
+  _state->interval_ = interval;
+  _state->worker_   = std::jthread{[own = _state.get()](std::stop_token stop) { own->run(stop); }};
+}
+
+responsibility_poll::responsibility_poll(responsibility_poll&&) noexcept                    = default;
+auto responsibility_poll::operator=(responsibility_poll&&) noexcept -> responsibility_poll& = default;
+
+responsibility_poll::~responsibility_poll() {
+  static_cast<void>(stop());
+}
+
+auto responsibility_poll::stop() -> watched {
+  if (!_state) {
+    return {};
+  }
+  if (!_state->stopped_) {
+    _state->stopped_ = true;
+    _state->worker_.request_stop();
+    _state->worker_.join();
+  }
+  auto const guard = std::lock_guard{_state->lock_};
+  return {_state->seen_, _state->spent_};
+}
+#else
+struct responsibility_poll::state {};
+
+responsibility_poll::responsibility_poll(std::filesystem::path, std::chrono::milliseconds) : _state(std::make_unique<state>()) {
+}
+responsibility_poll::responsibility_poll(responsibility_poll&&) noexcept                    = default;
+auto responsibility_poll::operator=(responsibility_poll&&) noexcept -> responsibility_poll& = default;
+responsibility_poll::~responsibility_poll()                                                 = default;
+
+auto responsibility_poll::stop() -> watched {
   return {};
 }
 #endif

@@ -208,6 +208,21 @@ void admission_refused(engine::capability::capability_context const& context, ad
 /// @param action `created`, `removed` or `kept`.
 void worktree(std::string_view action);
 
+/// One process of a call the host ended: ids, closed words and a time.
+struct process_entry {
+  int          pid_{};      ///< The process id.
+  std::string  found_by_;   ///< How it was named: `group`, `session`, `responsible` or `descendant`.
+  std::int64_t start_ms_{}; ///< When it began, in milliseconds since the epoch.
+  std::string  end_;        ///< How it ended: `signalled`, `gone_before_signal` or `left`.
+};
+
+/// A process the host saw during a call and found gone when it looked for the call's processes.
+struct gone_entry {
+  int          pid_{};      ///< The process id it had.
+  std::string  seen_by_;    ///< How the host saw it: `tracked` or `polled`.
+  std::int64_t start_ms_{}; ///< When it began, in milliseconds since the epoch.
+};
+
 /// What ending an agent call's processes found.
 struct processes_end {
   std::string              vendor_;                 ///< The call's vendor.
@@ -219,13 +234,20 @@ struct processes_end {
   std::string              mark_{"none"}; ///< How the call's processes were named: `responsibility`, `descendant` or `none`.
   std::string anchor_{"not_used"};        ///< What became of the call's anchor: `kept`, `lost`, `unread`, `failed`, `not_used`.
   std::string fallback_{};                ///< Why the call has no anchor when it could have had one; empty when it has.
+  std::vector<process_entry> entries_{};  ///< Each found process, in the order they were found.
+  std::vector<gone_entry>    gone_{};     ///< The processes seen during the call that were gone at the sweep.
+  std::string                observed_{"none"}; ///< How the processes were watched: `tracked`, `polled` or `none`.
+  std::int64_t               poll_ms_{};        ///< How long the host spent listing the anchor's processes, in milliseconds.
 };
 
 /// Logs `agent call processes ended` in the call's span, with how many processes were found, ended and left over, how each was
 /// named (`found_by`, as `group:N,session:N,responsible:N,descendant:N`), the call's `mark` and `anchor`, the ids of those left
 /// over and the markers written, and counts them in `centurion.agent.call_processes` by vendor and state, the found ones also by
-/// how they were named. It is a warning when any is left over, the leader or the anchor could not be read, or on macOS the call
-/// was not started through an anchor.
+/// how they were named. Each found process is named in `processes` as `pid:found_by:start_ms:end`, the first 32 with the rest
+/// counted in `processes_omitted`; those seen during the call and gone at the sweep are in `gone` as `pid:seen_by:start_ms`,
+/// counted in `gone_omitted`, with the way the call was watched in `observed` and the time that took in `poll_ms`, and counted in
+/// the state `gone`. Every word is from a closed set. It is a warning when any is left over, the leader or the anchor could not
+/// be read, or on macOS the call was not started through an anchor.
 /// @param context The call.
 /// @param end What ending found.
 void call_processes_ended(engine::capability::capability_context const& context, processes_end const& end);

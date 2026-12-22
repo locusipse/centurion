@@ -291,11 +291,29 @@ struct refusal {
   std::string_view layer_;
 };
 
+/// A command of an agent call that the vendor reports as failed. Its text is never read, only its place and its exit code.
+struct failed_command {
+  std::int64_t                index_{};
+  std::optional<std::int64_t> exit_code_{};
+};
+
+/// The layers that may be named for a failed command. The host reads the vendor's result and not the operating system's, so
+/// it cannot tell which layer stopped a command, and the only word is `unknown`.
+constexpr auto command_layers = std::array<std::string_view, 1>{"unknown"};
+
+/// The layer of a failed command as a label: one of `command_layers`, else `other`.
+auto command_layer(std::string_view layer) -> std::string {
+  return std::ranges::find(command_layers, layer) != command_layers.end() ? std::string{layer} : std::string{"other"};
+}
+
 /// The refusals an agent call's result reports, in order, and how many tool uses it lists other than Bash plus its
 /// commands. A tool's name and a command's status are read; targets and command texts never are.
 struct tool_counts {
   std::vector<refusal> denied_;
   std::int64_t         uses_{};
+  /// The commands the vendor reports as failed, by their place in the call's `commands`: no refusal, and the layer that
+  /// stopped one, if any did, is not known to the host.
+  std::vector<failed_command> failed_;
 };
 
 auto tools_of(json::value result, std::string_view vendor) -> tool_counts {
@@ -307,10 +325,20 @@ auto tools_of(json::value result, std::string_view vendor) -> tool_counts {
   }
   // A denied command is in `commands` and not in `permission_denials`: it does not end the call.
   if (auto commands = result.at_key("commands").and_then([](json::value v) { return v.get_array(); })) {
+    auto index = std::int64_t{0};
     for (auto const command : *commands) {
       if (text_at(command, "status") == std::optional<std::string>{"denied"}) {
         out.denied_.push_back(vendor == "codex" ? refusal{"command", "sandbox"} : refusal{"Bash", "permission_rule"});
+      } else if (text_at(command, "status") == std::optional<std::string>{"failed"}) {
+        auto code = std::optional<std::int64_t>{};
+        if (auto exit = command.at_key("exit_code")) {
+          if (auto number = exit->get<std::int64_t>()) {
+            code = *number;
+          }
+        }
+        out.failed_.push_back({index, code});
       }
+      ++index;
     }
   }
   for (auto const key : {"tools", "commands"}) {
@@ -535,6 +563,22 @@ public:
                                                          {"tool", refused.tool_},
                                                          {"layer", refused.layer_}});
       }
+      {
+        auto const sandbox =
+            mark.sandbox_ ? closed(mark.sandbox_->sandbox_, {"claude_sandbox", "codex_profile", "none"}) : std::string{"none"};
+        // The fields hold views: the words they name must outlive the records.
+        auto const layer = command_layer("unknown");
+        for (auto const& failed : tools.failed_) {
+          auto fields =
+              std::vector<log::field>{{"run_id", run_id}, {"attempt_id", attempt}, {"vendor", vendor}, {"index", failed.index_}};
+          if (failed.exit_code_) {
+            fields.emplace_back("exit_code", *failed.exit_code_);
+          }
+          fields.emplace_back("sandbox", sandbox);
+          fields.emplace_back("layer", layer);
+          log::emit(log::level::info, agent_log.component(), "agent command failed", fields, in_span);
+        }
+      }
       if (result.failed_) {
         agent_log.in(in_span).error("agent run failed", {{"run_id", run_id},
                                                          {"attempt_id", attempt},
@@ -677,6 +721,10 @@ public:
           }
           attributes.push_back(text("ended_by", std::string{end.ended_by_}));
           attributes.push_back(otel::attribute{.key_ = "host_pid", .value_ = host_pid});
+          if (!tools.failed_.empty()) {
+            attributes.push_back(
+                otel::attribute{.key_ = "commands_failed", .value_ = static_cast<std::int64_t>(tools.failed_.size())});
+          }
         }
       }
       // In a resumed run: whether the call was answered from the earlier run, and if it ran live, why.
@@ -735,6 +783,14 @@ public:
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
                           {text("vendor", vendor_label(vendor)), text("tool", tool_label(refused.tool_)),
                            text("layer", std::string{refused.layer_})}));
+      }
+      for (auto const& failed : tools.failed_) {
+        static_cast<void>(failed);
+        otel::emit(
+            metric("centurion.agent.command_failures", "{failure}", otel::instrument::counter, 1,
+                   {text("vendor", vendor_label(vendor)),
+                    text("sandbox", mark.sandbox_ ? closed(mark.sandbox_->sandbox_, {"claude_sandbox", "codex_profile", "none"})
+                                                  : std::string{"none"})}));
       }
       if (ended && !ended->passed()) {
         otel::emit(metric("centurion.exec.failures", "{failure}", otel::instrument::counter, 1,
@@ -994,23 +1050,47 @@ void call_processes_ended(engine::capability::capability_context const& context,
 #else
   auto const without_anchor = false;
 #endif
-  auto const fields = std::array<log::field, 13>{log::field{"run_id", context.run_id_},
-                                                 log::field{"attempt_id", context.attempt_id_},
-                                                 log::field{"vendor", end.vendor_},
-                                                 log::field{"found", found},
-                                                 log::field{"ended", ended},
-                                                 log::field{"left", left},
-                                                 log::field{"left_pids", pids},
-                                                 log::field{"found_by", by},
-                                                 log::field{"mark", end.mark_},
-                                                 log::field{"anchor", end.anchor_},
-                                                 log::field{"fallback", end.fallback_},
-                                                 log::field{"leftover_marker", end.leftover_marked_},
-                                                 log::field{"unread_marker", end.unread_marked_}};
+  // The first 32 of each list, in the order they were found or seen; the rest are counted. Every word is from a closed set.
+  constexpr auto listed = std::size_t{32};
+  auto           named  = std::string{};
+  for (auto const& each : end.entries_ | std::views::take(listed)) {
+    named += std::format("{}{}:{}:{}:{}", named.empty() ? "" : ",", each.pid_,
+                         closed(each.found_by_, {"group", "session", "responsible", "descendant"}), each.start_ms_,
+                         closed(each.end_, {"signalled", "gone_before_signal", "left"}));
+  }
+  auto gone = std::string{};
+  for (auto const& each : end.gone_ | std::views::take(listed)) {
+    gone += std::format("{}{}:{}:{}", gone.empty() ? "" : ",", each.pid_, closed(each.seen_by_, {"tracked", "polled"}),
+                        each.start_ms_);
+  }
+  auto const omitted      = static_cast<std::int64_t>(end.entries_.size() > listed ? end.entries_.size() - listed : 0);
+  auto const gone_omitted = static_cast<std::int64_t>(end.gone_.size() > listed ? end.gone_.size() - listed : 0);
+  auto const gone_total   = static_cast<std::int64_t>(end.gone_.size());
+  auto const observed     = closed(end.observed_, {"tracked", "polled", "none"});
+  auto const fields       = std::vector<log::field>{log::field{"run_id", context.run_id_},
+                                                    log::field{"attempt_id", context.attempt_id_},
+                                                    log::field{"vendor", end.vendor_},
+                                                    log::field{"found", found},
+                                                    log::field{"ended", ended},
+                                                    log::field{"left", left},
+                                                    log::field{"left_pids", pids},
+                                                    log::field{"found_by", by},
+                                                    log::field{"mark", end.mark_},
+                                                    log::field{"anchor", end.anchor_},
+                                                    log::field{"fallback", end.fallback_},
+                                                    log::field{"leftover_marker", end.leftover_marked_},
+                                                    log::field{"unread_marker", end.unread_marked_},
+                                                    log::field{"processes", named},
+                                                    log::field{"processes_omitted", omitted},
+                                                    log::field{"gone", gone},
+                                                    log::field{"gone_omitted", gone_omitted},
+                                                    log::field{"observed", observed},
+                                                    log::field{"poll_ms", end.poll_ms_}};
   log::emit(left > 0 || end.unread_marked_ || lost_anchor || without_anchor ? log::level::warn : log::level::info,
             agent_log.component(), "agent call processes ended", fields, trace_of(context));
   if (otel::installed()) {
-    for (auto const& [state, count] : {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}}) {
+    for (auto const& [state, count] :
+         {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}, std::pair{"gone", gone_total}}) {
       otel::emit(metric("centurion.agent.call_processes", "{process}", otel::instrument::counter, static_cast<double>(count),
                         {text("vendor", end.vendor_), text("state", state)}));
     }
