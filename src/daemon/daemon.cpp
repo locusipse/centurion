@@ -615,9 +615,9 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     return std::unexpected(std::string{extensions.error().message()});
   }
   composed.extensions_ = std::move(*extensions);
-  for (auto const add :
-       {&host::add_agent_activity, &host::add_workspace_activity, &host::add_store_activity, &host::add_store_read_activity,
-        &host::add_store_document_activity, &host::add_read_file_activity, &host::add_turn_activity}) {
+  for (auto const add : {&host::add_agent_activity, &host::add_workspace_activity, &host::add_take_activity,
+                         &host::add_store_activity, &host::add_store_read_activity, &host::add_store_document_activity,
+                         &host::add_read_file_activity, &host::add_turn_activity}) {
     if (auto added = add(*composed.extensions_); !added) {
       return std::unexpected(std::string{added.error().message()});
     }

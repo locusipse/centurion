@@ -20,6 +20,7 @@ import centurion.capabilities.store_read_capability;
 import centurion.capabilities.spec_annotations;
 import centurion.capabilities.spec_capability;
 import centurion.capabilities.workspace_capability;
+import centurion.capabilities.workspace_take;
 import centurion.capabilities.workspace_changes;
 import centurion.capabilities.workspace_read;
 import centurion.capabilities.turn_capability;
@@ -73,6 +74,9 @@ return capability.call("agent.run", call, { unclear = "fail" }))lua"};
 
 // The workspace activity's code: one call of the read-only capability. A read repeats safely, so it keeps the default.
 constexpr auto workspace_source = std::string_view{R"lua(return capability.call("workspace.changes", input))lua"};
+// The take activity's code: one call of the capability. The same take again finds the work already in the worktree, so the
+// default (run again) is safe.
+constexpr auto take_source = std::string_view{R"lua(return capability.call("workspace.take", input))lua"};
 
 // The store activity's code: one call of the capability. It writes before it returns, and a repeat finds the record, so the
 // default (run again) is safe.
@@ -157,6 +161,26 @@ auto add_workspace_activity(engine::extension::registry& registry) -> std::expec
     return registered;
   }
   return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::workspace_changes::capability_name}});
+}
+
+auto add_take_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  auto const descriptor = engine::extension::activity_descriptor{
+      .namespace_               = "centurion",
+      .name_                    = "take",
+      .contract_version_        = 1,
+      .input_schema_digest_     = capabilities::workspace_take::input_schema_sha256(),
+      .result_schema_digest_    = capabilities::workspace_take::result_schema_sha256(),
+      .result_nullable_         = false,
+      .effect_                  = engine::store::activity_effect::idempotent,
+      .required_capabilities_   = {std::string{capabilities::workspace_take::capability_name}},
+      .max_concurrent_attempts_ = 2};
+  if (auto registered =
+          registry.register_lua_activity(descriptor, engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1",
+                                                                                            .source_ = std::string{take_source}});
+      !registered) {
+    return registered;
+  }
+  return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::workspace_take::capability_name}});
 }
 
 auto add_store_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
@@ -320,6 +344,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                       {capabilities::agent_capability::make(agent, store), capabilities::workspace_capability::make(agent, store),
                        capabilities::spec_capability::make(agent, store), capabilities::store_capability::make(store),
                        capabilities::store_read_capability::make(store), capabilities::workspace_read::make(),
+                       capabilities::workspace_take::make(agent, store),
                        capabilities::turn_capability::make(agent, std::move(store), std::move(anthropic))},
                       {.order_    = capability::check_order::after,
                        .reserved_ = {{"session.run", "session.run is reserved for the Centurion session workflow"}}});

@@ -44,6 +44,9 @@ export struct options {
   /// What `config.toml` says about Codex cost: rates that replace or add to the pinned table, and the sign-in when it need not be
   /// asked.
   codex_cost::settings codex_cost_{};
+  /// Called by a take after it has recorded the root's worktree and merged, and before it sets the worktree: a test changes the
+  /// worktree here, as a call that shares it would. Absent in production.
+  std::function<void()> before_take_restore_{};
 };
 
 /// A refusal before anything ran. It is an activity failure, not a result.
@@ -167,6 +170,56 @@ export struct advance_error {
 export [[nodiscard]] auto advance(scope const& where, agent_contract::limits const& granted, options const& settings,
                                   std::string_view base, std::optional<source_state> const& source)
     -> std::expected<advanced, advance_error>;
+
+/// How a take ended when it found work to bring in or nothing to change.
+export enum class take_outcome {
+  taken,    ///< The kept work is now in the root's worktree.
+  unchanged ///< The root's worktree already holds it: a take made again, or work the worktree already had.
+};
+
+/// What a take made.
+export struct take_result {
+  take_outcome          outcome_{take_outcome::taken}; ///< How it ended.
+  std::string           kept_commit_;                  ///< The state the isolated call kept.
+  std::string           base_commit_;                  ///< The state the isolated call's worktree was set to when it began.
+  std::string           state_commit_;  ///< The state the root's worktree is in: the merge, or its own when unchanged.
+  std::size_t           files_{};       ///< How many paths the take changed in the root's worktree.
+  std::string           worktree_base_; ///< The commit the root's worktree is cut from.
+  std::filesystem::path store_;         ///< The root run's own store.
+  std::uint64_t         sequence_{};    ///< The place of the state among the root's states; 0 when the take wrote none.
+};
+
+/// Why a take did nothing.
+export enum class take_failure_kind {
+  nothing_kept,     ///< The id names no kept work of this root: a call that changed nothing, another root's call, or none.
+  worktree_busy,    ///< A process of an earlier call of the root may still write the worktree, so it is not recorded or set.
+  conflict,         ///< The kept work and the root's worktree changed the same paths in ways that do not merge.
+  worktree_changed, ///< The worktree changed, on a path the take changes, after the take recorded it.
+  failed            ///< Anything else: the origin, the lock, the repository, the store or git.
+};
+
+/// A take that did nothing. The root's worktree, the kept work and the repository are as they were.
+export struct take_failure {
+  take_failure_kind        kind_{take_failure_kind::failed}; ///< What failed.
+  std::string              detail_;                          ///< Text for people, never a path of the worktree.
+  std::vector<std::string> conflicts_;                       ///< The paths in conflict, for a conflict.
+};
+
+/// Brings the work an isolated call kept into the root run's shared worktree, under the root's lock, in the root's own store and
+/// nowhere else: the repository gains no object and no ref, and the kept worktree is not read. The host takes nothing from the
+/// caller but the id: the kept state is the commit `refs/centurion/calls/<id>` names in the root's store, and its parent is the
+/// state the isolated call began from. The worktree is recorded as a state, merged three ways with the kept state over that base
+/// (no attribute file is read, so no merge driver runs), and set to the merge; its own index is never touched. A merge that
+/// conflicts changes nothing. The merge commit has the worktree's state and the kept state as parents, with the fixed author and
+/// date of every state, and is named by `refs/centurion/states/<this call's activity>` and `refs/centurion/worktree`. Work the
+/// worktree already holds is `unchanged` and writes no state of its own.
+/// @param where The take's identity: its root run, which owns the worktree, and its activity.
+/// @param repository The granted repository the root's worktree is cut from.
+/// @param settings Host settings.
+/// @param kept_activity_id The activity id of the isolated call, a UUID.
+/// @return What the take made, or why it did nothing.
+export [[nodiscard]] auto take(scope const& where, std::filesystem::path const& repository, options const& settings,
+                               std::string_view kept_activity_id) -> std::expected<take_result, take_failure>;
 
 /// Reads the version `codex --version` prints.
 /// @param text Such as "codex-cli 0.175.0".
