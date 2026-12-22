@@ -637,11 +637,14 @@ struct responsibility_poll::state {
   }
 
   void run(std::stop_token stop) {
+    auto const first = std::chrono::steady_clock::now();
     while (!stop.stop_requested()) {
       once();
-      // Until the report names the anchor, look again soon: what starts in the first moments of the call is the most likely to
-      // be gone by the end.
-      auto const wait  = anchor_ ? interval_ : std::min(interval_, std::chrono::milliseconds{10});
+      // Until the report names the anchor, look again soon, for the first second only: what starts in the first moments of the
+      // call is the most likely to be gone by the end, and an anchor that never names itself is not worth reading the file for
+      // a hundred times a second.
+      auto const soon  = !anchor_ && std::chrono::steady_clock::now() - first < std::chrono::seconds{1};
+      auto const wait  = soon ? std::min(interval_, std::chrono::milliseconds{10}) : interval_;
       auto       guard = std::unique_lock{lock_};
       wake_.wait_for(guard, stop, wait, [] { return false; });
     }
