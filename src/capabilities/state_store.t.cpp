@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 import std;
@@ -41,17 +42,8 @@ auto output(std::string const& command) -> std::string {
   return text;
 }
 
-/// The git the store is given: the real one, with exactly the environment the store names.
-auto real_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
-              states::confinement const&) -> std::optional<std::string> {
-  auto command = std::string{"env -i"};
-  for (auto const& [name, value] : env) {
-    command += " " + quoted(name + "=" + value);
-  }
-  command += " /usr/bin/git";
-  for (auto const& argument : arguments) {
-    command += " " + quoted(argument);
-  }
+/// Runs @p command, whose standard output it keeps with the trailing line ends cut, and reports its exit status.
+auto run_command(std::string const& command) -> std::optional<states::git_result> {
   auto text = std::string{};
   auto pipe = ::popen((command + " 2>/dev/null").c_str(), "r");
   if (pipe == nullptr) {
@@ -61,13 +53,25 @@ auto real_git(std::vector<std::string> const& arguments, states::environment con
   while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
     text.append(buffer, count);
   }
-  if (::pclose(pipe) != 0) {
-    return std::nullopt;
-  }
+  auto const status = ::pclose(pipe);
   while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
     text.pop_back();
   }
-  return text;
+  return states::git_result{.exit_ = WIFEXITED(status) ? WEXITSTATUS(status) : -1, .out_ = std::move(text)};
+}
+
+/// The git the store is given: the real one, with exactly the environment the store names.
+auto real_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
+              states::confinement const&) -> std::optional<states::git_result> {
+  auto command = std::string{"env -i"};
+  for (auto const& [name, value] : env) {
+    command += " " + quoted(name + "=" + value);
+  }
+  command += " /usr/bin/git";
+  for (auto const& argument : arguments) {
+    command += " " + quoted(argument);
+  }
+  return run_command(command);
 }
 
 auto write(std::filesystem::path const& path, std::string_view text) -> void {
@@ -328,7 +332,7 @@ namespace {
 
 /// The real git, as `real_git` runs it, but through the confinement the store names: what the host runs.
 auto confined_git(std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds,
-                  states::confinement const& allowed) -> std::optional<std::string> {
+                  states::confinement const& allowed) -> std::optional<states::git_result> {
   auto argv = std::vector<std::string>{"/usr/bin/git"};
   argv.insert(argv.end(), arguments.begin(), arguments.end());
   auto const wrapped = centurion::capabilities::git_sandbox::command(std::move(argv), allowed);
@@ -342,22 +346,7 @@ auto confined_git(std::vector<std::string> const& arguments, states::environment
   for (auto const& argument : *wrapped) {
     command += " " + quoted(argument);
   }
-  auto text = std::string{};
-  auto pipe = ::popen((command + " 2>/dev/null").c_str(), "r");
-  if (pipe == nullptr) {
-    return std::nullopt;
-  }
-  char buffer[512];
-  while (auto const count = std::fread(buffer, 1, sizeof buffer, pipe)) {
-    text.append(buffer, count);
-  }
-  if (::pclose(pipe) != 0) {
-    return std::nullopt;
-  }
-  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-    text.pop_back();
-  }
-  return text;
+  return run_command(command);
 }
 
 /// A runner that remembers the confinement of every command and runs the real git unconfined.
@@ -591,3 +580,227 @@ TEST_CASE("a worktree that is being swapped between a file and a link to a secre
   CHECK(kept + lost > 0);
 }
 #endif
+
+namespace {
+
+/// Two worktrees of the fixture's repository, each with a state recorded in @p store: `ours` as the first edits `edit.txt`,
+/// `theirs` as the second edits it and adds a file. Both states follow the repository's HEAD, which is their merge base.
+struct divergence {
+  std::string ours_;
+  std::string theirs_;
+};
+
+auto diverge(fixture const& f, states::store const& store, std::string_view ours_edit, std::string_view theirs_edit,
+             std::string_view theirs_extra = "added\n") -> divergence {
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  write(f.worktree_ / "edit.txt", ours_edit);
+  write(other / "edit.txt", theirs_edit);
+  write(other / "added.txt", theirs_extra);
+  auto const ours   = store.record(f.worktree_, f.index(), f.head_, f.head_);
+  auto const theirs = store.record(other, f.index(), f.head_, f.head_);
+  REQUIRE(ours);
+  REQUIRE(theirs);
+  return {*ours, *theirs};
+}
+
+} // namespace
+
+TEST_CASE("a clean merge of two states writes its tree to the store and nothing to the repository",
+          "[host][state_store][merge]") {
+  auto const f     = fixture{};
+  auto const store = f.open();
+  REQUIRE(store);
+  // Ours edits `edit.txt`, theirs only adds a file: disjoint, so the merge is clean.
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  write(f.worktree_ / "edit.txt", "after\n");
+  write(other / "added.txt", "added\n");
+  auto const ours   = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  auto const theirs = store->record(other, f.index(), f.head_, f.head_);
+  REQUIRE(ours);
+  REQUIRE(theirs);
+  auto const before = f.repository_state();
+
+  auto const merged = store->merge(f.head_, *ours, *theirs);
+  REQUIRE(merged);
+  CHECK(merged->clean_);
+  CHECK(merged->conflicts_.empty());
+  CHECK(merged->tree_.size() == 40);
+  CHECK(f.in_store(*store, "show " + merged->tree_ + ":edit.txt") == "after");
+  CHECK(f.in_store(*store, "show " + merged->tree_ + ":added.txt") == "added");
+  // The objects are in the store, and the repository's refs and object count are as they were.
+  CHECK(f.repository_state() == before);
+  CHECK(output("git -C " + quoted(f.repository_.string()) + " cat-file -e " + merged->tree_ + " 2>&1; echo $?").ends_with("1"));
+  CHECK(f.in_store(*store, "for-each-ref") == "");
+
+  // The commit of the merge has both states as parents, and is the same commit every time.
+  auto const commit = store->commit(merged->tree_, {*ours, *theirs});
+  REQUIRE(commit);
+  CHECK(f.in_store(*store, "rev-parse " + *commit + "^1") == *ours);
+  CHECK(f.in_store(*store, "rev-parse " + *commit + "^2") == *theirs);
+  CHECK(f.in_store(*store, "log -1 --format=%an%x20%ae%x20%ad --date=iso-strict " + *commit) ==
+        "Centurion centurion@localhost 2000-01-01T00:00:00Z");
+  CHECK(store->commit(merged->tree_, {*ours, *theirs}) == commit);
+  CHECK(store->commit(merged->tree_, {}) != commit);
+  CHECK_FALSE(store->commit("HEAD", {*ours}));
+  CHECK_FALSE(store->commit(merged->tree_, {"HEAD"}));
+  CHECK(f.repository_state() == before);
+
+  // What the merge needs to answer: the trees and parents of a state, and how many paths two states differ in.
+  CHECK(store->tree_of(*commit) == merged->tree_);
+  CHECK(store->parents_of(*commit) == std::optional{std::vector<std::string>{*ours, *theirs}});
+  CHECK(store->parents_of(*ours) == std::optional{std::vector<std::string>{f.head_}});
+  CHECK(store->changed(*ours, *commit) == std::optional<std::size_t>{1});
+  CHECK(store->changed(*commit, *commit) == std::optional<std::size_t>{0});
+  CHECK_FALSE(store->tree_of("HEAD"));
+}
+
+TEST_CASE("a conflicting merge reports the paths and writes no ref", "[host][state_store][merge]") {
+  auto const f      = fixture{};
+  auto const store  = f.open();
+  auto const before = f.repository_state();
+  REQUIRE(store);
+  auto const two = diverge(f, *store, "ours\n", "theirs\n");
+
+  auto const merged = store->merge(f.head_, two.ours_, two.theirs_);
+  REQUIRE(merged);
+  CHECK_FALSE(merged->clean_);
+  CHECK(merged->conflicts_ == std::vector<std::string>{"edit.txt"});
+  CHECK(f.in_store(*store, "for-each-ref") == "");
+  CHECK(f.repository_state() == before);
+
+  // Two conflicting paths are both named, and a path with a space is named as it is.
+  write(f.worktree_ / "a b.txt", "ours\n");
+  write(f.root() / "other" / "a b.txt", "theirs\n");
+  auto const ours   = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  auto const theirs = store->record(f.root() / "other", f.index(), f.head_, f.head_);
+  REQUIRE(ours);
+  REQUIRE(theirs);
+  auto const again = store->merge(f.head_, *ours, *theirs);
+  REQUIRE(again);
+  CHECK_FALSE(again->clean_);
+  CHECK(again->conflicts_ == std::vector<std::string>{"a b.txt", "edit.txt"});
+}
+
+TEST_CASE("a merge driver named by the kept tree's attributes does not hide a conflict", "[host][state_store][merge]") {
+  auto const f     = fixture{};
+  auto const store = f.open();
+  REQUIRE(store);
+  // Theirs carries `.gitattributes` that asks for the union driver on `edit.txt`: with it the two edits would merge cleanly.
+  auto const other = f.root() / "other";
+  REQUIRE(std::system(
+              ("git -C " + quoted(f.repository_.string()) + " worktree add -q --detach " + quoted(other.string())).c_str()) == 0);
+  write(f.worktree_ / "edit.txt", "ours\n");
+  write(other / "edit.txt", "theirs\n");
+  write(other / ".gitattributes", "* merge=union\n");
+  auto const ours   = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  auto const theirs = store->record(other, f.index(), f.head_, f.head_);
+  REQUIRE(ours);
+  REQUIRE(theirs);
+
+  auto const merged = store->merge(f.head_, *ours, *theirs);
+  REQUIRE(merged);
+  CHECK_FALSE(merged->clean_);
+  CHECK(merged->conflicts_ == std::vector<std::string>{"edit.txt"});
+
+  // The same attributes in ours do not either.
+  write(f.worktree_ / ".gitattributes", "* merge=union\n");
+  auto const with_ours = store->record(f.worktree_, f.index(), f.head_, f.head_);
+  REQUIRE(with_ours);
+  auto const again = store->merge(f.head_, *with_ours, *theirs);
+  REQUIRE(again);
+  CHECK_FALSE(again->clean_);
+}
+
+TEST_CASE("a merge and a commit run confined to the store and the objects it borrows, reading no worktree",
+          "[host][state_store][merge]") {
+  auto const f       = fixture{};
+  auto       watched = watching_git{};
+  auto const store = states::open(watched.runner(), {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-1",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(store);
+  auto const two = diverge(f, *store, "ours\n", "ours\n");
+  watched.seen_.clear();
+
+  auto const merged = store->merge(f.head_, two.ours_, two.theirs_);
+  REQUIRE(merged);
+  REQUIRE(merged->clean_);
+  REQUIRE(store->commit(merged->tree_, {two.ours_, two.theirs_}));
+  REQUIRE(store->tree_of(two.ours_));
+  REQUIRE(store->parents_of(two.ours_));
+  REQUIRE(store->changed(two.ours_, two.theirs_));
+
+  auto const objects = f.repository_ / ".git" / "objects";
+  auto       merges  = 0;
+  auto       commits = 0;
+  REQUIRE(watched.seen_.size() >= 5);
+  for (auto const& [arguments, allowed] : watched.seen_) {
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    CAPTURE(text);
+    // Nothing but the store is written, no index or file is named, no worktree is read, and the repository's objects are
+    // read and never written.
+    CHECK(allowed.write_ == std::vector{store->path()});
+    CHECK(allowed.files_.empty());
+    CHECK(holds(allowed.read_, objects));
+    CHECK_FALSE(holds(allowed.read_, f.worktree_));
+    CHECK_FALSE(holds(allowed.read_, f.root() / "other"));
+    CHECK_FALSE(holds(allowed.write_, objects));
+    if (text.contains(" merge-tree ")) {
+      ++merges;
+      // No attributes from the host or the repository: the empty tree's, and no file of the owner's.
+      CHECK(text.contains("attr.tree=4b825dc642cb6eb9a060e54bf8d69288fbd48f0"));
+      CHECK(text.contains("core.attributesFile=/dev/null"));
+      CHECK(text.contains("protocol.allow=never"));
+    }
+    if (text.contains(" commit-tree ")) {
+      ++commits;
+    }
+  }
+  CHECK(merges == 1);
+  CHECK(commits == 1);
+}
+
+TEST_CASE("a conflict is told from a git that failed by its exit status", "[host][state_store][merge]") {
+  auto const f     = fixture{};
+  auto const store = f.open();
+  REQUIRE(store);
+  auto const conflicting = diverge(f, *store, "ours\n", "theirs\n");
+  // Exit 1 is a conflict, which is a result.
+  CHECK(store->merge(f.head_, conflicting.ours_, conflicting.theirs_).has_value());
+  // A commit the store does not have makes git exit 128, which is no result.
+  CHECK_FALSE(store->merge(f.head_, conflicting.ours_, std::string(40, 'a')));
+  CHECK_FALSE(store->merge(std::string(40, 'a'), conflicting.ours_, conflicting.theirs_));
+  CHECK_FALSE(store->merge("HEAD", conflicting.ours_, conflicting.theirs_));
+
+  // The runner's own report is what decides: a fake that exits 1 with no names is a conflict that names none, and one that
+  // exits anything else is a failure.
+  auto       exit_code = 1;
+  auto const fake = [&](std::vector<std::string> const& arguments, states::environment const& env, std::chrono::milliseconds time,
+                        states::confinement const& allowed) -> std::optional<states::git_result> {
+    auto const text = std::ranges::fold_left(arguments, std::string{},
+                                             [](std::string sum, std::string const& word) { return sum + " " + word; });
+    if (text.contains(" merge-tree ")) {
+      return states::git_result{.exit_ = exit_code, .out_ = std::string(40, 'b') + '\0'};
+    }
+    return real_git(arguments, env, time, allowed);
+  };
+  auto const faked = states::open(fake, {{"PATH", "/usr/bin:/bin"}, {"HOME", f.root().string()}}, f.states_, "root-2",
+                                  f.repository_ / ".git" / "objects");
+  REQUIRE(faked);
+  auto const conflict = faked->merge(f.head_, f.head_, f.head_);
+  REQUIRE(conflict);
+  CHECK_FALSE(conflict->clean_);
+  CHECK(conflict->conflicts_.empty());
+  exit_code        = 0;
+  auto const clean = faked->merge(f.head_, f.head_, f.head_);
+  REQUIRE(clean);
+  CHECK(clean->clean_);
+  for (auto const other : {2, 128, 255, -1}) {
+    exit_code = other;
+    CHECK_FALSE(faked->merge(f.head_, f.head_, f.head_));
+  }
+}
