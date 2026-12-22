@@ -7,6 +7,8 @@ add_subdirectory(libs/supervisor)
 
 add_subdirectory(libs/capability)
 
+add_subdirectory(libs/process_identity)
+
 # The host composes the capabilities; no capability imports the host.
 centurion_allow_domain_dependency(host capabilities)
 # The daemon serves the capabilities it composes, and the store capabilities write Centurion's store.
@@ -34,3 +36,6 @@ add_subdirectory(daemon)
 add_subdirectory(cmds/centurion)
 
 add_subdirectory(cmds/centuriond)
+
+# The program every agent call's vendor program is started through.
+add_subdirectory(cmds/centurion-call-anchor)

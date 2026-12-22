@@ -1,21 +1,31 @@
 /// @file
-/// @brief Finds the processes of an agent call by its process group, session and start window, and ends them.
+/// @brief Finds the processes of an agent call by its process group, session, anchor and start window, and ends them.
 module;
 
+#include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <libproc.h>
+#include <sys/event.h>
 #include <sys/proc_info.h>
+#include <sys/time.h>
 #endif
 
 module centurion.capabilities.call_processes;
 
 import std;
+import centurion.process_identity;
 
 namespace centurion::capabilities::call_processes {
 namespace {
+
+using process_identity::responsible_for;
+using process_identity::unique_id;
+
 
 #if defined(__APPLE__)
 /// `proc_bsdinfo`'s status of a process that has ended and awaits its parent.
@@ -25,6 +35,19 @@ constexpr auto zombie = 5U;
 auto micros(std::chrono::system_clock::time_point moment) -> std::int64_t {
   return std::chrono::duration_cast<std::chrono::microseconds>(moment.time_since_epoch()).count();
 }
+
+auto bsd_info(int pid) -> std::optional<proc_bsdinfo> {
+  auto info = proc_bsdinfo{};
+  if (pid <= 1 || ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) {
+    return std::nullopt;
+  }
+  return info;
+}
+
+auto began_at(proc_bsdinfo const& info) -> std::int64_t {
+  return static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
+}
+
 #endif
 
 } // namespace
@@ -32,7 +55,7 @@ auto micros(std::chrono::system_clock::time_point moment) -> std::int64_t {
 #if defined(__APPLE__)
 namespace {
 
-/// The marks of a call as numbers: its group, and the start window in microseconds since the epoch.
+/// The marks of a call as numbers: its group (0 for none), and the start window in microseconds since the epoch.
 struct window {
   pid_t        group_;
   std::int64_t from_;
@@ -40,39 +63,95 @@ struct window {
 };
 
 /// The call's marks, or nothing when they name no call: a group or a session that is this process's own, or that is no real
-/// one, is no mark of a call, and a call with no start, or one that ended before it began, has no window.
+/// one, is no mark of a call, and a call with no start, or one that ended before it began, has no window. A call with no
+/// group may still have an anchor or tracked processes.
 auto window_of(probe const& what) -> std::optional<window> {
   auto const group =
       what.group_ > 1 && what.group_ != ::getpgrp() && what.group_ != ::getsid(0) ? static_cast<pid_t>(what.group_) : 0;
   auto const from = micros(what.started_);
   auto const to   = micros(what.ended_);
-  if (group == 0 || what.started_ == std::chrono::system_clock::time_point{} || to < from) {
+  if ((group == 0 && !what.anchor_ && what.tracked_.empty()) || what.started_ == std::chrono::system_clock::time_point{} ||
+      to < from) {
     return std::nullopt;
   }
   return window{group, from, to};
 }
 
-/// Whether @p pid is, as the system shows it now, a process of the owner other than this one that is in the call's group or
-/// session and began inside the window. Read afresh each time: a process id may be taken by another process once the
-/// first has ended.
-auto in_call(window const& call, pid_t pid) -> bool {
-  auto info = proc_bsdinfo{};
-  if (pid <= 1 || pid == ::getpid() ||
-      ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info) ||
-      info.pbi_uid != ::getuid() || info.pbi_status == zombie) {
+/// Whether @p info is a live process of the owner other than this one that began inside @p call's window.
+auto ours_in_window(window const& call, proc_bsdinfo const& info) -> bool {
+  return info.pbi_pid > 1 && static_cast<pid_t>(info.pbi_pid) != ::getpid() && info.pbi_uid == ::getuid() &&
+         info.pbi_status != zombie && began_at(info) >= call.from_ && began_at(info) <= call.to_;
+}
+
+/// Whether the anchor is the one the report named and is still the host's own: alive, in the window, the program the host
+/// started, responsible for itself.
+auto anchor_ok(window const& call, probe const& what) -> bool {
+  if (!what.anchor_ || what.program_.empty()) {
     return false;
   }
-  auto const began =
-      static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
-  return began >= call.from_ && began <= call.to_ &&
-         (static_cast<pid_t>(info.pbi_pgid) == call.group_ || ::getsid(pid) == call.group_);
+  auto const pid  = what.anchor_->pid_;
+  auto const info = bsd_info(pid);
+  if (!info || !ours_in_window(call, *info) || unique_id(pid) != std::optional{what.anchor_->unique_} ||
+      responsible_for(pid) != std::optional{pid}) {
+    return false;
+  }
+  auto path = std::array<char, 4096>{};
+  auto const length = ::proc_pidpath(pid, path.data(), static_cast<std::uint32_t>(path.size()));
+  if (length <= 0) {
+    return false;
+  }
+  auto error          = std::error_code{};
+  auto const expected = std::filesystem::canonical(what.program_, error);
+  return !error && std::filesystem::path{std::string_view{path.data(), static_cast<std::size_t>(length)}} == expected;
+}
+
+/// How @p pid is named as the call's now, as the system shows it: a process of the owner other than this one that began inside
+/// the window and is in the call's group or session, or the anchor's responsibility, or was tracked. Read afresh each time: a
+/// process id may be taken by another process once the first has ended.
+auto named(window const& call, probe const& what, bool anchor_valid, int pid) -> std::optional<found_by> {
+  auto const info = bsd_info(pid);
+  if (!info || !ours_in_window(call, *info)) {
+    return std::nullopt;
+  }
+  if (what.anchor_ && what.anchor_->pid_ == pid && unique_id(pid) == std::optional{what.anchor_->unique_}) {
+    return std::nullopt; // the anchor is ended by itself, after the processes it holds
+  }
+  if (call.group_ != 0) {
+    if (static_cast<pid_t>(info->pbi_pgid) == call.group_) {
+      return found_by::group;
+    }
+    if (::getsid(pid) == call.group_) {
+      return found_by::session;
+    }
+  }
+  if (anchor_valid && responsible_for(pid) == std::optional{what.anchor_->pid_}) {
+    return found_by::responsible;
+  }
+  if (!what.tracked_.empty()) {
+    if (auto const unique = unique_id(pid)) {
+      if (std::ranges::contains(what.tracked_, identity{pid, *unique})) {
+        return found_by::descendant;
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 } // namespace
 #endif
 
-auto members(probe const& what) -> std::vector<int> {
-  auto out = std::vector<int>{};
+auto anchor_valid(probe const& what) -> bool {
+#if defined(__APPLE__)
+  auto const call = window_of(what);
+  return call && anchor_ok(*call, what);
+#else
+  static_cast<void>(what);
+  return false;
+#endif
+}
+
+auto selected(probe const& what) -> std::vector<member> {
+  auto out = std::vector<member>{};
 #if defined(__APPLE__)
   auto const call = window_of(what);
   if (!call) {
@@ -88,14 +167,23 @@ auto members(probe const& what) -> std::vector<int> {
     return out;
   }
   pids.resize(static_cast<std::size_t>(count));
+  auto const valid = anchor_ok(*call, what);
   for (auto const pid : pids) {
-    if (in_call(*call, pid)) {
-      out.push_back(pid);
+    if (auto const by = named(*call, what, valid, pid)) {
+      out.push_back({pid, *by});
     }
   }
 #else
   static_cast<void>(what);
 #endif
+  return out;
+}
+
+auto members(probe const& what) -> std::vector<int> {
+  auto out = std::vector<int>{};
+  for (auto const& found : selected(what)) {
+    out.push_back(found.pid_);
+  }
   return out;
 }
 
@@ -107,37 +195,266 @@ auto end(probe const& what, std::function<bool(int)> const& send, std::function<
 auto end_counted(probe const& what, std::function<bool(int)> const& send, std::function<void()> const& after_selection)
     -> ending {
   auto const signal = send ? send : [](int pid) { return ::kill(pid, SIGKILL) == 0; };
-  auto       seen   = std::vector<int>{};
+  auto       seen   = ending{};
 #if defined(__APPLE__)
   auto const call = window_of(what);
 #endif
   for (auto round = 1; round <= 5; ++round) {
-    auto const found = members(what);
+    auto const found = selected(what);
     if (found.empty()) {
-      return {.found_ = std::move(seen), .left_ = {}};
+      return seen;
     }
-    for (auto const pid : found) {
-      if (!std::ranges::contains(seen, pid)) {
-        seen.push_back(pid);
+    for (auto const& entry : found) {
+      if (!std::ranges::contains(seen.found_, entry.pid_)) {
+        seen.found_.push_back(entry.pid_);
+        seen.found_by_.push_back(entry.by_);
       }
     }
     if (after_selection) {
       after_selection();
     }
-    for (auto const pid : found) {
+    for (auto const& entry : found) {
 #if defined(__APPLE__)
       // The list was read a moment ago: the process may have ended and its id been taken by one that is not the call's.
-      if (!call || !in_call(*call, pid)) {
+      if (!call || !named(*call, what, anchor_ok(*call, what), entry.pid_)) {
         continue;
       }
 #endif
-      static_cast<void>(signal(pid));
+      static_cast<void>(signal(entry.pid_));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{20 * round});
   }
-  auto left = members(what);
-  return {.found_ = std::move(seen), .left_ = std::move(left)};
+  seen.left_ = members(what);
+  return seen;
 }
+
+auto end_anchor(probe const& what) -> bool {
+#if defined(__APPLE__)
+  auto const call = window_of(what);
+  if (!call || !anchor_ok(*call, what)) {
+    return true;
+  }
+  auto const pid = what.anchor_->pid_;
+  if (::kill(pid, SIGKILL) != 0 && errno != ESRCH) {
+    return false;
+  }
+  auto const give_up = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+  while (true) {
+    auto const info = bsd_info(pid);
+    if (!info || info->pbi_status == zombie || unique_id(pid) != std::optional{what.anchor_->unique_}) {
+      return true;
+    }
+    if (std::chrono::steady_clock::now() >= give_up) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+#else
+  static_cast<void>(what);
+  return true;
+#endif
+}
+
+auto read_report(std::filesystem::path const& path) -> std::optional<anchor_report> {
+  auto const fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    return std::nullopt;
+  }
+  auto text = std::string{};
+  {
+    struct stat metadata{};
+    if (::fstat(fd, &metadata) != 0 || !S_ISREG(metadata.st_mode) || metadata.st_uid != ::getuid() || metadata.st_size > 4096) {
+      ::close(fd);
+      return std::nullopt;
+    }
+    auto buffer = std::array<char, 4096>{};
+    while (true) {
+      auto const count = ::read(fd, buffer.data(), buffer.size());
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count <= 0) {
+        break;
+      }
+      text.append(buffer.data(), static_cast<std::size_t>(count));
+    }
+    ::close(fd);
+  }
+  auto report = anchor_report{};
+  auto lines  = std::istringstream{text};
+  auto line   = std::string{};
+  while (std::getline(lines, line)) {
+    auto words = std::istringstream{line};
+    auto word  = std::string{};
+    words >> word;
+    if (word == "anchor") {
+      auto pid    = 0;
+      auto unique = std::uint64_t{0};
+      if (!(words >> pid >> unique) || pid <= 1 || unique == 0) {
+        return std::nullopt;
+      }
+      report.anchor_ = identity{pid, unique};
+    } else if (word == "vendor-exit") {
+      auto status = 0;
+      if (!(words >> status)) {
+        return std::nullopt;
+      }
+      report.vendor_exit_ = status;
+    } else if (word == "anchor-lost") {
+      report.lost_ = true;
+    } else if (word == "failed") {
+      auto step  = std::string{};
+      auto error = 0;
+      if (!(words >> step >> error)) {
+        return std::nullopt;
+      }
+      report.failed_ = step + " " + std::to_string(error);
+    } else if (!word.empty()) {
+      return std::nullopt;
+    }
+  }
+  return report;
+}
+
+#if defined(__APPLE__)
+/// What a tracker keeps: a kqueue that wakes on each watched process's fork and exit, and the thread that reads it.
+struct tracker::state {
+  static constexpr std::size_t watch_limit = 1500;
+
+  int                         queue_{-1};
+  std::mutex                  lock_;
+  std::vector<identity>       seen_;
+  std::vector<pid_t>          watched_;
+  std::thread                 worker_;
+  bool                        stopped_{false};
+
+  /// Starts watching @p pid for forks and exits; false when it could not be (it is gone, or the limit is reached).
+  auto watch(pid_t pid) -> bool {
+    if (watched_.size() >= watch_limit || std::ranges::contains(watched_, pid)) {
+      return std::ranges::contains(watched_, pid);
+    }
+    struct kevent change{};
+    EV_SET(&change, static_cast<std::uintptr_t>(pid), EVFILT_PROC, EV_ADD | EV_CLEAR, NOTE_FORK | NOTE_EXIT, 0, nullptr);
+    if (::kevent(queue_, &change, 1, nullptr, 0, nullptr) != 0) {
+      return false;
+    }
+    watched_.push_back(pid);
+    return true;
+  }
+
+  /// Records and watches every descendant of @p pid that the system lists now.
+  void scan(pid_t pid) {
+    auto count = ::proc_listchildpids(pid, nullptr, 0);
+    if (count <= 0) {
+      return;
+    }
+    auto children = std::vector<pid_t>(static_cast<std::size_t>(count) + 16);
+    count         = ::proc_listchildpids(pid, children.data(), static_cast<int>(children.size() * sizeof(pid_t)));
+    if (count <= 0) {
+      return;
+    }
+    children.resize(std::min(static_cast<std::size_t>(count), children.size()));
+    for (auto const child : children) {
+      if (child <= 1) {
+        continue;
+      }
+      auto const known = std::ranges::contains(watched_, child);
+      if (!known) {
+        // Watch first: a fork after the registration is reported, and the listing below finds the ones before it.
+        static_cast<void>(watch(child));
+        if (auto const unique = unique_id(child)) {
+          auto const mark = identity{child, *unique};
+          if (!std::ranges::contains(seen_, mark)) {
+            seen_.push_back(mark);
+          }
+        }
+        scan(child);
+      }
+    }
+  }
+
+  void run() {
+    auto events = std::array<struct kevent, 32>{};
+    while (true) {
+      auto const count = ::kevent(queue_, nullptr, 0, events.data(), static_cast<int>(events.size()), nullptr);
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count < 0) {
+        return;
+      }
+      auto const guard = std::lock_guard{lock_};
+      for (auto index = 0; index < count; ++index) {
+        auto const& event = events[static_cast<std::size_t>(index)];
+        if (event.filter == EVFILT_USER) {
+          return;
+        }
+        if (event.filter == EVFILT_PROC && (event.fflags & NOTE_FORK) != 0) {
+          scan(static_cast<pid_t>(event.ident));
+        }
+      }
+    }
+  }
+};
+
+tracker::tracker(int leader) : _state(std::make_unique<state>()) {
+  _state->queue_ = ::kqueue();
+  if (_state->queue_ < 0) {
+    return;
+  }
+  struct kevent wake{};
+  EV_SET(&wake, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
+  if (::kevent(_state->queue_, &wake, 1, nullptr, 0, nullptr) != 0) {
+    ::close(std::exchange(_state->queue_, -1));
+    return;
+  }
+  {
+    auto const guard = std::lock_guard{_state->lock_};
+    static_cast<void>(_state->watch(static_cast<pid_t>(leader)));
+    _state->scan(static_cast<pid_t>(leader));
+  }
+  _state->worker_ = std::thread{[own = _state.get()] { own->run(); }};
+}
+
+tracker::tracker(tracker&&) noexcept                    = default;
+auto tracker::operator=(tracker&&) noexcept -> tracker& = default;
+
+tracker::~tracker() {
+  static_cast<void>(stop());
+}
+
+auto tracker::stop() -> std::vector<identity> {
+  if (!_state) {
+    return {};
+  }
+  if (!_state->stopped_) {
+    _state->stopped_ = true;
+    if (_state->worker_.joinable()) {
+      struct kevent trigger{};
+      EV_SET(&trigger, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
+      static_cast<void>(::kevent(_state->queue_, &trigger, 1, nullptr, 0, nullptr));
+      _state->worker_.join();
+    }
+    if (_state->queue_ >= 0) {
+      ::close(std::exchange(_state->queue_, -1));
+    }
+  }
+  auto const guard = std::lock_guard{_state->lock_};
+  return _state->seen_;
+}
+#else
+struct tracker::state {};
+
+tracker::tracker(int) : _state(std::make_unique<state>()) {
+}
+tracker::tracker(tracker&&) noexcept                    = default;
+auto tracker::operator=(tracker&&) noexcept -> tracker& = default;
+tracker::~tracker()                                     = default;
+
+auto tracker::stop() -> std::vector<identity> {
+  return {};
+}
+#endif
 
 auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
                           std::function<void(int)> refused) -> std::function<bool(int)> {
@@ -151,10 +468,8 @@ auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_cl
     auto ok = pid > 1 && std::ranges::contains(known, pid);
 #if defined(__APPLE__)
     if (ok) {
-      auto info = proc_bsdinfo{};
-      ok = ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
-           micros(since) <=
-               static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec);
+      auto const info = bsd_info(pid);
+      ok              = info && micros(since) <= began_at(*info);
     }
 #else
     static_cast<void>(since);
