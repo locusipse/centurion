@@ -432,7 +432,9 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
                                               .ended_   = ended,
                                               .program_ = through ? profile.anchor_ : std::filesystem::path{}};
   if (tracker) {
-    marks.tracked_ = tracker->stop();
+    marks.tracked_     = tracker->stop();
+    marks.observed_    = marks.tracked_;
+    marks.observation_ = call_processes::observation::tracked;
   }
   if (through) {
     auto const report       = call_processes::read_report(profile.report_);
@@ -466,8 +468,12 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     auto ending      = call_processes::end_counted(marks, profile.end_process_);
     result.found_    = std::move(ending.found_);
     result.found_by_ = std::move(ending.found_by_);
+    result.start_us_ = std::move(ending.start_us_);
+    result.end_      = std::move(ending.end_);
+    result.gone_     = std::move(ending.gone_);
     result.left_     = std::move(ending.left_);
   }
+  result.observation_ = marks.observation_;
   if (result.anchor_ == call_processes::anchor_state::kept && !call_processes::end_anchor(marks)) {
     result.anchor_ = call_processes::anchor_state::failed;
   }

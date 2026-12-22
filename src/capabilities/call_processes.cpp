@@ -175,6 +175,18 @@ auto name(process_end value) -> std::string_view {
   return "left";
 }
 
+auto name(observation value) -> std::string_view {
+  switch (value) {
+  case observation::tracked:
+    return "tracked";
+  case observation::polled:
+    return "polled";
+  case observation::none:
+    return "none";
+  }
+  return "none";
+}
+
 auto name(mark value) -> std::string_view {
   switch (value) {
   case mark::responsibility:
@@ -243,6 +255,21 @@ auto selected(probe const& what) -> std::vector<member> {
   return out;
 }
 
+auto gone(probe const& what) -> std::vector<sighting> {
+  auto out = std::vector<sighting>{};
+#if defined(__APPLE__)
+  for (auto const& seen : what.observed_) {
+    auto const info = bsd_info(seen.pid_);
+    if (!info || info->pbi_status == zombie || unique_id(seen.pid_) != std::optional{seen.unique_}) {
+      out.push_back({seen.pid_, seen.start_us_, what.observation_});
+    }
+  }
+#else
+  static_cast<void>(what);
+#endif
+  return out;
+}
+
 auto members(probe const& what) -> std::vector<int> {
   auto out = std::vector<int>{};
   for (auto const& found : selected(what)) {
@@ -265,6 +292,14 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
 #endif
   for (auto round = 1; round <= 5; ++round) {
     auto const found = selected(what);
+    if (round == 1) {
+      // Read right after the first selection, so that a process is in one list: one still there was selected if the call's
+      // marks name it, and one that ended since is gone and not found.
+      seen.gone_ = gone(what);
+      std::erase_if(seen.gone_, [&](sighting const& each) {
+        return std::ranges::any_of(found, [&](member const& entry) { return entry.pid_ == each.pid_; });
+      });
+    }
     if (found.empty()) {
       return seen;
     }

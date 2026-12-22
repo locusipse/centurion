@@ -100,6 +100,13 @@ export struct result {
   std::vector<int> found_{};
   /// How each of `found_` was named, in the same order.
   std::vector<call_processes::found_by> found_by_{};
+  std::vector<std::int64_t> start_us_{}; ///< When each of `found_` began, in microseconds since the epoch, in the same order.
+  /// How each of `found_` ended, in the same order.
+  std::vector<call_processes::process_end> end_{};
+  /// The processes the host saw during the call and found gone when it looked for the call's processes.
+  std::vector<call_processes::sighting> gone_{};
+  /// How the host watched the call's processes while it ran.
+  call_processes::observation observation_{call_processes::observation::none};
   /// Set when the request asked to end the group and the call's processes could not all be looked for: the id of the call's
   /// leader could not be read, or the call's anchor was lost, unreadable or failed. A process of the call may still be running.
   bool                         leader_unread_{false};
