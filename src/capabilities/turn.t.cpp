@@ -522,31 +522,38 @@ TEST_CASE("a CLI turn's progress arrives while it runs: its text, then its usage
   auto const f = fixture{};
   for (auto const* vendor : {"claude", "codex"}) {
     CAPTURE(vendor);
-    using clock        = std::chrono::steady_clock;
-    auto       seen    = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
-    auto const call    = valid(request(vendor, user("@turn:turn-slow")));
-    auto const where   = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
-                                       .run_id_      = "run-1",
-                                       .activity_id_ = std::string{"slow-"} + vendor,
-                                       .origin_      = "file"};
-    auto const started = clock::now();
-    auto       ran     = runner::run_turn(where, turn::agent_input(call), f.settings_,
-                                          [&](auto const& now) { seen.emplace_back(clock::now(), now); });
-    auto const ended   = clock::now();
+    using clock      = std::chrono::steady_clock;
+    auto       seen  = std::vector<std::pair<clock::time_point, centurion::capabilities::session_stdout::live_progress>>{};
+    auto const call  = valid(request(vendor, user("@turn:turn-slow")));
+    auto const where = runner::scope{.root_run_id_ = "00000000-0000-4000-8000-000000000001",
+                                     .run_id_      = "run-1",
+                                     .activity_id_ = std::string{"slow-"} + vendor,
+                                     .origin_      = "file"};
+    auto       ran   = runner::run_turn(where, turn::agent_input(call), f.settings_,
+                                        [&](auto const& now) { seen.emplace_back(clock::now(), now); });
+    auto const ended = clock::now();
     REQUIRE(ran.has_value());
     auto const text = turn::to_result(call, ran->result_, {ran->backend_version_, ran->latency_ms_, "c0ffee"});
     REQUIRE(text.has_value());
     CHECK(at(parse(*text), "/outcome") == "completed");
     REQUIRE_FALSE(seen.empty());
-    // The first progress comes at once, before the vendor has shown anything: the row exists while the turn runs.
-    CHECK(seen.front().first - started < std::chrono::milliseconds{500});
+    // The first progress comes early: the row exists while the turn runs. How
+    // soon after the call it comes depends on how long the machine takes to start the vendor's process, so it is judged
+    // against the turn's end: the vendor sleeps for two seconds after its first lines, and the row must exist for most of
+    // that time.
+    CHECK(ended - seen.front().first > std::chrono::seconds{1});
+    // At most one progress a second, whatever else the machine is doing; only the last, given when the turn ends, is not
+    // held to the limit. Load can stretch a gap, never shorten it.
+    for (auto at = std::size_t{1}; at + 1 < seen.size(); ++at) {
+      CHECK(seen[at].first - seen[at - 1].first > std::chrono::milliseconds{900});
+    }
     // A Claude turn's text, a Codex turn's first message (its reply until another follows).
     auto const shown = [&](auto const& each) { return std::string_view{vendor} == "claude" ? each.text_ : each.reply_; };
     auto const first = std::ranges::find_if(seen, [&](auto const& each) { return !shown(each.second).empty(); });
     REQUIRE(first != seen.end());
     // The vendor wrote it before it slept for two seconds; it went out within the second the limit allows, not when the
-    // turn ended.
-    CHECK(first->first - started < std::chrono::milliseconds{1500});
+    // turn ended. Where the second falls depends on when the machine started the vendor, so it is judged against the
+    // turn's end, not the call's start.
     CHECK(ended - first->first > std::chrono::milliseconds{500});
     CHECK(shown(first->second) == (std::string_view{vendor} == "claude" ? "Working on the turn." : "Thinking it over."));
     CHECK(seen.back().second.usage_.output_tokens_.has_value());
