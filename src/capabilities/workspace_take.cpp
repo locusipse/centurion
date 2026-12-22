@@ -174,9 +174,7 @@ public:
       }
       co_return centurion::capability::refuse("take_failed", failure.detail_);
     }
-    if (made->sequence_ != 0) {
-      record_state(context, *made);
-    }
+    record_state(context, *made);
     telemetry::took(context, {.kept_activity_id_ = *kept,
                               .kept_commit_      = made->kept_commit_,
                               .state_commit_     = made->state_commit_,

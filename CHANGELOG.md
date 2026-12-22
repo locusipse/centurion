@@ -13,7 +13,7 @@ What changed in each tagged release of this repository, newest first.
   read. A conflict changes nothing and ends the run `take_conflict`; so do
   `take_nothing_kept`, `take_worktree_busy`, `take_worktree_changed` and
   `take_failed`. A resumed run answers a take from the earlier run and sets the
-  worktree to its state. Migration `0018` adds `source_run_id` and
+  worktree to its state, a take that changed nothing too. Migration `0018` adds `source_run_id` and
   `source_activity_id` to `call_states`, which name the call of the earlier run
   that answered a state. Translated scripts take nothing.
 - **Breaking:** `process.exec` admits installed bundles only. A `centurion script

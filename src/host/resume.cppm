@@ -10,8 +10,8 @@
 /// that finds none ends the prefix: every later position runs live, except the other items of the group the miss is in. A reused
 /// call returns the recorded result and writes a `model_calls` row with `implementation = reuse`, cost 0 and the source run and
 /// activity. A take (`workspace.take`) answered from the earlier run writes no `model_calls` row: the worktree state it set,
-/// which names the call that answered it, is its record. A take that changed nothing left no state and is not answered. Why a
-/// call was not reused is written as a resume note.
+/// which names the call that answered it, is its record. A take that changed nothing left its worktree's own state and is
+/// answered the same way. Why a call was not reused is written as a resume note.
 ///
 /// The resumed root's worktree is made from the state RUN's store holds after the last reused call, when the first live agent
 /// call needs it.

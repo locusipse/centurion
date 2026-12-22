@@ -459,12 +459,14 @@ commit as parents, is named by `refs/centurion/states/<take activity>` and
 `refs/centurion/worktree`, and has its own row in `call_states`. The result
 is `{outcome, kept_commit, base_commit, state_commit, files}`; `outcome` is
 `taken`, or `unchanged` when the worktree already holds the work (a take made
-again, or work the worktree already had), which writes no state of its own.
+again, or work the worktree already had): nothing is written to the worktree, and its own
+state is the take's state, in a place of its own, with a `call_states` row.
 `wf.take(nil)`, and a `workspace` that kept nothing (a call that changed no
 file, or that was not isolated), return `{outcome = "nothing_kept"}` and make no
 call.
 
-A take that cannot be made changes nothing and ends the run, catchably, with
+A take that cannot be made changes nothing (the refs it moved go back to the
+worktree's own state, and the place it took is not used again) and ends the run, catchably, with
 one of these codes: `take_conflict` (the message names the call, the number of
 paths and the first of them within 2 KiB), `take_nothing_kept` (the id names no
 kept work of this root), `take_worktree_busy` (a process of an earlier call may
@@ -599,9 +601,10 @@ reused isolated call keeps), when it ended `taken`. The worktree is set to the s
 `RUN`'s take left, and the new run's `call_states` row for the take names the earlier run
 and its activity (`source_run_id`, `source_activity_id`; the row of an agent call
 answered from `RUN` names them too), so a process that continues the run counts the take
-as answered. A take answers no `model_calls` row. A take that ended `unchanged` left no
-state: it is made again (`worktree_state_missing`). If the isolated call was answered,
-the kept commit is in the new run's store, and a take made live there merges it.
+as answered. A take answers no `model_calls` row. A take that ended `unchanged` is
+answered the same way, with the worktree's own state it left. If the isolated call was
+answered, the kept commit is in the new run's store, and a take made live there (one the
+earlier run did not make) merges it.
 
 A shared-worktree call inside a parallel group is reused only when no other item of
 the group in `RUN` made a shared-worktree call, an `agent.run` call without

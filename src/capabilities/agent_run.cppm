@@ -186,7 +186,7 @@ export struct take_result {
   std::size_t           files_{};       ///< How many paths the take changed in the root's worktree.
   std::string           worktree_base_; ///< The commit the root's worktree is cut from.
   std::filesystem::path store_;         ///< The root run's own store.
-  std::uint64_t         sequence_{};    ///< The place of the state among the root's states; 0 when the take wrote none.
+  std::uint64_t         sequence_{};    ///< The place of the state among the root's states.
 };
 
 /// Why a take did nothing.
@@ -212,7 +212,8 @@ export struct take_failure {
 /// (no attribute file is read, so no merge driver runs), and set to the merge; its own index is never touched. A merge that
 /// conflicts changes nothing. The merge commit has the worktree's state and the kept state as parents, with the fixed author and
 /// date of every state, and is named by `refs/centurion/states/<this call's activity>` and `refs/centurion/worktree`. Work the
-/// worktree already holds is `unchanged` and writes no state of its own.
+/// worktree already holds is `unchanged`: nothing is written to the worktree, and its own state is the take's. A take that fails
+/// changes nothing but the place it took.
 /// @param where The take's identity: its root run, which owns the worktree, and its activity.
 /// @param repository The granted repository the root's worktree is cut from.
 /// @param settings Host settings.

@@ -564,12 +564,10 @@ class resuming final : public centurion::capability::forwarding {
     }
     auto const output = json::document::parse(*row.output_json_);
     auto const taking = name() == take_capability;
-    if (taking && output && string_at(output->root(), "outcome") == std::optional<std::string>{"unchanged"}) {
-      // A take that changed nothing set no state: there is none to set here.
-      return miss{"worktree_state_missing", "the earlier run's take changed nothing, so it left no worktree state to set"};
-    }
-    // A take's result is `taken` where an agent call's is `completed`.
-    if (!output || string_at(output->root(), "outcome") != std::optional<std::string>{taking ? "taken" : "completed"}) {
+    // A take's result is `taken` or `unchanged`, each with a worktree state of its own, where an agent call's is `completed`.
+    auto const outcome = output ? string_at(output->root(), "outcome") : std::nullopt;
+    if (!output || (taking ? outcome != std::optional<std::string>{"taken"} && outcome != std::optional<std::string>{"unchanged"}
+                           : outcome != std::optional<std::string>{"completed"})) {
       return miss{"source_not_completed", "the earlier run's call at this position did not complete"};
     }
     auto const source_input = json::document::parse(*row.input_json_);

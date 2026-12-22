@@ -1967,10 +1967,20 @@ auto take(scope const& where, std::filesystem::path const& repository, options c
                          .worktree_base_ = *head,
                          .store_         = store->path(),
                          .sequence_      = 0};
+  // The state the take leaves the worktree in is named, and its place taken, before the worktree is touched: a take that fails
+  // after the worktree is set would have changed it without a record. A place that a failed take took is never used; the
+  // places are ordered, not counted.
+  auto const sequence = sequence_next(sequence_file(*place, where));
+  if (!sequence) {
+    return fail(kind::failed, "the place of the state the worktree is set to could not be recorded");
+  }
+  out.sequence_ = *sequence;
   if (store->tree_of(*own) == std::optional{merged->tree_}) {
-    // The worktree already holds the work. Naming its own state as the worktree's keeps the ref that a later set starts from
-    // true.
-    static_cast<void>(store->point(worktree_ref, *own));
+    // The worktree already holds the work, and nothing is written to it. Its own state is the take's state, so a resume sets the
+    // worktree to it like any other take's; a ref that fails to move leaves the worktree as it was.
+    if (!store->point(state_ref(where.activity_id_), *own) || !store->point(worktree_ref, *own)) {
+      return fail(kind::failed, "the state the worktree is in could not be recorded");
+    }
     out.outcome_ = take_outcome::unchanged;
     return out;
   }
@@ -1978,24 +1988,25 @@ auto take(scope const& where, std::filesystem::path const& repository, options c
   if (!state) {
     return fail(kind::failed, "the merged state could not be committed");
   }
+  if (!store->point(state_ref(where.activity_id_), *state) || !store->point(worktree_ref, *state)) {
+    // The worktree is untouched; its own state is what the refs name again.
+    static_cast<void>(store->point(state_ref(where.activity_id_), *own));
+    static_cast<void>(store->point(worktree_ref, *own));
+    return fail(kind::failed, "the state the worktree is set to could not be recorded");
+  }
   if (settings.before_take_restore_) {
     settings.before_take_restore_();
   }
   // Only files the two states differ in are written. A file changed since the worktree was recorded makes this fail, and git
-  // leaves the worktree as it was.
+  // leaves the worktree as it was; the refs go back to the state the worktree is in. The restore is the last step that can
+  // fail, so a failed take changes nothing but, at worst, the places a failed take took.
   if (!store->restore(root, state_index(*store, where.activity_id_), *own, *state)) {
+    static_cast<void>(store->point(state_ref(where.activity_id_), *own));
+    static_cast<void>(store->point(worktree_ref, *own));
     return fail(kind::worktree_changed, "the root run's worktree changed while the kept work was being taken");
   }
   out.state_commit_ = *state;
   out.files_        = store->changed(*own, *state).value_or(0);
-  if (!store->point(state_ref(where.activity_id_), *state) || !store->point(worktree_ref, *state)) {
-    return fail(kind::failed, "the state the worktree was set to could not be recorded");
-  }
-  auto const sequence = sequence_next(sequence_file(*place, where));
-  if (!sequence) {
-    return fail(kind::failed, "the place of the state the worktree was set to could not be recorded");
-  }
-  out.sequence_ = *sequence;
   return out;
 #else
   static_cast<void>(repository);
