@@ -119,6 +119,15 @@ public:
         quote(worktree().string()), list);
   }
 
+  /// The manifest of a bundle named @p name that takes the fixture's path as input, with @p grants.
+  [[nodiscard]] static auto manifest(std::string const& name, std::string const& grants) -> std::string {
+    return std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                       R"("engine_version":"lua-5.5-v7","input_contract":{{"schema_version":1,)"
+                       R"("additional_properties":false,"required":{{"fixture":"string"}}}},)"
+                       R"("authorized_principals":["local"],"grants":{}}})",
+                       name, grants);
+  }
+
   /// Writes the script that runs the fixture twice through `centurion.check@1`, and returns its path.
   [[nodiscard]] auto script() const -> fs::path {
     auto const path = _root / "check_twice.lua";
@@ -169,9 +178,17 @@ auto bool_at(json::document const& document, std::string_view pointer) -> bool {
 
 } // namespace
 
-TEST_CASE("a script runs centurion.check twice under a process.exec grant", "[check]") {
-  auto const space = bench{};
-  auto const ran   = space.run_script(space.grant({std::string{fixture}}));
+TEST_CASE("an installed bundle runs centurion.check twice under a process.exec grant", "[check]") {
+  auto const space  = bench{};
+  auto const bundle = space.root() / "twice";
+  write(bundle / "main.lua", read(space.script()));
+  write(bundle / "bundle.json", space.manifest("check-twice", space.grant({std::string{fixture}})));
+  auto const installed = space.cli({"bundle", "install", bundle.string()});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+
+  auto const input = std::format(R"({{"fixture":{}}})", quote(fixture));
+  auto const ran = space.cli({"--json", "run", "start", "check-twice", "--input", input, "--wait", "--timeout", "30", "--local"});
   INFO(ran.out_ << ran.err_);
   REQUIRE(ran.code_ == 0);
   auto const result = parse(ran.out_);
@@ -196,6 +213,15 @@ TEST_CASE("a script runs centurion.check twice under a process.exec grant", "[ch
     ++count;
   }
   CHECK(count == 2);
+}
+
+TEST_CASE("a script that runs a command under a process.exec grant is refused at the first call", "[check]") {
+  auto const space = bench{};
+  auto const ran   = space.run_script(space.grant({std::string{fixture}}));
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK((ran.out_ + ran.err_).contains("exec_admission_refused"));
+  CHECK_FALSE((ran.out_ + ran.err_).contains("fine"));
 }
 
 TEST_CASE("a run without the process.exec grant fails the activity", "[check]") {

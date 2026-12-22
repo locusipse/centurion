@@ -304,6 +304,27 @@ TEST_CASE("every session.run capability a session workflow is served with declar
   }
 }
 
+TEST_CASE("process.exec admits installed bundles only and the clock stays open, with its reason", "[capability][admission]") {
+  auto const here = scratch{};
+  auto const sets = compositions(here.path("exec"));
+  for (auto const& [composition, capabilities] : sets) {
+    CAPTURE(composition);
+    for (auto const& each : capabilities) {
+      auto const& name   = each->descriptor().name_;
+      auto const& policy = dynamic_cast<base::declared_capability const&>(*each).admission_policy();
+      if (name == "process.exec") {
+        CHECK_FALSE(policy.is_open());
+        CHECK(policy.code() == "exec_admission_refused");
+      }
+      if (name == "clock") {
+        CHECK(policy.is_open());
+        CHECK(policy.reason().contains("nothing to protect"));
+        CHECK_FALSE(policy.reason().contains("undecided"));
+      }
+    }
+  }
+}
+
 TEST_CASE("every capability that admits installed bundles only refuses a call that generated code makes or granted, with its "
           "declared code",
           "[capability][admission]") {
@@ -402,8 +423,14 @@ constexpr auto live_refusals = std::array{
                 "the limits of clock must be {}", false},
     refusal_row{"clock", "a script run with an input that is not {}", script, unreadable, "{}", "invalid_input",
                 "the input of clock must be {}", false},
-    refusal_row{"process.exec", "a script run, whose grant is unreadable", script, "{}", unreadable, "invalid_grant",
-                "the limits have the unknown key 'unknown_key'", false},
+    // Installed bundles only for the commands a grant lists: a script run is refused whatever its grant says, and a bad
+    // grant of an installed bundle keeps the code and the text the contract gave it.
+    refusal_row{"process.exec", "a script run", script, "{}", "{}", "exec_admission_refused",
+                "only an installed bundle may run granted commands", false},
+    refusal_row{"process.exec", "a script run, whose grant is unreadable", script, "{}", unreadable, "exec_admission_refused",
+                "only an installed bundle may run granted commands", false},
+    refusal_row{"process.exec", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "invalid_grant", "the limits have the unknown key 'unknown_key'", false},
     refusal_row{"process.exec", "an installed bundle with a grant that names nothing", both_installed, "{}", "{}",
                 "invalid_grant", "the limits must give worktree, programs, max_deadline_ms and max_output_bytes", false},
 };

@@ -82,12 +82,12 @@ a call.
 
 Which capabilities refuse a script run: `agent.run`, `turn.call`,
 `workspace.read`, `workspace.changes`, `store.put`, `store.read`,
-`store.document` and `spec.review` do, each with its own admission code.
-`process.exec` and `clock` do not: they check no origin, and a script run that
-holds their grant is served as an installed bundle's run is. That difference is
-not a decision; it is undecided, so write workflows as if every capability
-refused a script run. `session.run` checks no origin either, and only the
-host's controlled session workflow holds its grant.
+`store.document`, `spec.review` and `process.exec` do, each with its own
+admission code (`exec_admission_refused` for `process.exec`, so a check or
+commit loop must be an installed bundle too). `clock` does not: it reads the
+time, changes nothing and reads no file, so a script run that holds its grant
+is served as an installed bundle's run is. `session.run` checks no origin
+either, and only the host's controlled session workflow holds its grant.
 
 The refusal codes, none retryable: `agent_input_refused` (the input is
 malformed or outside the grant), `agent_admission_refused` (not an installed
@@ -217,8 +217,8 @@ keeps every rule of the previous section and adds these:
   `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to
   `src/host/testdata/fake-codex` when a call names Codex, as in the previous
   section. Never use `script run`: `agent.run` admission refuses a generated origin, and
-  the first call fails with `agent_admission_refused` (`process.exec` and `clock`
-  do not check the origin yet, which is undecided). Never check against a
+  the first call fails with `agent_admission_refused`, and a `process.exec`
+  call with `exec_admission_refused`. Never check against a
   real `claude` or `codex`.
 - **Tree-wide bounds.** The engine bounds the run and its children together,
   and the library counts none of it: 16 calls (each `agent` call and each
@@ -338,7 +338,9 @@ workflow passes it through unchanged.
 A bundle whose workflow calls `centurion.check@1` (see the
 [Lua reference](lua.md#run-a-build-or-test-with-centurioncheck1)) declares one
 `process.exec` grant in `bundle.json`. A bundle without the grant fails the
-attempt with `capability_not_granted`.
+attempt with `capability_not_granted`. Only an installed bundle may hold it: a
+`script run` that grants `process.exec` fails at the first call with
+`exec_admission_refused`.
 
 ```json
 "grants": [

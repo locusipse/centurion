@@ -48,17 +48,17 @@ narrow the inherited set where supported. For Impulsor work, see the
 
 **Which capabilities refuse a script run.** Every capability declares who may
 call it. `agent.run`, `turn.call`, `workspace.read`, `workspace.changes`,
-`store.put`, `store.read`, `store.document` and `spec.review` admit an
-installed bundle only: a call from a `script run`, or from a run whose grants a
+`store.put`, `store.read`, `store.document`, `spec.review` and `process.exec`
+admit an installed bundle only: a call from a `script run`, or from a run whose grants a
 script fixed, fails with that capability's own admission code (for example
 `agent_admission_refused`, `read_admission_refused`, `workspace_admission_refused`,
 `store_admission_refused`, `spec_admission_refused`, `turn_admission_refused`,
-`review_admission_refused`). `process.exec` and `clock` are open: they check
-no origin, so a script run that holds their grant is not refused at admission
-and the grant alone limits the call. Nobody has decided that they should stay
-open; do not rely on it, and author as if a script run were refused by
-every capability. `session.run` is open too, but only the host's controlled
-session workflow can hold it.
+`review_admission_refused`, `exec_admission_refused`). To try a check or
+commit loop, install it as a bundle first (`bundle install`, then `run
+start`): a script run that grants `process.exec` starts and fails at the first
+call. `clock` is open, because it reads the time and nothing else, so a script
+run that holds its grant is not refused. `session.run` is open too, but only
+the host's controlled session workflow can hold it.
 
 ## Start a long run with `centurion delivery start`
 
@@ -151,9 +151,11 @@ end
 killed by a signal or hits its deadline still returns normally, so the
 workflow decides what that means. Check `passed` (or `timed_out` and
 `exit_status`) before the workflow goes on. A raised failure means the call
-itself could not run: `invalid_input`, `invalid_grant`, `program_not_granted`,
+itself could not run: `exec_admission_refused` (a script run, not an
+installed bundle), `invalid_input`, `invalid_grant`, `program_not_granted`,
 `cwd_outside_worktree`, `env_not_granted`, `deadline_over_ceiling`,
-`worktree_missing`, `worktree_mismatch`, `spawn_failed`, `termination_unconfirmed`, `supervisor_error` or `cancelled`.
+`worktree_missing`, `worktree_mismatch`, `spawn_failed`,
+`termination_unconfirmed`, `supervisor_error` or `cancelled`.
 Every one of them has `retryable = false` except `cancelled`. Use
 `workflow.try_activity` to handle a raised failure as a value.
 
