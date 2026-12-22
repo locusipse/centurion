@@ -87,6 +87,7 @@ public:
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
     settings_.claude_ = CENTURION_FAKE_CLAUDE;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.call_anchor_ = CENTURION_CALL_ANCHOR;
     settings_.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
         _root / "pids", std::chrono::system_clock::now(),
         [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
@@ -110,11 +111,10 @@ public:
     return *checked;
   }
 
-  auto call(std::string const& prompt, bool isolated = true) const -> contract::input {
-    auto const text =
-        R"({"contract":3,"vendor":"claude","prompt":")" + prompt +
-        R"(","model":"haiku","effort":"low","tools":["Read","Edit","Write"],"max_budget_usd":0.5,"deadline_ms":600000)" +
-        (isolated ? R"(,"isolation":"worktree"})" : "}");
+  auto call(std::string const& prompt, bool isolated = true, int deadline_ms = 600000) const -> contract::input {
+    auto const text = R"({"contract":3,"vendor":"claude","prompt":")" + prompt +
+                      R"(","model":"haiku","effort":"low","tools":["Read","Edit","Write"],"max_budget_usd":0.5,"deadline_ms":)" +
+                      std::to_string(deadline_ms) + (isolated ? R"(,"isolation":"worktree"})" : "}");
     auto const checked = contract::validate_input(text, limits());
     REQUIRE(checked);
     return *checked;
@@ -535,8 +535,8 @@ TEST_CASE("a process a Claude call left in a new session ends with the call", "[
     CAPTURE(mode);
     auto f = fixture{};
     f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
-    auto const since = std::chrono::system_clock::now();
-    auto const sent  = std::make_shared<std::vector<int>>();
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
     f.settings_.end_process_ = [pids = f.root() / "pids", since, sent](int pid) {
       sent->push_back(pid);
       auto in       = std::ifstream{pids};
@@ -545,7 +545,7 @@ TEST_CASE("a process a Claude call left in a new session ends with the call", "[
         recorded.push_back(id);
       }
       auto info = proc_bsdinfo{};
-      auto ok   = pid > 1 && std::ranges::contains(recorded, pid) &&
+      auto ok = pid > 1 && std::ranges::contains(recorded, pid) &&
                 ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
                 std::string_view{info.pbi_comm}.starts_with("perl") &&
                 static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
@@ -568,6 +568,144 @@ TEST_CASE("a process a Claude call left in a new session ends with the call", "[
     // The process is the test's own: end it only if it is shown to have begun after the test did and to be perl.
     auto info = proc_bsdinfo{};
     if (survived && ::proc_pidinfo(left, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+        std::string_view{info.pbi_comm}.starts_with("perl") &&
+        static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+            std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
+      ::kill(static_cast<pid_t>(left), SIGKILL);
+    }
+  }
+}
+
+namespace {
+
+/// The anchor a call's report names, when it is written.
+auto reported_anchor(fixture const& f, runner::scope const& where)
+    -> std::optional<centurion::capabilities::call_processes::identity> {
+  namespace calls   = centurion::capabilities::call_processes;
+  auto const report = calls::read_report(f.settings_.evidence_root_ / where.run_id_ / (where.activity_id_ + ".anchor"));
+  return report ? report->anchor_ : std::nullopt;
+}
+
+/// Whether the process a report named is still there as the same process.
+auto still_there(std::optional<centurion::capabilities::call_processes::identity> const& process) -> bool {
+  return process && centurion::capabilities::call_processes::unique_id(process->pid_) == std::optional{process->unique_};
+}
+
+/// A hook for `end_process_` that records what the host selected and signals only a perl process the fake wrote down.
+auto only_left_perl(std::filesystem::path pids, std::chrono::system_clock::time_point since,
+                    std::shared_ptr<std::vector<int>> sent) -> std::function<bool(int)> {
+  return [pids = std::move(pids), since, sent = std::move(sent)](int pid) {
+    sent->push_back(pid);
+    auto in       = std::ifstream{pids};
+    auto recorded = std::vector<int>{};
+    for (auto id = 0; in >> id;) {
+      recorded.push_back(id);
+    }
+    auto info = proc_bsdinfo{};
+    auto ok   = pid > 1 && std::ranges::contains(recorded, pid) &&
+                ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+                std::string_view{info.pbi_comm}.starts_with("perl") &&
+                static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+                    std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
+    CHECK(ok);
+    return ok && ::kill(pid, SIGKILL) == 0;
+  };
+}
+
+} // namespace
+
+// A command that ends the call's anchor leaves a call whose processes cannot all be looked for: it has no outcome of its own,
+// and the worktree it ran in is held until someone has looked.
+TEST_CASE("a call whose anchor is killed before its end is unknown and marks its worktree unread", "[host][agent][isolated]") {
+  auto       f      = fixture{};
+  auto const root   = uuid();
+  auto const where  = fixture::scope(root);
+  auto const result = runner::run(where, f.call("kill-anchor", false), f.limits(), f.settings_);
+  REQUIRE(result);
+  CHECK(result->outcome_ != outcome::completed);
+  REQUIRE(result->processes_);
+  CHECK(result->processes_->anchor_ == "lost");
+  CHECK(result->processes_->mark_ == "responsibility");
+  CHECK(result->processes_->unread_marked_);
+  CHECK(std::filesystem::exists(f.worktrees_ / (root + ".unread")));
+}
+
+TEST_CASE("a call past its deadline ends the anchor's processes, then the anchor", "[host][agent][isolated]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const since         = std::chrono::system_clock::now();
+  auto const sent          = std::make_shared<std::vector<int>>();
+  f.settings_.end_process_ = only_left_perl(f.root() / "pids", since, sent);
+  auto const where         = fixture::scope(uuid());
+  auto const result        = runner::run(where, f.call("leave-sleep", false, 2000), f.limits(), f.settings_);
+  REQUIRE(result);
+  CHECK(result->outcome_ == outcome::timed_out);
+  auto pids = std::ifstream{f.root() / "pids"};
+  auto left = 0;
+  REQUIRE((pids >> left));
+  CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+  CHECK(*sent == std::vector<int>{left});
+  REQUIRE(result->processes_);
+  CHECK(result->processes_->anchor_ == "kept");
+  CHECK(result->processes_->found_by_ == std::vector<std::string>{"responsible"});
+  CHECK_FALSE(still_there(reported_anchor(f, where)));
+}
+
+TEST_CASE("an output-limit kill leaves the anchor for the sweep", "[host][agent][isolated]") {
+  auto f = fixture{};
+  f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+  auto const since         = std::chrono::system_clock::now();
+  auto const sent          = std::make_shared<std::vector<int>>();
+  f.settings_.end_process_ = only_left_perl(f.root() / "pids", since, sent);
+  auto const where         = fixture::scope(uuid());
+  auto const result        = runner::run(where, f.call("leave-flood", false), f.limits(), f.settings_);
+  REQUIRE(result);
+  CHECK(result->outcome_ == outcome::output_limit);
+  auto pids = std::ifstream{f.root() / "pids"};
+  auto left = 0;
+  REQUIRE((pids >> left));
+  CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+  CHECK(*sent == std::vector<int>{left});
+  REQUIRE(result->processes_);
+  CHECK(result->processes_->anchor_ == "kept");
+  CHECK_FALSE(still_there(reported_anchor(f, where)));
+}
+
+// Without the anchor program the call is started as it was without one, and the host watches the descendants of its leader: a
+// process the program left in a session of its own is found that way, and the log says why.
+TEST_CASE("without the anchor program a call tracks descendants and says so", "[host][agent][isolated]") {
+  for (auto const* why : {"anchor_missing", "forced"}) {
+    CAPTURE(why);
+    auto f = fixture{};
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+    if (std::string_view{why} == "anchor_missing") {
+      f.settings_.call_anchor_ = f.root() / "missing" / "centurion-call-anchor";
+    } else {
+      f.settings_.mark_ = centurion::capabilities::call_processes::mark::descendant;
+    }
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
+    f.settings_.end_process_ = only_left_perl(f.root() / "pids", since, sent);
+    auto const result        = runner::run(fixture::scope(uuid()), f.call("leave-session", false), f.limits(), f.settings_);
+    REQUIRE(result);
+    CHECK(result->outcome_ == outcome::completed);
+    REQUIRE(result->processes_);
+    CHECK(result->processes_->mark_ == "descendant");
+    CHECK(result->processes_->anchor_ == "not_used");
+    CHECK(result->processes_->fallback_ == why);
+    auto pids = std::ifstream{f.root() / "pids"};
+    auto left = 0;
+    REQUIRE((pids >> left));
+    for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+    CHECK(*sent == std::vector<int>{left});
+    CHECK(result->processes_->found_by_ == std::vector<std::string>{"descendant"});
+    // The process is the test's own: end it only if it is shown to have begun after the test did and to be perl.
+    auto info = proc_bsdinfo{};
+    if (::kill(static_cast<pid_t>(left), 0) == 0 &&
+        ::proc_pidinfo(left, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
         std::string_view{info.pbi_comm}.starts_with("perl") &&
         static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
             std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
