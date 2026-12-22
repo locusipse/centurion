@@ -123,6 +123,7 @@ public:
     settings_.codex_  = CENTURION_FAKE_CODEX;
     settings_.claude_ = CENTURION_FAKE_CLAUDE;
     // A process the host selects when a call ends must be one the test recorded; any other fails the test.
+    settings_.call_anchor_ = CENTURION_CALL_ANCHOR;
     settings_.end_process_ = centurion::capabilities::call_processes::signal_only_recorded(
         _root / "pids", std::chrono::system_clock::now(),
         [](int pid) { FAIL_CHECK("the host selected a process the test did not record: " << pid); });
@@ -725,8 +726,10 @@ TEST_CASE("a process a Codex call left running in its group ends with the call",
   CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
 }
 
-// A process that left the call's group and session is not found, whatever it holds: the call's own sandbox still binds it.
-TEST_CASE("a process that left the call's group and session is not ended, whatever it holds", "[host][agent][codex]") {
+// A process that left the call's group and session ends with the call, whatever it holds: the call's own sandbox binds it, and
+// the call's anchor names it as the call's. The test ends a process it started itself, shown by its program and by when it began,
+// only if the host left it.
+TEST_CASE("a process that left the call's group and session ends with the call", "[host][agent][codex]") {
   for (auto const* mode : {"leave-held", "leave-clean"}) {
     CAPTURE(mode);
     auto       f             = fixture{};
@@ -738,15 +741,44 @@ TEST_CASE("a process that left the call's group and session is not ended, whatev
     auto pids = std::istringstream{read(f.root() / "pids")};
     auto left = 0;
     REQUIRE(pids >> left);
-    std::this_thread::sleep_for(500ms);
-    CHECK(alive(left));
-    CHECK(sent->empty());
+    for (auto wait = 0; wait < 60 && alive(left); ++wait) {
+      std::this_thread::sleep_for(50ms);
+    }
+    auto const survived = alive(left);
+    CHECK_FALSE(survived);
+    CHECK(*sent == std::vector<int>{left});
     // The test's own process, checked by its program and by when it began before it is signalled.
     auto const seen = look(left);
-    REQUIRE(seen);
-    CHECK(seen->name_.starts_with("perl"));
-    CHECK(seen->began_ >= std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count());
-    if (seen->name_.starts_with("perl")) {
+    if (survived && seen && seen->name_.starts_with("perl") &&
+        seen->began_ >= std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
+      ::kill(left, SIGKILL);
+    }
+  }
+}
+
+// A double fork, with the environment cleared or not, leaves a process that no group, session, variable or parent names. The
+// last process's pid is the only one the fake writes down; the host selects only it.
+TEST_CASE("a double fork and an env -i double fork of a Codex call end with it", "[host][agent][codex]") {
+  for (auto const* mode : {"leave-dfork", "leave-env-i"}) {
+    CAPTURE(mode);
+    auto       f             = fixture{};
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
+    f.settings_.end_process_ = only_recorded(f.root() / "pids", since, "perl", sent);
+    auto const result        = f.run(fixture::scope(uuid()), f.call(mode, R"(,"commands":true)"));
+    CHECK(result.outcome_ == outcome::completed);
+    auto pids = std::istringstream{read(f.root() / "pids")};
+    auto left = 0;
+    REQUIRE(pids >> left);
+    for (auto wait = 0; wait < 60 && alive(left); ++wait) {
+      std::this_thread::sleep_for(50ms);
+    }
+    auto const survived = alive(left);
+    CHECK_FALSE(survived);
+    CHECK(*sent == std::vector<int>{left});
+    auto const seen = look(left);
+    if (survived && seen && seen->name_.starts_with("perl") &&
+        seen->began_ >= std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
       ::kill(left, SIGKILL);
     }
   }

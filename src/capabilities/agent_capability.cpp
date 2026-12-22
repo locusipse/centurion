@@ -191,7 +191,11 @@ public:
                                                 .found_           = ran->processes_->found_,
                                                 .left_            = ran->processes_->left_,
                                                 .leftover_marked_ = ran->processes_->leftover_marked_,
-                                                .unread_marked_   = ran->processes_->unread_marked_});
+                                                .unread_marked_   = ran->processes_->unread_marked_,
+                                                .found_by_        = ran->processes_->found_by_,
+                                                .mark_            = ran->processes_->mark_,
+                                                .anchor_          = ran->processes_->anchor_,
+                                                .fallback_        = ran->processes_->fallback_});
     }
     if (ledger) {
       // Every end of a launched Codex call finishes its row; a call that reported no usage counts 0 tokens.

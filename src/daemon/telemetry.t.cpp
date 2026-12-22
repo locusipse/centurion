@@ -965,6 +965,60 @@ TEST_CASE("the end of a call's processes is logged and counted by state", "[daem
   CHECK(metrics.contains("\"left\""));
 }
 
+// How each process of a call was named, the mark the call used and what became of its anchor are on the same record, as closed
+// words; a call without its anchor, or whose anchor was lost, is a warning even when nothing is left over.
+TEST_CASE("call processes ended reports found_by, mark and anchor", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    context.position_    = 2;
+    tel::call_processes_ended(context, {.vendor_   = "claude",
+                                        .found_    = 3,
+                                        .found_by_ = {"group", "responsible", "responsible"},
+                                        .mark_     = "responsibility",
+                                        .anchor_   = "kept"});
+    context.position_ = 3;
+    tel::call_processes_ended(context, {.vendor_   = "codex",
+                                        .found_    = 1,
+                                        .found_by_ = {"descendant"},
+                                        .mark_     = "descendant",
+                                        .anchor_   = "not_used",
+                                        .fallback_ = "anchor_missing"});
+    context.position_ = 4;
+    tel::call_processes_ended(context, {.vendor_ = "claude", .mark_ = "responsibility", .anchor_ = "lost"});
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const* anchored = find_item(logs, "agent call processes ended", "mark", "responsibility");
+  REQUIRE(anchored != nullptr);
+  CHECK(anchored->attributes_.at("found_by") == "group:1,session:0,responsible:2,descendant:0");
+  CHECK(anchored->attributes_.at("anchor") == "kept");
+  CHECK(anchored->attributes_.at("fallback").empty());
+  CHECK(anchored->severity_ == "info");
+  auto const* tracked = find_item(logs, "agent call processes ended", "mark", "descendant");
+  REQUIRE(tracked != nullptr);
+  CHECK(tracked->attributes_.at("found_by") == "group:0,session:0,responsible:0,descendant:1");
+  CHECK(tracked->attributes_.at("fallback") == "anchor_missing");
+#ifdef __APPLE__
+  CHECK(tracked->severity_ == "warn");
+#endif
+  auto const* lost = find_item(logs, "agent call processes ended", "anchor", "lost");
+  REQUIRE(lost != nullptr);
+  CHECK(lost->severity_ == "warn");
+  auto metrics = std::string{};
+  for (auto const& request : requests) {
+    if (request.path_ == "/v1/metrics") {
+      metrics += request.body_;
+    }
+  }
+  CHECK(metrics.contains("found_by"));
+  CHECK(metrics.contains("responsible"));
+}
+
 // How an agent's process ended is on its log record and its span: the exit code, the signal when one ended it, who ended
 // it (this host on a stop request, its deadline or its output bound, or a signal from outside it) and the host's pid, so
 // a call killed by another process that ran the same database's work can be told from one the vendor ended.

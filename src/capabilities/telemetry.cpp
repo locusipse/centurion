@@ -977,21 +977,50 @@ void call_processes_ended(engine::capability::capability_context const& context,
   for (auto const pid : end.left_) {
     pids += (pids.empty() ? "" : ",") + std::to_string(pid);
   }
-  auto const fields = std::array<log::field, 9>{log::field{"run_id", context.run_id_},
-                                                log::field{"attempt_id", context.attempt_id_},
-                                                log::field{"vendor", end.vendor_},
-                                                log::field{"found", found},
-                                                log::field{"ended", ended},
-                                                log::field{"left", left},
-                                                log::field{"left_pids", pids},
-                                                log::field{"leftover_marker", end.leftover_marked_},
-                                                log::field{"unread_marker", end.unread_marked_}};
-  log::emit(left > 0 || end.unread_marked_ ? log::level::warn : log::level::info, agent_log.component(),
-            "agent call processes ended", fields, trace_of(context));
+  auto           counts = std::array<std::int64_t, 4>{};
+  constexpr auto ways   = std::to_array<std::string_view>({"group", "session", "responsible", "descendant"});
+  for (auto const& way : end.found_by_) {
+    if (auto const at = std::ranges::find(ways, way); at != ways.end()) {
+      ++counts[static_cast<std::size_t>(at - ways.begin())];
+    }
+  }
+  auto by = std::string{};
+  for (auto index = std::size_t{0}; index < ways.size(); ++index) {
+    by += (by.empty() ? "" : ",") + std::string{ways[index]} + ":" + std::to_string(counts[index]);
+  }
+  auto const lost_anchor = end.anchor_ == "lost" || end.anchor_ == "unread" || end.anchor_ == "failed";
+#if defined(__APPLE__)
+  auto const without_anchor = end.mark_ == "descendant";
+#else
+  auto const without_anchor = false;
+#endif
+  auto const fields = std::array<log::field, 13>{log::field{"run_id", context.run_id_},
+                                                 log::field{"attempt_id", context.attempt_id_},
+                                                 log::field{"vendor", end.vendor_},
+                                                 log::field{"found", found},
+                                                 log::field{"ended", ended},
+                                                 log::field{"left", left},
+                                                 log::field{"left_pids", pids},
+                                                 log::field{"found_by", by},
+                                                 log::field{"mark", end.mark_},
+                                                 log::field{"anchor", end.anchor_},
+                                                 log::field{"fallback", end.fallback_},
+                                                 log::field{"leftover_marker", end.leftover_marked_},
+                                                 log::field{"unread_marker", end.unread_marked_}};
+  log::emit(left > 0 || end.unread_marked_ || lost_anchor || without_anchor ? log::level::warn : log::level::info,
+            agent_log.component(), "agent call processes ended", fields, trace_of(context));
   if (otel::installed()) {
     for (auto const& [state, count] : {std::pair{"found", found}, std::pair{"ended", ended}, std::pair{"left", left}}) {
       otel::emit(metric("centurion.agent.call_processes", "{process}", otel::instrument::counter, static_cast<double>(count),
                         {text("vendor", end.vendor_), text("state", state)}));
+    }
+    // The found ones again by how they were named, so that a dashboard can see which mark finds what.
+    for (auto index = std::size_t{0}; index < ways.size(); ++index) {
+      if (counts[index] > 0) {
+        otel::emit(metric("centurion.agent.call_processes", "{process}", otel::instrument::counter,
+                          static_cast<double>(counts[index]),
+                          {text("vendor", end.vendor_), text("state", "found"), text("found_by", std::string{ways[index]})}));
+      }
     }
   }
 }

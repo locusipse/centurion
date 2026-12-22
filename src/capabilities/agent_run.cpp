@@ -4,9 +4,13 @@ module;
 
 #include <errno.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdlib.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -15,6 +19,7 @@ module centurion.capabilities.agent_run;
 
 import std;
 import centurion.capabilities.agent_contract;
+import centurion.capabilities.call_processes;
 import centurion.capabilities.codex_cost;
 import centurion.capabilities.git_sandbox;
 import centurion.capabilities.state_store;
@@ -749,11 +754,42 @@ auto finish_shared(scope const& where, agent_contract::limits const& granted, op
   }
 }
 
+/// The program that starts a call's vendor program as the call's anchor: the host's option, else CENTURION_CALL_ANCHOR, else the
+/// one beside the running program. It is not checked here: a call whose anchor is not there watches its descendants.
+auto anchor_program(options const& settings) -> std::filesystem::path {
+  if (!settings.call_anchor_.empty()) {
+    return settings.call_anchor_;
+  }
+  if (auto const* named = ::getenv("CENTURION_CALL_ANCHOR"); named && *named) {
+    return named;
+  }
+#if defined(__APPLE__)
+  auto size = std::uint32_t{0};
+  static_cast<void>(::_NSGetExecutablePath(nullptr, &size));
+  auto buffer = std::string(size, '\0');
+  if (::_NSGetExecutablePath(buffer.data(), &size) == 0) {
+    buffer.resize(std::strlen(buffer.c_str()));
+    auto       ignored  = std::error_code{};
+    auto const resolved = std::filesystem::canonical(buffer, ignored);
+    if (!ignored) {
+      return resolved.parent_path() / "centurion-call-anchor";
+    }
+  }
+#endif
+  return {};
+}
+
 /// Writes down the processes of a root's call that could not be ended, and marks the worktree the call ran in when the
 /// call's leader could not be found.
 auto record_leftover(roots const& place, scope const& where, session_process::result const& ended,
                      std::filesystem::path const& tree) -> agent_contract::ended_processes {
   auto report = agent_contract::ended_processes{.found_ = ended.found_.size(), .left_ = ended.left_};
+  for (auto const by : ended.found_by_) {
+    report.found_by_.emplace_back(call_processes::name(by));
+  }
+  report.mark_     = std::string{call_processes::name(ended.mark_)};
+  report.anchor_   = std::string{call_processes::name(ended.anchor_)};
+  report.fallback_ = ended.mark_reason_;
   if (ended.leader_unread_) {
     auto marker           = std::ofstream{unread_marker(tree), std::ios::app};
     report.unread_marked_ = marker.is_open();
@@ -1318,6 +1354,9 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
   request.leader_      = settings.leader_;
+  request.anchor_      = anchor_program(settings);
+  request.report_      = dir / (where.activity_id_ + ".anchor");
+  request.mark_        = settings.mark_;
   if (where.launching_) {
     where.launching_();
   }
@@ -1470,6 +1509,9 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
   request.end_group_   = true;
   request.end_process_ = settings.end_process_;
   request.leader_      = settings.leader_;
+  request.anchor_      = anchor_program(settings);
+  request.report_      = cast.parent_path() / (where.activity_id_ + ".anchor");
+  request.mark_        = settings.mark_;
   if (where.launching_) {
     where.launching_();
   }

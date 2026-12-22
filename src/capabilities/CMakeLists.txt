@@ -20,6 +20,7 @@ centurion_add_module(capabilities
     ${_centurion_capabilities_session_sources}
   DEPS
     centurion::capability
+    centurion::process_identity
     centurion_engine::async
     centurion_engine::capability
     centurion_engine::crypto
@@ -58,7 +59,10 @@ if(TARGET centurion_capabilities_tests)
     CENTURION_STRICT_SCHEMA_VECTORS="${PROJECT_SOURCE_DIR}/src/host/testdata/strict-schema-vectors.json"
     CENTURION_LINK_SWAPPER="${PROJECT_SOURCE_DIR}/src/host/testdata/link-swapper.py"
     CENTURION_HOST_TEST_BUNDLES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles"
-    CENTURION_TLS_SERVER="${PROJECT_SOURCE_DIR}/src/host/testdata/tls-server.py")
+    CENTURION_TLS_SERVER="${PROJECT_SOURCE_DIR}/src/host/testdata/tls-server.py"
+    CENTURION_CALL_ANCHOR="$<TARGET_FILE:centurion_call_anchor>")
+  # The calls the tests run start their vendor program through the built anchor; the build order is not a link edge.
+  add_dependencies(centurion_capabilities_tests centurion_call_anchor)
   if(CENTURION_IMPULSOR_SESSION)
     target_compile_definitions(centurion_capabilities_tests PRIVATE CENTURION_IMPULSOR_SESSION)
   endif()

@@ -157,7 +157,7 @@ Register every new README or spec in this table or from a linked document.
   root's worktree for `workspace_take` (`agent_run::take`, `git merge-tree` in the store, under the root's lock);
   `git_sandbox` applies a Seatbelt profile
   (`sandbox-exec`) to the host's git over a worktree a process may still write (the store's recording, the workspace
-  snapshot, the daemon's reads of a worktree and the removal of an unchanged isolated worktree), and `call_processes` finds a call's processes by the marks Centurion set (its process group or session, owner and a start between the call's start and its end), never by a sandbox profile, a directory or an open file, to end them with the call, and gives a test the hook (`signal_only_recorded`) that signals only a process the test recorded;
+  snapshot, the daemon's reads of a worktree and the removal of an unchanged isolated worktree), and `call_processes` finds a call's processes by the marks Centurion set (owner, a start between the call's start and its end, and its process group or session, or the call's anchor being the process responsible for it, or the host having seen it start under the call's leader), never by a sandbox profile, a directory, the environment or an open file, to end them with the call and then the anchor, and gives a test the hook (`signal_only_recorded`) that signals only a process the test recorded; `session_process` starts a call's vendor program through the anchor (`centurion-call-anchor`, `src/cmds/centurion-call-anchor/`) when the system can say which process is responsible for another, and otherwise watches the leader's descendants;
   `codex_cost` prices a Codex call from OpenAI's list prices, pinned with the page and day they were read, and
   decides its billing from how Codex is signed in (`config.toml`'s `[codex]` and `[codex_price."MODEL"]` override
   both); the call's receipt does not carry the result (`result::billed_` is for the row, a turn's result and
@@ -282,6 +282,18 @@ Register every new README or spec in this table or from a linked document.
   and an `operation accepted` or `operation refused` record with the actor,
   grant, run and code the handler noted, plus the gate, steering, spec batch
   and ready records; a workspace call carries a path's SHA-256, never the path.
+- `src/libs/process_identity/`: `centurion.process_identity`, the unique id
+  the system gives a process and the process it holds responsible for it, which
+  only macOS says; the host and the anchor program share it and it imports
+  nothing but the standard library.
+- `src/cmds/centurion-call-anchor/`: the `centurion-call-anchor` binary, which
+  `session_process` starts a call's vendor program through (installed beside
+  `centurion` and `centuriond`; `--version` and `--help` answer, nothing else is
+  for a person). It is the leader of the call's terminal session; it starts a
+  copy of itself with the responsibility disclaimed, and that anchor starts the
+  program, leaves the terminal, reports the program's end and stays until the
+  host ends it, the host ends or the call's deadline and 300 seconds pass. It
+  links only the system library. Its tests run the built binary.
 - `src/cmds/centuriond/`: the `centuriond` binary, which runs that `serve`;
   `serve` is implied when its command line names no command. Its command
   line is a compile-time etcli-cpp tree, `daemon::command_tree`

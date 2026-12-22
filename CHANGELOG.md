@@ -16,6 +16,17 @@ What changed in each tagged release of this repository, newest first.
   worktree to its state, a take that changed nothing too. Migration `0018` adds `source_run_id` and
   `source_activity_id` to `call_states`, which name the call of the earlier run
   that answered a state. Translated scripts take nothing.
+- A process a call's command starts in a session of its own (`setsid`, a double
+  fork, `env -i`) now ends with the call on macOS. The host starts the vendor
+  program through the new `centurion-call-anchor`, installed beside `centurion`
+  and `centuriond`, which the system holds responsible for every process the
+  program starts, and ends it after the sweep. Without the anchor program, or
+  where the system cannot say, the host watches the call's descendants and logs
+  the reason. `agent call processes ended` gains `found_by`, `mark`, `anchor`
+  and `fallback`, and `centurion.agent.call_processes` counts the found
+  processes by `found_by`; watch for `mark=descendant` and `anchor=lost` on
+  macOS, both warnings. A call whose anchor ended before its program did has no
+  outcome of its own and marks its worktree unread.
 - **Breaking:** `process.exec` admits installed bundles only. A `centurion script
   run` that grants `process.exec` still starts, and its first call now fails with
   the new code `exec_admission_refused`, as the other capabilities that touch the
