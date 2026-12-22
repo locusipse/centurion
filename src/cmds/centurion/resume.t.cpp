@@ -456,6 +456,7 @@ local second = input.second or "Summarise README.md. ok-text"
 local third = (input.third or "Summarise src.") .. (input.schema and " ok-schema" or " ok-text")
 local answers = {}
 local taken = nil
+local again = nil
 
 if mode == "parallel" then
   local function item_options()
@@ -486,6 +487,8 @@ else
     answers[1] = one
     if input.take then
       taken = wf.take(one.workspace)
+      -- The work is in the worktree already: the second take changes nothing.
+      if input.take_twice then again = wf.take(one.workspace) end
     elseif input.skip_take then
       wf.changes("skipped take")
     end
@@ -496,7 +499,7 @@ else
 end
 local _, three = wf.agent(third, options(true))
 answers[mode == "parallel" and 4 or 3] = three
-local out = { answers = answers, taken = taken }
+local out = { answers = answers, taken = taken, again = again }
 if input.changes then out.changes = wf.changes("end") end
 return workflow.complete(json.encode(out))
 )lua");
@@ -1569,4 +1572,75 @@ TEST_CASE("a take in a parallel group blocks the reuse of a shared-worktree item
   auto const misses = w.misses(run);
   CHECK(std::ranges::count(misses, "group_sibling_state") >= 1);
   CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+}
+
+TEST_CASE("a take that changed nothing is answered from the earlier run too, and the calls after it keep their answers",
+          "[resume][take]") {
+  auto const     w     = world{};
+  constexpr auto input = R"({"isolate_first":true,"take":true,"take_twice":true,"second":"Summarise README.md. error"})";
+  auto const     first = w.start_input("first", input);
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.vendor_calls() == 3);
+  CHECK(string_at(first.out_, "/result/taken/outcome") == "taken");
+  CHECK(string_at(first.out_, "/result/again/outcome") == "unchanged");
+  auto const takes = w.effect_calls(first_run, "workspace.take");
+  REQUIRE(takes.size() == 2);
+  // The take that changed nothing left a state of its own, which names the worktree's state.
+  auto const states = w.call_states(first_run);
+  REQUIRE(states.size() == 3);
+  CHECK(states.at(1).activity_id_ == takes.at(1).activity_id_);
+  CHECK(states.at(1).state_commit_ == string_at(first.out_, "/result/again/state_commit"));
+  CHECK(states.at(1).sequence_ > states.at(0).sequence_);
+
+  auto const again =
+      w.start_input("again", R"({"isolate_first":true,"take":true,"take_twice":true,"second":"Summarise README.md. ok-text"})",
+                    {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // Only the call that failed and the one after it were made again: both takes were answered.
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.misses(run).front() == "source_not_completed");
+  CHECK(string_at(again.out_, "/result/again/outcome") == "unchanged");
+  CHECK(string_at(again.out_, "/result/again/state_commit") == string_at(first.out_, "/result/again/state_commit"));
+  auto const own = w.call_states(run);
+  auto const answered =
+      std::ranges::count_if(own, [&](auto const& row) { return row.source_run_id_ == std::optional<std::string>{first_run}; });
+  CHECK(answered == 2);
+  CHECK(w.effect_calls(run, "workspace.take").size() == 2);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+}
+
+TEST_CASE("a take the earlier run never made runs live in the resumed run, on the kept commit copied from the earlier store",
+          "[resume][take]") {
+  auto const w     = world{};
+  auto const first = w.start_input("first", R"({"isolate_first":true})");
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.effect_calls(first_run, "workspace.take").empty());
+  REQUIRE_FALSE(fs::exists(w.worktree(first_run) / "NEW.txt"));
+
+  auto const again = w.start_input("again", R"({"isolate_first":true,"take":true})", {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // The isolated call was answered; the take, which the earlier run did not make, ran here and merged the copy.
+  CHECK(w.reused(run) >= 1);
+  CHECK(w.misses(run).front() == "no_source_call");
+  CHECK(string_at(again.out_, "/result/taken/outcome") == "taken");
+  auto const calls = w.effect_calls(run, "workspace.take");
+  REQUIRE(calls.size() == 1);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+  auto const store = string_at(again.out_, "/result/answers/0/workspace/store");
+  REQUIRE_FALSE(store.empty());
+  CHECK(store == w.store_of(run).string());
+  CHECK(shell("git -C '" + store + "' cat-file -t " + string_at(again.out_, "/result/taken/kept_commit")) == "commit");
+  auto const states = w.call_states(run);
+  auto const live = std::ranges::find_if(states, [&](auto const& row) { return row.activity_id_ == calls.front().activity_id_; });
+  REQUIRE(live != states.end());
+  CHECK_FALSE(live->source_run_id_.has_value());
+  CHECK(live->state_commit_ == string_at(again.out_, "/result/taken/state_commit"));
 }

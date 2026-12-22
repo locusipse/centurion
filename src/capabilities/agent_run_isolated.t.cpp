@@ -833,14 +833,16 @@ TEST_CASE("taking the same work twice changes nothing the second time, and a tak
   REQUIRE(first->outcome_ == runner::take_outcome::taken);
   auto const sequence = slurp(f.worktrees_ / (root + ".sequence"));
 
-  // The work is in the worktree: taking it again finds nothing to change and writes no state of its own.
+  // The work is in the worktree: taking it again changes no file, and the worktree's own state is the take's state, in a place of
+  // its own.
   auto const second = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
   REQUIRE(second);
   CHECK(second->outcome_ == runner::take_outcome::unchanged);
   CHECK(second->files_ == 0);
-  CHECK(second->sequence_ == 0);
+  CHECK(second->sequence_ > first->sequence_);
   CHECK(second->kept_commit_ == first->kept_commit_);
-  CHECK(slurp(f.worktrees_ / (root + ".sequence")) == sequence);
+  CHECK(slurp(f.worktrees_ / (root + ".sequence")) != sequence);
+  CHECK(f.in_store(f.store(root), "rev-parse refs/centurion/worktree") == second->state_commit_);
   CHECK(slurp(tree / "A.txt") == "written by A.txt\n");
 
   // A take made again after the worktree went back to what it was is the same commit: the author and the date are fixed.
@@ -917,11 +919,11 @@ TEST_CASE("a take is refused while a process of the root's calls could not be en
 
 TEST_CASE("a take that finds the worktree changed on a path it changes leaves the worktree as it is",
           "[host][agent][isolated][take]") {
-  auto const f    = fixture{};
-  auto const root = uuid();
-  auto const tree = root_tree(f, root);
-  auto const call = isolated_call(f, root, "edit-files");
-  auto const refs = f.in_store(f.store(root), "for-each-ref");
+  auto const f     = fixture{};
+  auto const root  = uuid();
+  auto const tree  = root_tree(f, root);
+  auto const call  = isolated_call(f, root, "edit-files");
+  auto const calls = f.in_store(f.store(root), "for-each-ref refs/centurion/calls");
   // A call that shares the worktree writes NOTES.md after the take recorded it and before the take sets it.
   auto settings                 = f.settings_;
   settings.before_take_restore_ = [&] { put(tree / "NOTES.md", "changed in between\n"); };
@@ -931,7 +933,9 @@ TEST_CASE("a take that finds the worktree changed on a path it changes leaves th
   CHECK(taken.error().kind_ == runner::take_failure_kind::worktree_changed);
   CHECK(slurp(tree / "NOTES.md") == "changed in between\n");
   CHECK_FALSE(std::filesystem::exists(tree / "NEW.txt"));
-  CHECK(f.in_store(f.store(root), "for-each-ref") == refs);
+  // The refs name the state the worktree is in, not the merge that was never set.
+  CHECK(f.in_store(f.store(root), "for-each-ref refs/centurion/calls") == calls);
+  CHECK(f.in_store(f.store(root), "ls-tree -r --name-only refs/centurion/worktree").find("NEW.txt") == std::string::npos);
 
   // A path the take does not change may change meanwhile, and the take keeps it.
   settings.before_take_restore_ = [&] { put(tree / "ELSEWHERE.txt", "kept\n"); };
