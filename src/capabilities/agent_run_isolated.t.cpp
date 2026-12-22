@@ -527,6 +527,55 @@ TEST_CASE("a process a Claude call left running in its group ends with the call"
   CHECK(std::ranges::all_of(*sent, [&](int pid) { return pid == left || pid == self; }));
 }
 
+// A command of a call that starts a process in a new session, or double-forks one, leaves a process no group or session names;
+// the call's anchor does. The fake writes down the one process it leaves; the host may select only it, and only if it began
+// after the test did and runs perl.
+TEST_CASE("a process a Claude call left in a new session ends with the call", "[host][agent][isolated]") {
+  for (auto const* mode : {"leave-session", "leave-dfork", "leave-env-i"}) {
+    CAPTURE(mode);
+    auto f = fixture{};
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+    auto const since = std::chrono::system_clock::now();
+    auto const sent  = std::make_shared<std::vector<int>>();
+    f.settings_.end_process_ = [pids = f.root() / "pids", since, sent](int pid) {
+      sent->push_back(pid);
+      auto in       = std::ifstream{pids};
+      auto recorded = std::vector<int>{};
+      for (auto id = 0; in >> id;) {
+        recorded.push_back(id);
+      }
+      auto info = proc_bsdinfo{};
+      auto ok   = pid > 1 && std::ranges::contains(recorded, pid) &&
+                ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+                std::string_view{info.pbi_comm}.starts_with("perl") &&
+                static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+                    std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count();
+      CHECK(ok);
+      return ok && ::kill(pid, SIGKILL) == 0;
+    };
+    auto const result = runner::run(fixture::scope(uuid()), f.call(mode, false), f.limits(), f.settings_);
+    REQUIRE(result);
+    CHECK(result->outcome_ == outcome::completed);
+    auto pids = std::ifstream{f.root() / "pids"};
+    auto left = 0;
+    REQUIRE((pids >> left));
+    for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    auto const survived = ::kill(static_cast<pid_t>(left), 0) == 0;
+    CHECK_FALSE(survived);
+    CHECK(*sent == std::vector<int>{left});
+    // The process is the test's own: end it only if it is shown to have begun after the test did and to be perl.
+    auto info = proc_bsdinfo{};
+    if (survived && ::proc_pidinfo(left, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info) &&
+        std::string_view{info.pbi_comm}.starts_with("perl") &&
+        static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 + static_cast<std::int64_t>(info.pbi_start_tvusec) >=
+            std::chrono::duration_cast<std::chrono::microseconds>(since.time_since_epoch()).count()) {
+      ::kill(static_cast<pid_t>(left), SIGKILL);
+    }
+  }
+}
+
 // What ending a call's processes found is reported with the result, for the host's log: how many it found, which it could not
 // end and whether it wrote the marker that holds the root's worktrees. Here nothing is signalled, so what the call left is
 // left; the terminal may have ended the group itself first, so the report is checked against what it says, not for a count.

@@ -28,9 +28,12 @@
 #   leave-in-group  starts `nohup sleep 120` in the call's process group and writes its pid and its own to FAKE_CODEX_PIDS, then as
 #                   ok-text: the call ends and the process does not
 #   leave-held      starts a process of its own session that holds a file in the call's TMPDIR open, writes its pid to
-#                   FAKE_CODEX_PIDS, then as ok-text: nothing names it as the call's, so it is not ended
+#                   FAKE_CODEX_PIDS, then as ok-text: the call ends and the process ends with it
 #   leave-clean     starts a process of its own session, in the root directory, that holds nothing of the call, writes its
-#                   pid to FAKE_CODEX_PIDS, then as ok-text: it is not ended either
+#                   pid to FAKE_CODEX_PIDS, then as ok-text: it ends with the call too
+#   leave-dfork     double-forks a process into a session of its own (the middle process ends at once) and writes the
+#                   last one's pid to FAKE_CODEX_PIDS, then as ok-text
+#   leave-env-i     the same with an empty environment (`env -i`)
 #   refresh         replaces $CODEX_HOME/auth.json as Codex 0.175 does on a login refresh (the link resolved, a temporary
 #                   file beside its target renamed over it, holding {"refreshed":true}), then as ok-text
 # The model-turn scenarios of `centurion.turn@1` are `@turn:<name>` in the transcript:
@@ -389,6 +392,24 @@ case "$last" in
   printf '%s\n' "$!" >"$FAKE_CODEX_PIDS"
   waited=0
   while [ "$(ps -o pgid= -p "$!" | tr -d ' ')" != "$!" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-dfork*)
+  /usr/bin/perl -e 'use POSIX; defined(my $a = fork) or die; exit 0 if $a; POSIX::setsid(); defined(my $b = fork) or die; exit 0 if $b; open(my $f, ">>", $ARGV[0]) or die; print $f "$$\n"; close $f; chdir "/"; sleep 120' "$FAKE_CODEX_PIDS" >/dev/null 2>&1 &
+  waited=0
+  while [ ! -s "$FAKE_CODEX_PIDS" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  line "$thread"; line "$started"; message 'the answer' 0; completed 300 100 50
+  ;;
+*leave-env-i*)
+  env -i /usr/bin/perl -e 'use POSIX; defined(my $a = fork) or die; exit 0 if $a; POSIX::setsid(); defined(my $b = fork) or die; exit 0 if $b; open(my $f, ">>", $ARGV[0]) or die; print $f "$$\n"; close $f; chdir "/"; sleep 120' "$FAKE_CODEX_PIDS" >/dev/null 2>&1 &
+  waited=0
+  while [ ! -s "$FAKE_CODEX_PIDS" ] && [ "$waited" -lt 100 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
