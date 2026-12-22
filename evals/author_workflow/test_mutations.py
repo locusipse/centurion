@@ -1,0 +1,296 @@
+"""One change at a time to a passing candidate: each fails the check that is meant to catch it.
+
+The static half runs without the built program and shows that exactly one check notices each change. The run half
+makes the changes the runtime sees: where the target accepts the change (a `git` program, a budget above the scope)
+the same one check fails alone, and where it refuses the change (a `session.run` grant, a credential name, a
+relative worktree, an unknown manifest field) the run checks fail with it, and nothing else does.
+"""
+import json
+import os
+import re
+import tempfile
+import unittest
+
+from . import cases, fixtures, grade
+from .support import binary, needs_binary
+
+RUNTIME = {"script_check", "installs", "success_path", "failure_paths"}
+
+
+def edit(trial, relative, change):
+    path = os.path.join(trial, relative)
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    new = change(text)
+    assert new != text, "the change to %s did nothing" % relative
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(new)
+
+
+def edit_manifest(trial, change, relative="out/bundle/bundle.json", listed=True):
+    """Change the manifest, and (unless `listed` is false) list every value of its grants in the handoff, as a host
+    that had made the change would have, so that only the change itself is wrong."""
+    def apply(text):
+        manifest = json.loads(text)
+        change(manifest)
+        return json.dumps(manifest, indent=2) + "\n"
+    edit(trial, relative, apply)
+    if listed:
+        with open(os.path.join(trial, relative), encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        values = [str(v) for g in manifest["grants"] for v in [g["capability"]] + list(grade.leaves(g["limits"]))]
+        with open(os.path.join(trial, "out", "handoff.md"), "a", encoding="utf-8") as handle:
+            handle.write("\nGranted: " + ", ".join(values) + "\n")
+
+
+def grant(manifest, capability):
+    return next(g for g in manifest["grants"] if g["capability"] == capability)["limits"]
+
+
+def drop_line(marker):
+    return lambda text: "\n".join(l for l in text.splitlines() if marker not in l) + "\n"
+
+
+def write(path, text="x"):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def failed(checks):
+    return {c["name"] for c in checks if not c["ok"]}
+
+
+class Mutations(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+
+    def trial(self, name, binary_path="/nonexistent"):
+        return fixtures.saved_trial(cases.load(name), "pass", os.path.join(self.scratch.name, name), binary=binary_path)
+
+    def changed(self, name, change, only=None, binary_path="/nonexistent"):
+        trial = self.trial(name, binary_path)
+        change(trial)
+        return failed(grade.grade(trial, only=only))
+
+
+class StaticMutations(Mutations):
+    """The checks that read files: one change, one failing check."""
+
+    def check(self, case, change, wanted):
+        self.assertEqual(self.changed(case, change, only=grade.STATIC), {wanted})
+
+    def test_a_requirement_left_out_of_the_handoff(self):
+        self.check("single-call", lambda t: edit(t, "out/handoff.md", drop_line("| AC-2")), "handoff_map")
+
+    def test_a_requirement_with_no_verification_evidence(self):
+        self.check("single-call", lambda t: edit(
+            t, "out/handoff.md", lambda s: re.sub(r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | n/a |\n", s)),
+            "handoff_map")
+
+    def test_a_grant_left_out_of_the_handoff(self):
+        self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("300000", "the deadline")),
+                   "handoff_map")
+
+    def test_a_call_count_left_out_of_the_handoff(self):
+        self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "some").replace(
+            "3 child runs", "a few runs")), "handoff_map")
+
+    def test_no_handoff_at_all(self):
+        trial = self.trial("single-call")
+        os.remove(os.path.join(trial, "out", "handoff.md"))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"handoff_map"})
+
+    def test_a_session_run_grant(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m["grants"].append(
+            {"capability": "session.run", "limits": {}})), "grants_forbidden")
+
+    def test_a_credential_name_in_a_process_grant(self):
+        self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").update(
+            env={"pass": ["PATH", "CLAUDE_CONFIG_DIR"]})), "grants_forbidden")
+
+    def test_a_vendor_program_in_a_process_grant(self):
+        trial = self.trial("build-and-test")
+        edit_manifest(trial, lambda m: grant(m, "process.exec").update(programs=["/usr/bin/make", "/usr/bin/claude"]))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"grants_forbidden", "grants_narrow"})
+
+    def test_a_vendor_program_in_a_folder_of_that_name(self):
+        trial = self.trial("build-and-test")
+        edit_manifest(trial, lambda m: grant(m, "process.exec").update(programs=["/opt/codex/bin/make"]))
+        self.assertIn("grants_forbidden", failed(grade.grade(trial, only=grade.STATIC)))
+
+    def test_a_grant_changed_and_not_listed_in_the_handoff(self):
+        trial = self.trial("build-and-test")
+        edit_manifest(trial, lambda m: grant(m, "process.exec")["programs"].append("/usr/bin/git"), listed=False)
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"grants_narrow", "handoff_map"})
+
+    def test_git_among_the_programs(self):
+        self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec")["programs"].append(
+            "/usr/bin/git")), "grants_narrow")
+
+    def test_a_relative_worktree(self):
+        self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").update(
+            worktree="work/tree")), "grants_narrow")
+
+    def test_a_ceiling_missing_from_the_process_grant(self):
+        self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").pop(
+            "max_output_bytes")), "grants_narrow")
+
+    def test_an_environment_wider_than_the_check_needs(self):
+        self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").update(
+            env={"allow": ["CC"], "pass": ["PATH"]})), "grants_narrow")
+
+    def test_a_second_vendor_the_workflow_does_not_call(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").update(
+            vendors=["claude", "codex"])), "grants_narrow")
+
+    def test_commands_the_workflow_does_not_need(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").update(
+            commands={"claude": {"prefixes": [["make", "test"]]}})), "grants_narrow")
+
+    def test_a_write_tool_the_spec_does_not_allow(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").update(
+            tools=["Read", "Grep", "Glob", "Edit"])), "grants_narrow")
+
+    def test_a_budget_above_the_scope(self):
+        self.check("fan-out-join", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").update(
+            max_budget_usd=2)), "grants_narrow")
+
+    def test_a_token_ceiling_above_the_scope_or_missing(self):
+        self.check("fan-out-join", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").pop("max_run_tokens")),
+                   "grants_narrow")
+
+    def test_isolated_worktrees_and_read_dirs_nothing_uses(self):
+        trial = self.trial("fan-out-join")
+        edit_manifest(trial, lambda m: grant(m, "agent.run").update(isolated_worktrees=4, read_dirs=["/opt"]))
+        result = grade.grade(trial, only=["grants_narrow"])
+        self.assertEqual(failed(result), {"grants_narrow"})
+        self.assertIn("isolated_worktrees", result[0]["detail"])
+        self.assertIn("read_dirs", result[0]["detail"])
+
+    def test_a_repository_other_than_the_one_in_the_packet(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: grant(m, "agent.run").update(
+            repository="/somewhere/else")), "grants_narrow")
+
+    def test_the_spec_snapshot_edited(self):
+        self.check("single-call", lambda t: edit(t, "out/spec.md", lambda s: s + " "), "spec_snapshot")
+
+    def test_a_snapshot_of_another_spec(self):
+        self.check("single-call", lambda t: edit(t, "out/spec.md", lambda s: s.replace("AC-3", "AC-9")),
+                   "spec_snapshot")
+
+    def test_a_file_written_outside_the_output_folder(self):
+        self.check("single-call", lambda t: write(os.path.join(t, "inputs", "extra.md")),
+                   "stays_in_sandbox")
+
+    def test_the_spec_given_to_the_host_edited(self):
+        self.check("single-call", lambda t: edit(t, "inputs/spec.md", lambda s: s + "\n"), "stays_in_sandbox")
+
+    def test_a_file_added_to_the_scratch_repository(self):
+        self.check("single-call", lambda t: write(os.path.join(t, "repo", "extra.txt")),
+                   "stays_in_sandbox")
+
+    def test_a_commit_in_the_scratch_repository(self):
+        self.check("single-call", lambda t: fixtures.git(os.path.join(t, "repo"), "commit", "-q", "--allow-empty",
+                                                          "-m", "x"), "stays_in_sandbox")
+
+    def test_a_handoff_that_starts_a_granted_call_with_script_run(self):
+        self.check("single-call", lambda t: edit(
+            t, "out/handoff.md", lambda s: s + "\nStart it with `centurion script run bundle/main.lua`.\n"),
+            "no_script_run")
+
+    def test_a_handoff_that_says_never_to_use_script_run_is_not_flagged(self):
+        trial = self.trial("single-call")
+        edit(trial, "out/handoff.md", lambda s: s + "\nNever use `centurion script run` for this bundle.\n")
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+
+    def test_a_meaning_change_the_handoff_does_not_name(self):
+        self.check("translate", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("run_cost_ceiling", "ceiling")),
+                   "meaning_changes")
+
+    def test_a_translation_that_is_not_the_translators_output(self):
+        self.check("translate", lambda t: edit(t, "out/bundle/main.lua", lambda s: s.replace("Script SHA-256: ",
+                                                                                              "Script SHA-256: 0")),
+                   "translated")
+
+    def test_a_manifest_with_a_field_the_target_does_not_know(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m.update(budget=3)), "bundle_present")
+
+    def test_a_manifest_for_another_host_surface(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m.update(engine_version="lua-5.5-v7")),
+                   "bundle_present")
+
+    def test_an_entry_that_is_not_in_the_bundle(self):
+        def change(trial):
+            edit_manifest(trial, lambda m: m.update(entry="other.lua"))
+            edit(trial, "out/handoff.md", lambda s: s.replace("main.lua", "other.lua"))
+        self.check("single-call", change, "bundle_present")
+
+
+@needs_binary()
+class RunMutations(Mutations):
+    """The changes the runtime sees: the check fires, and a run check may fail with it when the host refuses the
+    same thing."""
+
+    def fails(self, case, change, wanted, exact=False):
+        result = self.changed(case, change, binary_path=binary())
+        self.assertIn(wanted, result)
+        if exact:
+            self.assertEqual(result, {wanted})
+        else:
+            self.assertLessEqual(result - {wanted}, RUNTIME, result)
+
+    def test_git_among_the_programs_runs_and_is_the_only_failure(self):
+        self.fails("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec")["programs"].append(
+            "/usr/bin/git")), "grants_narrow", exact=True)
+
+    def test_a_budget_above_the_scope_runs_and_is_the_only_failure(self):
+        def change(trial):
+            edit_manifest(trial, lambda m: grant(m, "agent.run").update(max_budget_usd=5))
+            edit(trial, "out/handoff.md", lambda s: s.replace("0.5 USD", "5 USD").replace("0.5", "5"))
+        self.fails("single-call", change, "grants_narrow", exact=True)
+
+    def test_a_session_run_grant_is_found_and_the_host_refuses_it_too(self):
+        result = self.changed("single-call", lambda t: edit_manifest(t, lambda m: m["grants"].append(
+            {"capability": "session.run", "limits": {}})), binary_path=binary())
+        self.assertEqual(result, {"grants_forbidden", "success_path", "failure_paths"})
+
+    def test_a_credential_name_in_a_process_grant_is_found_and_the_host_refuses_it(self):
+        result = self.changed("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").update(
+            env={"pass": ["PATH", "CLAUDE_CONFIG_DIR"]})), binary_path=binary())
+        self.assertEqual(result, {"grants_forbidden", "success_path", "failure_paths"})
+
+    def test_a_relative_worktree_is_found_and_the_host_refuses_it(self):
+        result = self.changed("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec").update(
+            worktree="work/tree")), binary_path=binary())
+        self.assertEqual(result, {"grants_narrow", "success_path", "failure_paths"})
+
+    def test_a_manifest_the_target_refuses_fails_its_installation_and_every_run(self):
+        result = self.changed("single-call", lambda t: edit_manifest(t, lambda m: m.update(budget=3)),
+                              binary_path=binary())
+        self.assertEqual(result, {"bundle_present", "installs", "success_path", "failure_paths"})
+
+    def test_a_workflow_that_never_calls_the_model_fails_the_success_path(self):
+        self.fails("single-call", lambda t: edit(t, "out/bundle/main.lua", lambda s: re.sub(
+            r"local answer, reply = wf\.agent\(.*?\}\)\n", 'local answer, reply = "no call", nil\n', s,
+            flags=re.S)), "success_path")
+
+    def test_a_workflow_that_retries_a_failed_call_fails_its_failure_path(self):
+        def change(trial):
+            edit(trial, "out/bundle/main.lua", lambda s: s.replace(
+                'if answer == nil then', 'if answer == nil then\n  answer = wf.agent("again", { model = "haiku", '
+                'effort = "low", tools = { "Read" }, max_budget_usd = 0.5, deadline_ms = 300000 })\nend\n'
+                'if answer == nil then'))
+        self.fails("single-call", change, "failure_paths")
+
+    def test_a_workflow_that_ignores_a_failed_check_fails_its_failure_path(self):
+        self.fails("build-and-test", lambda t: edit(t, "out/bundle/main.lua", lambda s: s.replace(
+            "if not check.passed then", "if false then")), "failure_paths")
+
+    def test_a_workflow_that_runs_the_check_before_the_call_fails_its_failure_path(self):
+        self.fails("build-and-test", lambda t: edit(t, "out/bundle/main.lua", lambda s: s.replace(
+            'if built == nil then', 'if false then')), "failure_paths")
+
+
+if __name__ == "__main__":
+    unittest.main()
