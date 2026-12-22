@@ -124,6 +124,7 @@ public:
     REQUIRE(centurion::host::add_turn_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_agent_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_workspace_activity(*_registry).has_value());
+    REQUIRE(centurion::host::add_take_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
     _agent.claude_ = CENTURION_FAKE_CLAUDE;
@@ -138,6 +139,7 @@ public:
     compose();
     install_child();
     install_flow("flow", 1, R"(["haiku","sonnet"])");
+    install_take_flow();
     if (_with_exec) {
       install_exec_flow();
     }
@@ -429,9 +431,10 @@ public:
                       R"("models":{{"claude":{}}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
                       R"("max_budget_usd":1,"max_deadline_ms":120000,"isolated_worktrees":4}}}},)"
                       R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}},)"
+                      R"({{"capability":"workspace.take","limits":{{"repository":"{}"}}}},)"
                       R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
                       R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
-                      name, version, repository().string(), models, repository().string()));
+                      name, version, repository().string(), models, repository().string(), repository().string()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -452,6 +455,8 @@ local first = input.first or "Edit the notes. edit-files"
 local second = input.second or "Summarise README.md. ok-text"
 local third = (input.third or "Summarise src.") .. (input.schema and " ok-schema" or " ok-text")
 local answers = {}
+local taken = nil
+local again = nil
 
 if mode == "parallel" then
   local function item_options()
@@ -474,8 +479,19 @@ else
     wf.changes("skipped")
     answers[1] = "skipped"
   else
-    local _, one = wf.agent(first, options())
+    -- `isolate_first` runs the first call in a worktree of its own, `take` brings its kept work into the root's worktree, and
+    -- `skip_take` stands a call of another kind in the take's place so that the calls after it keep their keys.
+    local first_options = options()
+    if input.isolate_first then first_options.isolation = "worktree" end
+    local _, one = wf.agent(first, first_options)
     answers[1] = one
+    if input.take then
+      taken = wf.take(one.workspace)
+      -- The work is in the worktree already: the second take changes nothing.
+      if input.take_twice then again = wf.take(one.workspace) end
+    elseif input.skip_take then
+      wf.changes("skipped take")
+    end
   end
   if mode == "gated" then wf.gate("hold", "wait here") end
   local _, two = wf.agent(second, options())
@@ -483,13 +499,88 @@ else
 end
 local _, three = wf.agent(third, options(true))
 answers[mode == "parallel" and 4 or 3] = three
-local out = { answers = answers }
+local out = { answers = answers, taken = taken, again = again }
 if input.changes then out.changes = wf.changes("end") end
 return workflow.complete(json.encode(out))
 )lua");
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
+  }
+
+  /// The calls of capability @p name that the run @p run made itself, as the effect log has them.
+  [[nodiscard]] auto effect_calls(std::string const& run, std::string_view name) const -> std::vector<st::capability_call> {
+    auto database = st::database::open(st::options{.path_ = this->database(), .create_ = false});
+    REQUIRE(database.has_value());
+    auto const effects = st::effect_repository{*database};
+    auto const calls   = effects.calls(run);
+    REQUIRE(calls.has_value());
+    auto out = std::vector<st::capability_call>{};
+    std::ranges::copy_if(*calls, std::back_inserter(out), [&](auto const& call) { return call.capability_ == name; });
+    return out;
+  }
+
+  /// Installs the bundle `take-flow`: an isolated call that keeps its work, then a group of two items run through the child
+  /// bundle `take-child`, whose first item takes that work and whose second asks `p2` in the shared worktree, then a last call
+  /// that asks `third`.
+  void install_take_flow() const {
+    auto const grants =
+        std::format(R"({{"capability":"agent.run","limits":{{"repository":"{0}","vendors":["claude"],)"
+                    R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
+                    R"("max_budget_usd":1,"max_deadline_ms":120000,"isolated_worktrees":4}}}},)"
+                    R"({{"capability":"workspace.take","limits":{{"repository":"{0}"}}}})",
+                    repository().string());
+    auto const child = _root / "take-child";
+    write(child / "bundle.json",
+          R"({"schema_version":1,"name":"take-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+          R"("required":{}},"authorized_principals":["local","mallory"]})");
+    write(child / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local request = json.decode(workflow.input())
+if request.activity_id == nil then return wf.run_child(2) end
+local body, error_json = workflow.try_activity("call", "centurion.take@1", json.encode({ activity_id = request.activity_id }),
+  { retry = { max_attempts = 1 } })
+if body == nil then
+  return workflow.fail(json.encode({ code = "take_failed", message = tostring(error_json), retryable = false }))
+end
+return workflow.complete(body)
+)lua");
+    auto const flow = _root / "take-flow";
+    write(flow / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"take-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[{}]}})",
+                      grants));
+    write(flow / "main.lua", R"lua(
+local wf = require("centurion.workflow")
+local input = json.decode(workflow.input())
+
+local function request(prompt)
+  return { vendor = "claude", prompt = prompt, model = "haiku", effort = "low", deadline_ms = 60000, max_budget_usd = 0.5,
+           tools = { "Read", "Edit", "Write" } }
+end
+
+local _, kept = wf.agent("Edit the notes. edit-files", { vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.5,
+  deadline_ms = 60000, tools = { "Read", "Edit", "Write" }, isolation = "worktree" })
+local id = string.sub(kept.workspace.ref, #"refs/centurion/calls/" + 1)
+workflow.children("writers", {
+  workflow = "take-child@1",
+  items = { { key = "item-1", input = json.encode({ activity_id = id }) },
+            { key = "item-2", input = json.encode(request(input.p2 or "Summarise NOTES.md. ok-text")) } },
+  concurrency = 2,
+  on_failure = "collect_all",
+  grants = { "agent.run", "workspace.take" },
+})
+wf.agent(input.third or "Summarise src. ok-text", { vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.5,
+  deadline_ms = 60000, tools = { "Read", "Edit", "Write" } })
+return workflow.complete("{}")
+)lua");
+    for (auto const& each : {child, flow}) {
+      auto const installed = cli({"bundle", "install", each.string()});
+      INFO(installed.out_ << installed.err_);
+      REQUIRE(installed.code_ == 0);
+    }
   }
 
   /// Installs the bundle `exec-flow`, which needs a world made with `process.exec`: a first agent call makes the root's
@@ -1325,4 +1416,231 @@ TEST_CASE("a store failure of the resume wrapper is logged as a code, never its 
     REQUIRE(string_at(first.out_, "/status") == "completed");
     CHECK(check_logged_reasons(logs.entries(), "worktree state not recorded") >= 1);
   }
+}
+
+namespace {
+
+/// The state row the take of @p root recorded, as the run named @p source answered: the one with that source.
+auto take_state_answering(std::vector<centurion::store::call_state_row> const& rows, std::string const& source)
+    -> std::optional<centurion::store::call_state_row> {
+  for (auto const& row : rows) {
+    if (row.source_run_id_ == std::optional<std::string>{source}) {
+      return row;
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("wf.take sends the id of the kept call and nothing else, and sends nothing for work that was not kept",
+          "[resume][take]") {
+  auto const w = world{};
+
+  SECTION("a call that kept its work") {
+    auto const first = w.start_input("first", R"({"isolate_first":true,"take":true})");
+    INFO(first.out_ << first.err_);
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    auto const run = run_of(first);
+    CHECK(string_at(first.out_, "/result/taken/outcome") == "taken");
+    CHECK(string_at(first.out_, "/result/taken/files") == "2");
+    auto const ref   = string_at(first.out_, "/result/answers/0/workspace/ref");
+    auto const calls = w.effect_calls(run, "workspace.take");
+    REQUIRE(calls.size() == 1);
+    REQUIRE(calls.front().input_json_);
+    CHECK(*calls.front().input_json_ ==
+          R"({"activity_id":")" + ref.substr(std::string_view{"refs/centurion/calls/"}.size()) + R"("})");
+    CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+    CHECK(read(w.worktree(run) / "NOTES.md") == "notes\nThe agent added this line.\n");
+    // The take is one state of the run's worktree, with the call's own name, and the repository gained nothing.
+    auto const states = w.call_states(run);
+    REQUIRE_FALSE(states.empty());
+    CHECK(states.front().activity_id_ == calls.front().activity_id_);
+    CHECK(states.front().state_commit_ == string_at(first.out_, "/result/taken/state_commit"));
+    CHECK_FALSE(states.front().source_run_id_.has_value());
+    CHECK(shell("git -C '" + w.repository().string() + "' for-each-ref refs/centurion | wc -l | tr -d ' '") == "0");
+  }
+
+  SECTION("a call that kept nothing") {
+    auto const first = w.start_input("first", R"({"isolate_first":true,"take":true,"first":"Summarise README.md. ok-text"})");
+    INFO(first.out_ << first.err_);
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    CHECK(string_at(first.out_, "/result/taken/outcome") == "nothing_kept");
+    CHECK(w.effect_calls(run_of(first), "workspace.take").empty());
+  }
+
+  SECTION("a call that was not isolated") {
+    auto const first = w.start_input("first", R"({"take":true})");
+    INFO(first.out_ << first.err_);
+    REQUIRE(string_at(first.out_, "/status") == "completed");
+    CHECK(string_at(first.out_, "/result/taken/outcome") == "nothing_kept");
+    CHECK(w.effect_calls(run_of(first), "workspace.take").empty());
+  }
+}
+
+TEST_CASE("a take is answered from the earlier run with the call whose work it took, and the worktree holds that work",
+          "[resume][take]") {
+  auto const w = world{};
+  // The second call fails, so the run that resumes it has the first call and the take to answer, and the rest to run.
+  constexpr auto first_input = R"({"isolate_first":true,"take":true,"second":"Summarise README.md. error"})";
+  auto const     first       = w.start_input("first", first_input);
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.vendor_calls() == 3);
+  auto const take = w.effect_calls(first_run, "workspace.take");
+  REQUIRE(take.size() == 1);
+
+  auto const again = w.start_input("again", R"({"isolate_first":true,"take":true,"second":"Summarise README.md. ok-text"})",
+                                   {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // The first call and the take were answered, and the two after them were made.
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.reused(run) == 1);
+  CHECK(w.misses(run).front() == "source_not_completed");
+  CHECK(string_at(again.out_, "/result/taken/outcome") == "taken");
+  CHECK(string_at(again.out_, "/result/taken/state_commit") == string_at(first.out_, "/result/taken/state_commit"));
+  auto const answered = take_state_answering(w.call_states(run), first_run);
+  REQUIRE(answered);
+  CHECK(answered->source_activity_id_ == std::optional<std::string>{take.front().activity_id_});
+  CHECK(answered->state_commit_ == string_at(first.out_, "/result/taken/state_commit"));
+  // No take ran: the effect log of the resumed run holds the answered call's result, and the worktree holds the kept work.
+  auto const tree = w.worktree(run);
+  CHECK(read(tree / "NEW.txt") == "a new file\n");
+  CHECK(read(tree / "NOTES.md") == "notes\nThe agent added this line.\n");
+  CHECK(shell("git -C '" + w.repository().string() + "' for-each-ref refs/centurion | wc -l | tr -d ' '") == "0");
+  // The state is in the resumed run's own store and outlives the earlier run's.
+  fs::remove_all(w.store_of(first_run));
+  CHECK(shell("git -C '" + w.store_of(run).string() + "' cat-file -t " + answered->state_commit_) == "commit");
+}
+
+TEST_CASE("a call after a take that the edited script no longer makes is not answered from the earlier run", "[resume][take]") {
+  auto const w     = world{};
+  auto const first = run_of(w.start_input("first", R"({"isolate_first":true,"take":true})"));
+  REQUIRE(w.vendor_calls() == 3);
+  // Another kind of call stands in the take's place, so the calls after it keep their keys; their states hold the take's work.
+  auto const again = w.start_input("again", R"({"isolate_first":true,"skip_take":true})", {"--resume", first});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  CHECK(w.reused(run) == 1);
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.misses(run) == std::vector<std::string>{"earlier_call_skipped", "after_earlier_miss"});
+  CHECK_FALSE(fs::exists(w.worktree(run) / "NEW.txt"));
+}
+
+TEST_CASE("a process that continues the run still counts the take it answered as answered", "[resume][take]") {
+  auto           w     = world{};
+  constexpr auto input = R"({"mode":"gated","isolate_first":true,"take":true})";
+  auto const     first = run_of(w.start_input("first", input));
+  REQUIRE(w.finish(first) == "completed");
+  REQUIRE(w.vendor_calls() == 3);
+
+  // The first call and the take are answered, then the run waits at its gate; another process continues it and answers the two
+  // calls after the gate, whose states stand on the take's.
+  auto const held = w.start_input("second", input, {"--resume", first});
+  REQUIRE(string_at(held.out_, "/status") == "waiting_user");
+  auto const second = run_of(held);
+  REQUIRE(take_state_answering(w.call_states(second), first));
+  w.restart();
+  REQUIRE(w.finish(second) == "completed");
+  CHECK(w.vendor_calls() == 3);
+  CHECK(w.reused(second) == 3);
+  CHECK(w.misses(second).empty());
+  CHECK(read(w.worktree(second) / "NEW.txt") == "a new file\n");
+}
+
+TEST_CASE("a take in a parallel group blocks the reuse of a shared-worktree item beside it", "[resume][take]") {
+  auto const w     = world{};
+  auto const first = w.start_input("first", "{}", {}, "take-flow");
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.vendor_calls() == 3);
+  REQUIRE(read(w.worktree(first_run) / "NEW.txt") == "a new file\n");
+
+  auto const again = w.start_input("again", "{}", {"--resume", first_run}, "take-flow");
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // Only the isolated call is answered: the item that shares the worktree stands beside a take, which may have changed it, and
+  // the take beside an item that may have too. Both are made again, and so is the call after the group.
+  CHECK(w.reused(run) == 1);
+  CHECK(w.vendor_calls() == 5);
+  auto const misses = w.misses(run);
+  CHECK(std::ranges::count(misses, "group_sibling_state") >= 1);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+}
+
+TEST_CASE("a take that changed nothing is answered from the earlier run too, and the calls after it keep their answers",
+          "[resume][take]") {
+  auto const     w     = world{};
+  constexpr auto input = R"({"isolate_first":true,"take":true,"take_twice":true,"second":"Summarise README.md. error"})";
+  auto const     first = w.start_input("first", input);
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.vendor_calls() == 3);
+  CHECK(string_at(first.out_, "/result/taken/outcome") == "taken");
+  CHECK(string_at(first.out_, "/result/again/outcome") == "unchanged");
+  auto const takes = w.effect_calls(first_run, "workspace.take");
+  REQUIRE(takes.size() == 2);
+  // The take that changed nothing left a state of its own, which names the worktree's state.
+  auto const states = w.call_states(first_run);
+  REQUIRE(states.size() == 3);
+  CHECK(states.at(1).activity_id_ == takes.at(1).activity_id_);
+  CHECK(states.at(1).state_commit_ == string_at(first.out_, "/result/again/state_commit"));
+  CHECK(states.at(1).sequence_ > states.at(0).sequence_);
+
+  auto const again =
+      w.start_input("again", R"({"isolate_first":true,"take":true,"take_twice":true,"second":"Summarise README.md. ok-text"})",
+                    {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // Only the call that failed and the one after it were made again: both takes were answered.
+  CHECK(w.vendor_calls() == 5);
+  CHECK(w.misses(run).front() == "source_not_completed");
+  CHECK(string_at(again.out_, "/result/again/outcome") == "unchanged");
+  CHECK(string_at(again.out_, "/result/again/state_commit") == string_at(first.out_, "/result/again/state_commit"));
+  auto const own = w.call_states(run);
+  auto const answered =
+      std::ranges::count_if(own, [&](auto const& row) { return row.source_run_id_ == std::optional<std::string>{first_run}; });
+  CHECK(answered == 2);
+  CHECK(w.effect_calls(run, "workspace.take").size() == 2);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+}
+
+TEST_CASE("a take the earlier run never made runs live in the resumed run, on the kept commit copied from the earlier store",
+          "[resume][take]") {
+  auto const w     = world{};
+  auto const first = w.start_input("first", R"({"isolate_first":true})");
+  INFO(first.out_ << first.err_);
+  REQUIRE(string_at(first.out_, "/status") == "completed");
+  auto const first_run = run_of(first);
+  REQUIRE(w.effect_calls(first_run, "workspace.take").empty());
+  REQUIRE_FALSE(fs::exists(w.worktree(first_run) / "NEW.txt"));
+
+  auto const again = w.start_input("again", R"({"isolate_first":true,"take":true})", {"--resume", first_run});
+  INFO(again.out_ << again.err_);
+  REQUIRE(string_at(again.out_, "/status") == "completed");
+  auto const run = run_of(again);
+  // The isolated call was answered; the take, which the earlier run did not make, ran here and merged the copy.
+  CHECK(w.reused(run) >= 1);
+  CHECK(w.misses(run).front() == "no_source_call");
+  CHECK(string_at(again.out_, "/result/taken/outcome") == "taken");
+  auto const calls = w.effect_calls(run, "workspace.take");
+  REQUIRE(calls.size() == 1);
+  CHECK(read(w.worktree(run) / "NEW.txt") == "a new file\n");
+  auto const store = string_at(again.out_, "/result/answers/0/workspace/store");
+  REQUIRE_FALSE(store.empty());
+  CHECK(store == w.store_of(run).string());
+  CHECK(shell("git -C '" + store + "' cat-file -t " + string_at(again.out_, "/result/taken/kept_commit")) == "commit");
+  auto const states = w.call_states(run);
+  auto const live = std::ranges::find_if(states, [&](auto const& row) { return row.activity_id_ == calls.front().activity_id_; });
+  REQUIRE(live != states.end());
+  CHECK_FALSE(live->source_run_id_.has_value());
+  CHECK(live->state_commit_ == string_at(again.out_, "/result/taken/state_commit"));
 }

@@ -557,7 +557,8 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
 /// writing cannot make git read a file outside it. A command that cannot be confined is not run.
 auto confined_git(std::filesystem::path const& program) -> state_store::git_runner {
   return [program](std::vector<std::string> const& arguments, state_store::environment const& env,
-                   std::chrono::milliseconds timeout, state_store::confinement const& allowed) -> std::optional<std::string> {
+                   std::chrono::milliseconds       timeout,
+                   state_store::confinement const& allowed) -> std::optional<state_store::git_result> {
     auto argv = std::vector<std::string>{program.string()};
     argv.insert(argv.end(), arguments.begin(), arguments.end());
     auto const wrapped = git_sandbox::command(std::move(argv), allowed);
@@ -565,7 +566,7 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
       return std::nullopt;
     }
     auto const result = capture(*wrapped, env, timeout);
-    return result && result->code_ == 0 ? std::optional{trimmed(result->out_)} : std::nullopt;
+    return result ? std::optional{state_store::git_result{.exit_ = result->code_, .out_ = trimmed(result->out_)}} : std::nullopt;
   };
 }
 
@@ -1929,6 +1930,131 @@ auto advance(scope const& where, agent_contract::limits const& granted, options 
   static_cast<void>(granted);
   static_cast<void>(settings);
   return fail(failure::failed, "the agent runner is not built");
+#endif
+}
+
+auto take(scope const& where, std::filesystem::path const& repository, options const& settings, std::string_view kept_activity_id)
+    -> std::expected<take_result, take_failure> {
+  using kind      = take_failure_kind;
+  auto const fail = [](kind what, std::string detail, std::vector<std::string> paths = {}) {
+    return std::unexpected(take_failure{.kind_ = what, .detail_ = std::move(detail), .conflicts_ = std::move(paths)});
+  };
+  if (where.origin_ != "file") {
+    return fail(kind::failed, "only an installed bundle may take the kept work of a call");
+  }
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const place = resolve_roots(settings);
+  if (!place) {
+    return fail(kind::failed, "the root run's worktree has no place");
+  }
+  // Nothing but a UUID names a call, so no ref name is ever built out of anything else.
+  if (!uuid(kept_activity_id)) {
+    return fail(kind::nothing_kept, "the call kept no work in this run");
+  }
+  auto granted        = agent_contract::limits{};
+  granted.repository_ = repository.string();
+  auto guard          = lock{};
+  if (!path_safe(where.activity_id_) || !lock_root(where, granted, settings, *place, guard)) {
+    return fail(kind::failed, "the root run's lock could not be taken");
+  }
+  auto const root = place->worktrees_ / where.root_run_id_;
+  // A process of an earlier call that could not be ended may still write the worktree: it is neither recorded nor set.
+  if (leftover_present(leftover_file(*place, where)) || unread_present(root)) {
+    return fail(kind::worktree_busy, "a process of an earlier call of the run may still be writing its worktree");
+  }
+  // A root that never kept anything has no store, and a take does not make one.
+  auto error = std::error_code{};
+  if (!std::filesystem::is_directory(state_store::path_of(place->states_, where.root_run_id_), error)) {
+    return fail(kind::nothing_kept, "the call kept no work in this run");
+  }
+  auto const program = git_program(settings);
+  auto const env     = git_environment();
+  auto const common  = repository_common(program, repository, env);
+  auto const store   = common ? open_store(where, settings, *place, *common) : std::nullopt;
+  if (!store) {
+    return fail(kind::failed, "the root run's state store could not be opened");
+  }
+  auto const kept = store->resolve(std::format("refs/centurion/calls/{}", kept_activity_id));
+  if (!kept) {
+    return fail(kind::nothing_kept, "the call kept no work in this run");
+  }
+  // The kept state follows the state its worktree was set to, and nothing else.
+  auto const parents = store->parents_of(*kept);
+  if (!parents || parents->size() != 1) {
+    return fail(kind::failed, "the kept work is not a state an isolated call left");
+  }
+  auto const& base = parents->front();
+  // The worktree's commit is read from the repository's own record of it, never through the worktree's `.git`.
+  auto const admin = worktree_admin(*common, root);
+  auto const head  = admin ? worktree_head(program, *admin, env) : std::nullopt;
+  if (!commit_id(head)) {
+    return fail(kind::failed, "the root run's worktree is not there");
+  }
+  auto const own = store->record(root, state_index(*store, where.activity_id_), *head, *head);
+  if (!own) {
+    return fail(kind::failed, "the root run's worktree could not be recorded");
+  }
+  auto const merged = store->merge(base, *own, *kept);
+  if (!merged) {
+    return fail(kind::failed, "the kept work could not be merged");
+  }
+  if (!merged->clean_) {
+    return fail(kind::conflict, "the kept work conflicts with the root run's worktree", merged->conflicts_);
+  }
+  auto out = take_result{.outcome_       = take_outcome::taken,
+                         .kept_commit_   = *kept,
+                         .base_commit_   = base,
+                         .state_commit_  = *own,
+                         .files_         = 0,
+                         .worktree_base_ = *head,
+                         .store_         = store->path(),
+                         .sequence_      = 0};
+  // The state the take leaves the worktree in is named, and its place taken, before the worktree is touched: a take that fails
+  // after the worktree is set would have changed it without a record. A place that a failed take took is never used; the
+  // places are ordered, not counted.
+  auto const sequence = sequence_next(sequence_file(*place, where));
+  if (!sequence) {
+    return fail(kind::failed, "the place of the state the worktree is set to could not be recorded");
+  }
+  out.sequence_ = *sequence;
+  if (store->tree_of(*own) == std::optional{merged->tree_}) {
+    // The worktree already holds the work, and nothing is written to it. Its own state is the take's state, so a resume sets the
+    // worktree to it like any other take's; a ref that fails to move leaves the worktree as it was.
+    if (!store->point(state_ref(where.activity_id_), *own) || !store->point(worktree_ref, *own)) {
+      return fail(kind::failed, "the state the worktree is in could not be recorded");
+    }
+    out.outcome_ = take_outcome::unchanged;
+    return out;
+  }
+  auto const state = store->commit(merged->tree_, {*own, *kept});
+  if (!state) {
+    return fail(kind::failed, "the merged state could not be committed");
+  }
+  if (!store->point(state_ref(where.activity_id_), *state) || !store->point(worktree_ref, *state)) {
+    // The worktree is untouched; its own state is what the refs name again.
+    static_cast<void>(store->point(state_ref(where.activity_id_), *own));
+    static_cast<void>(store->point(worktree_ref, *own));
+    return fail(kind::failed, "the state the worktree is set to could not be recorded");
+  }
+  if (settings.before_take_restore_) {
+    settings.before_take_restore_();
+  }
+  // Only files the two states differ in are written. A file changed since the worktree was recorded makes this fail, and git
+  // leaves the worktree as it was; the refs go back to the state the worktree is in. The restore is the last step that can
+  // fail, so a failed take changes nothing but, at worst, the places a failed take took.
+  if (!store->restore(root, state_index(*store, where.activity_id_), *own, *state)) {
+    static_cast<void>(store->point(state_ref(where.activity_id_), *own));
+    static_cast<void>(store->point(worktree_ref, *own));
+    return fail(kind::worktree_changed, "the root run's worktree changed while the kept work was being taken");
+  }
+  out.state_commit_ = *state;
+  out.files_        = store->changed(*own, *state).value_or(0);
+  return out;
+#else
+  static_cast<void>(repository);
+  static_cast<void>(settings);
+  static_cast<void>(kept_activity_id);
+  return fail(kind::failed, "the agent runner is not built");
 #endif
 }
 /// @endcond

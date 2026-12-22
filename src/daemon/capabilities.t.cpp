@@ -59,6 +59,7 @@ store.read v1 run_again store.read/sqlite@1 in=1fbf12d4f66db82604c36297b351925a7
 turn.call v1 once turn.call/headless@1 in=0c2df6db73a7bbe008e78b75a41807e9471ccd59cd475f041e04a1dfe6bf46c8 out=57f660319909db618662a099427539b91a64d7c672a705a2eaa9336fab734396 limits=c39ec4c8cc24ada5705d4f266146a33f26e9c6beeff8aec7a0e2a961ffe16a2b
 workspace.changes v1 run_again workspace.changes/git@1 in=6dd795b0de564cb3a3ebc5050373f3678e72bea80d9742b30cb4175c21c28719 out=3fbc94686c9b18b6245513ef080eeed9edaaf7382bc4b4ab4490a3e67e47192f limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 workspace.read v1 run_again workspace.read/openat@1 in=8040d731153f0532ad3199e20904e10cd68fcc107cdb9f60e0ce7e3b93899c1c out=4b87ab8c8a1c22a66a95cf1ee26d1285009bb3fbf21d745df5f3713c2c0c85ae limits=0bf93fad0c71ecd2acfce8ffc77665d8b173474519b923f15aad98e097af4f3b
+workspace.take v1 run_again workspace.take/git@1 in=dc24f86992c7a263c89a358db8ce311eb5ae44560ff2f0a4b7a1c7d5c511fdb3 out=6b46b1d893025bcc53136d3de1ab103eccb2ca47b61b4cc0cc54ec1e75b867e7 limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 )table"};
 
 // Taken from the code before the capabilities moved onto the shared base.
@@ -73,6 +74,7 @@ store.read v1 run_again store.read/sqlite@1 in=1fbf12d4f66db82604c36297b351925a7
 turn.call v1 once turn.call/headless@1 in=0c2df6db73a7bbe008e78b75a41807e9471ccd59cd475f041e04a1dfe6bf46c8 out=57f660319909db618662a099427539b91a64d7c672a705a2eaa9336fab734396 limits=c39ec4c8cc24ada5705d4f266146a33f26e9c6beeff8aec7a0e2a961ffe16a2b
 workspace.changes v1 run_again workspace.changes/git@1 in=6dd795b0de564cb3a3ebc5050373f3678e72bea80d9742b30cb4175c21c28719 out=3fbc94686c9b18b6245513ef080eeed9edaaf7382bc4b4ab4490a3e67e47192f limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 workspace.read v1 run_again workspace.read/openat@1 in=8040d731153f0532ad3199e20904e10cd68fcc107cdb9f60e0ce7e3b93899c1c out=4b87ab8c8a1c22a66a95cf1ee26d1285009bb3fbf21d745df5f3713c2c0c85ae limits=0bf93fad0c71ecd2acfce8ffc77665d8b173474519b923f15aad98e097af4f3b
+workspace.take v1 run_again workspace.take/git@1 in=dc24f86992c7a263c89a358db8ce311eb5ae44560ff2f0a4b7a1c7d5c511fdb3 out=6b46b1d893025bcc53136d3de1ab103eccb2ca47b61b4cc0cc54ec1e75b867e7 limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 )table"};
 
 // Taken from the code before the capabilities moved onto the shared base.
@@ -88,6 +90,7 @@ store.read v1 run_again store.read/sqlite@1 in=1fbf12d4f66db82604c36297b351925a7
 turn.call v1 once replay in=0c2df6db73a7bbe008e78b75a41807e9471ccd59cd475f041e04a1dfe6bf46c8 out=57f660319909db618662a099427539b91a64d7c672a705a2eaa9336fab734396 limits=c39ec4c8cc24ada5705d4f266146a33f26e9c6beeff8aec7a0e2a961ffe16a2b
 workspace.changes v1 run_again workspace.changes/git@1 in=6dd795b0de564cb3a3ebc5050373f3678e72bea80d9742b30cb4175c21c28719 out=3fbc94686c9b18b6245513ef080eeed9edaaf7382bc4b4ab4490a3e67e47192f limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 workspace.read v1 run_again workspace.read/openat@1 in=8040d731153f0532ad3199e20904e10cd68fcc107cdb9f60e0ce7e3b93899c1c out=4b87ab8c8a1c22a66a95cf1ee26d1285009bb3fbf21d745df5f3713c2c0c85ae limits=0bf93fad0c71ecd2acfce8ffc77665d8b173474519b923f15aad98e097af4f3b
+workspace.take v1 run_again workspace.take/git@1 in=dc24f86992c7a263c89a358db8ce311eb5ae44560ff2f0a4b7a1c7d5c511fdb3 out=6b46b1d893025bcc53136d3de1ab103eccb2ca47b61b4cc0cc54ec1e75b867e7 limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
 )table"};
 
 /// One line for each capability, sorted by name: everything a descriptor says.
@@ -400,6 +403,10 @@ constexpr auto live_refusals = std::array{
                 "only an installed bundle may read the workspace", false},
     refusal_row{"workspace.changes", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
                 "workspace_admission_refused", "the workspace.changes grant is not valid", false},
+    refusal_row{"workspace.take", "a script run", script, "{}", "{}", "take_admission_refused",
+                "only an installed bundle may take the kept work of a call", false},
+    refusal_row{"workspace.take", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
+                "take_admission_refused", "the workspace.take grant is not valid", false},
     refusal_row{"store.put", "a script run", script, "{}", "{}", "store_admission_refused",
                 "only an installed bundle may write to the store", false},
     refusal_row{"store.put", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,

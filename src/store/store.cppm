@@ -754,6 +754,10 @@ export struct call_state_row {
   /// two states of one root. A state with a higher sequence is the later; the time below can tie.
   std::uint64_t sequence_{};
   std::int64_t  recorded_at_ms_{}; ///< When it was recorded, in Unix milliseconds; 0 means now.
+  /// The earlier run whose call answered this one in a resumed run, and that call's activity: both or neither. A state this run
+  /// made itself has neither.
+  std::optional<std::string> source_run_id_{};
+  std::optional<std::string> source_activity_id_{}; ///< See `source_run_id_`.
 };
 
 /// Records a call's worktree state. The same state again changes nothing; another under the same key is `record_conflict`.

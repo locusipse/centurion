@@ -17,6 +17,8 @@ import centurion.host.recording;
 import centurion.host.start_choices;
 import centurion.capabilities.telemetry;
 import centurion.capabilities.turn_contract;
+import centurion.capabilities.workspace_changes;
+import centurion.capabilities.workspace_take;
 import centurion.store;
 
 namespace centurion::host::resume {
@@ -27,6 +29,9 @@ namespace json = engine::json;
 namespace st   = engine::store;
 
 constexpr engine::log::logger resume_log{"centurion.resume"};
+
+/// The capability of a take of an isolated call's kept work: it sets the root's shared worktree as a shared agent call does.
+constexpr auto take_capability = std::string_view{"workspace.take"};
 
 /// One step of a call's place in its run tree: a group's command key and the child's item key, or, last, the calling activity's
 /// command key and the call's place in its attempt.
@@ -338,6 +343,14 @@ class resuming final : public centurion::capability::forwarding {
             }
           }
         }
+        // A take answered from the earlier run writes no metrics row, only the state it set: that row names the call.
+        if (auto own = store::call_states((*opened)->connection_, context.root_run_id_)) {
+          for (auto const& each : *own) {
+            if (each.source_run_id_ && each.source_activity_id_) {
+              made->reused_.emplace(*each.source_run_id_, *each.source_activity_id_);
+            }
+          }
+        }
         if (auto notes = store::resume_notes((*opened)->connection_, context.root_run_id_)) {
           for (auto const& each : *notes) {
             if (each.kind_ == "miss" && each.reason_ != "after_earlier_miss") {
@@ -391,7 +404,8 @@ class resuming final : public centurion::capability::forwarding {
     auto out     = run_calls{};
     auto command = std::map<std::string, std::string, std::less<>>{};
     for (auto const& row : *rows) {
-      if ((row.capability_ != "agent.run" && row.capability_ != "turn.call") || row.state_ == st::call_state::memoized) {
+      if ((row.capability_ != "agent.run" && row.capability_ != "turn.call" && row.capability_ != take_capability) ||
+          row.state_ == st::call_state::memoized) {
         continue;
       }
       auto key = command.find(row.activity_id_);
@@ -432,13 +446,14 @@ class resuming final : public centurion::capability::forwarding {
   }
 
   /// Whether a call is one the recorded input does not rule out from editing the root's shared worktree: an `agent.run` call
-  /// without a worktree of its own (an input that was not kept could have been either), and every `process.exec` call, whose
-  /// command runs in the root's worktree under a root-run grant and whose input does not say which grant it ran under.
+  /// without a worktree of its own (an input that was not kept could have been either), every `workspace.take` call, which
+  /// merges into it, and every `process.exec` call, whose command runs in the root's worktree under a root-run grant and whose
+  /// input does not say which grant it ran under.
   static auto shares_worktree(st::capability_call const& call) -> bool {
     if (call.state_ == st::call_state::memoized) {
       return false;
     }
-    if (call.capability_ == "process.exec") {
+    if (call.capability_ == "process.exec" || call.capability_ == take_capability) {
       return true;
     }
     if (call.capability_ != "agent.run") {
@@ -548,7 +563,11 @@ class resuming final : public centurion::capability::forwarding {
       return miss{"source_output_not_reusable", "the earlier run's result at this position is not the value its activity got"};
     }
     auto const output = json::document::parse(*row.output_json_);
-    if (!output || string_at(output->root(), "outcome") != std::optional<std::string>{"completed"}) {
+    auto const taking = name() == take_capability;
+    // A take's result is `taken` or `unchanged`, each with a worktree state of its own, where an agent call's is `completed`.
+    auto const outcome = output ? string_at(output->root(), "outcome") : std::nullopt;
+    if (!output || (taking ? outcome != std::optional<std::string>{"taken"} && outcome != std::optional<std::string>{"unchanged"}
+                           : outcome != std::optional<std::string>{"completed"})) {
       return miss{"source_not_completed", "the earlier run's call at this position did not complete"};
     }
     auto const source_input = json::document::parse(*row.input_json_);
@@ -647,18 +666,22 @@ class resuming final : public centurion::capability::forwarding {
   }
 
   /// The row that says the resumed root's worktree stood in this state after the reused call, as a live call's row does.
-  void record_call_state(cap::capability_context const& context, capabilities::agent_run::advanced const& set) const {
+  void record_call_state(cap::capability_context const& context, capabilities::agent_run::advanced const& set,
+                         hit const& reused) const {
     auto out = writer();
     if (!out) {
       return;
     }
-    auto const put = store::put_call_state(*out, store::call_state_row{.root_run_id_  = context.root_run_id_,
-                                                                       .run_id_       = context.run_id_,
-                                                                       .activity_id_  = context.activity_id_,
-                                                                       .base_commit_  = set.base_commit_,
-                                                                       .state_commit_ = set.state_commit_,
-                                                                       .store_path_   = set.store_.string(),
-                                                                       .sequence_     = set.sequence_});
+    auto const put = store::put_call_state(*out, store::call_state_row{.root_run_id_        = context.root_run_id_,
+                                                                       .run_id_             = context.run_id_,
+                                                                       .activity_id_        = context.activity_id_,
+                                                                       .base_commit_        = set.base_commit_,
+                                                                       .state_commit_       = set.state_commit_,
+                                                                       .store_path_         = set.store_.string(),
+                                                                       .sequence_           = set.sequence_,
+                                                                       .recorded_at_ms_     = 0,
+                                                                       .source_run_id_      = reused.source_run_,
+                                                                       .source_activity_id_ = reused.source_activity_});
     if (!put) {
       resume_log.warn(
           "the state of a reused call could not be recorded",
@@ -729,6 +752,7 @@ public:
     auto const effective   = json::minify(rewritten ? rewritten->root() : input);
     auto const limits_text = json::minify(limits);
     auto const agent       = name() == "agent.run";
+    auto const taking      = name() == take_capability;
     auto       grant       = std::optional<capabilities::agent_contract::limits>{};
     auto       isolated    = false;
     auto       valid       = false;
@@ -739,6 +763,15 @@ public:
             valid    = true;
             grant    = *granted;
             isolated = call_input->isolation_;
+          }
+        }
+      } else if (taking) {
+        // A take is granted the repository its isolated call's worktree is cut from, and nothing else.
+        if (auto const granted = capabilities::workspace_changes::validate_limits(*limits_text)) {
+          if (capabilities::workspace_take::validate_input(*effective)) {
+            valid              = true;
+            grant              = capabilities::agent_contract::limits{};
+            grant->repository_ = granted->repository_;
           }
         }
       } else if (auto const granted = capabilities::turn_contract::validate_limits(*limits_text)) {
@@ -759,7 +792,7 @@ public:
           // answered as if nothing had happened.
           decided = miss{"input_refused", "the call is refused by its grant or its input, so no earlier call answers it"};
         } else if (digest) {
-          decided = decide(**engine, *made, context, *where, *digest, agent && !isolated);
+          decided = decide(**engine, *made, context, *where, *digest, taking || (agent && !isolated));
         }
       }
     }
@@ -786,7 +819,7 @@ public:
       auto worktree = std::optional<std::filesystem::path>{};
       auto kept     = std::optional<std::filesystem::path>{};
       auto failure  = std::optional<miss>{};
-      if (agent && grant) {
+      if ((agent || taking) && grant) {
         // The worktree is set to the state the reused call left, under the root's lock, before anything reads it. A hit that
         // cannot set it is a miss, so the call runs on the worktree as it is.
         // Reused calls of one group are answered at once, in any order, and a process that continues the run answers the rest:
@@ -824,7 +857,7 @@ public:
           worktree = !isolated ? std::optional{advanced->worktree_} : std::nullopt;
           kept     = !reused->kept_ref_.empty() ? std::optional{advanced->store_} : std::nullopt;
           if (reused->state_) {
-            record_call_state(context, *advanced);
+            record_call_state(context, *advanced, *reused);
             if (grouped && !made->misses_.empty()) {
               // A sibling of the same parallel group ran live while this call was answered.
               note(context, "mixed_state", "live_sibling",
@@ -839,7 +872,10 @@ public:
           auto const lock = std::scoped_lock{made->mutex_};
           made->reused_.emplace(reused->source_run_, reused->source_activity_);
         }
-        record_reuse(context, *effective, *reused);
+        if (!taking) {
+          // A take is no model call: the state it set, with the call that answered it, is its record.
+          record_reuse(context, *effective, *reused);
+        }
         capabilities::telemetry::reused(context, reused->source_run_);
         auto const text     = rewritten_output(reused->output_, worktree, kept);
         auto       value    = json::document::parse(text);
@@ -855,7 +891,7 @@ public:
 
     auto const& why = std::get<miss>(decided);
     miss_here(why);
-    if (agent && grant && made && !made->refused_ && !isolated) {
+    if ((agent || taking) && grant && made && !made->refused_ && !isolated) {
       {
         auto const lock = std::scoped_lock{made->mutex_};
         if (grouped && made->set_) {
@@ -866,7 +902,7 @@ public:
         }
       }
     }
-    if (agent && grant && made && !made->refused_) {
+    if ((agent || taking) && grant && made && !made->refused_) {
       // Whatever runs live starts from the earlier run's worktree base, even when nothing was answered.
       if (auto const ready =
               capabilities::agent_run::advance(scope_of(context), *grant, _settings.agent_, made->base_, std::nullopt);
@@ -888,13 +924,18 @@ auto install(engine::runtime::runtime_options& options, configuration settings) 
   auto const choices = std::make_shared<start_choices::reader>(source);
   for (auto& each : options.capabilities_) {
     auto const& name = each->descriptor().name_;
-    if (name != "agent.run" && name != "turn.call") {
+    if (name != "agent.run" && name != "turn.call" && name != take_capability) {
       continue;
     }
     // A capability that declares no admission is refused, not passed over.
     auto declared = capability::require_declared(each);
     if (!declared) {
       return std::unexpected(declared.error());
+    }
+    if (name == take_capability) {
+      // A take names no model: it is wrapped for the run's earlier calls only.
+      each = std::make_shared<resuming>(std::move(*declared), choices, settings);
+      continue;
     }
     auto models = model_override::wrap_chosen(
         std::move(*declared),

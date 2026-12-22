@@ -368,6 +368,22 @@ auto table_missing(sqlite3* connection, std::string_view table) -> std::expected
   return true;
 }
 
+/// Whether @p table has a column @p column: a store written before a migration added it does not.
+auto column_present(sqlite3* connection, std::string_view table, std::string_view column) -> std::expected<bool, error> {
+  sqlite::statement statement;
+  auto const        arguments = std::array<argument, 2>{table, column};
+  if (auto prepared =
+          prepare(connection, statement, "select 1 from pragma_table_info(?1) where name = ?2", arguments, "look for a column");
+      !prepared) {
+    return std::unexpected(storage(prepared.error()));
+  }
+  auto const code = sqlite3_step(statement.get());
+  if (code != SQLITE_ROW && code != SQLITE_DONE) {
+    return std::unexpected(storage(sqlite::sqlite_error(connection, "look for a column")));
+  }
+  return code == SQLITE_ROW;
+}
+
 auto handle_of(database& target) -> std::expected<sqlite3*, error> {
   auto* const connection = target.native_handle();
   if (connection == nullptr) {
@@ -5601,6 +5617,16 @@ auto put_call_state(database& target, call_state_row const& row) -> std::expecte
   if (row.sequence_ == 0 || row.sequence_ > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
     return invalid("sequence must be at least 1");
   }
+  if (row.source_run_id_.has_value() != row.source_activity_id_.has_value()) {
+    return invalid("the source run and the source activity come together");
+  }
+  for (auto const* source : {&row.source_run_id_, &row.source_activity_id_}) {
+    if (*source) {
+      if (auto problem = token_problem(**source, max_identifier_bytes)) {
+        return invalid(std::format("source {}", *problem));
+      }
+    }
+  }
   auto const connection = handle_of(target);
   if (!connection) {
     return std::unexpected(connection.error());
@@ -5624,10 +5650,11 @@ auto put_call_state(database& target, call_state_row const& row) -> std::expecte
   if (auto inserted =
           execute(*connection,
                   "insert into call_states (root_run_id, run_id, activity_id, base_commit, state_commit, store_path, "
-                  "sequence, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                  "sequence, recorded_at_ms, source_run_id, source_activity_id) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                   {std::string_view{row.root_run_id_}, std::string_view{row.run_id_}, std::string_view{row.activity_id_},
                    std::string_view{row.base_commit_}, std::string_view{row.state_commit_}, std::string_view{row.store_path_},
-                   static_cast<std::int64_t>(row.sequence_), row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_},
+                   static_cast<std::int64_t>(row.sequence_), row.recorded_at_ms_ == 0 ? now_ms() : row.recorded_at_ms_,
+                   nullable(row.source_run_id_), nullable(row.source_activity_id_)},
                   "record a call state");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -5643,20 +5670,30 @@ auto call_states(database& source, std::string_view root_run_id) -> std::expecte
   if (!connection) {
     return std::unexpected(connection.error());
   }
-  return query_rows_in<call_state_row>(
-      *connection, "call_states",
-      "select root_run_id, run_id, activity_id, base_commit, state_commit, store_path, sequence, recorded_at_ms from "
+  // A store written before migration 0018 has no source columns: its rows have no source.
+  auto const named = column_present(*connection, "call_states", "source_run_id");
+  if (!named) {
+    return std::unexpected(named.error());
+  }
+  auto const sources = *named ? std::string_view{"source_run_id, source_activity_id"} : std::string_view{"null, null"};
+  auto const select  = std::format(
+      "select root_run_id, run_id, activity_id, base_commit, state_commit, store_path, sequence, recorded_at_ms, {} from "
       "call_states where root_run_id = ?1 order by sequence, run_id, activity_id",
-      {root_run_id}, "read the call states of a run", [](sqlite3_stmt* row) -> std::expected<call_state_row, error> {
-        return call_state_row{.root_run_id_    = column_text(row, 0),
-                              .run_id_         = column_text(row, 1),
-                              .activity_id_    = column_text(row, 2),
-                              .base_commit_    = column_text(row, 3),
-                              .state_commit_   = column_text(row, 4),
-                              .store_path_     = column_text(row, 5),
-                              .sequence_       = static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
-                              .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
-      });
+      sources);
+  return query_rows_in<call_state_row>(*connection, "call_states", select, {root_run_id}, "read the call states of a run",
+                                       [](sqlite3_stmt* row) -> std::expected<call_state_row, error> {
+                                         return call_state_row{.root_run_id_  = column_text(row, 0),
+                                                               .run_id_       = column_text(row, 1),
+                                                               .activity_id_  = column_text(row, 2),
+                                                               .base_commit_  = column_text(row, 3),
+                                                               .state_commit_ = column_text(row, 4),
+                                                               .store_path_   = column_text(row, 5),
+                                                               .sequence_ =
+                                                                   static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
+                                                               .recorded_at_ms_     = sqlite3_column_int64(row, 7),
+                                                               .source_run_id_      = optional_text(row, 8),
+                                                               .source_activity_id_ = optional_text(row, 9)};
+                                       });
 }
 
 auto put_resume_note(database& target, resume_note_row const& row) -> std::expected<void, error> {

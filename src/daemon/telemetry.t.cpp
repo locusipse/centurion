@@ -1878,18 +1878,18 @@ TEST_CASE("a state commit's span names the confinement git ran under and no path
   auto const commit = std::string(40, 'c');
   auto const parent = std::string(40, 'd');
   auto const runner = [&](std::vector<std::string> const& arguments, states::environment const&, std::chrono::milliseconds,
-                          states::confinement const&) -> std::optional<std::string> {
+                          states::confinement const&) -> std::optional<states::git_result> {
     auto const has = [&](std::string_view word) { return std::ranges::find(arguments, word) != arguments.end(); };
     if (has("write-tree")) {
-      return tree;
+      return states::git_result{.exit_ = 0, .out_ = tree};
     }
     if (has("rev-parse")) {
-      return base;
+      return states::git_result{.exit_ = 0, .out_ = base};
     }
     if (has("commit-tree")) {
-      return commit;
+      return states::git_result{.exit_ = 0, .out_ = commit};
     }
-    return std::string{};
+    return states::git_result{.exit_ = 0, .out_ = {}};
   };
   fake_collector collector;
   {

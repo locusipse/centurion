@@ -988,4 +988,260 @@ TEST_CASE("the place of the states a resumed run has set is kept by replacing th
   REQUIRE(static_cast<bool>(again >> place));
   CHECK(place == 7);
 }
+
+namespace {
+
+/// Writes @p text to @p path, which may be new.
+void put(std::filesystem::path const& path, std::string_view text) {
+  std::filesystem::create_directories(path.parent_path());
+  auto out = std::ofstream{path, std::ios::binary | std::ios::trunc};
+  out << text;
+}
+
+/// The scope of an isolated call that kept its worktree, made in @p root's tree after a call that shares the root's.
+struct kept_call {
+  runner::scope                   where_;
+  std::optional<contract::result> done_;
+};
+
+auto isolated_call(fixture const& f, std::string const& root, std::string const& prompt) -> kept_call {
+  auto out  = kept_call{.where_ = fixture::scope(root), .done_ = std::nullopt};
+  auto done = runner::run(out.where_, f.call(prompt), f.limits(8), f.settings_);
+  REQUIRE(done);
+  REQUIRE(done->outcome_ == outcome::completed);
+  REQUIRE(done->workspace_);
+  REQUIRE(done->workspace_->kept_);
+  out.done_ = std::move(*done);
+  return out;
+}
+
+/// The root's worktree after a call that shares it: the worktree exists, and an isolated call is cut from it.
+auto root_tree(fixture const& f, std::string const& root) -> std::filesystem::path {
+  REQUIRE(runner::run(fixture::scope(root), f.call("ok-text", false), f.limits(8), f.settings_));
+  return f.worktrees_ / root;
+}
+
+} // namespace
+
+TEST_CASE("a take brings an isolated call's kept work into the root's worktree, recorded in the run's own store",
+          "[host][agent][isolated][take]") {
+  auto const f      = fixture{};
+  auto const root   = uuid();
+  auto const tree   = root_tree(f, root);
+  auto const before = f.repository_state();
+  auto const call   = isolated_call(f, root, "edit-file-a");
+  // The root's worktree changes on its own meanwhile: a file of its own, which the take keeps.
+  put(tree / "OTHER.txt", "the root's own\n");
+  auto const index = std::filesystem::path{f.git(tree.string(), "rev-parse --git-dir")} / "index";
+  auto const own   = slurp(index);
+
+  auto const taking = fixture::scope(root);
+  auto const taken  = runner::take(taking, f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE(taken);
+  CHECK(taken->outcome_ == runner::take_outcome::taken);
+  CHECK(taken->kept_commit_ == call.done_->workspace_->head_commit_);
+  CHECK(taken->base_commit_ == call.done_->workspace_->base_commit_);
+  CHECK(taken->files_ == 1);
+  CHECK(taken->sequence_ > 0);
+  CHECK(taken->store_ == f.store(root));
+  CHECK(taken->worktree_base_ == f.git(f.repository_.string(), "rev-parse HEAD"));
+  CHECK(slurp(tree / "A.txt") == "written by A.txt\n");
+  CHECK(slurp(tree / "OTHER.txt") == "the root's own\n");
+  // The state is a merge of the worktree's own state and the kept one, named by the take's activity, and the worktree's
+  // own index was not touched.
+  auto const store = f.store(root);
+  auto const state = taken->state_commit_;
+  REQUIRE(state.size() == 40);
+  CHECK(f.in_store(store, "rev-parse " + state + "^2") == taken->kept_commit_);
+  CHECK(f.in_store(store, "rev-parse refs/centurion/states/" + taking.activity_id_) == state);
+  CHECK(f.in_store(store, "rev-parse refs/centurion/worktree") == state);
+  CHECK(f.in_store(store, "show " + state + ":A.txt") == "written by A.txt");
+  CHECK(f.in_store(store, "show " + state + ":OTHER.txt") == "the root's own");
+  CHECK(slurp(index) == own);
+  CHECK(f.git(tree.string(), "status --porcelain --untracked-files=all") == "?? A.txt\n?? OTHER.txt");
+  // The kept worktree and its ref are as they were, and the repository gained no object and no ref.
+  CHECK(std::filesystem::is_directory(call.done_->workspace_->path_));
+  CHECK(f.in_store(store, "rev-parse refs/centurion/calls/" + call.where_.activity_id_) == taken->kept_commit_);
+  CHECK(f.repository_state() == before);
+  CHECK(f.git(f.repository_.string(), "cat-file -e " + state + " 2>&1; echo $?").ends_with("1"));
+}
+
+TEST_CASE("a take of work that conflicts with the root's worktree fails and leaves everything as it was",
+          "[host][agent][isolated][take]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  auto const tree = root_tree(f, root);
+  auto const call = isolated_call(f, root, "edit-files");
+  // The root added a line to NOTES.md in the same place the kept work did.
+  put(tree / "NOTES.md", "notes\nthe root's line\n");
+  auto const status   = f.git(tree.string(), "status --porcelain --untracked-files=all");
+  auto const store    = f.store(root);
+  auto const refs     = f.in_store(store, "for-each-ref");
+  auto const sequence = slurp(f.worktrees_ / (root + ".sequence"));
+  auto const before   = f.repository_state();
+
+  auto const taken = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE_FALSE(taken);
+  CHECK(taken.error().kind_ == runner::take_failure_kind::conflict);
+  CHECK(taken.error().conflicts_ == std::vector<std::string>{"NOTES.md"});
+  CHECK(slurp(tree / "NOTES.md") == "notes\nthe root's line\n");
+  CHECK_FALSE(std::filesystem::exists(tree / "NEW.txt"));
+  CHECK(f.git(tree.string(), "status --porcelain --untracked-files=all") == status);
+  // Nothing was recorded: no state, no place in the order, and the kept work is as it was.
+  CHECK(f.in_store(store, "for-each-ref") == refs);
+  CHECK(slurp(f.worktrees_ / (root + ".sequence")) == sequence);
+  CHECK(std::filesystem::is_directory(call.done_->workspace_->path_));
+  CHECK(f.repository_state() == before);
+  // Taking it again fails the same way.
+  auto const again = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE_FALSE(again);
+  CHECK(again.error().kind_ == runner::take_failure_kind::conflict);
+}
+
+TEST_CASE("taking the same work twice changes nothing the second time, and a take made again is the same commit",
+          "[host][agent][isolated][take]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  auto const tree = root_tree(f, root);
+  auto const call = isolated_call(f, root, "edit-file-a");
+
+  auto const first = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE(first);
+  REQUIRE(first->outcome_ == runner::take_outcome::taken);
+  auto const sequence = slurp(f.worktrees_ / (root + ".sequence"));
+
+  // The work is in the worktree: taking it again changes no file, and the worktree's own state is the take's state, in a place of
+  // its own.
+  auto const second = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE(second);
+  CHECK(second->outcome_ == runner::take_outcome::unchanged);
+  CHECK(second->files_ == 0);
+  CHECK(second->sequence_ > first->sequence_);
+  CHECK(second->kept_commit_ == first->kept_commit_);
+  CHECK(slurp(f.worktrees_ / (root + ".sequence")) != sequence);
+  CHECK(f.in_store(f.store(root), "rev-parse refs/centurion/worktree") == second->state_commit_);
+  CHECK(slurp(tree / "A.txt") == "written by A.txt\n");
+
+  // A take made again after the worktree went back to what it was is the same commit: the author and the date are fixed.
+  std::filesystem::remove(tree / "A.txt");
+  auto const retried = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE(retried);
+  CHECK(retried->outcome_ == runner::take_outcome::taken);
+  CHECK(retried->state_commit_ == first->state_commit_);
+}
+
+TEST_CASE("a take of a call that kept nothing, or that is not this root's, is refused", "[host][agent][isolated][take]") {
+  auto const f     = fixture{};
+  auto const root  = uuid();
+  auto const other = uuid();
+  root_tree(f, root);
+  root_tree(f, other);
+  auto const mine   = isolated_call(f, root, "edit-file-a");
+  auto const theirs = isolated_call(f, other, "edit-file-b");
+  // An isolated call that changed nothing has its worktree removed and keeps no ref.
+  auto const removed = fixture::scope(root);
+  REQUIRE(runner::run(removed, f.call("ok-text"), f.limits(8), f.settings_));
+  auto const refs = f.in_store(f.store(root), "for-each-ref");
+
+  for (auto const& id : {uuid(), theirs.where_.activity_id_, removed.activity_id_}) {
+    CAPTURE(id);
+    auto const taken = runner::take(fixture::scope(root), f.repository_, f.settings_, id);
+    REQUIRE_FALSE(taken);
+    CHECK(taken.error().kind_ == runner::take_failure_kind::nothing_kept);
+  }
+  // Nothing but a UUID names a call, so no ref name is built out of a path.
+  for (auto const* id : {"", "../x", "refs/centurion/calls/x", "a b"}) {
+    CAPTURE(id);
+    auto const taken = runner::take(fixture::scope(root), f.repository_, f.settings_, id);
+    REQUIRE_FALSE(taken);
+    CHECK(taken.error().kind_ == runner::take_failure_kind::nothing_kept);
+  }
+  CHECK(f.in_store(f.store(root), "for-each-ref") == refs);
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "B.txt"));
+  // A root with no store at all has nothing kept either, and no store is made for it.
+  auto const empty = uuid();
+  auto const none  = runner::take(fixture::scope(empty), f.repository_, f.settings_, mine.where_.activity_id_);
+  REQUIRE_FALSE(none);
+  CHECK(none.error().kind_ == runner::take_failure_kind::nothing_kept);
+  CHECK_FALSE(std::filesystem::exists(f.store(empty)));
+  // The origin is checked as a call's is: only an installed bundle takes.
+  auto script        = fixture::scope(root);
+  script.origin_     = "script";
+  auto const refused = runner::take(script, f.repository_, f.settings_, mine.where_.activity_id_);
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().kind_ == runner::take_failure_kind::failed);
+  CHECK_FALSE(std::filesystem::exists(f.worktrees_ / root / "A.txt"));
+}
+
+TEST_CASE("a take is refused while a process of the root's calls could not be ended, and writes nothing",
+          "[host][agent][isolated][take]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  auto const tree = root_tree(f, root);
+  auto const call = isolated_call(f, root, "edit-file-a");
+  auto const refs = f.in_store(f.store(root), "for-each-ref");
+
+  SECTION("a process the leftover file names is still there") {
+    put(f.worktrees_ / (root + ".leftover"), std::to_string(::getpid()) + "\n");
+  }
+  SECTION("the marker of an unread leader is beside the worktree") {
+    put(std::filesystem::path{tree.string() + ".unread"}, "");
+  }
+  auto const taken = runner::take(fixture::scope(root), f.repository_, f.settings_, call.where_.activity_id_);
+  REQUIRE_FALSE(taken);
+  CHECK(taken.error().kind_ == runner::take_failure_kind::worktree_busy);
+  CHECK_FALSE(std::filesystem::exists(tree / "A.txt"));
+  CHECK(f.in_store(f.store(root), "for-each-ref") == refs);
+}
+
+TEST_CASE("a take that finds the worktree changed on a path it changes leaves the worktree as it is",
+          "[host][agent][isolated][take]") {
+  auto const f     = fixture{};
+  auto const root  = uuid();
+  auto const tree  = root_tree(f, root);
+  auto const call  = isolated_call(f, root, "edit-files");
+  auto const calls = f.in_store(f.store(root), "for-each-ref refs/centurion/calls");
+  // A call that shares the worktree writes NOTES.md after the take recorded it and before the take sets it.
+  auto settings                 = f.settings_;
+  settings.before_take_restore_ = [&] { put(tree / "NOTES.md", "changed in between\n"); };
+
+  auto const taken = runner::take(fixture::scope(root), f.repository_, settings, call.where_.activity_id_);
+  REQUIRE_FALSE(taken);
+  CHECK(taken.error().kind_ == runner::take_failure_kind::worktree_changed);
+  CHECK(slurp(tree / "NOTES.md") == "changed in between\n");
+  CHECK_FALSE(std::filesystem::exists(tree / "NEW.txt"));
+  // The refs name the state the worktree is in, not the merge that was never set.
+  CHECK(f.in_store(f.store(root), "for-each-ref refs/centurion/calls") == calls);
+  CHECK(f.in_store(f.store(root), "ls-tree -r --name-only refs/centurion/worktree").find("NEW.txt") == std::string::npos);
+
+  // A path the take does not change may change meanwhile, and the take keeps it.
+  settings.before_take_restore_ = [&] { put(tree / "ELSEWHERE.txt", "kept\n"); };
+  put(tree / "NOTES.md", "notes\n");
+  auto const again = runner::take(fixture::scope(root), f.repository_, settings, call.where_.activity_id_);
+  REQUIRE(again);
+  CHECK(slurp(tree / "NEW.txt") == "a new file\n");
+  CHECK(slurp(tree / "ELSEWHERE.txt") == "kept\n");
+}
+
+TEST_CASE("the kept work of several isolated calls is taken one after another, in the order the takes are made",
+          "[host][agent][isolated][take]") {
+  auto const f    = fixture{};
+  auto const root = uuid();
+  auto const tree = root_tree(f, root);
+  // Both are cut from the same state, as the items of one parallel group are, and edit disjoint files.
+  auto const first  = isolated_call(f, root, "edit-file-a");
+  auto const second = isolated_call(f, root, "edit-file-b");
+
+  auto const one = runner::take(fixture::scope(root), f.repository_, f.settings_, first.where_.activity_id_);
+  auto const two = runner::take(fixture::scope(root), f.repository_, f.settings_, second.where_.activity_id_);
+  REQUIRE(one);
+  REQUIRE(two);
+  CHECK(slurp(tree / "A.txt") == "written by A.txt\n");
+  CHECK(slurp(tree / "B.txt") == "written by B.txt\n");
+  CHECK(two->sequence_ > one->sequence_);
+  // The second take's state is the worktree's, with the first take's work in it, and the second kept state as its other parent.
+  CHECK(f.in_store(f.store(root), "rev-parse " + two->state_commit_ + "^2") == second.done_->workspace_->head_commit_);
+  CHECK(f.in_store(f.store(root), "show " + two->state_commit_ + ":A.txt") == "written by A.txt");
+  CHECK(f.in_store(f.store(root), "show " + two->state_commit_ + ":B.txt") == "written by B.txt");
+}
 #endif
