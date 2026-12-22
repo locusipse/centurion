@@ -192,16 +192,22 @@ void worktree(std::string_view action);
 
 /// What ending an agent call's processes found.
 struct processes_end {
-  std::string      vendor_;                 ///< The call's vendor.
-  std::size_t      found_{};                ///< The processes of the call that were found, once each.
-  std::vector<int> left_{};                 ///< The ids of those still there after they were signalled.
-  bool             leftover_marked_{false}; ///< The root's `.leftover` file was written.
-  bool             unread_marked_{false};   ///< The worktree's `.unread` marker was written.
+  std::string              vendor_;                 ///< The call's vendor.
+  std::size_t              found_{};                ///< The processes of the call that were found, once each.
+  std::vector<int>         left_{};                 ///< The ids of those still there after they were signalled.
+  bool                     leftover_marked_{false}; ///< The root's `.leftover` file was written.
+  bool                     unread_marked_{false};   ///< The worktree's `.unread` marker was written.
+  std::vector<std::string> found_by_{};   ///< How each found process was named: `group`, `session`, `responsible`, `descendant`.
+  std::string              mark_{"none"}; ///< How the call's processes were named: `responsibility`, `descendant` or `none`.
+  std::string anchor_{"not_used"};        ///< What became of the call's anchor: `kept`, `lost`, `unread`, `failed`, `not_used`.
+  std::string fallback_{};                ///< Why the call has no anchor when it could have had one; empty when it has.
 };
 
-/// Logs `agent call processes ended` in the call's span, with how many processes were found, ended and left over, the ids of
-/// those left over and the markers written (a warning when any is left over or the leader could not be read), and counts
-/// them in `centurion.agent.call_processes` by vendor and state.
+/// Logs `agent call processes ended` in the call's span, with how many processes were found, ended and left over, how each was
+/// named (`found_by`, as `group:N,session:N,responsible:N,descendant:N`), the call's `mark` and `anchor`, the ids of those left
+/// over and the markers written, and counts them in `centurion.agent.call_processes` by vendor and state, the found ones also by
+/// how they were named. It is a warning when any is left over, the leader or the anchor could not be read, or on macOS the call
+/// was not started through an anchor.
 /// @param context The call.
 /// @param end What ending found.
 void call_processes_ended(engine::capability::capability_context const& context, processes_end const& end);

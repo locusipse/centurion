@@ -538,6 +538,11 @@ export struct ended_processes {
   std::vector<int> left_{};                 ///< Those still there after they were signalled.
   bool             leftover_marked_{false}; ///< The root's `.leftover` file was written.
   bool             unread_marked_{false};   ///< The worktree's `.unread` marker was written.
+  /// How each found process was named, in the order they were found: `group`, `session`, `responsible` or `descendant`.
+  std::vector<std::string> found_by_{};
+  std::string              mark_{"none"}; ///< How the call's processes were named: `responsibility`, `descendant` or `none`.
+  std::string anchor_{"not_used"};        ///< What became of the call's anchor: `kept`, `lost`, `unread`, `failed` or `not_used`.
+  std::string fallback_{};                ///< Why the call has no anchor when it could have had one; empty when it has.
 };
 
 /// The activity's result. `parse` fills the vendor part; the runner fills the rest.
