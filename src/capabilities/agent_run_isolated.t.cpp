@@ -714,6 +714,48 @@ TEST_CASE("without the anchor program a call tracks descendants and says so", "[
   }
 }
 
+// An anchor program that cannot start the call (the system refuses the disclaim, the report cannot be written, the program
+// cannot be run) is no reason to fail the call: the vendor never ran, so the call is started again, once, with its descendants
+// watched instead, and the log says why.
+TEST_CASE("a call whose anchor cannot start runs again with its descendants watched", "[host][agent][isolated]") {
+  struct broken {
+    char const* name_;
+    char const* script_;
+  };
+  for (auto const& what : {broken{"reports a failed step", "#!/bin/sh\nprintf 'failed disclaim 1\\n' >\"$3\"\nexit 127\n"},
+                           broken{"ends without a report", "#!/bin/sh\nexit 3\n"}}) {
+    CAPTURE(what.name_);
+    auto f = fixture{};
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+    auto const program = f.root() / "broken-anchor";
+    {
+      auto out = std::ofstream(program);
+      out << what.script_;
+    }
+    REQUIRE(::chmod(program.c_str(), 0755) == 0);
+    f.settings_.call_anchor_ = program;
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
+    f.settings_.end_process_ = only_left_perl(f.root() / "pids", since, sent);
+    auto const result        = runner::run(fixture::scope(uuid()), f.call("leave-session", false), f.limits(), f.settings_);
+    REQUIRE(result);
+    CHECK(result->outcome_ == outcome::completed);
+    REQUIRE(result->processes_);
+    CHECK(result->processes_->mark_ == "descendant");
+    CHECK(result->processes_->anchor_ == "not_used");
+    CHECK(result->processes_->fallback_ == "anchor_failed");
+    CHECK_FALSE(result->processes_->unread_marked_);
+    auto pids = std::ifstream{f.root() / "pids"};
+    auto left = 0;
+    REQUIRE((pids >> left));
+    for (auto wait = 0; wait < 60 && ::kill(static_cast<pid_t>(left), 0) == 0; ++wait) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    }
+    CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
+    CHECK(*sent == std::vector<int>{left});
+  }
+}
+
 // What ending a call's processes found is reported with the result, for the host's log: how many it found, which it could not
 // end and whether it wrote the marker that holds the root's worktrees. Here nothing is signalled, so what the call left is
 // left; the terminal may have ended the group itself first, so the report is checked against what it says, not for a count.
