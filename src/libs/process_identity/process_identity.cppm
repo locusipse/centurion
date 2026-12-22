@@ -26,4 +26,18 @@ export [[nodiscard]] auto responsible_for(int pid) -> std::optional<int>;
 /// @return Whether it can.
 export [[nodiscard]] auto responsibility_available() -> bool;
 
+/// What the system says of a live process at one look: who it is, where it began and which group, session and process hold it.
+export struct reading {
+  std::uint64_t      unique_{};      ///< The system's unique id of the process.
+  std::int64_t       start_us_{};    ///< When it began, in microseconds since the epoch.
+  int                group_{};       ///< Its process group.
+  int                session_{};     ///< Its session.
+  std::optional<int> responsible_{}; ///< The process the system holds responsible for it, when it says.
+};
+
+/// Reads @p pid in one look, so that its parts belong to one process even when its id is taken by another a moment later.
+/// @param pid A process id.
+/// @return What the system says; none where it says nothing, the process is gone or it has ended and awaits its parent.
+export [[nodiscard]] auto read(int pid) -> std::optional<reading>;
+
 } // namespace centurion::process_identity

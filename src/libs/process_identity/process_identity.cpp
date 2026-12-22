@@ -7,6 +7,7 @@ module;
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 
 module centurion.process_identity;
@@ -71,6 +72,31 @@ auto responsible_for(int pid) -> std::optional<int> {
   static_cast<void>(pid);
 #endif
   return std::nullopt;
+}
+
+auto read(int pid) -> std::optional<reading> {
+#if defined(__APPLE__)
+  constexpr auto zombie = 5U;
+  auto           info   = proc_bsdinfo{};
+  if (pid <= 1 || ::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info) ||
+      info.pbi_status == zombie) {
+    return std::nullopt;
+  }
+  auto const unique  = unique_id(pid);
+  auto const session = ::getsid(static_cast<pid_t>(pid));
+  if (!unique || session < 0) {
+    return std::nullopt;
+  }
+  return reading{.unique_      = *unique,
+                 .start_us_    = static_cast<std::int64_t>(info.pbi_start_tvsec) * 1'000'000 +
+                                 static_cast<std::int64_t>(info.pbi_start_tvusec),
+                 .group_       = static_cast<int>(info.pbi_pgid),
+                 .session_     = static_cast<int>(session),
+                 .responsible_ = responsible_for(pid)};
+#else
+  static_cast<void>(pid);
+  return std::nullopt;
+#endif
 }
 
 auto responsibility_available() -> bool {
