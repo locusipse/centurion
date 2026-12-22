@@ -53,6 +53,8 @@ agent call that completed, the commit that holds its worktree's state and the
 store that keeps it. `resume_notes` says per call why nothing answered it, keeps the place of
 each miss so another process continues the same prefix, and marks a state a
 parallel sibling may have touched (`mixed_state`); `centurion run metrics`
-lists them. A reused call also gets a `call_states` row for the resumed run. A reused call
+lists them. A reused call also gets a `call_states` row for the resumed run, with `source_run_id` and
+`source_activity_id` naming the call of the earlier run that answered it (both null for a state the run made
+itself). A `workspace.take` call writes a `call_states` row too: the worktree after the merge. A reused call
 is a `model_calls` row with implementation `reuse`, cost 0 and the run and
 activity it was taken from.

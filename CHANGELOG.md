@@ -4,6 +4,18 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `wf.take(workspace)` merges the work an isolated call kept into the root run's
+  shared worktree. It calls the new activity `centurion.take@1` over the new
+  capability `workspace.take` (a `{repository}` grant, installed bundles only),
+  sending the isolated call's id and nothing else. The merge is a three-way
+  `git merge-tree` in the root's own store, under the root's lock, with no
+  attribute file read; the repository gains nothing and the kept worktree is not
+  read. A conflict changes nothing and ends the run `take_conflict`; so do
+  `take_nothing_kept`, `take_worktree_busy`, `take_worktree_changed` and
+  `take_failed`. A resumed run answers a take from the earlier run and sets the
+  worktree to its state. Migration `0018` adds `source_run_id` and
+  `source_activity_id` to `call_states`, which name the call of the earlier run
+  that answered a state. Translated scripts take nothing.
 - **Breaking:** `process.exec` admits installed bundles only. A `centurion script
   run` that grants `process.exec` still starts, and its first call now fails with
   the new code `exec_admission_refused`, as the other capabilities that touch the

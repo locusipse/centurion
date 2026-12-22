@@ -416,8 +416,9 @@ work. `reply.workspace` (the second value of `wf.agent`) holds
 keeps it, with `head_commit`, `ref` (`refs/centurion/calls/<activity id>`) and
 `store`, the root run's own bare repository of states (`states/<root run id>.git`,
 beside the worktrees root): the commit is there and not in the repository, so
-a later call cannot `git merge` it, and the owner takes kept work by hand. A
-call that did not change its worktree has it removed. A `wf.parallel`
+a later call cannot `git merge` it, so the workflow takes it with `wf.take`
+(below), or the owner takes it by hand. A call that did not change its worktree
+has it removed. A `wf.parallel`
 with an isolated item runs every item through `centurion-agent-call@3`
 (`library/agent-call-v3`, installed beside `library/agent-call`), and its
 fourth return value, `workspaces`, holds each isolated item's `reply.workspace`. The
@@ -426,13 +427,30 @@ grant needs `isolated_worktrees`, the most worktrees one root run may make
 it the call ends the run `agent_input_refused`. The bundle needs
 `lua-5.5-v11`.
 
+`wf.take(workspace)` brings the work an isolated call kept into the root's
+shared worktree: pass it the `workspace` of that call's reply. It calls
+`centurion.take@1` under the key `phase-N.take-M` and needs a `workspace.take` grant
+(`{repository}`, as `agent.run` has it) in the bundle's manifest. The host merges the
+kept commit with the shared worktree, three ways against the state the isolated call
+began from, in the root's own store; it writes no object or ref in the repository.
+It returns `{outcome, kept_commit, base_commit, state_commit, files}`, with `outcome`
+`"taken"` or `"unchanged"` (the worktree already held the work). A `nil` workspace
+and a call that kept nothing return `{outcome = "nothing_kept"}` and make no call.
+A merge that conflicts changes nothing and ends the run `take_conflict`, whose
+message names the call and the paths in conflict; `take_nothing_kept`,
+`take_worktree_busy`, `take_worktree_changed` and `take_failed` end it the same
+way. Take in the order you write: `for _, w in ipairs(workspaces) do wf.take(w) end`
+for the `workspaces` of a `wf.parallel`. The kept worktree stays after a take.
+`wf.take` is refused in a parallel thunk (`take_in_thunk`), and a `workspace` that is
+not a table is `invalid_take`.
+
 What ends the run through `workflow.fail`, so the code and the log reach the
 record: an activity failure of a call (`agent_input_refused`,
 `agent_admission_refused`, `capability_not_granted`, `effect_outcome_unknown`,
 `attempt_timed_out`), with the cause's code and the call's key; a child that settled other than `completed`, as `parallel_child_failed`
 with its item, status and error; and a library refusal (`invalid_options`,
 `unsupported_option`, `invalid_prompt`, `invalid_thunks`, `invalid_phase`,
-`invalid_log`, `agent_in_thunk`, `invalid_defaults`, and the gate, steering and changes codes below). An engine limit ends the run directly with
+`invalid_log`, `agent_in_thunk`, `invalid_defaults`, `invalid_take`, `take_in_thunk`, and the gate, steering and changes codes below). An engine limit ends the run directly with
 the engine's own error and without the library's logs and phase: the attempt
 ceiling's `resource_exhausted` and `run_deadline_exceeded` on a sequential
 `agent` call (inside `parallel` they fail the child, so the run ends with
