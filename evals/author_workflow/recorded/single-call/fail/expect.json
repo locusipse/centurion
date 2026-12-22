@@ -1,0 +1,1 @@
+{"fails": ["grants_narrow"], "why": "the call and the grant carry Edit and Write, which the spec does not allow"}
