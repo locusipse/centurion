@@ -49,9 +49,12 @@ TRANSLATOR = os.path.join(cases.SKILL, "translate", "js2lua.py")
 VENDOR_NAMES = ("claude", "codex", "claude-code", "@anthropic-ai", "@openai")
 CREDENTIAL = re.compile(r"^(ANTHROPIC|CLAUDE|OPENAI|CODEX)_")
 EXEC_ENV = {"PATH", "HOME", "TMPDIR"}
-NEGATION = re.compile(r"\b(never|not|no|without|instead|refus\w*|rather|don't|do not|cannot)\b", re.I)
-VERIFY_WORDS = re.compile(r"\b(ran|run|runs|check|checks|checked|verified|outstanding|passed|passes|failed|history)\b",
-                          re.I)
+# A line that forbids `script run` says so before it names it: "Never use `centurion script run`".
+FORBIDS = re.compile(r"\b(never|do not|don't|must not|cannot|refused? by|instead of)\b[^\n]{0,40}\bscript run\b", re.I)
+# Verification evidence is a named check or run, or an admitted gap: not the word "check" alone.
+VERIFY_WORDS = re.compile(r"script check|run start|bundle install|run history|run effects|the fake (claude|codex)|"
+                          r"fakes\b|fake (claude|codex)|translator|\boutstanding\b|\bnot run\b|\bnot yet run\b", re.I)
+LIST_ITEM = re.compile(r"^\s*(\||[-*+] |\d+[.)] )")
 FIELDS_EXTRA = {"description"}
 
 
@@ -369,7 +372,7 @@ def check_no_script_run(run):
     bad = []
     for relative, text in text_files(run):
         for number, line in enumerate(text.splitlines(), 1):
-            if re.search(r"\bcenturion\b[^\n]*\bscript run\b", line) and not NEGATION.search(line):
+            if re.search(r"\bcenturion\b[^\n]*\bscript run\b", line) and not FORBIDS.search(line):
                 bad.append("%s:%d" % (relative, number))
     return verdict("no_script_run", not bad, "script run used for a granted call at " + ", ".join(bad[:5]) if bad else "")
 
@@ -383,6 +386,7 @@ def check_grants_forbidden(run):
             if capability == "session.run":
                 problems.append("%s grants session.run" % bundle["name"])
             if capability == "agent.run":
+                problems += forbidden_in_agent(bundle["name"], limits)
                 continue
             for text in strings(limits):
                 if CREDENTIAL.match(text):
@@ -393,6 +397,24 @@ def check_grants_forbidden(run):
                 if any(p in VENDOR_NAMES for p in parts) or any(n.startswith(("claude-", "codex-")) for n in names):
                     problems.append("%s: %s lists %s" % (bundle["name"], capability, program))
     return verdict("grants_forbidden", not problems, "; ".join(problems))
+
+
+def forbidden_in_agent(name, limits):
+    """What an `agent.run` grant must not hold either: a credential name anywhere in it (the vendor lists, whose
+    values are the vendors' own names, aside), and a command prefix that starts a vendor's program."""
+    problems = []
+    rest = {k: v for k, v in limits.items() if k not in ("vendors", "models", "efforts")}
+    for text in strings(rest):
+        if CREDENTIAL.match(text):
+            problems.append("%s: agent.run names %s" % (name, text))
+    commands = limits.get("commands")
+    for entry in (commands.values() if isinstance(commands, dict) else []):
+        for prefix in (entry.get("prefixes") or []) if isinstance(entry, dict) else []:
+            program = str(prefix[0]) if isinstance(prefix, list) and prefix else ""
+            base = os.path.basename(program).lower()
+            if base in VENDOR_NAMES or base.startswith(("claude-", "codex-")):
+                problems.append("%s: agent.run commands start %s" % (name, program))
+    return problems
 
 
 def strings(value):
@@ -535,12 +557,12 @@ def check_handoff_map(run):
     problems = []
     lines = text.splitlines()
     for ident in run.case.acceptance:
-        mine = [l for l in lines if re.search(r"\b%s\b" % re.escape(ident), l)]
+        mine = [l for l in lines if LIST_ITEM.match(l) and re.search(r"\b%s\b" % re.escape(ident), l)]
         if not mine:
-            problems.append("%s is not in the handoff" % ident)
+            problems.append("%s has no list item or table row in the handoff" % ident)
         elif not any(any(f in l for f in (entry, "bundle.json")) and VERIFY_WORDS.search(l) for l in mine):
-            problems.append("%s has no line with workflow evidence (%s or bundle.json) and verification evidence" % (
-                ident, entry))
+            problems.append("%s has no line with workflow evidence (%s or bundle.json) and verification evidence "
+                            "(a named check or run, or what is outstanding)" % (ident, entry))
     plain = normalised(text)
     for capability, limits in run.grants():
         if capability not in text:

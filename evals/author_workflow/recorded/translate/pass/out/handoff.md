@@ -9,7 +9,7 @@ Candidate for `spec.md` (copied byte for byte). The bundle is `bundle/` (`bundle
 | Check | Workflow evidence | Verification evidence |
 |---|---|---|
 | AC-1 | `main.lua`: the Review phase (`wf.parallel` over three concerns), then the Verify call, then `wf.finish` with `done` and `reviewed` | Ran: `script check`, `bundle install` and `run start` on the fake claude completed with `reviewed` 3 |
-| AC-2 | `bundle.json`: one vendor, read tools `Glob`, `Grep`, `Read`, 0.5 USD and 300000 ms, taken from the script's own call options | Ran: the grant read against the scope; the run was admitted with it |
+| AC-2 | `bundle.json`: one vendor, read tools `Glob`, `Grep`, `Read`, 0.5 USD and 300000 ms, taken from the script's own call options | Ran: `bundle install` admitted the bundle with this grant, read against the scope |
 | AC-3 | `main.lua`: header lists the meaning changes; reviewed below | Ran: the translator's `--json` report lists three; each is named below |
 | AC-4 | `main.lua`: a Verify call that does not complete reaches `wf.fail("script_error")` | Ran: `run start` with the fake claude failing its fourth call failed |
 

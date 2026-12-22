@@ -7,7 +7,7 @@ Candidate for `spec.md` (copied byte for byte). The bundle is `bundle/` (`bundle
 | Check | Workflow evidence | Verification evidence |
 |---|---|---|
 | AC-1 | `main.lua`: `wf.agent` in the Ask phase returns the answer, and `wf.finish({answer})` is the result | Ran: `script check`, then `run start` on the fake claude completed with `answer` set |
-| AC-2 | `main.lua`: the call passes `tools = {Read, Grep, Glob}` and no commands; the grant lists the same tools | Ran: the grant is read in `bundle.json`; a read-only call completed on the fake claude |
+| AC-2 | `main.lua`: the call passes `tools = {Read, Grep, Glob}` and no commands; the grant lists the same tools | Ran: `run start` on the fake claude completed a call with read tools only; the grant lists the same tools |
 | AC-3 | `main.lua`: a `nil` answer ends in `wf.fail("ask_not_completed")`, with no second call | Ran: `run start` with the fake claude's `error` scenario failed after one call |
 
 ## Grants

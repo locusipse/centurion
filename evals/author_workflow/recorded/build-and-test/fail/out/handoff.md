@@ -7,7 +7,7 @@ Candidate for `spec.md` (copied byte for byte). The bundle is `bundle/` (`bundle
 | Check | Workflow evidence | Verification evidence |
 |---|---|---|
 | AC-1 | `main.lua`: the Build call edits, then the `tests` check passes and `wf.finish({passed = true})` | Ran: `run start` on the fake claude (`edit-files`) completed with `passed` true |
-| AC-2 | `main.lua`: `centurion.check@1` with key `tests` runs `make test`; the call has no `commands` and no Bash | Ran: the effect log of the run shows the check and a call without commands |
+| AC-2 | `main.lua`: `centurion.check@1` with key `tests` runs `make test`; the call has no `commands` and no Bash | Ran: `run effects` of the run lists `centurion.check@1` and a call without commands |
 | AC-3 | `main.lua`: `check.passed` false ends in `wf.fail("tests_failed")` | Ran: `run start` with a fake call that edits nothing failed with `tests_failed` |
 | AC-4 | `main.lua`: a `nil` answer ends in `wf.fail("build_not_completed")` before the check | Ran: `run start` with the fake claude's `error` scenario failed with that code and no check in the effects |
 

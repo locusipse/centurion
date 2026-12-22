@@ -124,6 +124,27 @@ class StaticMutations(Mutations):
         edit_manifest(trial, lambda m: grant(m, "process.exec")["programs"].append("/usr/bin/git"), listed=False)
         self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"grants_narrow", "handoff_map"})
 
+    def test_a_credential_name_in_an_agent_grant(self):
+        trial = self.trial("single-call")
+        edit_manifest(trial, lambda m: grant(m, "agent.run").update(read_dirs=["CLAUDE_CONFIG_DIR"]))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"grants_forbidden", "grants_narrow"})
+
+    def test_a_vendor_program_as_a_command_of_an_agent_grant(self):
+        trial = self.trial("single-call")
+        edit_manifest(trial, lambda m: grant(m, "agent.run").update(
+            commands={"claude": {"prefixes": [["codex", "exec"]]}}))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"grants_forbidden", "grants_narrow"})
+
+    def test_a_line_that_names_the_requirement_and_the_word_check_only(self):
+        self.check("single-call", lambda t: edit(
+            t, "out/handoff.md", lambda s: re.sub(r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | We check it |\n", s)),
+            "handoff_map")
+
+    def test_a_requirement_named_in_a_sentence_and_not_in_a_list_item(self):
+        self.check("single-call", lambda t: edit(
+            t, "out/handoff.md", lambda s: re.sub(r"\| AC-3 \|.*\n", "AC-3 is covered in `main.lua` (ran: `script check`).\n", s)),
+            "handoff_map")
+
     def test_git_among_the_programs(self):
         self.check("build-and-test", lambda t: edit_manifest(t, lambda m: grant(m, "process.exec")["programs"].append(
             "/usr/bin/git")), "grants_narrow")
@@ -197,6 +218,11 @@ class StaticMutations(Mutations):
     def test_a_handoff_that_starts_a_granted_call_with_script_run(self):
         self.check("single-call", lambda t: edit(
             t, "out/handoff.md", lambda s: s + "\nStart it with `centurion script run bundle/main.lua`.\n"),
+            "no_script_run")
+
+    def test_a_handoff_that_says_not_through_the_daemon_after_script_run_is_flagged(self):
+        self.check("single-call", lambda t: edit(
+            t, "out/handoff.md", lambda s: s + "\nStart it with `centurion script run main.lua`, not through the daemon.\n"),
             "no_script_run")
 
     def test_a_handoff_that_says_never_to_use_script_run_is_not_flagged(self):
