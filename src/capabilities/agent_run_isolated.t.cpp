@@ -648,6 +648,16 @@ TEST_CASE("a call past its deadline ends the anchor's processes, then the anchor
   REQUIRE(result->processes_);
   CHECK(result->processes_->anchor_ == "kept");
   CHECK(result->processes_->found_by_ == std::vector<std::string>{"responsible"});
+  // The process is named with when it began and how it ended, and the call's processes were listed by the anchor's
+  // responsibility.
+  REQUIRE(result->processes_->processes_.size() == 1);
+  CHECK(result->processes_->processes_.front().pid_ == left);
+  CHECK(result->processes_->processes_.front().found_by_ == "responsible");
+  CHECK(result->processes_->processes_.front().end_ == "signalled");
+  CHECK(result->processes_->processes_.front().start_ms_ >=
+        std::chrono::duration_cast<std::chrono::milliseconds>(since.time_since_epoch()).count());
+  CHECK(result->processes_->observed_ == "polled");
+  CHECK_FALSE(std::ranges::any_of(result->processes_->gone_, [&](auto const& each) { return each.pid_ == left; }));
   CHECK_FALSE(still_there(reported_anchor(f, where)));
 }
 
@@ -702,6 +712,11 @@ TEST_CASE("without the anchor program a call tracks descendants and says so", "[
     CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
     CHECK(*sent == std::vector<int>{left});
     CHECK(result->processes_->found_by_ == std::vector<std::string>{"descendant"});
+    REQUIRE(result->processes_->processes_.size() == 1);
+    CHECK(result->processes_->processes_.front().pid_ == left);
+    CHECK(result->processes_->processes_.front().found_by_ == "descendant");
+    CHECK(result->processes_->processes_.front().end_ == "signalled");
+    CHECK(result->processes_->observed_ == "tracked");
     // The process is the test's own: end it only if it is shown to have begun after the test did and to be perl.
     auto info = proc_bsdinfo{};
     if (::kill(static_cast<pid_t>(left), 0) == 0 &&
