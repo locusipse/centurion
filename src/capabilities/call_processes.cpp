@@ -472,7 +472,8 @@ struct tracker::state {
         // Watch first: a fork after the registration is reported, and the listing below finds the ones before it.
         static_cast<void>(watch(child));
         if (auto const unique = unique_id(child)) {
-          auto const mark = identity{child, *unique};
+          auto const info = bsd_info(child);
+          auto const mark = identity{child, *unique, info ? began_at(*info) : 0};
           if (!std::ranges::contains(seen_, mark)) {
             seen_.push_back(mark);
           }
