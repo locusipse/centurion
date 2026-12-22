@@ -792,7 +792,9 @@ TEST_CASE("a refused command is logged and counted with the layer that refused i
     auto const claude    = tel::observe(as_open(std::make_shared<scripted_agent>(
         std::format(R"({{"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
                     R"("commands":[{{"command":"cat /tmp/{0}","exit_code":null,"status":"denied"}},)"
-                    R"({{"command":"make test","exit_code":0,"status":"ran"}}],"commands_truncated":false,"tools":[]}})",
+                    R"({{"command":"make test","exit_code":0,"status":"ran"}},)"
+                    R"({{"command":"cp /tmp/{0}/secret {0}-secret","exit_code":2,"status":"failed"}}],)"
+                    R"("commands_truncated":false,"tools":[]}})",
                     planted))));
     auto const codex     = tel::observe(as_open(std::make_shared<scripted_agent>(std::format(
         R"({{"outcome":"completed","vendor":"codex","model":"codex-test","permission_denials":[],)"
@@ -819,9 +821,11 @@ TEST_CASE("a refused command is logged and counted with the layer that refused i
   CHECK(sandbx->attributes_.at("vendor") == "codex");
   auto const* exited = find_item(logs, "agent run exited", "vendor", "claude");
   REQUIRE(exited != nullptr);
-  CHECK(exited->attributes_.at("tool_uses") == "2");
+  CHECK(exited->attributes_.at("tool_uses") == "3");
   CHECK(exited->attributes_.at("tool_denials") == "1");
   CHECK(bash->span_id_ == exited->span_id_);
+  // A failed command is no refusal, and its text is as absent as a refused one's.
+  CHECK(find_item(logs, "agent command failed", "vendor", "claude") != nullptr);
   auto metrics = std::string{};
   for (auto const& request : requests) {
     if (request.path_ == "/v1/metrics") {
@@ -1443,7 +1447,8 @@ auto allowed_labels() -> std::map<std::string, std::set<std::string>, std::less<
           {"centurion.agent.duration", {"vendor", "model", "kind", "outcome"}},
           {"centurion.agent.tool_denials", {"vendor", "tool", "layer"}},
           {"centurion.agent.calls_reused", {"vendor", "model"}},
-          {"centurion.agent.call_processes", {"vendor", "state"}},
+          {"centurion.agent.call_processes", {"vendor", "state", "found_by"}},
+          {"centurion.agent.command_failures", {"vendor", "sandbox"}},
           {"centurion.agent.admission_refusals", {"vendor", "refusal"}},
           {"centurion.sandbox.calls", {"vendor", "sandbox"}},
           {"centurion.exec.failures", {"activity_type", "reason"}},
@@ -1910,4 +1915,206 @@ TEST_CASE("a state commit's span names the confinement git ran under and no path
   CHECK_FALSE(has_point(points, "centurion.sandbox.calls", {{"vendor", "host"}}));
   std::error_code error;
   fs::remove_all(where, error);
+}
+
+// A command the sandbox stopped inside an allowed call leaves a failed command and no refusal. The host cannot tell which layer
+// stopped it, so it says so: the record names the command by its place in the call, never by its text.
+TEST_CASE("a failed command is logged with an unknown layer and not a denial", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const claude    = tel::observe(as_open(std::make_shared<canned>(
+        "agent.run",
+        std::format(R"({{"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
+                    R"("commands":[{{"command":"make test","exit_code":0,"status":"ran"}},)"
+                    R"({{"command":"launchctl submit /tmp/{0}","exit_code":1,"status":"failed"}}],)"
+                    R"("commands_truncated":false,"tools":[]}})",
+                    planted),
+        [](cap::capability_context const& context) { tel::sandboxed(context, tel::agent_sandbox("claude", true, 0, 0)); })));
+    auto const codex     = tel::observe(as_open(std::make_shared<canned>(
+        "agent.run",
+        std::format(R"({{"outcome":"completed","vendor":"codex","model":"codex-test","permission_denials":[],)"
+                    R"("commands":[{{"command":"launchctl submit /tmp/{0}","exit_code":null,"status":"failed"}}],)"
+                    R"("commands_truncated":false}})",
+                    planted),
+        [](cap::capability_context const& context) { tel::sandboxed(context, tel::agent_sandbox("codex", false, 0, 0)); })));
+    auto const bare      = tel::observe(as_open(std::make_shared<canned>(
+        "agent.run",
+        R"({"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
+        R"("commands":[{"command":"false","exit_code":1,"status":"failed"}],"commands_truncated":false,"tools":[]})")));
+    REQUIRE(call_agent(*claude, "", 1).has_value());
+    REQUIRE(call_agent(*codex, "", 2).has_value());
+    REQUIRE(call_agent(*bare, "", 3).has_value());
+  }
+  auto const requests = collector.requests();
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+    CHECK_FALSE(request.body_.contains("launchctl"));
+    CHECK_FALSE(request.body_.contains("/tmp/"));
+  }
+  auto const logs   = items_of(requests, "/v1/logs");
+  auto const spans  = items_of(requests, "/v1/traces");
+  auto const points = points_of(requests);
+  CHECK(find_item(logs, "agent tool denied", "run_id", root) == nullptr);
+  auto const* claude_failed = find_item(logs, "agent command failed", "vendor", "claude");
+  REQUIRE(claude_failed != nullptr);
+  CHECK(claude_failed->severity_ == "info");
+  CHECK(claude_failed->attributes_.at("run_id") == root);
+  CHECK(claude_failed->attributes_.at("attempt_id") == "attempt-1");
+  CHECK(claude_failed->attributes_.at("index") == "1");
+  CHECK(claude_failed->attributes_.at("exit_code") == "1");
+  CHECK(claude_failed->attributes_.at("sandbox") == "claude_sandbox");
+  CHECK(claude_failed->attributes_.at("layer") == "unknown");
+  auto const* exited = find_item(logs, "agent run exited", "tool_uses", "2");
+  REQUIRE(exited != nullptr);
+  CHECK(exited->attributes_.at("tool_denials") == "0");
+  CHECK(claude_failed->span_id_ == exited->span_id_);
+  auto const* codex_failed = find_item(logs, "agent command failed", "vendor", "codex");
+  REQUIRE(codex_failed != nullptr);
+  CHECK(codex_failed->attributes_.at("index") == "0");
+  CHECK_FALSE(codex_failed->attributes_.contains("exit_code"));
+  CHECK(codex_failed->attributes_.at("sandbox") == "codex_profile");
+  CHECK(codex_failed->attributes_.at("layer") == "unknown");
+  auto const* bare_failed = find_item(logs, "agent command failed", "sandbox", "none");
+  REQUIRE(bare_failed != nullptr);
+  auto const* span = find_item(spans, std::string{tel::capability_span}, "position", "1");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("commands_failed") == "1");
+  CHECK(span->span_id_ == claude_failed->span_id_);
+  CHECK(has_point(points, "centurion.agent.command_failures", {{"vendor", "claude"}, {"sandbox", "claude_sandbox"}}));
+  CHECK(has_point(points, "centurion.agent.command_failures", {{"vendor", "codex"}, {"sandbox", "codex_profile"}}));
+  CHECK(has_point(points, "centurion.agent.command_failures", {{"vendor", "claude"}, {"sandbox", "none"}}));
+  CHECK_FALSE(has_point(points, "centurion.agent.tool_denials", {{"vendor", "claude"}}));
+  check_label_sets(points);
+}
+
+// A call answered from an earlier run launched nothing: the earlier call's failed commands are not this call's.
+TEST_CASE("a reused call logs no failed command", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const agent     = tel::observe(as_open(std::make_shared<canned>(
+        "agent.run",
+        R"({"outcome":"completed","vendor":"claude","model":"claude-test","permission_denials":[],)"
+        R"("commands":[{"command":"false","exit_code":1,"status":"failed"}],"commands_truncated":false,"tools":[]})",
+        [](cap::capability_context const& context) { tel::reused(context, "earlier-run"); })));
+    REQUIRE(call_agent(*agent, "", 4).has_value());
+  }
+  auto const requests = collector.requests();
+  auto const logs     = items_of(requests, "/v1/logs");
+  CHECK(find_item(logs, "agent call reused", "source_run_id", "earlier-run") != nullptr);
+  CHECK(find_item(logs, "agent command failed", "run_id", root) == nullptr);
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, std::string{tel::capability_span}, "capability", "agent.run");
+  REQUIRE(span != nullptr);
+  CHECK_FALSE(span->attributes_.contains("commands_failed"));
+  CHECK_FALSE(has_point(points_of(requests), "centurion.agent.command_failures", {}));
+}
+
+// Each process the host ended is named on the record: its id, how it was found, when it began and how it ended, as numbers
+// and closed words. A call of more than 32 gives the first 32 and says how many were left out.
+TEST_CASE("agent call processes ended names its processes", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    context.position_    = 2;
+    auto many            = tel::processes_end{.vendor_ = "claude", .found_ = 33, .mark_ = "responsibility", .anchor_ = "kept"};
+    for (auto index = 0; index < 33; ++index) {
+      many.entries_.push_back({.pid_ = 1000 + index, .found_by_ = "responsible", .start_ms_ = 5000 + index, .end_ = "signalled"});
+    }
+    tel::call_processes_ended(context, many);
+    context.position_ = 3;
+    tel::call_processes_ended(
+        context, {.vendor_  = "codex",
+                  .found_   = 3,
+                  .left_    = {2002},
+                  .entries_ = {{.pid_ = 2001, .found_by_ = "group", .start_ms_ = 11, .end_ = "signalled"},
+                               {.pid_ = 2002, .found_by_ = "session", .start_ms_ = 22, .end_ = "left"},
+                               {.pid_ = 2003, .found_by_ = "descendant", .start_ms_ = 33, .end_ = "gone_before_signal"}}});
+  }
+  auto const  logs = items_of(collector.requests(), "/v1/logs");
+  auto const* big  = find_item(logs, "agent call processes ended", "vendor", "claude");
+  REQUIRE(big != nullptr);
+  auto const listed = big->attributes_.at("processes");
+  CHECK(std::ranges::count(listed, ',') == 31);
+  CHECK(listed.starts_with("1000:responsible:5000:signalled,1001:responsible:5001:signalled,"));
+  CHECK(listed.ends_with("1031:responsible:5031:signalled"));
+  CHECK_FALSE(listed.contains("1032:"));
+  CHECK(big->attributes_.at("processes_omitted") == "1");
+  auto const* few = find_item(logs, "agent call processes ended", "vendor", "codex");
+  REQUIRE(few != nullptr);
+  CHECK(few->attributes_.at("processes") == "2001:group:11:signalled,2002:session:22:left,2003:descendant:33:gone_before_signal");
+  CHECK(few->attributes_.at("processes_omitted") == "0");
+  CHECK(few->attributes_.at("left_pids") == "2002");
+}
+
+// A process the host saw during the call and found gone at the sweep is listed apart from the ones it ended, with how it
+// saw it, and counted in its own state.
+TEST_CASE("agent call processes ended lists processes gone before the sweep", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    context.position_    = 2;
+    tel::call_processes_ended(context, {.vendor_   = "claude",
+                                        .mark_     = "responsibility",
+                                        .anchor_   = "kept",
+                                        .gone_     = {{.pid_ = 3001, .seen_by_ = "polled", .start_ms_ = 44},
+                                                      {.pid_ = 3002, .seen_by_ = "polled", .start_ms_ = 55}},
+                                        .observed_ = "polled",
+                                        .poll_ms_  = 7});
+    context.position_ = 3;
+    tel::call_processes_ended(context, {.vendor_ = "codex", .mark_ = "none"});
+  }
+  auto const  requests = collector.requests();
+  auto const  logs     = items_of(requests, "/v1/logs");
+  auto const* polled   = find_item(logs, "agent call processes ended", "vendor", "claude");
+  REQUIRE(polled != nullptr);
+  CHECK(polled->attributes_.at("gone") == "3001:polled:44,3002:polled:55");
+  CHECK(polled->attributes_.at("gone_omitted") == "0");
+  CHECK(polled->attributes_.at("observed") == "polled");
+  CHECK(polled->attributes_.at("poll_ms") == "7");
+  auto const* none = find_item(logs, "agent call processes ended", "vendor", "codex");
+  REQUIRE(none != nullptr);
+  CHECK(none->attributes_.at("gone").empty());
+  CHECK(none->attributes_.at("observed") == "none");
+  auto const points = points_of(requests);
+  CHECK(has_point(points, "centurion.agent.call_processes", {{"vendor", "claude"}, {"state", "gone"}}));
+  check_label_sets(points);
+}
+
+// Every word on the new fields comes from a closed set: anything else is `other`, and no text reaches the record.
+TEST_CASE("the words of the process record are closed", "[daemon][telemetry]") {
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto       context   = cap::capability_context{};
+    context.run_id_      = std::string{root};
+    context.root_run_id_ = std::string{root};
+    context.attempt_id_  = "attempt-1";
+    tel::call_processes_ended(
+        context, {.vendor_   = "claude",
+                  .entries_  = {{.pid_ = 7, .found_by_ = std::string{planted}, .start_ms_ = 1, .end_ = std::string{planted}}},
+                  .gone_     = {{.pid_ = 8, .seen_by_ = std::string{planted}, .start_ms_ = 2}},
+                  .observed_ = std::string{planted}});
+  }
+  auto const requests = collector.requests();
+  for (auto const& request : requests) {
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto const  logs  = items_of(requests, "/v1/logs");
+  auto const* ended = find_item(logs, "agent call processes ended", "vendor", "claude");
+  REQUIRE(ended != nullptr);
+  CHECK(ended->attributes_.at("processes") == "7:other:1:other");
+  CHECK(ended->attributes_.at("gone") == "8:other:2");
+  CHECK(ended->attributes_.at("observed") == "other");
+  check_label_sets(points_of(requests));
 }

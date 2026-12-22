@@ -31,12 +31,16 @@ namespace centurion::capabilities::call_processes {
 /// A process as the host saw it: its id and the unique id the system gave it when it started. A process id may be taken by
 /// another process once the first has ended; the unique id never is.
 export struct identity {
-  int           pid_{0};    ///< The process id.
-  std::uint64_t unique_{0}; ///< The system's unique id of the process.
+  int           pid_{0};      ///< The process id.
+  std::uint64_t unique_{0};   ///< The system's unique id of the process.
+  std::int64_t  start_us_{0}; ///< When it began, in microseconds since the epoch, when the host read it; 0 when it did not.
 
-  /// Compares both.
-  /// @return Whether both are equal.
-  auto operator==(identity const&) const -> bool = default;
+  /// Compares the process id and the unique id: the start is read from the process and never tells two apart.
+  /// @param other The identity to compare with.
+  /// @return Whether both ids are equal.
+  auto operator==(identity const& other) const -> bool {
+    return pid_ == other.pid_ && unique_ == other.unique_;
+  }
 };
 
 /// How the host named a process as the call's, the first that held in this order.
@@ -49,8 +53,9 @@ export enum class found_by {
 
 /// A process a round selected and how it was named.
 export struct member {
-  int      pid_{0};              ///< The process id.
-  found_by by_{found_by::group}; ///< The mark that named it.
+  int          pid_{0};              ///< The process id.
+  found_by     by_{found_by::group}; ///< The mark that named it.
+  std::int64_t start_us_{0};         ///< When it began, in microseconds since the epoch.
 };
 
 /// How a call's processes are named beyond its group and session.
@@ -69,10 +74,32 @@ export enum class anchor_state {
   failed,   ///< It could not be started, or it could not be ended.
 };
 
+/// How a process of a call ended when the host ended the call's processes.
+export enum class process_end {
+  signalled,          ///< The host signalled it.
+  gone_before_signal, ///< It ended after it was selected and before its signal: it was never signalled.
+  left,               ///< It was still there after the last round.
+};
+
+/// How the host watched a call's processes while the call ran.
+export enum class observation {
+  tracked, ///< It saw the leader's descendants start.
+  polled,  ///< It listed, once a second, the processes the anchor is responsible for.
+  none,    ///< It watched nothing.
+};
+
 /// The word the log and the metrics use for how a process was named.
 /// @param value The value to name.
 /// @return Its word.
 export [[nodiscard]] auto name(found_by value) -> std::string_view;
+/// The word the log and the metrics use for how a process of a call ended.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(process_end value) -> std::string_view;
+/// The word the log and the metrics use for how a call's processes were watched.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(observation value) -> std::string_view;
 /// The word the log and the metrics use for the mark a call used.
 /// @param value The value to name.
 /// @return Its word.
@@ -81,6 +108,13 @@ export [[nodiscard]] auto name(mark value) -> std::string_view;
 /// @param value The value to name.
 /// @return Its word.
 export [[nodiscard]] auto name(anchor_state value) -> std::string_view;
+
+/// A process the host saw during the call and found gone when it looked at the end.
+export struct sighting {
+  int          pid_{0};                ///< The process id it had.
+  std::int64_t start_us_{0};           ///< When it began, in microseconds since the epoch.
+  observation  by_{observation::none}; ///< How the host saw it.
+};
 
 /// What Centurion knows of a call's processes.
 export struct probe {
@@ -99,6 +133,10 @@ export struct probe {
   std::filesystem::path program_{};
   /// The processes the host saw start under the call's leader.
   std::vector<identity> tracked_{};
+  /// The processes the host saw during the call, by `observation_`. They name no process as the call's: `gone` reads them, and
+  /// no round of `end` selects or signals one for being in this list.
+  std::vector<identity> observed_{};
+  observation           observation_{observation::none}; ///< How `observed_` was gathered.
 };
 
 /// The processes of the owner, other than this one, that began between `started_` and `ended_` and are in the call's process
@@ -115,9 +153,12 @@ export [[nodiscard]] auto selected(probe const& what) -> std::vector<member>;
 
 /// What ending a call's processes found and left.
 export struct ending {
-  std::vector<int>      found_;    ///< Every process a round selected, once each, in the order they were first seen.
-  std::vector<found_by> found_by_; ///< How each of `found_` was first named, in the same order.
-  std::vector<int>      left_;     ///< Those still there after the last round.
+  std::vector<sighting>     gone_;     ///< The observed processes that were gone before the first round, apart from those found.
+  std::vector<int>          found_;    ///< Every process a round selected, once each, in the order they were first seen.
+  std::vector<found_by>     found_by_; ///< How each of `found_` was first named, in the same order.
+  std::vector<std::int64_t> start_us_; ///< When each of `found_` began, in microseconds since the epoch, in the same order.
+  std::vector<process_end>  end_;      ///< How each of `found_` ended, in the same order.
+  std::vector<int>          left_;     ///< Those still there after the last round.
 };
 
 /// Signals each process of @p what's call with SIGKILL and looks again, up to five times. Only the processes `members`
@@ -131,6 +172,12 @@ export struct ending {
 /// @return The processes that are still there.
 export [[nodiscard]] auto end(probe const& what, std::function<bool(int)> const& send = {},
                               std::function<void()> const& after_selection = {}) -> std::vector<int>;
+
+/// The processes the host observed during the call, that are no longer there: absent, ended and awaiting their parent, or
+/// holding another unique id now (their process id was taken). It only reads: no process is selected or signalled.
+/// @param what The call's marks.
+/// @return Each observed process that is gone, in the order they were observed.
+export [[nodiscard]] auto gone(probe const& what) -> std::vector<sighting>;
 
 /// Ends the call's processes as `end` does, and also says which it found and how.
 /// @param what The call's marks.
@@ -189,6 +236,42 @@ public:
   /// Stops watching.
   /// @return Every descendant seen, each with the unique id it had.
   [[nodiscard]] auto stop() -> std::vector<identity>;
+
+private:
+  struct state;
+  std::unique_ptr<state> _state;
+};
+
+/// Lists, at an interval, the processes the system holds the call's anchor responsible for, so that one that has ended by the
+/// time the call's processes are looked for can still be told apart from one that never started. It is for observation only:
+/// what it lists names no process as the call's and is never signalled. It waits for the anchor's report to name the anchor,
+/// and starts listing once the anchor is its own responsible process. Only macOS lists a process's responsible process; elsewhere
+/// it lists nothing.
+export class responsibility_poll {
+public:
+  /// What the poll watched.
+  struct watched {
+    std::vector<identity>     seen_{};  ///< Each process the anchor was responsible for, once, at most 4096.
+    std::chrono::milliseconds spent_{}; ///< The time the poll spent listing, in all.
+  };
+
+  /// Starts listing as soon as the report names the anchor.
+  /// @param report The file the anchor writes its identity in.
+  /// @param interval How long to wait between two listings.
+  explicit responsibility_poll(std::filesystem::path report, std::chrono::milliseconds interval = std::chrono::seconds{1});
+  responsibility_poll(responsibility_poll const&)                    = delete;
+  auto operator=(responsibility_poll const&) -> responsibility_poll& = delete;
+  /// Moves the poll.
+  responsibility_poll(responsibility_poll&&) noexcept;
+  /// Moves the poll, stopping this one's.
+  /// @return This poll.
+  auto operator=(responsibility_poll&&) noexcept -> responsibility_poll&;
+  /// Stops listing.
+  ~responsibility_poll();
+
+  /// Stops listing, after one last listing. A second call answers the same.
+  /// @return What was seen and the time spent.
+  [[nodiscard]] auto stop() -> watched;
 
 private:
   struct state;

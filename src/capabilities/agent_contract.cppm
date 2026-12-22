@@ -532,6 +532,21 @@ export struct tool_record {
   std::string                status_;   ///< `ran`, `failed` or `denied`.
 };
 
+/// One process of a call that the host ended, as its telemetry names it: ids, words and a time, never a command or a path.
+export struct ended_process {
+  int          pid_{};      ///< The process id.
+  std::string  found_by_;   ///< How it was named: `group`, `session`, `responsible` or `descendant`.
+  std::int64_t start_ms_{}; ///< When it began, in milliseconds since the epoch.
+  std::string  end_;        ///< How it ended: `signalled`, `gone_before_signal` or `left`.
+};
+
+/// A process the host saw during a call and found gone when it looked for the call's processes.
+export struct gone_process {
+  int          pid_{};      ///< The process id it had.
+  std::string  seen_by_;    ///< How the host saw it: `tracked` or `polled`.
+  std::int64_t start_ms_{}; ///< When it began, in milliseconds since the epoch.
+};
+
 /// What ending a call's processes found, for the host's telemetry. It is not part of the encoded result.
 export struct ended_processes {
   std::size_t      found_{};                ///< The processes of the call's group or session that were found.
@@ -543,6 +558,10 @@ export struct ended_processes {
   std::string              mark_{"none"}; ///< How the call's processes were named: `responsibility`, `descendant` or `none`.
   std::string anchor_{"not_used"};        ///< What became of the call's anchor: `kept`, `lost`, `unread`, `failed` or `not_used`.
   std::string fallback_{};                ///< Why the call has no anchor when it could have had one; empty when it has.
+  std::vector<ended_process> processes_{};      ///< Each found process, in the order they were found.
+  std::vector<gone_process>  gone_{};           ///< The observed processes that were gone at the sweep.
+  std::string                observed_{"none"}; ///< How the processes were watched: `tracked`, `polled` or `none`.
+  std::int64_t               poll_ms_{};        ///< How long the host spent listing the anchor's processes.
 };
 
 /// The activity's result. `parse` fills the vendor part; the runner fills the rest.

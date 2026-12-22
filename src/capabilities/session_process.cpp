@@ -385,6 +385,11 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     auto closed = terminal.close_group(group->group_id_);
     return attempt{{closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown}};
   }
+  // With an anchor the processes it is responsible for are listed from the moment its report names it, for observation only.
+  auto poll = std::optional<call_processes::responsibility_poll>{};
+  if (through) {
+    poll.emplace(profile.report_);
+  }
   auto registration = std::optional<live_terminal::registration>{};
   if (profile.live_ && profile.live_->feed_) {
     registration = profile.live_->feed_->activate(profile.live_->owner_, static_cast<bool>(profile.live_->project_));
@@ -432,7 +437,15 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
                                               .ended_   = ended,
                                               .program_ = through ? profile.anchor_ : std::filesystem::path{}};
   if (tracker) {
-    marks.tracked_ = tracker->stop();
+    marks.tracked_     = tracker->stop();
+    marks.observed_    = marks.tracked_;
+    marks.observation_ = call_processes::observation::tracked;
+  }
+  if (poll) {
+    auto const watched = poll->stop();
+    marks.observed_    = watched.seen_;
+    marks.observation_ = call_processes::observation::polled;
+    result.poll_       = watched.spent_;
   }
   if (through) {
     auto const report       = call_processes::read_report(profile.report_);
@@ -466,8 +479,12 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     auto ending      = call_processes::end_counted(marks, profile.end_process_);
     result.found_    = std::move(ending.found_);
     result.found_by_ = std::move(ending.found_by_);
+    result.start_us_ = std::move(ending.start_us_);
+    result.end_      = std::move(ending.end_);
+    result.gone_     = std::move(ending.gone_);
     result.left_     = std::move(ending.left_);
   }
+  result.observation_ = marks.observation_;
   if (result.anchor_ == call_processes::anchor_state::kept && !call_processes::end_anchor(marks)) {
     result.anchor_ = call_processes::anchor_state::failed;
   }

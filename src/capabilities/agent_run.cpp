@@ -790,6 +790,20 @@ auto record_leftover(roots const& place, scope const& where, session_process::re
   report.mark_     = std::string{call_processes::name(ended.mark_)};
   report.anchor_   = std::string{call_processes::name(ended.anchor_)};
   report.fallback_ = ended.mark_reason_;
+  for (auto index = std::size_t{0}; index < ended.found_.size() && index < ended.end_.size() && index < ended.found_by_.size() &&
+                                    index < ended.start_us_.size();
+       ++index) {
+    report.processes_.push_back({.pid_      = ended.found_[index],
+                                 .found_by_ = std::string{call_processes::name(ended.found_by_[index])},
+                                 .start_ms_ = ended.start_us_[index] / 1000,
+                                 .end_      = std::string{call_processes::name(ended.end_[index])}});
+  }
+  for (auto const& gone : ended.gone_) {
+    report.gone_.push_back(
+        {.pid_ = gone.pid_, .seen_by_ = std::string{call_processes::name(gone.by_)}, .start_ms_ = gone.start_us_ / 1000});
+  }
+  report.observed_ = std::string{call_processes::name(ended.observation_)};
+  report.poll_ms_  = ended.poll_.count();
   if (ended.leader_unread_) {
     auto marker           = std::ofstream{unread_marker(tree), std::ios::app};
     report.unread_marked_ = marker.is_open();

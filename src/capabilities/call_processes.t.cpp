@@ -205,6 +205,18 @@ auto sorted(std::vector<int> pids) -> std::vector<int> {
   return pids;
 }
 
+/// Waits until @p pid has ended, though another process holds it as a zombie: it is gone from the system's list or its status
+/// says so.
+void wait_ended(pid_t pid) {
+  for (auto round = 0; round < 100; ++round) {
+    auto info = proc_bsdinfo{};
+    if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info) || info.pbi_status == 5U) {
+      return;
+    }
+    std::this_thread::sleep_for(20ms);
+  }
+}
+
 void wait_gone(pid_t pid) {
   for (auto round = 0; round < 100; ++round) {
     ::waitpid(pid, nullptr, WNOHANG);
@@ -878,6 +890,254 @@ TEST_CASE("a tracked pid whose unique id changed is not selected", "[host][call_
   marks.tracked_.front().unique_ += 1;
   CHECK(calls::members(marks).empty());
   CHECK(alive(other));
+}
+
+// What ending a call's processes tells about each process it found: when it began and how it ended. One the host signalled is
+// signalled, one that was still there after the last round is left, and one that ended between its selection and its signal,
+// and so was never signalled, is gone before the signal.
+TEST_CASE("ending names each found process with its start time and how it ended", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const family = mine.family();
+  auto       starts = std::map<int, std::int64_t>{};
+  for (auto const pid : family) {
+    starts[pid] = *began(pid);
+  }
+  auto const what  = calls::probe{.group_ = family[0], .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto       taken = false;
+  auto const ended = calls::end_counted(
+      what,
+      [&](int pid) {
+        REQUIRE(mine.ours(pid));
+        if (pid == family[0]) {
+          return mine.kill_ours(pid);
+        }
+        CHECK(pid == family[1]); // the third was gone before any signal
+        return false;
+      },
+      [&] {
+        // The third process ends after the round selected it and before the first signal.
+        if (!taken) {
+          taken = true;
+          REQUIRE(mine.kill_ours(family[2]));
+          wait_ended(family[2]);
+        }
+      });
+  REQUIRE(ended.found_.size() == 3);
+  REQUIRE(ended.start_us_.size() == 3);
+  REQUIRE(ended.end_.size() == 3);
+  auto const outcome = [&](pid_t pid) {
+    auto const at = std::ranges::find(ended.found_, pid);
+    REQUIRE(at != ended.found_.end());
+    auto const index = static_cast<std::size_t>(at - ended.found_.begin());
+    CHECK(ended.start_us_[index] == starts[pid]);
+    return ended.end_[index];
+  };
+  CHECK(outcome(family[0]) == calls::process_end::signalled);
+  CHECK(outcome(family[1]) == calls::process_end::left);
+  CHECK(outcome(family[2]) == calls::process_end::gone_before_signal);
+  CHECK(ended.left_ == std::vector<int>{family[1]});
+  CHECK(calls::name(calls::process_end::signalled) == "signalled");
+  CHECK(calls::name(calls::process_end::gone_before_signal) == "gone_before_signal");
+  CHECK(calls::name(calls::process_end::left) == "left");
+  for (auto const pid : family) {
+    wait_gone(pid);
+  }
+}
+
+// A process the host saw during the call, and finds gone when it sweeps, is told apart from one that never was: it is listed
+// with how it was seen and when it began, and it is never asked to end.
+TEST_CASE("a tracked process that exits before the sweep is gone and never signalled", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const quick  = mine.spawn({.session_ = true});
+  auto const alive1 = mine.spawn({.session_ = true});
+  auto const reused = mine.spawn({.session_ = true});
+  auto const seen   = [&](pid_t pid, std::uint64_t shift = 0) {
+    auto const unique = calls::unique_id(pid);
+    REQUIRE(unique);
+    return calls::identity{pid, *unique + shift, *began(pid)};
+  };
+  auto const watched = std::vector{seen(quick), seen(alive1), seen(reused, 1)};
+  auto const start   = *began(quick);
+  REQUIRE(mine.kill_ours(quick));
+  ::waitpid(quick, nullptr, 0);
+  auto const what = calls::probe{
+      .started_ = before, .ended_ = clock_type::now() + 1h, .observed_ = watched, .observation_ = calls::observation::tracked};
+  auto const ended = calls::end_counted(what, [&](int pid) {
+    FAIL_CHECK("signalled " << pid);
+    return false;
+  });
+  CHECK(ended.found_.empty());
+  REQUIRE(ended.gone_.size() == 2);
+  auto const gone_of = [&](pid_t pid) {
+    return std::ranges::find_if(ended.gone_, [&](calls::sighting const& each) { return each.pid_ == pid; });
+  };
+  REQUIRE(gone_of(quick) != ended.gone_.end());
+  CHECK(gone_of(quick)->start_us_ == start);
+  CHECK(gone_of(quick)->by_ == calls::observation::tracked);
+  // A process id another process took is gone too: its unique id is not the one that was seen.
+  CHECK(gone_of(reused) != ended.gone_.end());
+  CHECK(gone_of(alive1) == ended.gone_.end());
+  CHECK(calls::gone(what).size() == 2);
+  CHECK(alive(alive1));
+  CHECK(alive(reused));
+  CHECK(calls::name(calls::observation::tracked) == "tracked");
+  CHECK(calls::name(calls::observation::polled) == "polled");
+  CHECK(calls::name(calls::observation::none) == "none");
+}
+
+// A signal that fails is not a signal sent: a process the host failed to signal and that ended by itself was never signalled.
+TEST_CASE("a signal that fails is not recorded as sent", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const held   = mine.spawn({.group_ = true});
+  auto const what   = calls::probe{.group_ = held, .started_ = before, .ended_ = clock_type::now() + 1h};
+  auto const ended  = calls::end_counted(what, [&](int pid) {
+    // The system refuses the signal here, and the process ends by itself a moment later.
+    REQUIRE(mine.kill_ours(pid));
+    wait_ended(pid);
+    return false;
+  });
+  REQUIRE(ended.found_ == std::vector<int>{held});
+  CHECK(ended.end_.front() == calls::process_end::gone_before_signal);
+  CHECK(ended.left_.empty());
+}
+
+// The tracker reads each descendant's start when it first sees it, so a tracked process that ended is listed with when it began.
+TEST_CASE("a tracked process that ended is gone with the start time the tracker read", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto       words  = std::vector<std::string>{"/bin/sh", "-c", "/bin/sleep 0.4 & wait"};
+  auto       argv   = std::vector<char*>{};
+  for (auto& word : words) {
+    argv.push_back(word.data());
+  }
+  argv.push_back(nullptr);
+  auto const leader = ::fork();
+  REQUIRE(leader >= 0);
+  if (leader == 0) {
+    ::setsid();
+    ::execv(argv[0], argv.data());
+    ::_exit(126);
+  }
+  mine.add(leader);
+  auto watch = calls::tracker{leader};
+  std::this_thread::sleep_for(1500ms);
+  auto const seen = watch.stop();
+  REQUIRE_FALSE(seen.empty());
+  for (auto const& each : seen) {
+    CHECK(each.start_us_ >= std::chrono::duration_cast<std::chrono::microseconds>(before.time_since_epoch()).count());
+  }
+  auto const what = calls::probe{.started_     = before,
+                                 .ended_       = clock_type::now() + 1h,
+                                 .tracked_     = seen,
+                                 .observed_    = seen,
+                                 .observation_ = calls::observation::tracked};
+  auto const gone = calls::gone(what);
+  REQUIRE_FALSE(gone.empty());
+  for (auto const& each : gone) {
+    CHECK(each.start_us_ > 0);
+    CHECK(each.by_ == calls::observation::tracked);
+  }
+}
+
+TEST_CASE("a process the host never observed is in neither list", "[host][call_processes]") {
+  auto       mine   = started{};
+  auto const before = clock_type::now();
+  auto const quick  = mine.spawn({.session_ = true});
+  auto const other  = mine.spawn({.session_ = true});
+  auto const unique = calls::unique_id(quick);
+  REQUIRE(unique);
+  auto const watched = std::vector{calls::identity{quick, *unique, *began(quick)}};
+  REQUIRE(mine.kill_ours(quick));
+  ::waitpid(quick, nullptr, 0);
+  auto const what = calls::probe{
+      .started_ = before, .ended_ = clock_type::now() + 1h, .observed_ = watched, .observation_ = calls::observation::polled};
+  auto const ended = calls::end_counted(what, [&](int pid) {
+    FAIL_CHECK("signalled " << pid);
+    return false;
+  });
+  CHECK(ended.found_.empty());
+  REQUIRE(ended.gone_.size() == 1);
+  CHECK(ended.gone_.front().pid_ == quick);
+  CHECK(ended.gone_.front().by_ == calls::observation::polled);
+  CHECK(alive(other));
+  // Nothing observed, nothing gone, whoever has ended since.
+  CHECK(calls::gone({.started_ = before, .ended_ = clock_type::now() + 1h}).empty());
+}
+
+// The poll watches the processes the system holds the anchor responsible for, once a second in the host and faster here. It
+// records each with the unique id and the start it had, once, and records no other process.
+TEST_CASE("the responsibility poll records only processes the anchor is responsible for", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(4, 1000), pids));
+  auto const other = mine.spawn({.session_ = true});
+  auto       watch = calls::responsibility_poll{place.path("report"), 20ms};
+  auto const ids   = written(pids, 4);
+  REQUIRE(ids.size() == 4);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  std::this_thread::sleep_for(400ms);
+  auto const watched = watch.stop();
+  for (auto const pid : ids) {
+    CAPTURE(pid);
+    auto const at = std::ranges::find_if(watched.seen_, [&](calls::identity const& each) { return each.pid_ == pid; });
+    REQUIRE(at != watched.seen_.end());
+    CHECK(at->unique_ == calls::unique_id(pid));
+    CHECK(at->start_us_ == began(pid));
+    CHECK(std::ranges::count_if(watched.seen_, [&](calls::identity const& each) { return each.pid_ == pid; }) == 1);
+  }
+  for (auto const& each : watched.seen_) {
+    CHECK(each.pid_ != other);
+    CHECK(each.pid_ != call.probe_.anchor_->pid_);
+    CHECK(calls::responsible_for(each.pid_).value_or(call.probe_.anchor_->pid_) == call.probe_.anchor_->pid_);
+  }
+  CHECK(watched.spent_ >= 0ms);
+  // Stopped again, it answers the same and starts nothing.
+  CHECK(watch.stop().seen_.size() == watched.seen_.size());
+  auto const left = calls::end_counted(call.probe_, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(left.left_.empty());
+  CHECK(calls::end_anchor(call.probe_));
+}
+
+// What the poll saw is for telling what was gone at the sweep: it names no process, so that a process the anchor holds is found
+// only by the marks that found it before.
+TEST_CASE("the poll never selects", "[host][call_processes]") {
+  auto const place = scratch{};
+  auto       mine  = started{};
+  auto const pids  = place.path("pids");
+  auto const call  = start_anchored(mine, place, script_of(detaching_program(2, 1000), pids));
+  auto       watch = calls::responsibility_poll{place.path("report"), 20ms};
+  auto const ids   = written(pids, 2);
+  REQUIRE(ids.size() == 2);
+  for (auto const pid : ids) {
+    mine.add(pid);
+  }
+  std::this_thread::sleep_for(300ms);
+  auto const watched = watch.stop();
+  REQUIRE_FALSE(watched.seen_.empty());
+  // Without the anchor's own mark the polled processes are alive and named by nothing.
+  auto const what = calls::probe{.started_     = clock_type::now() - 1h,
+                                 .ended_       = clock_type::now() + 1h,
+                                 .observed_    = watched.seen_,
+                                 .observation_ = calls::observation::polled};
+  CHECK(calls::members(what).empty());
+  CHECK(calls::selected(what).empty());
+  auto const ended = calls::end_counted(what, [&](int pid) {
+    FAIL_CHECK("signalled " << pid);
+    return false;
+  });
+  CHECK(ended.found_.empty());
+  for (auto const pid : ids) {
+    CHECK(alive(pid));
+  }
+  auto const left = calls::end_counted(call.probe_, [&](int pid) { return mine.kill_ours(pid); });
+  CHECK(left.left_.empty());
+  CHECK(calls::end_anchor(call.probe_));
 }
 
 #else

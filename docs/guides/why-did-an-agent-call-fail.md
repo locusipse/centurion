@@ -46,10 +46,12 @@ call a resumed run answers from the earlier run logs `agent call reused` and
 neither `agent run started` nor `agent run exited`; a call refused or cancelled
 before it launches logs no `agent run started` either). It is followed by
 `agent call processes ended` (how many processes the call left that were
-`found`, `ended` and `left`, with `left_pids` and the `leftover_marker` and
-`unread_marker` written), then one `agent tool denied` per refusal, with the
+`found`, `ended` and `left`, with `left_pids`, each process in `processes` and
+those seen during the call and gone at the sweep in `gone`, and the
+`leftover_marker` and `unread_marker` written), then one `agent tool denied` per refusal, with the
 `layer` that refused it (`permission_rule` or `sandbox`; a refused Bash command
-or a command Codex declined is one), then
+or a command Codex declined is one), then one `agent command failed` per command
+the vendor reported as failed (see below), then
 `agent run exited`, which gives the `outcome` and the counts `tool_uses` and
 `tool_denials`, and how the process ended: `exit_code` (128 + N when signal N
 ended it, so 137 is SIGKILL), `signal`, `ended_by` and `host_pid`, the pid of
@@ -74,9 +76,17 @@ model turn has its own records, `model turn started` and `model turn exited`
 
 In a resumed run `agent run exited` also has `resume_miss`, the reason the
 earlier run did not answer this call. A command the operating system's sandbox
-stopped inside an allowed call has no `agent tool denied` record: the log shows
-only the refusals that were recorded, and says nothing about why another
-command failed. Its failure is in the call's result, as a failed command.
+stopped inside an allowed call has no `agent tool denied` record: it is no
+refusal. A command that exits with a failure, such as a silent exit 1 from
+`launchctl submit` under Claude's sandbox, logs `agent command failed` (info)
+with `index`, the command's place in the call's commands, its `exit_code` when
+the vendor gave one, the `sandbox` the call ran under and `layer=unknown`. The
+host reads the vendor's result and not the system's sandbox log, so it cannot
+say which layer stopped the command, or whether any did: a command can fail for
+its own reasons. The command's text is never logged: read it from the call's
+result, as the command at that `index`. The counter
+`centurion.agent.command_failures` counts them by vendor and sandbox, and the
+span has `commands_failed`. A call answered from an earlier run logs none.
 
 A call ended by `host_stop` in a run nobody cancelled was run by another
 process that stopped: every process that runs a database's work claims any
@@ -94,7 +104,8 @@ and `host_pid` as its log record, and in a resumed run `reused` (true, with
 `resume_miss`, for one that ran live after a miss). The span also has the call's usage under the GenAI names (`gen_ai.usage.*`),
 `cost_usd`, `billing`, `num_turns`, `implementation` and `vendor_session_id`;
 for an agent call, which sandbox applied (`sandbox` is `claude_sandbox`,
-`codex_profile` or `none`), whether its commands could reach the network
+`codex_profile` or `none`), how many of its commands failed (`commands_failed`, when
+any did), whether its commands could reach the network
 (`network`), how many directories the grant let it read (`read_dirs`) and its
 commands were denied (`deny_read`) and the grant's workflow (`grant`); and
 `error_code` when the call failed. It is a child of the attempt's span, so the
