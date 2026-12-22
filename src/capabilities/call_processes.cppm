@@ -49,8 +49,9 @@ export enum class found_by {
 
 /// A process a round selected and how it was named.
 export struct member {
-  int      pid_{0};              ///< The process id.
-  found_by by_{found_by::group}; ///< The mark that named it.
+  int          pid_{0};              ///< The process id.
+  found_by     by_{found_by::group}; ///< The mark that named it.
+  std::int64_t start_us_{0};         ///< When it began, in microseconds since the epoch.
 };
 
 /// How a call's processes are named beyond its group and session.
@@ -69,10 +70,21 @@ export enum class anchor_state {
   failed,   ///< It could not be started, or it could not be ended.
 };
 
+/// How a process of a call ended when the host ended the call's processes.
+export enum class process_end {
+  signalled,          ///< The host signalled it.
+  gone_before_signal, ///< It ended after it was selected and before its signal: it was never signalled.
+  left,               ///< It was still there after the last round.
+};
+
 /// The word the log and the metrics use for how a process was named.
 /// @param value The value to name.
 /// @return Its word.
 export [[nodiscard]] auto name(found_by value) -> std::string_view;
+/// The word the log and the metrics use for how a process of a call ended.
+/// @param value The value to name.
+/// @return Its word.
+export [[nodiscard]] auto name(process_end value) -> std::string_view;
 /// The word the log and the metrics use for the mark a call used.
 /// @param value The value to name.
 /// @return Its word.
@@ -115,9 +127,11 @@ export [[nodiscard]] auto selected(probe const& what) -> std::vector<member>;
 
 /// What ending a call's processes found and left.
 export struct ending {
-  std::vector<int>      found_;    ///< Every process a round selected, once each, in the order they were first seen.
-  std::vector<found_by> found_by_; ///< How each of `found_` was first named, in the same order.
-  std::vector<int>      left_;     ///< Those still there after the last round.
+  std::vector<int>          found_;    ///< Every process a round selected, once each, in the order they were first seen.
+  std::vector<found_by>     found_by_; ///< How each of `found_` was first named, in the same order.
+  std::vector<std::int64_t> start_us_; ///< When each of `found_` began, in microseconds since the epoch, in the same order.
+  std::vector<process_end>  end_;      ///< How each of `found_` ended, in the same order.
+  std::vector<int>          left_;     ///< Those still there after the last round.
 };
 
 /// Signals each process of @p what's call with SIGKILL and looks again, up to five times. Only the processes `members`

@@ -163,6 +163,18 @@ auto name(found_by value) -> std::string_view {
   return "group";
 }
 
+auto name(process_end value) -> std::string_view {
+  switch (value) {
+  case process_end::signalled:
+    return "signalled";
+  case process_end::gone_before_signal:
+    return "gone_before_signal";
+  case process_end::left:
+    return "left";
+  }
+  return "left";
+}
+
 auto name(mark value) -> std::string_view {
   switch (value) {
   case mark::responsibility:
@@ -221,7 +233,8 @@ auto selected(probe const& what) -> std::vector<member> {
   auto const valid = anchor_ok(*call, what);
   for (auto const pid : pids) {
     if (auto const by = named(*call, what, valid, pid)) {
-      out.push_back({pid, *by});
+      auto const info = bsd_info(pid);
+      out.push_back({pid, *by, info ? began_at(*info) : 0});
     }
   }
 #else
@@ -259,6 +272,9 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
       if (!std::ranges::contains(seen.found_, entry.pid_)) {
         seen.found_.push_back(entry.pid_);
         seen.found_by_.push_back(entry.by_);
+        seen.start_us_.push_back(entry.start_us_);
+        // Until a signal is sent it ended before it: a process that is still there after the last round is `left`.
+        seen.end_.push_back(process_end::gone_before_signal);
       }
     }
     if (after_selection) {
@@ -272,10 +288,17 @@ auto end_counted(probe const& what, std::function<bool(int)> const& send, std::f
       }
 #endif
       static_cast<void>(signal(entry.pid_));
+      seen.end_[static_cast<std::size_t>(std::ranges::find(seen.found_, entry.pid_) - seen.found_.begin())] =
+          process_end::signalled;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds{20 * round});
   }
   seen.left_ = members(what);
+  for (auto const pid : seen.left_) {
+    if (auto const at = std::ranges::find(seen.found_, pid); at != seen.found_.end()) {
+      seen.end_[static_cast<std::size_t>(at - seen.found_.begin())] = process_end::left;
+    }
+  }
   return seen;
 }
 
