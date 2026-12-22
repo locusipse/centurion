@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "name": "review-js",
+  "version": 1,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": true,
+    "required": {}
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "grants": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "@REPO@",
+        "vendors": [
+          "claude"
+        ],
+        "models": {
+          "claude": [
+            "haiku"
+          ]
+        },
+        "efforts": {
+          "claude": [
+            "low"
+          ]
+        },
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 300000,
+        "tools": [
+          "Glob",
+          "Grep",
+          "Read"
+        ]
+      }
+    }
+  ]
+}
