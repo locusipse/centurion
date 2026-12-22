@@ -23,8 +23,8 @@ export struct options {
   std::function<std::optional<std::filesystem::path>(std::string_view)> worktree_for_root_run_{};
 };
 
-/// Builds the capability, with default `once` and implementation `real`. It is open to every origin, for a reason it records:
-/// whether a generated workflow may run granted commands is undecided.
+/// Builds the capability, with default `once` and implementation `real`. Only an installed bundle may call it: a call from a
+/// generated workflow, such as a script run, fails with `exec_admission_refused`.
 /// @param settings How it is built.
 /// @return The capability, ready to register.
 export [[nodiscard]] auto make_capability(options settings = {}) -> std::shared_ptr<capability::declared_capability>;

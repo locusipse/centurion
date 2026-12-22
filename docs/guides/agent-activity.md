@@ -30,9 +30,9 @@ closes the models, efforts, tools (Read, Grep, Glob, Edit, Write), a budget of
 at most 20 USD and a deadline of at most 1,500,000 ms. Each call must lie
 within it. Only an installed bundle is admitted: a `script run` that asks for
 the grant starts and then fails at the call with `agent_admission_refused`.
-Most capabilities refuse a script run this way, each with its own code;
-`process.exec` and `clock` do not check the origin, and whether they should is
-undecided, so do not rely on a script run being served by them.
+Every capability that touches the world refuses a script run this way, each
+with its own code, `process.exec` too (`exec_admission_refused`). Only `clock`,
+which reads the time and nothing else, is open to a script run.
 
 **Run.** Install the bundle and start it with its input. `--local` runs it in
 this process, so no daemon is needed. A start that waits in-process runs the

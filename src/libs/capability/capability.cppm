@@ -246,6 +246,8 @@ concept runs_with_pool = has_pool<D> && requires(D& d, engine::capability::capab
 /// - `bad_grant_message`, a `std::string_view`: the message of a refused grant at call time. Without it, the message of an
 ///   installed-bundles-only capability is "the <name> grant is not valid", and an open capability's is the parser's text
 ///   (code `invalid_grant`).
+/// - `bad_grant_code`, a `std::string_view`: the code of a refused grant at call time, in place of the admission code of an
+///   installed-bundles-only capability. Without a `bad_grant_message` the message is then the parser's text.
 /// - `check_grant(std::string_view)`: the start-time check of a grant, returning `std::expected<void, std::string>`, in
 ///   place of parsing the limits (which gives "<name> limits refused: <why>").
 /// - `verify_grant(limits const&)`: a check of the parsed limits that only a start makes, such as that a directory exists;
@@ -285,14 +287,22 @@ export template <definition D> class declared final : public declared_capability
       auto const message = [&]() -> std::string {
         if constexpr (requires { D::bad_grant_message; }) {
           return std::string{D::bad_grant_message};
-        } else if constexpr (installed_only) {
+        } else if constexpr (installed_only && !requires { D::bad_grant_code; }) {
           return std::format("the {} grant is not valid", _definition.descriptor().name_);
         } else {
           return why;
         }
       }();
-      return std::unexpected(
-          failure(installed_only ? std::string{D::admission_policy.code()} : std::string{"invalid_grant"}, message));
+      auto const code = [&]() -> std::string {
+        if constexpr (requires { D::bad_grant_code; }) {
+          return std::string{D::bad_grant_code};
+        } else if constexpr (installed_only) {
+          return std::string{D::admission_policy.code()};
+        } else {
+          return "invalid_grant";
+        }
+      }();
+      return std::unexpected(failure(code, message));
     };
     if constexpr (reads_text_limits<D>) {
       auto const text = engine::json::minify(limits);

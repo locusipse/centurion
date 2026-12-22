@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Breaking:** `process.exec` admits installed bundles only. A `centurion script
+  run` that grants `process.exec` still starts, and its first call now fails with
+  the new code `exec_admission_refused`, as the other capabilities that touch the
+  world fail a script run; the workflow must be installed with `bundle install`
+  and started with `run start` instead, which is how `centurion.check@1`,
+  `centurion.commit@1`, the delivery chain and `centurion eval` already run. A
+  grant that cannot be read keeps `invalid_grant`. `clock` stays open to every
+  origin, now with the reason that it reads the time and nothing else.
 - A Codex call has a cost: an estimate from OpenAI's list prices (the Standard tier,
   short context, pinned in the code with the page and the day they were read),
   billed `codex_list_price_estimate`; `codex_unpriced` with no cost for a model
@@ -52,7 +60,8 @@ What changed in each tagged release of this repository, newest first.
   keeps today's order. Nothing a caller sees changes: failure codes, descriptors,
   schema digests, retry flags and start refusals are the same, and a test pins
   each descriptor. `process.exec`, `clock` and `session.run` are declared open
-  to every origin, with the reason recorded in the code.
+  to every origin, with the reason recorded in the code (`process.exec` is gated
+  by the entry above).
 - Four gaps in what an agent call tells the logs, the traces and `run effects`.
   `run effects` names the implementation that answered each `agent.run` call
   (`agent.run/claude-headless@1` or `@2`, `agent.run/codex-exec@1`), where it
