@@ -722,7 +722,7 @@ TEST_CASE("a call whose anchor cannot start runs again with its descendants watc
     char const* name_;
     char const* script_;
   };
-  for (auto const& what : {broken{"reports a failed step", "#!/bin/sh\nprintf 'failed disclaim 1\\n' >\"$3\"\nexit 127\n"},
+  for (auto const& what : {broken{"reports a failed step", "#!/bin/sh\nprintf 'failed disclaim 1\\n' >\"$2\"\nexit 127\n"},
                            broken{"ends without a report", "#!/bin/sh\nexit 3\n"}}) {
     CAPTURE(what.name_);
     auto f = fixture{};
@@ -753,6 +753,54 @@ TEST_CASE("a call whose anchor cannot start runs again with its descendants watc
     }
     CHECK_FALSE(::kill(static_cast<pid_t>(left), 0) == 0);
     CHECK(*sent == std::vector<int>{left});
+  }
+}
+
+// A report that is there and cannot be read says nothing of whether the program ran, so the call is not run again: it has no
+// outcome of its own and its worktree is marked, rather than the program running twice.
+TEST_CASE("a call whose anchor left an unreadable report is not run again", "[host][agent][isolated]") {
+  struct broken {
+    char const* name_;
+    char const* script_;
+  };
+  // Each program writes the report itself, then runs the vendor program that follows the anchor's own seven words.
+  for (auto const& what :
+       {broken{"malformed", "#!/bin/sh\nprintf 'not a report\\n' >\"$2\"\nshift 7\nexec \"$@\"\n"},
+        broken{"over its bound", "#!/bin/sh\nhead -c 5000 /dev/zero | tr '\\0' x >\"$2\"\nshift 7\nexec \"$@\"\n"}}) {
+    CAPTURE(what.name_);
+    auto f = fixture{};
+    f.settings_.environment_.emplace_back("FAKE_CLAUDE_PIDS", (f.root() / "pids").string());
+    auto const program = f.root() / "broken-anchor";
+    {
+      auto out = std::ofstream(program);
+      out << what.script_;
+    }
+    REQUIRE(::chmod(program.c_str(), 0755) == 0);
+    f.settings_.call_anchor_ = program;
+    auto const since         = std::chrono::system_clock::now();
+    auto const sent          = std::make_shared<std::vector<int>>();
+    auto const end_recorded  = only_left_perl(f.root() / "pids", since, sent);
+    f.settings_.end_process_ = [](int) { return false; };
+    auto const root          = uuid();
+    auto const result        = runner::run(fixture::scope(root), f.call("leave-session", false), f.limits(), f.settings_);
+    REQUIRE(result);
+    CHECK(result->outcome_ != outcome::completed);
+    REQUIRE(result->processes_);
+    CHECK(result->processes_->mark_ == "responsibility");
+    CHECK(result->processes_->anchor_ == "unread");
+    CHECK(result->processes_->fallback_.empty());
+    CHECK(result->processes_->unread_marked_);
+    // The program ran once: it wrote one process id.
+    auto pids = std::ifstream{f.root() / "pids"};
+    auto left = std::vector<int>{};
+    for (auto id = 0; pids >> id;) {
+      left.push_back(id);
+    }
+    CHECK(left.size() == 1);
+    // That process is the test's own: end it through the hook that signals only a process the test recorded.
+    for (auto const id : left) {
+      static_cast<void>(end_recorded(id));
+    }
   }
 }
 

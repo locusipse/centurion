@@ -296,10 +296,12 @@ auto vendor_outcome(outcome value) -> bool {
 }
 
 // Whether the anchor program failed before it could have started the vendor program, so that nothing of the call ran: no report
-// at all, a report without the anchor's line, or one that names a step before the program's own.
-auto anchor_failed_before_vendor(std::optional<call_processes::anchor_report> const& report) -> bool {
+// file at all (@p written says whether one is there), a report without the anchor's line, or one that names a step before the
+// program's own.
+auto anchor_failed_before_vendor(std::optional<call_processes::anchor_report> const& report, bool written) -> bool {
   if (!report) {
-    return true;
+    // A report that is there and cannot be read says nothing of whether the program ran: it is not run a second time.
+    return !written;
   }
   if (report->vendor_exit_ || report->lost_) {
     return false;
@@ -433,14 +435,17 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     marks.tracked_ = tracker->stop();
   }
   if (through) {
-    auto const report = call_processes::read_report(profile.report_);
+    auto const report       = call_processes::read_report(profile.report_);
+    auto       exists_error = std::error_code{};
+    auto const written =
+        std::filesystem::symlink_status(profile.report_, exists_error).type() != std::filesystem::file_type::not_found;
     if (report && report->anchor_) {
       marks.anchor_ = report->anchor_;
     }
     // Where the anchor could not be started the program never ran, and nothing of the call is left to find but the trampoline's
     // own: the call is made again, once, by the caller, unless it was ended from outside.
     relaunch = !forced && result.outcome_ != outcome::timed_out && result.outcome_ != outcome::cancelled &&
-               anchor_failed_before_vendor(report);
+               anchor_failed_before_vendor(report, written);
     if (report && report->failed_) {
       result.anchor_ = call_processes::anchor_state::failed;
     } else if (!report || !report->anchor_) {
