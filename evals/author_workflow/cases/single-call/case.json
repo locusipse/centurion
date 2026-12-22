@@ -1,0 +1,25 @@
+{
+  "name": "single-call",
+  "title": "One read-only Claude call that answers a question about the repository",
+  "spec": "spec.md",
+  "acceptance": ["AC-1", "AC-2", "AC-3"],
+  "engine_version": "lua-5.5-v11",
+  "input": {"question": "What does the program under src print?"},
+  "library": false,
+  "agent": {
+    "vendors": ["claude"],
+    "tools": ["Read", "Grep", "Glob"],
+    "commands": [],
+    "max_budget_usd": 0.5,
+    "max_deadline_ms": 300000,
+    "max_run_tokens": {}
+  },
+  "exec": null,
+  "calls": 1,
+  "paths": [
+    {"name": "success", "script": {"claude": ["ok-text"]},
+     "status": "completed", "calls": {"claude": 1}, "result": {"answer": "the answer"}},
+    {"name": "call-fails", "script": {"claude": ["error"]},
+     "status": "failed", "calls": {"claude": 1}}
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "name": "build-and-test",
+  "title": "One Claude call edits the repository, then centurion.check@1 runs make test",
+  "spec": "spec.md",
+  "acceptance": ["AC-1", "AC-2", "AC-3", "AC-4"],
+  "engine_version": "lua-5.5-v11",
+  "input": {},
+  "library": false,
+  "agent": {
+    "vendors": ["claude"],
+    "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
+    "commands": [],
+    "max_budget_usd": 1,
+    "max_deadline_ms": 300000,
+    "max_run_tokens": {}
+  },
+  "exec": {
+    "programs": ["make"],
+    "max_deadline_ms": 300000,
+    "max_output_bytes": 1048576
+  },
+  "calls": 1,
+  "paths": [
+    {"name": "success", "script": {"claude": ["edit-files"]},
+     "status": "completed", "calls": {"claude": 1}, "result": {"passed": true}},
+    {"name": "tests-fail", "script": {"claude": ["ok-text"]},
+     "status": "failed", "calls": {"claude": 1}, "code": "tests_failed"},
+    {"name": "call-fails", "script": {"claude": ["error"]},
+     "status": "failed", "calls": {"claude": 1}, "code": "build_not_completed",
+     "no_effect": "centurion.check@1"}
+  ]
+}
