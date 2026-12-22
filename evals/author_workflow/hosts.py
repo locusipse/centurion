@@ -8,6 +8,7 @@ off. Neither is given a key: they run as the operator is signed in.
 """
 import json
 import os
+import time
 
 from . import cases
 
@@ -85,7 +86,8 @@ def claude_command(prompt, trial, case, budget_usd, model=None):
 
 def codex_command(prompt, trial, logs, env, tag, model=None):
     """The workspace-write sandbox: `work/` is the folder it starts in and `out/` is added; /tmp and $TMPDIR are not
-    writable and the network is off."""
+    writable and the network is off. The session is kept (no `--ephemeral`): its rollout file is where the runner
+    reads the tokens used while the turn runs (see `rollout_tokens`)."""
     cmd = ["codex", "exec", "--ignore-user-config"]
     if model:
         cmd += ["-m", model]
@@ -95,7 +97,7 @@ def codex_command(prompt, trial, logs, env, tag, model=None):
             "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
             "-c", "sandbox_workspace_write.network_access=false"]
     cmd += codex_otel(env, tag)
-    cmd += ["--skip-git-repo-check", "--ephemeral", "--json", "-o", os.path.join(logs, "last.txt"), prompt]
+    cmd += ["--skip-git-repo-check", "--json", "-o", os.path.join(logs, "last.txt"), prompt]
     return cmd
 
 
@@ -112,6 +114,69 @@ def codex_tokens(stdout):
             usage = event.get("usage") or {}
             total += int(usage.get("input_tokens", 0) or 0) + int(usage.get("output_tokens", 0) or 0)
     return total
+
+
+def codex_home(env):
+    return env.get("CODEX_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".codex")
+
+
+def rollout_tokens(home, cwd, since, known=None):
+    """(rollout path, tokens used so far) of the Codex session that started in `cwd` after `since` (epoch seconds), or
+    (None, 0) when it has not written one yet. Codex appends a `token_count` event to the session's rollout file
+    (`<home>/sessions/<y>/<m>/<d>/rollout-*.jsonl`) after each model response, with the cumulative `total_tokens`
+    of the session, so this is readable while the turn runs. `known` is a path found earlier."""
+    path = known
+    if path is None:
+        want = os.path.realpath(cwd)
+        days = set()
+        for moment in (since - 3600, since, time.time()):
+            for convert in (time.localtime, time.gmtime):
+                days.add(time.strftime("%Y/%m/%d", convert(moment)))
+        for day in sorted(days):
+            folder = os.path.join(home, "sessions", day)
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                candidate = os.path.join(folder, name)
+                if not name.startswith("rollout-") or not name.endswith(".jsonl"):
+                    continue
+                try:
+                    if os.stat(candidate).st_mtime < since - 1:
+                        continue
+                    with open(candidate, encoding="utf-8") as handle:
+                        first = json.loads(handle.readline())
+                except (OSError, ValueError):
+                    continue
+                meta = first.get("payload") if isinstance(first, dict) else None
+                if isinstance(meta, dict) and first.get("type") == "session_meta" and \
+                        os.path.realpath(str(meta.get("cwd") or "")) == want:
+                    path = candidate
+                    break
+            if path:
+                break
+        if path is None:
+            return None, 0
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 262144))
+            tail = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return path, 0
+    total = 0
+    for line in tail.splitlines():
+        if '"token_count"' not in line:
+            continue
+        try:
+            payload = json.loads(line).get("payload") or {}
+            used = (payload.get("info") or {}).get("total_token_usage") or {}
+            total = max(total, int(used.get("total_tokens") or 0))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return path, total
 
 
 def claude_cost(stdout):

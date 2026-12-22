@@ -104,9 +104,11 @@ refuses to start unless all of this holds:
 - `--out` is outside this checkout and outside any git checkout, since a trial holds a repository of its own;
 - the plan fits its ceilings: `--max-usd` (default 25) for the Claude trials, each started with `--max-budget-usd`
   set to `--trial-usd` (default 5, and a larger value is refused), and `--max-codex-tokens` (default 8,000,000) for
-  the Codex trials. Codex reports no dollars and sends its usage once, when its turn ends, so `--max-tokens`
-  (default 2,000,000, and a larger value is refused) is checked after the trial: a trial over it fails
-  (`token_ceiling`). What ends a Codex trial that runs away is the 30-minute timeout and the sandbox;
+  the Codex trials. Codex reports no dollars, so `--max-tokens` (default 2,000,000, and a larger value is refused)
+  is read from the session's rollout file, which Codex appends a cumulative `token_count` to after each model
+  response (the session is kept, no `--ephemeral`, and found by the trial's `work/` folder). The runner polls it
+  every second and ends the Codex process group it started when the count passes the ceiling (`token_ceiling`); the
+  30-minute timeout also applies, and a trial whose own final events report more fails the same way;
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is set and something answers there, so the run is observed.
 
 `--dry-run` prints the plan and each command and starts nothing. The hosts run with no key in their environment (they

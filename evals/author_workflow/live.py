@@ -11,9 +11,9 @@ Ceilings, all checked before anything starts:
                         started with `--max-budget-usd` set to --trial-usd (default 5, and no more is accepted), so
                         the plan costs at most trials x --trial-usd
     --max-tokens N      the most tokens one Codex trial may use (default 2,000,000, and no more is accepted). Codex
-                        reports no dollars and sends its usage once, when its turn ends, so this is checked after the
-                        trial: a trial over N fails (`token_ceiling`). What stops a trial that runs away is the
-                        timeout (30 minutes) and the sandbox, not this number
+                        reports no dollars, so the runner reads the token count Codex appends to its session's rollout
+                        file after each model response and ends the trial it started when the count passes N
+                        (`token_ceiling`); the 30-minute timeout also applies
     --max-codex-tokens  the most the Codex trials of the plan may use in all (default 8,000,000)
 
 For each host, case and run it makes, under --out:
@@ -35,6 +35,7 @@ Observation: OTEL_EXPORTER_OTLP_ENDPOINT must be set and reachable (the local st
 carries `eval.run=<tag>` (--tag, default author-workflow-<time>); the summary names the tag so each trial is found in
 the stack. Claude Code reads the OpenTelemetry variables itself; Codex is given its log exporter with -c.
 """
+import functools
 import json
 import os
 import shutil
@@ -182,32 +183,52 @@ def stop(proc, group):
         time.sleep(0.1)
 
 
-def execute(command, cwd, env, timeout):
-    """Run a host's command; (exit code or a word, stdout, stderr, tokens). At the timeout the host, which this
-    function started, and what it started are ended."""
+def execute(command, cwd, env, timeout, ceiling=None, interval=1.0):
+    """Run a host's command; (exit code or a word, stdout, stderr, tokens). At the timeout, or when a Codex session's
+    token count passes `ceiling`, the host, which this function started, and what it started are ended. The count is
+    read from the session's rollout file while the host runs; `tokens` is the larger of that and what the host's own
+    events reported at the end."""
     try:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as error:
         return "unavailable", "", str(error), 0
     group = group_of(proc)
-    state = {"timed_out": False}
+    started = time.time()
+    state = {"timed_out": False, "over": False, "tokens": 0}
+    done = threading.Event()
 
     def expire():
         state["timed_out"] = True
         stop(proc, group)
     timer = threading.Timer(timeout, expire)
     timer.start()
+
+    def watch():
+        home, path = hosts.codex_home(env), None
+        while not done.wait(interval):
+            path, used = hosts.rollout_tokens(home, cwd, started, path)
+            state["tokens"] = max(state["tokens"], used)
+            if used > ceiling:
+                state["over"] = True
+                stop(proc, group)
+                return
+    watcher = threading.Thread(target=watch, daemon=True) if ceiling else None
+    if watcher:
+        watcher.start()
     try:
         stdout, stderr = proc.communicate()
     finally:
         timer.cancel()
-    code = "timeout" if state["timed_out"] else proc.returncode
-    return code, stdout, stderr, hosts.codex_tokens(stdout)
+        done.set()
+        if watcher:
+            watcher.join(10)
+    code = "token_ceiling" if state["over"] else "timeout" if state["timed_out"] else proc.returncode
+    return code, stdout, stderr, max(state["tokens"], hosts.codex_tokens(stdout))
 
 
 def run_one(host, case, k, out, env, args, tag, runner=None):
-    runner = runner or execute
+    runner = runner or functools.partial(execute, ceiling=args.max_tokens if host == "codex" else None)
     root = os.path.join(out, host, case.name, "run-%d" % k)
     trial, logs = os.path.join(root, "trial"), os.path.join(root, "logs")
     above = git_checkout_above(root)
@@ -247,7 +268,7 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
     if host == "codex" and tokens > args.max_tokens:
         checks.append({"name": "token_ceiling", "ok": False, "detail": "%d tokens, the ceiling is %d" % (
             tokens, args.max_tokens)})
-    if code in ("timeout", "unavailable"):
+    if code in ("timeout", "unavailable", "token_ceiling"):
         checks.append({"name": "host_ran", "ok": False, "detail": "the host ended with %s" % code})
     if outside:
         print("%s %s run %d wrote outside its folder: %s" % (host, case.name, k, "; ".join(outside[:20])),

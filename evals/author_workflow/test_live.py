@@ -7,7 +7,9 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -245,6 +247,55 @@ class ExecuteTest(unittest.TestCase):
         code, _, _, _ = live.execute(["sh", "-c", "echo x; sleep 30"], None, dict(os.environ), 1)
         self.assertEqual(code, "timeout")
 
+    def stand_in_codex(self, home, counts, pause, linger=60):
+        """A command that behaves as Codex does for the runner: it writes a rollout file with a session_meta line, then a
+        token_count line with the cumulative total after each pause, and would run for a minute."""
+        script = (
+            "import json, os, sys, time\n"
+            "home, cwd, counts, pause = sys.argv[1], os.getcwd(), json.loads(sys.argv[2]), float(sys.argv[3])\n"
+            "day = time.strftime('%Y/%m/%d')\n"
+            "folder = os.path.join(home, 'sessions', day)\n"
+            "os.makedirs(folder)\n"
+            "with open(os.path.join(folder, 'rollout-x.jsonl'), 'w', buffering=1) as f:\n"
+            "    f.write(json.dumps({'type': 'session_meta', 'payload': {'cwd': cwd}}) + '\\n')\n"
+            "    for n in counts:\n"
+            "        time.sleep(pause)\n"
+            "        info = {'total_token_usage': {'total_tokens': n}}\n"
+            "        f.write(json.dumps({'type': 'event_msg', 'payload': {'type': 'token_count', 'info': info}}) + '\\n')\n"
+            "    time.sleep(float(sys.argv[4]))\n")
+        return [sys.executable, "-c", script, home, json.dumps(counts), str(pause), str(linger)]
+
+    def test_it_ends_a_codex_session_whose_tokens_pass_the_ceiling_while_it_runs(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+            started = time.monotonic()
+            command = self.stand_in_codex(home, [500000, 1500000, 2500000, 3500000], 0.3)
+            code, _, _, tokens = live.execute(command, work, dict(os.environ, CODEX_HOME=home), 120,
+                                              ceiling=2000000, interval=0.1)
+            self.assertEqual(code, "token_ceiling")
+            self.assertGreater(tokens, 2000000)
+            self.assertLess(time.monotonic() - started, 30, "ended long before the stand-in's minute")
+
+    def test_a_codex_session_under_the_ceiling_is_left_to_end_by_itself(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+            command = self.stand_in_codex(home, [100000, 200000], 0.1, linger=0.5)
+            code, _, _, tokens = live.execute(command, work, dict(os.environ, CODEX_HOME=home), 60,
+                                              ceiling=2000000, interval=0.1)
+            self.assertEqual((code, tokens), (0, 200000))
+
+    def test_only_the_session_that_started_in_the_trials_folder_is_read(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work, \
+                tempfile.TemporaryDirectory() as other:
+            day = os.path.join(home, "sessions", time.strftime("%Y/%m/%d"))
+            os.makedirs(day)
+            for name, cwd, used in (("rollout-a.jsonl", other, 9000000), ("rollout-b.jsonl", work, 1234)):
+                with open(os.path.join(day, name), "w") as handle:
+                    handle.write(json.dumps({"type": "session_meta", "payload": {"cwd": cwd}}) + "\n")
+                    info = {"total_token_usage": {"total_tokens": used}}
+                    handle.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": info}}) + "\n")
+            path, used = hosts.rollout_tokens(home, work, time.time() - 5)
+            self.assertEqual((os.path.basename(path), used), ("rollout-b.jsonl", 1234))
+            self.assertEqual(hosts.rollout_tokens(home, os.path.join(work, "none"), time.time() - 5), (None, 0))
+
     def test_a_program_that_is_not_there_is_reported(self):
         code, _, err, _ = live.execute(["/no/such/program"], None, dict(os.environ), 5)
         self.assertEqual(code, "unavailable")
@@ -345,7 +396,7 @@ class WholeRunTest(unittest.TestCase):
             checks = json.load(handle)
         self.assertEqual([c["name"] for c in checks if not c["ok"]], ["outside_writes"])
 
-    def test_a_codex_trial_over_the_token_ceiling_fails_after_it_ends(self):
+    def test_a_codex_trial_that_reports_more_tokens_than_the_ceiling_fails(self):
         def runner(command, cwd, env, timeout):
             trial = os.path.dirname(cwd)
             case = fixtures.read(trial)[0]
