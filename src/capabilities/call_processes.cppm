@@ -242,6 +242,42 @@ private:
   std::unique_ptr<state> _state;
 };
 
+/// Lists, at an interval, the processes the system holds the call's anchor responsible for, so that one that has ended by the
+/// time the call's processes are looked for can still be told apart from one that never started. It is for observation only:
+/// what it lists names no process as the call's and is never signalled. It waits for the anchor's report to name the anchor,
+/// and starts listing once the anchor is its own responsible process. Only macOS lists a process's responsible process; elsewhere
+/// it lists nothing.
+export class responsibility_poll {
+public:
+  /// What the poll watched.
+  struct watched {
+    std::vector<identity>     seen_{};  ///< Each process the anchor was responsible for, once, at most 4096.
+    std::chrono::milliseconds spent_{}; ///< The time the poll spent listing, in all.
+  };
+
+  /// Starts listing as soon as the report names the anchor.
+  /// @param report The file the anchor writes its identity in.
+  /// @param interval How long to wait between two listings.
+  explicit responsibility_poll(std::filesystem::path report, std::chrono::milliseconds interval = std::chrono::seconds{1});
+  responsibility_poll(responsibility_poll const&)                    = delete;
+  auto operator=(responsibility_poll const&) -> responsibility_poll& = delete;
+  /// Moves the poll.
+  responsibility_poll(responsibility_poll&&) noexcept;
+  /// Moves the poll, stopping this one's.
+  /// @return This poll.
+  auto operator=(responsibility_poll&&) noexcept -> responsibility_poll&;
+  /// Stops listing.
+  ~responsibility_poll();
+
+  /// Stops listing, after one last listing. A second call answers the same.
+  /// @return What was seen and the time spent.
+  [[nodiscard]] auto stop() -> watched;
+
+private:
+  struct state;
+  std::unique_ptr<state> _state;
+};
+
 /// The `send` of `end` for a test that runs a real call: it signals a process (with SIGKILL) only when the test recorded it,
 /// and when it began at or after @p since. Any other process is not signalled, and @p refused is told its id, so the test
 /// fails instead of ending a process it did not start.

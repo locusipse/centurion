@@ -107,6 +107,8 @@ export struct result {
   std::vector<call_processes::sighting> gone_{};
   /// How the host watched the call's processes while it ran.
   call_processes::observation observation_{call_processes::observation::none};
+  /// How long the host spent listing the anchor's processes while the call ran, when it did.
+  std::chrono::milliseconds poll_{};
   /// Set when the request asked to end the group and the call's processes could not all be looked for: the id of the call's
   /// leader could not be read, or the call's anchor was lost, unreadable or failed. A process of the call may still be running.
   bool                         leader_unread_{false};

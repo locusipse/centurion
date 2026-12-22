@@ -565,6 +565,127 @@ auto tracker::stop() -> std::vector<identity> {
 }
 #endif
 
+#if defined(__APPLE__)
+/// What a poll keeps: the thread that lists, and what it has seen.
+struct responsibility_poll::state {
+  static constexpr std::size_t seen_limit = 4096;
+
+  std::filesystem::path       report_;
+  std::chrono::milliseconds   interval_;
+  std::mutex                  lock_;
+  std::condition_variable_any wake_;
+  std::vector<identity>       seen_;
+  std::chrono::milliseconds   spent_{};
+  std::optional<identity>     anchor_;
+  bool                        stopped_{false};
+  std::jthread                worker_;
+
+  /// Reads the anchor from the report, once it names a process that is its own responsible process.
+  void find_anchor() {
+    auto const report = read_report(report_);
+    if (!report || !report->anchor_) {
+      return;
+    }
+    auto const pid = report->anchor_->pid_;
+    if (unique_id(pid) == std::optional{report->anchor_->unique_} && responsible_for(pid) == std::optional{pid}) {
+      anchor_ = report->anchor_;
+    }
+  }
+
+  /// Lists the processes of the owner that the anchor is responsible for and records each one not recorded.
+  void list() {
+    if (!anchor_ || unique_id(anchor_->pid_) != std::optional{anchor_->unique_}) {
+      return; // the anchor has ended: its process id may be another process's now
+    }
+    auto count = ::proc_listallpids(nullptr, 0);
+    if (count <= 0) {
+      return;
+    }
+    auto pids = std::vector<pid_t>(static_cast<std::size_t>(count) + 64);
+    count     = ::proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+    if (count <= 0) {
+      return;
+    }
+    pids.resize(static_cast<std::size_t>(count));
+    for (auto const pid : pids) {
+      if (pid <= 1 || pid == anchor_->pid_ || pid == ::getpid() || responsible_for(pid) != std::optional{anchor_->pid_}) {
+        continue;
+      }
+      auto const info = bsd_info(pid);
+      auto const mark = unique_id(pid);
+      if (!info || !mark || info->pbi_uid != ::getuid()) {
+        continue;
+      }
+      auto const guard = std::lock_guard{lock_};
+      if (seen_.size() < seen_limit && !std::ranges::contains(seen_, identity{pid, *mark})) {
+        seen_.push_back({pid, *mark, began_at(*info)});
+      }
+    }
+  }
+
+  void once() {
+    auto const began = std::chrono::steady_clock::now();
+    if (!anchor_) {
+      find_anchor();
+    }
+    list();
+    auto const guard = std::lock_guard{lock_};
+    spent_ += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+  }
+
+  void run(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      once();
+      // Until the report names the anchor, look again soon: what starts in the first moments of the call is the most likely to
+      // be gone by the end.
+      auto const wait  = anchor_ ? interval_ : std::min(interval_, std::chrono::milliseconds{10});
+      auto       guard = std::unique_lock{lock_};
+      wake_.wait_for(guard, stop, wait, [] { return false; });
+    }
+    once();
+  }
+};
+
+responsibility_poll::responsibility_poll(std::filesystem::path report, std::chrono::milliseconds interval)
+    : _state(std::make_unique<state>()) {
+  _state->report_   = std::move(report);
+  _state->interval_ = interval;
+  _state->worker_   = std::jthread{[own = _state.get()](std::stop_token stop) { own->run(stop); }};
+}
+
+responsibility_poll::responsibility_poll(responsibility_poll&&) noexcept                    = default;
+auto responsibility_poll::operator=(responsibility_poll&&) noexcept -> responsibility_poll& = default;
+
+responsibility_poll::~responsibility_poll() {
+  static_cast<void>(stop());
+}
+
+auto responsibility_poll::stop() -> watched {
+  if (!_state) {
+    return {};
+  }
+  if (!_state->stopped_) {
+    _state->stopped_ = true;
+    _state->worker_.request_stop();
+    _state->worker_.join();
+  }
+  auto const guard = std::lock_guard{_state->lock_};
+  return {_state->seen_, _state->spent_};
+}
+#else
+struct responsibility_poll::state {};
+
+responsibility_poll::responsibility_poll(std::filesystem::path, std::chrono::milliseconds) : _state(std::make_unique<state>()) {
+}
+responsibility_poll::responsibility_poll(responsibility_poll&&) noexcept                    = default;
+auto responsibility_poll::operator=(responsibility_poll&&) noexcept -> responsibility_poll& = default;
+responsibility_poll::~responsibility_poll()                                                 = default;
+
+auto responsibility_poll::stop() -> watched {
+  return {};
+}
+#endif
+
 auto signal_only_recorded(std::filesystem::path recorded, std::chrono::system_clock::time_point since,
                           std::function<void(int)> refused) -> std::function<bool(int)> {
   return [recorded = std::move(recorded), since, refused = std::move(refused)](int pid) {

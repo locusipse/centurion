@@ -385,6 +385,11 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     auto closed = terminal.close_group(group->group_id_);
     return attempt{{closed && !launched.error().opened_ ? outcome::launch_failure : outcome::unknown}};
   }
+  // With an anchor the processes it is responsible for are listed from the moment its report names it, for observation only.
+  auto poll = std::optional<call_processes::responsibility_poll>{};
+  if (through) {
+    poll.emplace(profile.report_);
+  }
   auto registration = std::optional<live_terminal::registration>{};
   if (profile.live_ && profile.live_->feed_) {
     registration = profile.live_->feed_->activate(profile.live_->owner_, static_cast<bool>(profile.live_->project_));
@@ -435,6 +440,12 @@ auto launch_call(request const& profile, std::optional<choice> const& forced) ->
     marks.tracked_     = tracker->stop();
     marks.observed_    = marks.tracked_;
     marks.observation_ = call_processes::observation::tracked;
+  }
+  if (poll) {
+    auto const watched = poll->stop();
+    marks.observed_    = watched.seen_;
+    marks.observation_ = call_processes::observation::polled;
+    result.poll_       = watched.spent_;
   }
   if (through) {
     auto const report       = call_processes::read_report(profile.report_);
