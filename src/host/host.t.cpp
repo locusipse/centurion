@@ -130,7 +130,7 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // Registering it twice is refused: the contract is frozen.
   CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
   auto const options = centurion::host::runtime_options(":memory:", *extensions);
-  REQUIRE(options.capabilities_.size() == 7);
+  REQUIRE(options.capabilities_.size() == 8);
   CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
   CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
   // The read-only workspace capability is served beside it, and a read repeats safely.
@@ -148,11 +148,43 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // The file read of `centurion.read_file@1` writes nothing, so it repeats safely.
   CHECK(options.capabilities_[5]->descriptor().name_ == "workspace.read");
   CHECK(options.capabilities_[5]->descriptor().default_ == engine::capability::call_default::run_again);
+  // Taking an isolated call's kept work changes the root's worktree, and the same take again finds it done, so it repeats safely.
+  CHECK(options.capabilities_[6]->descriptor().name_ == "workspace.take");
+  CHECK(options.capabilities_[6]->descriptor().default_ == engine::capability::call_default::run_again);
   // A model turn runs at most once, as an agent call does.
   CHECK(options.capabilities_.back()->descriptor().name_ == "turn.call");
   CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::once);
   auto host = engine::runtime::runtime::open(options);
   CHECK(host.has_value());
+}
+
+TEST_CASE("the take activity is registered, authorized and refused a second time", "[host][workspace][take]") {
+  auto executor   = engine::async::thread_executor{};
+  auto extensions = centurion::host::make_extensions(executor);
+  REQUIRE(extensions.has_value());
+  REQUIRE(centurion::host::add_take_activity(**extensions).has_value());
+  CHECK_FALSE(centurion::host::add_take_activity(**extensions).has_value());
+  auto host = engine::runtime::runtime::open(centurion::host::runtime_options(":memory:", *extensions));
+  CHECK(host.has_value());
+}
+
+TEST_CASE("the regular Centurion runtime checks workspace.take's limits", "[host][workspace][take]") {
+  auto const options = centurion::host::runtime_options(":memory:", nullptr);
+  REQUIRE(options.grant_policy_);
+  auto const grant = [](std::string limits) {
+    return std::array{engine::store::capability_grant{.capability_ = "workspace.take", .limits_json_ = std::move(limits)}};
+  };
+  auto const base = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                    std::format("host-take-grant-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(base / "work" / ".git");
+  auto const repo = [&](std::string_view path) { return R"({"repository":")" + std::string{path} + R"("})"; };
+  CHECK(options.grant_policy_("local", grant(repo((base / "work").string()))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant("{}")).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(repo("relative"))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(repo((base / "missing").string()))).has_value());
+  CHECK_FALSE(options.grant_policy_("local", grant(R"({"repository":")" + (base / "work").string() + R"(","tools":["Read"]})"))
+                  .has_value());
+  std::filesystem::remove_all(base);
 }
 
 TEST_CASE("the workspace activity is registered, authorized and refused a second time", "[host][workspace]") {
