@@ -552,7 +552,8 @@ auto prepare(scope const& where, agent_contract::limits const& granted, options 
 /// writing cannot make git read a file outside it. A command that cannot be confined is not run.
 auto confined_git(std::filesystem::path const& program) -> state_store::git_runner {
   return [program](std::vector<std::string> const& arguments, state_store::environment const& env,
-                   std::chrono::milliseconds timeout, state_store::confinement const& allowed) -> std::optional<std::string> {
+                   std::chrono::milliseconds timeout, state_store::confinement const& allowed)
+             -> std::optional<state_store::git_result> {
     auto argv = std::vector<std::string>{program.string()};
     argv.insert(argv.end(), arguments.begin(), arguments.end());
     auto const wrapped = git_sandbox::command(std::move(argv), allowed);
@@ -560,7 +561,7 @@ auto confined_git(std::filesystem::path const& program) -> state_store::git_runn
       return std::nullopt;
     }
     auto const result = capture(*wrapped, env, timeout);
-    return result && result->code_ == 0 ? std::optional{trimmed(result->out_)} : std::nullopt;
+    return result ? std::optional{state_store::git_result{.exit_ = result->code_, .out_ = trimmed(result->out_)}} : std::nullopt;
   };
 }
 
