@@ -189,8 +189,9 @@ Register every new README or spec in this table or from a linked document.
   `centurion.read_file@1`: one regular file of the granted
   repository, opened one component at a time without following a link.
   `git_publish` is `git.publish` behind `centurion.publish-prepare@1` and `centurion.publish@1`: it reads a branch of the
-  granted repository through a temporary repository that borrows its objects (so the repository's configuration, hooks and
-  remotes are never read), records a publication in the store, and, only when the store shows that a person approved the gate
+  granted repository through a temporary repository that borrows its objects (so the repository's hooks, remotes and
+  configuration do not apply to a fetch or push; the read of the branch head alone uses the repository's own `.git` and its
+  configuration, and a global or system remote for the granted address refuses the call), records a publication in the store, and, only when the store shows that a person approved the gate
   that showed it under the action `publish`, pushes the approved head commit without a force and opens or adopts one draft pull
   request; git and `gh` run from the granted absolute paths with a closed environment, and no token variable is passed.
   `telemetry` is Centurion's telemetry:

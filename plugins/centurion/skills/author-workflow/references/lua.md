@@ -259,11 +259,17 @@ It also needs `store.put` with `gate` and `gate_settlement`, and `store.read` wi
 be `true`. Git and `gh` run from the granted absolute paths with a closed environment: `HOME`, a fixed `PATH`, `LANG`,
 `TMPDIR`, `SSH_AUTH_SOCK` for git, `GIT_TERMINAL_PROMPT=0`, and for `gh` `GH_PROMPT_DISABLED`, `GH_HOST=github.com`,
 `GH_NO_UPDATE_NOTIFIER` and `NO_COLOR`. No token variable is passed: the person signs in to `gh` and git once, as
-themselves. Git runs against a temporary repository that borrows the repository's objects, so the repository's configuration,
-hooks and remotes are never read, and a configuration that would rewrite the granted address refuses the call
-(`url_rewritten`).
+themselves. Git runs against a temporary repository that borrows the repository's objects, so the repository's hooks, remotes and
+configuration do not apply to a fetch or a push; only the read of the branch's head uses the repository's own `.git`
+directory and so its configuration (hooks and the file-system monitor off). The global and system Git configuration is read,
+and one that could send the granted address elsewhere refuses the call (`url_rewritten`): an `insteadOf` or `pushInsteadOf`
+that rewrites it, or a remote named by it or holding it as `url` or `pushurl`. A `base` under `branch_prefix` is `invalid_grant`.
 
-Refusals end the run with their code, and none of them pushed anything: `invalid_grant`, `invalid_input`, `branch_invalid`,
+Refusals end the run with their code. Those before the push leave the remote as it was; `pull_request_exists`,
+`gh_unauthenticated`, `gh_failed` and `store_unavailable` may come after it, and a run that goes on adopts the pushed branch
+and an identical open draft (same head, base, title and body). A refusal's message may keep the first line of what git or
+`gh` printed, which can hold the remote address, and the name of a dropped path; telemetry never carries either. The codes:
+`invalid_grant`, `invalid_input`, `branch_invalid`,
 `branch_not_prefixed`, `branch_is_base`, `title_invalid`, `body_too_large`, `text_invalid` (a NUL, a control character or a
 bidirectional control), `mention_in_text` (an `@` that GitHub would read as a mention; write `@` and a zero-width space),
 `too_many_commits` (more than 64), `too_many_paths`, `path_not_listable`, `path_dropped` (a path a commit changed that the

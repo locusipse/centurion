@@ -14,7 +14,7 @@ What changed in each tagged release of this repository, newest first.
   with a closed environment and no credential variable. `centurion delivery install --publish-url URL --base BRANCH
   [--gh PATH] [--branch-prefix PREFIX]` gives the delivery conductor the grant, so its `pr` gate pushes and opens the draft pull
   request after the approval, and the result names it as `pull_request`; without the options nothing changes. The span
-  `centurion.publish`, the counter `centurion.publish.outcomes` (by step and outcome) and the log `publish refused` carry ids
+  `centurion.publish`, the counter `centurion.publish.outcomes` (by step, `prepare` or `publish`, and outcome) and the log `publish refused` carry ids
   and codes only. See [the guide](docs/guides/publish-a-draft-pull-request.md).
 
 - `agent call processes ended` names the processes of a call: `processes` lists

@@ -42,7 +42,8 @@ The bundle's manifest names one repository and one GitHub remote:
   "max_body_bytes": 16384}}
 ```
 
-Every key is required and `draft` must be `true`. The remote address must be
+Every key is required and `draft` must be `true`. `base` may not lie under
+`branch_prefix`. The remote address must be
 `git@github.com:owner/name`, `https://github.com/owner/name` or
 `ssh://git@github.com/owner/name`, with or without `.git`.
 
@@ -60,14 +61,26 @@ is not signed in the run ends `git_unauthenticated` or `gh_unauthenticated`.
 - At most 64 commits and 64 changed paths, each path at most 100 bytes. A path
   that a commit changed and the net change no longer names is refused, so the
   list the person sees is the list of what the branch changes.
-- Repository configuration, hooks and remotes are never read, and a Git
-  configuration that rewrites the granted address refuses the call.
+- Git runs against a temporary repository that borrows the repository's
+  objects, so the repository's hooks, remotes and configuration do not apply
+  to a fetch or a push. One read is the exception: the head of the branch is
+  read with the repository's own `.git` directory, so its configuration is read
+  there (hooks and the file-system monitor are switched off for it). Your global
+  and system Git configuration is read, and any of it that could send the
+  granted address elsewhere refuses the call with `url_rewritten`: an
+  `insteadOf` or `pushInsteadOf` that rewrites it, or a remote named by the
+  address or holding it as its `url` or `pushurl`.
 - The push never forces. A branch that already exists on the remote at another
   commit ends the run `remote_branch_diverged`, and a pull request from that
   branch that is not the open draft to adopt ends it `pull_request_exists`.
 
-A refusal ends the run with its code and nothing has been pushed. The codes are
-listed in the Lua reference.
+A refusal ends the run with its code. The checks before the push leave nothing
+on the remote. A refusal after it (`pull_request_exists`, `gh_unauthenticated`,
+`gh_failed`, `store_unavailable`) leaves the pushed branch where it is, and a
+run that goes on adopts it. The message of a refusal may keep the first line of
+what git or `gh` printed, which can hold the remote address, and the name of a
+path that was dropped; the message goes to the person and the run's result,
+never to telemetry. The codes are listed in the Lua reference.
 
 ## Try it without GitHub
 
@@ -87,6 +100,6 @@ that already finished returns its recorded result with `outcome` `recorded`.
 ## Watch it
 
 The call is the span `centurion.publish`, the counter
-`centurion.publish.outcomes` (by step and outcome) and, for a refusal, the log
+`centurion.publish.outcomes` (by step, `prepare` or `publish`, and outcome) and, for a refusal, the log
 `publish refused` with its code. None of them carries a title, a body, an
 address, a branch or a path.
