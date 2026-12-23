@@ -837,6 +837,27 @@ TEST_CASE("a branch that is not the approved one, or a pull request that is not 
     REQUIRE_FALSE(published.ok_);
     CHECK(published.code_ == "pull_request_exists");
   }
+  SECTION("an open draft at the approved commit with another title or body is not adopted") {
+    space.pretend("git -C '" + space.repository().string() + "' push -q '" + space.remote().string() + "' centurion/change");
+    auto const existing = [&](std::string_view title, std::string_view body) {
+      write(space.bin() / "pulls.json",
+            std::format(R"([{{"number":9,"node_id":"PR_old","html_url":"https://github.com/acme/widgets/pull/9","state":"open",)"
+                        R"("draft":true,"title":"{}","body":"{}","merged_at":null,)"
+                        R"("head":{{"ref":"centurion/change","label":"acme:centurion/change","sha":"{}"}},)"
+                        R"("base":{{"ref":"main"}}}}])",
+                        title, body, head));
+    };
+    existing("Another title", "Adds the widget.\\n");
+    auto const other_title = space.publish(id);
+    REQUIRE_FALSE(other_title.ok_);
+    CHECK(other_title.code_ == "pull_request_exists");
+    existing("Add the widget", "Something else.\\n");
+    auto const other_body = space.publish(id);
+    REQUIRE_FALSE(other_body.ok_);
+    CHECK(other_body.code_ == "pull_request_exists");
+    CHECK(space.probe().creates_.load() == 0);
+    CHECK(space.pull_requests().root().get_array()->size() == 1);
+  }
   SECTION("the approved commit is gone from the repository") {
     // A repository in which the commit was never made: a publication that names a commit the repository does not hold.
     auto db = store::open_writer(space.store_file(), identity);
