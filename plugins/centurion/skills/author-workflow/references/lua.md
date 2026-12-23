@@ -48,12 +48,12 @@ narrow the inherited set where supported. For Impulsor work, see the
 
 **Which capabilities refuse a script run.** Every capability declares who may
 call it. `agent.run`, `turn.call`, `workspace.read`, `workspace.changes`,
-`store.put`, `store.read`, `store.document`, `spec.review` and `process.exec`
+`store.put`, `store.read`, `store.document`, `spec.review`, `git.publish` and `process.exec`
 admit an installed bundle only: a call from a `script run`, or from a run whose grants a
 script fixed, fails with that capability's own admission code (for example
 `agent_admission_refused`, `read_admission_refused`, `workspace_admission_refused`,
 `store_admission_refused`, `spec_admission_refused`, `turn_admission_refused`,
-`review_admission_refused`, `exec_admission_refused`). To try a check or
+`review_admission_refused`, `exec_admission_refused`, `publish_admission_refused`). To try a check or
 commit loop, install it as a bundle first (`bundle install`, then `run
 start`): a script run that grants `process.exec` starts and fails at the first
 call. `clock` is open, because it reads the time and nothing else, so a script
@@ -213,6 +213,66 @@ Failures are `{code, message, retryable = false}`: `invalid_input`, `branch_exis
 `type_change`, `path_not_listable`, `too_many_paths`, `path_dropped`, `git_failed`, and the `process.exec` codes. Never call `centurion.check@1` with
 `git` as a program: a check declares its programs safe to repeat, which a commit is not (the delivery conductor's one use is a
 read-only `git diff --name-only`, to name the committed paths at a gate).
+
+## Publish a branch with `centurion.publish@1`
+
+A workflow ends in a draft pull request in two steps with a person's gate between them. Nothing leaves the machine before a
+person approves, and what the person approves is the text the host rendered, not text the workflow wrote.
+
+```lua
+local prepared = wf.publish_prepare({
+  branch = "centurion/add-parser", title = "Add the parser", body = "Adds the parser.\n\nWhy it is needed." })
+local approved, answer = wf.gate("pr", "Open this pull request?\n\n" .. prepared.block, { publication = prepared.publication_id })
+if not approved then
+  return wf.fail("pr_rejected", "the pr gate (" .. answer.key .. ") was rejected: centurion gate list <run>")
+end
+local pull = wf.publish(prepared.publication_id, answer.key)  -- {pr_number, node_id, url, head, branch, outcome}
+```
+
+- **`wf.publish_prepare({branch, title, body})`** runs `centurion.publish-prepare@1`. It checks the branch (a plain name
+  under the granted `branch_prefix`, never the base), the title (one line) and the body, reads the base on the remote, and
+  records a publication in Centurion's store: the head commit of the branch, the commits and every changed path. It
+  returns `{publication_id, block, head}`. `block` is the text the host rendered: the repository, base, branch, head,
+  commit count, every path (at most 64 of at most 100 bytes), the title, and the body quoted line by line with `| `. It
+  pushes nothing.
+- **`wf.gate(name, summary, { publication = id })`** asks the person. The store refuses a summary that does not hold the
+  block byte for byte (`publication_not_shown`), so put it in the summary as it is. A gate that shows a publication may
+  hold 32 KiB. Approving it takes the action `publish`, which only a person holds: the owner has it, `centurion actor
+  grant` refuses it to a workflow, and a rejection needs only `gate.answer`.
+- **`wf.publish(publication_id, gate_key)`** runs `centurion.publish@1`. It reads Centurion's store and goes on only when the
+  publication and the gate belong to the calling root run, the gate shows that publication and a person approved it under
+  `publish` and the answer reached the run. Then it pushes the approved head commit (not the branch's tip now) to a branch
+  that does not exist on the remote, never with a force or a `+` refspec and with no hook, and opens a draft pull request,
+  or adopts the open draft an earlier attempt opened. `outcome` is `opened`, `adopted` or `recorded` (an earlier call
+  finished). A call whose push or pull request GitHub did not answer clearly is retried, and the retry reads the remote and
+  GitHub first.
+
+The bundle's grants name the repository, the one GitHub remote it may push to and the tools:
+
+```json
+{"capability": "git.publish", "limits": {"repository": "/abs/repo", "remote_url": "git@github.com:owner/name.git",
+ "github": {"owner": "owner", "name": "name"}, "base": "main", "branch_prefix": "centurion/", "draft": true,
+ "git": "/usr/bin/git", "gh": "/opt/homebrew/bin/gh", "max_title_bytes": 256, "max_body_bytes": 16384}}
+```
+
+It also needs `store.put` with `gate` and `gate_settlement`, and `store.read` with `gate_answer`, as any gate does. `draft` must
+be `true`. Git and `gh` run from the granted absolute paths with a closed environment: `HOME`, a fixed `PATH`, `LANG`,
+`TMPDIR`, `SSH_AUTH_SOCK` for git, `GIT_TERMINAL_PROMPT=0`, and for `gh` `GH_PROMPT_DISABLED`, `GH_HOST=github.com`,
+`GH_NO_UPDATE_NOTIFIER` and `NO_COLOR`. No token variable is passed: the person signs in to `gh` and git once, as
+themselves. Git runs against a temporary repository that borrows the repository's objects, so the repository's configuration,
+hooks and remotes are never read, and a configuration that would rewrite the granted address refuses the call
+(`url_rewritten`).
+
+Refusals end the run with their code, and none of them pushed anything: `invalid_grant`, `invalid_input`, `branch_invalid`,
+`branch_not_prefixed`, `branch_is_base`, `title_invalid`, `body_too_large`, `text_invalid` (a NUL, a control character or a
+bidirectional control), `mention_in_text` (an `@` that GitHub would read as a mention; write `@` and a zero-width space),
+`too_many_commits` (more than 64), `too_many_paths`, `path_not_listable`, `path_dropped` (a path a commit changed that the
+net change no longer names), `head_missing`, `no_commits`, `base_unreadable`, `url_rewritten`, `repository_unreadable`,
+`publication_not_shown`, `not_approved`, `publication_mismatch`, `remote_branch_diverged` (the branch exists at another
+commit), `pull_request_exists` (GitHub has a pull request from the branch that is not the open draft to adopt),
+`push_rejected`, `git_unauthenticated`, `gh_unauthenticated`, `gh_failed`, `store_unavailable`, `store_mismatch` and
+`publish_admission_refused`. `push_failed`, `gh_failed` and `store_unavailable` may be retried. The
+[guide](../../../../../docs/guides/publish-a-draft-pull-request.md) walks through a run and the checks before the first live one.
 
 ## The agent activity
 
@@ -524,8 +584,11 @@ local notes = wf.steering()
   `wf.log`: the engine stores both in the run's failure and completion record,
   and the reason is application data that belongs to the store (`centurion gate
   list`). The summary may quote agent output, so a reader treats it as untrusted
-  text, and no code reads it as protocol. An option other than `revise`, or one
-  that is not a boolean, is refused (`invalid_gate`).
+  text, and no code reads it as protocol. An option other than `revise` and
+  `publication`, or a `revise` that is not a boolean, is refused (`invalid_gate`).
+  `{ publication = id }`, the id `wf.publish_prepare` returned, makes the gate show a
+  publication: its summary may then be 32 KiB and must hold the publication's block
+  ([publish a branch](#publish-a-branch-with-centurionpublish1)); it cannot be combined with `revise`.
 - **Grants and installation.** A bundle that gates declares `store.put` with
   `{"records": ["gate", "gate_settlement"]}` and `store.read` with
   `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a

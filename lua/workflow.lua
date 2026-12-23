@@ -79,10 +79,16 @@ local ATTEMPT_MARGIN_MS = 60000
 -- The activities a gate records and reads through: the record is Centurion's store, never the engine's history.
 wf.STORE_ACTIVITY = "centurion.store@1"
 wf.STORE_READ_ACTIVITY = "centurion.store-read@1"
+-- The activities that prepare and publish a branch: `git.publish` behind two names, one for each step.
+wf.PUBLISH_PREPARE_ACTIVITY = "centurion.publish-prepare@1"
+wf.PUBLISH_ACTIVITY = "centurion.publish@1"
 
 -- Gates and steering.
 local GATE_NAME_MAX_BYTES = 64
 local GATE_SUMMARY_MAX_BYTES = 16 * 1024 -- the store's bound on a gate's summary
+local PUBLISHING_GATE_SUMMARY_MAX_BYTES = 32 * 1024 -- the bound of a gate that shows a publication
+local PUBLISH_ATTEMPT_TIMEOUT_MS = 10 * 60 * 1000
+local PUBLISH_ATTEMPTS = 3
 local GATE_ANSWER_ID_MAX_BYTES = 128 -- the store's bound on an answer attempt's identifier
 local GATE_ANSWERS = { "approve", "reject" }
 local GATE_REVISE_ANSWERS = { "approve", "reject", "revise" } -- a gate opened with { revise = true }
@@ -440,6 +446,20 @@ function wf.agent(prompt, opts)
 end
 
 -- True when @p name is 1 to 64 bytes of [a-z0-9._-]. The sandbox has no string patterns, so it reads the bytes.
+-- A publication's id is 64 lowercase hexadecimal digits.
+local function valid_publication_id(id)
+  if type(id) ~= "string" or #id ~= 64 then
+    return false
+  end
+  for index = 1, #id do
+    local byte = string.byte(id, index)
+    if not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
+      return false
+    end
+  end
+  return true
+end
+
 local function valid_gate_name(name)
   if type(name) ~= "string" or #name < 1 or #name > GATE_NAME_MAX_BYTES then
     return false
@@ -615,9 +635,12 @@ end
 -- gate needs a run_deadline_ms that covers the wait, or its next activity ends it with run_deadline_exceeded.
 -- Sequential only: refused inside a parallel thunk. Allowed in a child run.
 -- @param name 1 to 64 characters of a-z, 0-9, '.', '_' and '-'.
--- @param summary What the person is asked to decide, at most 16 KiB. It may quote agent output, so a
--- client treats it as untrusted text.
--- @param opts Optional {revise = boolean}.
+-- @param summary What the person is asked to decide, at most 16 KiB (32 KiB with `publication`). It may quote agent output,
+-- so a client treats it as untrusted text.
+-- @param opts Optional {revise = boolean, publication = id}. With `publication`, the id `wf.publish_prepare` returned, the gate
+-- shows that publication: its summary must hold the publication's block byte for byte (the run ends `publication_not_shown`
+-- otherwise), only a person who holds the action `publish` can approve it, and `wf.publish` pushes after the approval. It
+-- cannot be combined with `revise`.
 function wf.gate(name, summary, opts)
   if collecting then
     refuse("gate_in_thunk", "gate() cannot run inside a parallel thunk: gates are sequential")
@@ -629,28 +652,40 @@ function wf.gate(name, summary, opts)
     refuse("invalid_gate", "gate summary must be a non-empty UTF-8 string")
   end
   local revise = false
+  local publication = nil
   if opts ~= nil then
     if type(opts) ~= "table" then
       refuse("invalid_gate", "gate options must be a table")
     end
     for key in pairs(opts) do
-      if key ~= "revise" then
-        refuse("invalid_gate", "gate option " .. tostring(key) .. " is not revise")
+      if key ~= "revise" and key ~= "publication" then
+        refuse("invalid_gate", "gate option " .. tostring(key) .. " is not revise or publication")
       end
     end
     if opts.revise ~= nil and type(opts.revise) ~= "boolean" then
       refuse("invalid_gate", "gate option revise must be a boolean")
     end
     revise = opts.revise == true
+    if opts.publication ~= nil then
+      if not valid_publication_id(opts.publication) then
+        refuse("invalid_gate", "gate option publication must be the id wf.publish_prepare returned")
+      end
+      if revise then
+        refuse("invalid_gate", "a gate that shows a publication cannot also accept revise")
+      end
+      publication = opts.publication
+    end
   end
-  if #summary > GATE_SUMMARY_MAX_BYTES then
-    refuse("invalid_gate", "gate summary is longer than " .. GATE_SUMMARY_MAX_BYTES .. " bytes")
+  local summary_limit = publication ~= nil and PUBLISHING_GATE_SUMMARY_MAX_BYTES or GATE_SUMMARY_MAX_BYTES
+  if #summary > summary_limit then
+    refuse("invalid_gate", "gate summary is longer than " .. summary_limit .. " bytes")
   end
   local answers = revise and GATE_REVISE_ANSWERS or GATE_ANSWERS
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".gate-" .. sequence
   store_call(wf.STORE_ACTIVITY, key .. ".record",
-    { record = "gate", key = key, value = { name = name, summary = summary, answers = answers } }, 1, "recording gate " .. name)
+    { record = "gate", key = key, value = { name = name, summary = summary, answers = answers, publication = publication } },
+    1, "recording gate " .. name)
   local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = wf.GATE_REFERENCE_PREFIX .. key }))
   local ok, text = pcall(json.decode, response)
   if not ok or type(text) ~= "string" then
@@ -856,6 +891,75 @@ function wf.changes(label)
     return nil, reply
   end
   return reply
+end
+
+-- Prepares a branch of the granted repository for publication: it checks the branch, the title and the body, reads the base on
+-- the remote, and records a publication (the head commit, the commits and the changed paths) in Centurion's store. Nothing is
+-- pushed. It returns `{publication_id, block, head}`: `block` is the text the host rendered (the repository, base, branch, head,
+-- commits, every changed path, the title and the body quoted line by line), which the gate that asks for approval must hold byte
+-- for byte, and `publication_id` goes to `wf.gate` as `{ publication = id }` and to `wf.publish`.
+-- The call needs a `git.publish` grant in the bundle's manifest (see the Lua reference) and a bundle installed from a file. A
+-- refusal ends the run with its code (`branch_invalid`, `branch_not_prefixed`, `branch_is_base`, `title_invalid`,
+-- `body_too_large`, `text_invalid`, `mention_in_text`, `too_many_commits`, `too_many_paths`, `path_not_listable`,
+-- `path_dropped`, `head_missing`, `no_commits`, `base_unreadable`, `url_rewritten`, `repository_unreadable`, ...). Sequential
+-- only: refused inside a parallel thunk.
+-- @param opts {branch = string, title = string, body = string}: the branch to publish (under the granted prefix), a one-line
+-- title, and a body that may be empty. Text with an `@` that GitHub would read as a mention is refused: write it as `@` followed
+-- by a zero-width space.
+function wf.publish_prepare(opts)
+  if collecting then
+    refuse("publish_in_thunk", "publish_prepare() cannot run inside a parallel thunk: prepare before it")
+  end
+  if type(opts) ~= "table" then
+    refuse("invalid_publish", "publish_prepare takes {branch, title, body}")
+  end
+  for key in pairs(opts) do
+    if key ~= "branch" and key ~= "title" and key ~= "body" then
+      refuse("invalid_publish", "publish_prepare option " .. tostring(key) .. " is not branch, title or body")
+    end
+  end
+  if type(opts.branch) ~= "string" or type(opts.title) ~= "string" or type(opts.body) ~= "string" then
+    refuse("invalid_publish", "publish_prepare needs the strings branch, title and body")
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".publish-" .. sequence
+  local body, error_json = workflow.try_activity(key, wf.PUBLISH_PREPARE_ACTIVITY,
+    json.encode({ branch = opts.branch, title = opts.title, body = opts.body, step_key = key }),
+    { attempt_timeout_ms = PUBLISH_ATTEMPT_TIMEOUT_MS, retry = { max_attempts = PUBLISH_ATTEMPTS } })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), "publish_prepare " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  return json.decode(body)
+end
+
+-- Publishes a prepared branch after a person approved the gate that showed it: it pushes the approved head commit to the branch
+-- (which must not exist on the remote yet, or stand at that commit; it never forces) and opens a draft pull request, or adopts
+-- the one an earlier attempt opened. It returns `{publication_id, pr_number, node_id, url, head, branch, outcome}` with
+-- `outcome` "opened", "adopted" (found, not made) or "recorded" (an earlier call finished already). The host reads the store
+-- for the approval: a gate that is not this publication's, or was not approved by a person under the action `publish`, ends
+-- the run `not_approved` or `publication_mismatch` with nothing pushed. A push or a pull request that GitHub did not answer
+-- clearly is tried again, and the retry reads the remote first. It needs the same `git.publish` grant as `wf.publish_prepare`.
+-- Sequential only: refused inside a parallel thunk.
+-- @param publication_id The id `wf.publish_prepare` returned.
+-- @param gate_key The key of the gate that showed it: the `key` of the answer `wf.gate` returned.
+function wf.publish(publication_id, gate_key)
+  if collecting then
+    refuse("publish_in_thunk", "publish() cannot run inside a parallel thunk: publish after it")
+  end
+  if type(publication_id) ~= "string" or type(gate_key) ~= "string" then
+    refuse("invalid_publish", "publish takes the publication id and the gate's key")
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".publish-" .. sequence
+  local body, error_json = workflow.try_activity(key, wf.PUBLISH_ACTIVITY,
+    json.encode({ publication_id = publication_id, gate_key = gate_key }),
+    { attempt_timeout_ms = PUBLISH_ATTEMPT_TIMEOUT_MS, retry = { max_attempts = PUBLISH_ATTEMPTS } })
+  if body == nil then
+    local cause = decode_cause(error_json)
+    end_run(failure_code(cause), "publish " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
+  end
+  return json.decode(body)
 end
 
 -- Takes the work an isolated call kept into the run's shared worktree. @p workspace is the `workspace` of an isolated call's
