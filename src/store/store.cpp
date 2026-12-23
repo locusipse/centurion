@@ -599,6 +599,8 @@ auto code_name(error_code code) -> std::string_view {
     return "not_granted";
   case error_code::daemon_serves:
     return "daemon_serves";
+  case error_code::publication_not_shown:
+    return "publication_not_shown";
   }
   return "unknown";
 }
@@ -1071,11 +1073,13 @@ auto get_plan(database& source, std::string_view run_id, std::optional<std::int6
 // ---------------------------------------------------------------------------
 // The gate and steering records
 
-auto validate(gate const& value) -> std::expected<void, error> {
+namespace {
+
+auto validate_gate_up_to(gate const& value, std::size_t most_summary_bytes) -> std::expected<void, error> {
   if (auto problem = name_problem(value.name_)) {
     return invalid(std::format("name {}", *problem));
   }
-  if (auto problem = text_problem(value.summary_, max_gate_summary_bytes, true)) {
+  if (auto problem = text_problem(value.summary_, most_summary_bytes, true)) {
     return invalid(std::format("summary {}", *problem));
   }
   if (value.answers_.empty() || value.answers_.size() > max_gate_answers) {
@@ -1091,6 +1095,12 @@ auto validate(gate const& value) -> std::expected<void, error> {
     }
   }
   return {};
+}
+
+} // namespace
+
+auto validate(gate const& value) -> std::expected<void, error> {
+  return validate_gate_up_to(value, max_gate_summary_bytes);
 }
 
 auto validate(gate_settlement const& value) -> std::expected<void, error> {
@@ -1302,7 +1312,15 @@ auto put_gate(database& target, std::string_view run_id, std::string_view gate_r
     return std::unexpected(std::move(stored.error()));
   }
   if (*stored) {
-    if (**stored == sha256) {
+    // A gate that shows a publication is not the same gate when it is recorded again without one.
+    auto shown = query_rows_in<int>(*connection, "gate_publications",
+                                    "select 1 from gate_publications where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                                    {run_id, gate_run_id, gate_key}, "look for the gate's publication",
+                                    [](sqlite3_stmt*) -> std::expected<int, error> { return 1; });
+    if (!shown) {
+      return std::unexpected(std::move(shown.error()));
+    }
+    if (**stored == sha256 && shown->empty()) {
       return put_result{.sha256_ = std::move(sha256), .created_ = false};
     }
     return conflict("the gate", gate_where(run_id, gate_run_id, gate_key));
@@ -4422,8 +4440,9 @@ auto check_actions(std::span<std::string const> named) -> std::expected<void, er
   }
   for (auto const& each : named) {
     if (!valid_action(each)) {
-      return invalid(std::format("unknown action {:?}: the actions are comment, ready, begin, gate.answer, steer and manage",
-                                 each.substr(0, 64)));
+      return invalid(
+          std::format("unknown action {:?}: the actions are comment, ready, begin, gate.answer, steer, manage and publish",
+                      each.substr(0, 64)));
     }
   }
   return {};
@@ -4596,6 +4615,16 @@ auto grant_actions(database& target, std::string_view actor_id, std::span<std::s
     }
     if (!*exists) {
       return std::unexpected(error(error_code::actor_not_found, std::format("no actor {:?}", id.substr(0, 64))));
+    }
+  }
+  // Publishing leaves the machine, so only a person may hold the grant that approves it.
+  if (std::ranges::contains(granted, std::string{"publish"})) {
+    auto kind = find_digest(*connection, "select kind from actors where actor_id = ?1", {actor_id}, "look for the actor's kind");
+    if (!kind) {
+      return std::unexpected(std::move(kind.error()));
+    }
+    if (kind->value_or("") != "person") {
+      return invalid("publish is held by a person only; a workflow is never granted it");
     }
   }
   auto       added = std::vector<std::string>{};
@@ -5762,6 +5791,414 @@ auto resume_notes(database& source, std::string_view root_run_id) -> std::expect
                                .position_       = column_text(row, 6),
                                .recorded_at_ms_ = sqlite3_column_int64(row, 7)};
       });
+}
+
+// ---------------------------------------------------------------------------
+// Publications: what a workflow asks to publish, the gate that shows it and the pull request it opened
+
+namespace {
+
+auto lowercase_hex(std::string_view text, std::size_t length) -> bool {
+  return text.size() == length &&
+         std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+auto commit_id(std::string_view text) -> bool {
+  return lowercase_hex(text, 40) || lowercase_hex(text, 64);
+}
+
+auto step_key_problem(std::string_view key) -> std::optional<std::string> {
+  auto const allowed = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' ||
+           c == '-';
+  };
+  if (key.empty() || key.size() > 160 || !std::ranges::all_of(key, allowed)) {
+    return "must be 1 to 160 characters of A-Z, a-z, 0-9, '.', '_', '/' and '-'";
+  }
+  return std::nullopt;
+}
+
+auto account_name_problem(std::string_view name) -> std::optional<std::string> {
+  auto const allowed = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+  };
+  if (name.empty() || name.size() > 100 || !std::ranges::all_of(name, allowed)) {
+    return "must be 1 to 100 characters of A-Z, a-z, 0-9, '.', '_' and '-'";
+  }
+  return std::nullopt;
+}
+
+constexpr auto publication_columns =
+    std::string_view{"run_id, publication_id, step_key, owner, repo, base, merge_base, branch, head, commit_count, title, body, "
+                     "block, created_at_ms"};
+
+auto stored_publication_of(sqlite3_stmt* row) -> std::expected<stored_publication, error> {
+  return stored_publication{.run_id_        = column_text(row, 0),
+                            .created_at_ms_ = sqlite3_column_int64(row, 13),
+                            .content_       = publication{.publication_id_ = column_text(row, 1),
+                                                          .step_key_       = column_text(row, 2),
+                                                          .owner_          = column_text(row, 3),
+                                                          .repo_           = column_text(row, 4),
+                                                          .base_           = column_text(row, 5),
+                                                          .merge_base_     = column_text(row, 6),
+                                                          .branch_         = column_text(row, 7),
+                                                          .head_           = column_text(row, 8),
+                                                          .commit_count_   = sqlite3_column_int64(row, 9),
+                                                          .title_          = column_text(row, 10),
+                                                          .body_           = column_text(row, 11),
+                                                          .block_          = column_text(row, 12)}};
+}
+
+auto same_content(publication const& a, publication const& b) -> bool {
+  return a.step_key_ == b.step_key_ && a.owner_ == b.owner_ && a.repo_ == b.repo_ && a.base_ == b.base_ &&
+         a.merge_base_ == b.merge_base_ && a.branch_ == b.branch_ && a.head_ == b.head_ && a.commit_count_ == b.commit_count_ &&
+         a.title_ == b.title_ && a.body_ == b.body_ && a.block_ == b.block_;
+}
+
+auto read_publication(sqlite3* connection, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<stored_publication>, error> {
+  return first_of(query_rows_in<stored_publication>(
+      connection, "publications",
+      std::format("select {} from publications where run_id = ?1 and publication_id = ?2", publication_columns),
+      {run_id, publication_id}, "read a publication", stored_publication_of));
+}
+
+auto get_publication_result_in(sqlite3* connection, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<publication_result>, error> {
+  return first_of(query_rows_in<publication_result>(
+      connection, "publication_results",
+      "select pr_number, node_id, url, head, branch, outcome from publication_results where run_id = ?1 and publication_id = ?2",
+      {run_id, publication_id}, "read a publication's result", [](sqlite3_stmt* row) -> std::expected<publication_result, error> {
+        return publication_result{.pr_number_ = sqlite3_column_int64(row, 0),
+                                  .node_id_   = column_text(row, 1),
+                                  .url_       = column_text(row, 2),
+                                  .head_      = column_text(row, 3),
+                                  .branch_    = column_text(row, 4),
+                                  .outcome_   = column_text(row, 5)};
+      }));
+}
+
+auto publication_problem_in(std::string_view run_id, std::string_view publication_id) -> std::optional<std::string> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return std::format("run id {}", *problem);
+  }
+  if (!lowercase_hex(publication_id, 64)) {
+    return "publication id must be 64 lowercase hex digits";
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+auto validate(publication const& value) -> std::expected<void, error> {
+  if (!lowercase_hex(value.publication_id_, 64)) {
+    return invalid("publication id must be 64 lowercase hex digits");
+  }
+  if (auto problem = step_key_problem(value.step_key_)) {
+    return invalid(std::format("step key {}", *problem));
+  }
+  for (auto const* each : {&value.owner_, &value.repo_}) {
+    if (auto problem = account_name_problem(*each)) {
+      return invalid(std::format("owner and repository {}", *problem));
+    }
+  }
+  for (auto const* each : {&value.base_, &value.branch_}) {
+    if (auto problem = token_problem(*each, max_branch_bytes)) {
+      return invalid(std::format("base and branch {}", *problem));
+    }
+  }
+  if (!commit_id(value.merge_base_) || !commit_id(value.head_)) {
+    return invalid("the merge base and the head must be 40 or 64 lowercase hex digits");
+  }
+  if (value.commit_count_ < 1 || value.commit_count_ > 64) {
+    return invalid("the commit count must be 1 to 64");
+  }
+  if (auto problem = text_problem(value.title_, 256, false)) {
+    return invalid(std::format("title {}", *problem));
+  }
+  if (value.body_.size() > 16384 || !sqlite::valid_utf8(value.body_)) {
+    return invalid("body must be at most 16384 bytes of UTF-8");
+  }
+  if (value.block_.empty() || value.block_.size() > max_publication_block_bytes || !sqlite::valid_utf8(value.block_)) {
+    return invalid(std::format("block must be 1 to {} bytes of UTF-8", max_publication_block_bytes));
+  }
+  return {};
+}
+
+auto put_publication(database& target, std::string_view run_id, publication const& value) -> std::expected<put_result, error> {
+  if (auto problem = token_problem(run_id, max_identifier_bytes)) {
+    return invalid(std::format("run id {}", *problem));
+  }
+  if (auto valid = validate(value); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a publication"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = read_publication(*connection, run_id, value.publication_id_);
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    if (same_content((*stored)->content_, value)) {
+      return put_result{.sha256_ = value.publication_id_, .created_ = false};
+    }
+    return conflict("the publication", run_id);
+  }
+  if (auto inserted = execute(
+          *connection,
+          "insert into publications (run_id, publication_id, step_key, owner, repo, base, merge_base, branch, "
+          "head, commit_count, title, body, block, created_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, "
+          "?10, ?11, ?12, ?13, ?14)",
+          {run_id, std::string_view{value.publication_id_}, std::string_view{value.step_key_}, std::string_view{value.owner_},
+           std::string_view{value.repo_}, std::string_view{value.base_}, std::string_view{value.merge_base_},
+           std::string_view{value.branch_}, std::string_view{value.head_}, value.commit_count_, std::string_view{value.title_},
+           std::string_view{value.body_}, std::string_view{value.block_}, now_ms()},
+          "record a publication");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a publication"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = value.publication_id_, .created_ = true};
+}
+
+auto get_publication(database& source, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<stored_publication>, error> {
+  if (auto problem = publication_problem_in(run_id, publication_id)) {
+    return invalid(*problem);
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return read_publication(*connection, run_id, publication_id);
+}
+
+auto put_gate(database& target, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+              gate const& value, std::string_view publication_id) -> std::expected<put_result, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto problem = publication_problem_in(run_id, publication_id)) {
+    return invalid(*problem);
+  }
+  if (auto valid = validate_gate_up_to(value, max_publishing_gate_summary_bytes); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto sha256 = digest(value);
+
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a gate that shows a publication"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto shown = read_publication(*connection, run_id, publication_id);
+  if (!shown) {
+    return std::unexpected(std::move(shown.error()));
+  }
+  if (!*shown) {
+    return invalid(std::format("publication {} is not recorded for run {}", publication_id.substr(0, 12), run_id));
+  }
+  if (!value.summary_.contains((*shown)->content_.block_)) {
+    return std::unexpected(
+        error(error_code::publication_not_shown, "the gate's summary does not hold the publication's block, byte for byte"));
+  }
+  auto stored = find_digest(*connection, "select sha256 from gates where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                            {run_id, gate_run_id, gate_key}, "look for the gate");
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  auto linked = find_digest(
+      *connection, "select publication_id from gate_publications where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+      {run_id, gate_run_id, gate_key}, "look for the gate's publication");
+  if (!linked) {
+    return std::unexpected(std::move(linked.error()));
+  }
+  if (*stored) {
+    if (**stored == sha256 && *linked && **linked == publication_id) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the gate", gate_where(run_id, gate_run_id, gate_key));
+  }
+  auto const answers = string_list_text(value.answers_);
+  if (auto inserted = execute(*connection,
+                              "insert into gates (run_id, gate_run_id, gate_key, name, summary, answers_json, opened_at_ms, "
+                              "sha256) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                              {run_id, gate_run_id, gate_key, std::string_view{value.name_}, std::string_view{value.summary_},
+                               std::string_view{answers}, now_ms(), std::string_view{sha256}},
+                              "record a gate");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto inserted = execute(
+          *connection, "insert into gate_publications (run_id, gate_run_id, gate_key, publication_id) values (?1, ?2, ?3, ?4)",
+          {run_id, gate_run_id, gate_key, publication_id}, "link a gate to its publication");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a gate that shows a publication"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto get_gate_publication(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
+    -> std::expected<std::optional<std::string>, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto const absent = table_missing(*connection, "gate_publications");
+  if (!absent) {
+    return std::unexpected(absent.error());
+  }
+  if (*absent) {
+    return std::optional<std::string>{};
+  }
+  return find_digest(*connection,
+                     "select publication_id from gate_publications where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3",
+                     {run_id, gate_run_id, gate_key}, "look for the gate's publication");
+}
+
+auto put_publication_result(database& target, std::string_view run_id, std::string_view publication_id,
+                            publication_result const& value) -> std::expected<put_result, error> {
+  if (auto problem = publication_problem_in(run_id, publication_id)) {
+    return invalid(*problem);
+  }
+  if (value.pr_number_ < 1 || token_problem(value.node_id_, 128) || token_problem(value.url_, 512) || !commit_id(value.head_) ||
+      token_problem(value.branch_, max_branch_bytes) || (value.outcome_ != "opened" && value.outcome_ != "adopted")) {
+    return invalid("the publication's result does not hold a pull request number, node id, url, head, branch and outcome");
+  }
+  auto const connection = handle_of(target);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto const canonical_text = std::format("{}\n{}\n{}\n{}\n{}\n{}", value.pr_number_, value.node_id_, value.url_, value.head_,
+                                          value.branch_, value.outcome_);
+  auto       sha256         = digest_of(canonical_text);
+  sqlite::writer_transaction transaction{*connection};
+  if (auto begun = begin_write(transaction, "record a publication's result"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto stored = get_publication_result_in(*connection, run_id, publication_id);
+  if (!stored) {
+    return std::unexpected(std::move(stored.error()));
+  }
+  if (*stored) {
+    auto const& have = **stored;
+    if (have.pr_number_ == value.pr_number_ && have.node_id_ == value.node_id_ && have.url_ == value.url_ &&
+        have.head_ == value.head_ && have.branch_ == value.branch_ && have.outcome_ == value.outcome_) {
+      return put_result{.sha256_ = std::move(sha256), .created_ = false};
+    }
+    return conflict("the publication's result", run_id);
+  }
+  if (auto inserted =
+          execute(*connection,
+                  "insert into publication_results (run_id, publication_id, pr_number, node_id, url, head, branch, "
+                  "outcome, recorded_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                  {run_id, publication_id, value.pr_number_, std::string_view{value.node_id_}, std::string_view{value.url_},
+                   std::string_view{value.head_}, std::string_view{value.branch_}, std::string_view{value.outcome_}, now_ms()},
+                  "record a publication's result");
+      !inserted) {
+    return std::unexpected(storage(inserted.error()));
+  }
+  if (auto committed = commit_write(transaction, "record a publication's result"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return put_result{.sha256_ = std::move(sha256), .created_ = true};
+}
+
+auto get_publication_result(database& source, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<publication_result>, error> {
+  if (auto problem = publication_problem_in(run_id, publication_id)) {
+    return invalid(*problem);
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  return get_publication_result_in(*connection, run_id, publication_id);
+}
+
+auto publication_approval(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                          std::string_view publication_id) -> std::expected<approval, error> {
+  if (auto checked = check_gate_identity(run_id, gate_run_id, gate_key); !checked) {
+    return std::unexpected(std::move(checked.error()));
+  }
+  if (auto problem = publication_problem_in(run_id, publication_id)) {
+    return invalid(*problem);
+  }
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto shown = read_publication(*connection, run_id, publication_id);
+  if (!shown) {
+    return std::unexpected(std::move(shown.error()));
+  }
+  if (!*shown) {
+    return approval::publication_unknown;
+  }
+  auto gate_exists = gate_recorded(*connection, run_id, gate_run_id, gate_key);
+  if (!gate_exists) {
+    return std::unexpected(std::move(gate_exists.error()));
+  }
+  if (!*gate_exists) {
+    return approval::gate_unknown;
+  }
+  auto linked = get_gate_publication(source, run_id, gate_run_id, gate_key);
+  if (!linked) {
+    return std::unexpected(std::move(linked.error()));
+  }
+  if (!*linked || **linked != publication_id) {
+    return approval::gate_shows_another;
+  }
+  auto settled = get_gate_settlement(source, run_id, gate_run_id, gate_key);
+  if (!settled) {
+    return std::unexpected(std::move(settled.error()));
+  }
+  if (!*settled) {
+    return approval::not_settled;
+  }
+  auto const& settlement = (*settled)->content_;
+  if (settlement.decision_ != "approve" || !settlement.answer_id_) {
+    return approval::not_approved;
+  }
+  auto answer = get_gate_answer(source, run_id, gate_run_id, gate_key, *settlement.answer_id_);
+  if (!answer) {
+    return std::unexpected(std::move(answer.error()));
+  }
+  if (!*answer || (*answer)->content_.decision_ != "approve") {
+    return approval::not_approved;
+  }
+  auto record =
+      get_action_record(source, run_id, "gate_answer", gate_answer_record_key(gate_run_id, gate_key, *settlement.answer_id_));
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  if (!*record || (*record)->state_ != action_state::delivered || (*record)->action_ != "publish") {
+    return approval::not_approved;
+  }
+  auto actors = list_actors(source);
+  if (!actors) {
+    return std::unexpected(std::move(actors.error()));
+  }
+  auto const person = std::ranges::any_of(
+      *actors, [&](actor const& each) { return each.actor_id_ == (*record)->actor_id_ && each.kind_ == actor_kind::person; });
+  return person ? approval::approved : approval::not_approved;
 }
 
 } // namespace centurion::store

@@ -20,8 +20,8 @@ namespace store  = centurion::store;
 
 /// The engine database the test stores belong to, as `store::identity_of` would name it.
 constexpr auto identity = std::string_view{"/engine/centurion.db"};
-/// How many migrations the store has (0001_plan to 0018_call_state_sources).
-constexpr auto migration_count = 18;
+/// How many migrations the store has (0001_plan to 0019_publications).
+constexpr auto migration_count = 19;
 
 /// A directory that exists for one test.
 class directory {
@@ -505,8 +505,8 @@ TEST_CASE("a store with a version this binary does not know is refused and left 
   directory const dir;
   {
     auto scripts = owned_scripts();
-    scripts.emplace_back("0019_later.up.sql", "create table later (a integer);");
-    scripts.emplace_back("0019_later.down.sql", "drop table later;");
+    scripts.emplace_back("0020_later.up.sql", "create table later (a integer);");
+    scripts.emplace_back("0020_later.down.sql", "drop table later;");
     auto db = raw_open(dir.path());
     REQUIRE(migrator_for(scripts).run(db).has_value());
   }
@@ -956,8 +956,8 @@ TEST_CASE("a writer that may not migrate refuses an older store and an absent on
   SECTION("a store a newer centurion wrote is version_skew") {
     {
       auto scripts = owned_scripts();
-      scripts.emplace_back("0019_later.up.sql", "create table later (a integer);");
-      scripts.emplace_back("0019_later.down.sql", "drop table later;");
+      scripts.emplace_back("0020_later.up.sql", "create table later (a integer);");
+      scripts.emplace_back("0020_later.down.sql", "drop table later;");
       auto db = raw_open(dir.path());
       REQUIRE(migrator_for(scripts).run(db).has_value());
     }
@@ -2810,7 +2810,7 @@ TEST_CASE("migration 0009 creates owner for local with every grant and the condu
   CHECK((*owner)->actor_id_.size() == 36);
   CHECK(grants_of(**owner) == every_action());
   // The owner's first grants are recorded as its own.
-  CHECK(scalar(*db, "select count(*) from action_grants where granted_by_actor_id = actor_id") == 6);
+  CHECK(scalar(*db, "select count(*) from action_grants where granted_by_actor_id = actor_id") == 7);
 
   auto conductor = store::actor_for_bundle(*db, "centurion-delivery-conductor");
   REQUIRE(conductor.has_value());
@@ -2982,7 +2982,7 @@ TEST_CASE("a store that predates the actor tables lists no actors", "[store][act
       return script.first.starts_with("0009") || script.first.starts_with("0010") || script.first.starts_with("0011") ||
              script.first.starts_with("0012") || script.first.starts_with("0013") || script.first.starts_with("0014") ||
              script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017") ||
-             script.first.starts_with("0018");
+             script.first.starts_with("0018") || script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3179,7 +3179,7 @@ TEST_CASE("a store that predates the Codex call table has recorded no tokens", "
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0011") || script.first.starts_with("0012") || script.first.starts_with("0013") ||
              script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
-             script.first.starts_with("0017") || script.first.starts_with("0018");
+             script.first.starts_with("0017") || script.first.starts_with("0018") || script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3291,7 +3291,8 @@ TEST_CASE("a store from before migration 0013 reads its turns' rows without thei
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0013") || script.first.starts_with("0014") || script.first.starts_with("0015") ||
-             script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018");
+             script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018") ||
+             script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3342,15 +3343,16 @@ TEST_CASE("migration 0014 goes down and up again, and its table starts empty", "
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // 0019 first
+  REQUIRE(set.revert(*db).has_value()); // then 0018
   REQUIRE(set.revert(*db).has_value()); // then 0017
   REQUIRE(set.revert(*db).has_value()); // then 0016
   REQUIRE(set.revert(*db).has_value()); // then 0015
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 4);
+  CHECK(out->value_or(0) == migration_count - 5);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name = 'model_calls'") == 0);
-  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 5);
+  CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count - 6);
 
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from _centurion_migrations") == migration_count);
@@ -3441,7 +3443,7 @@ TEST_CASE("a store from before migration 0014 has recorded no model call", "[sto
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0014") || script.first.starts_with("0015") || script.first.starts_with("0016") ||
-             script.first.starts_with("0017") || script.first.starts_with("0018");
+             script.first.starts_with("0017") || script.first.starts_with("0018") || script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3563,12 +3565,13 @@ TEST_CASE("migration 0015 goes down and up again, and its tables start empty", "
   CHECK(scalar(*db, "select count(*) from eval_cases") == 1);
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // 0019 first
+  REQUIRE(set.revert(*db).has_value()); // then 0018
   REQUIRE(set.revert(*db).has_value()); // then 0017
   REQUIRE(set.revert(*db).has_value()); // then 0016
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 3);
+  CHECK(out->value_or(0) == migration_count - 4);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('eval_cases', 'eval_summaries')") == 0);
 
   REQUIRE(store::migrate(*db).has_value());
@@ -3707,7 +3710,7 @@ TEST_CASE("a store from before migration 0015 has recorded no eval", "[store][ev
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
       return script.first.starts_with("0015") || script.first.starts_with("0016") || script.first.starts_with("0017") ||
-             script.first.starts_with("0018");
+             script.first.starts_with("0018") || script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -3746,11 +3749,12 @@ TEST_CASE("migration 0016 keeps the model calls going up, drops the reused ones 
               .has_value());
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // 0019 first
+  REQUIRE(set.revert(*db).has_value()); // then 0018
   REQUIRE(set.revert(*db).has_value()); // then 0017
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 2);
+  CHECK(out->value_or(0) == migration_count - 3);
   CHECK(scalar(*db, "select count(*) from sqlite_master where name in ('start_choices', 'call_states', 'resume_notes')") == 0);
   CHECK(scalar(*db, "select count(*) from model_calls") == 1);
 
@@ -3782,10 +3786,11 @@ TEST_CASE("migration 0017 keeps every model call going up, and a Codex row of th
   CHECK_FALSE(store::put_model_call(*db, bad).has_value());
 
   auto const set = migrator_for(owned_scripts());
-  REQUIRE(set.revert(*db).has_value()); // 0018 first
+  REQUIRE(set.revert(*db).has_value()); // 0019 first
+  REQUIRE(set.revert(*db).has_value()); // then 0018
   auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count - 1);
+  CHECK(out->value_or(0) == migration_count - 2);
   CHECK(scalar(*db, "select count(*) from model_calls") == 4);
   CHECK(scalar(*db, "select count(*) from model_calls where billing = 'tokens_only' and cost_usd is null") == 3);
   CHECK(scalar(*db, "select count(*) from model_calls where billing = 'cli_reported' and cost_usd = 0.25") == 1);
@@ -3820,9 +3825,10 @@ TEST_CASE("migration 0018 keeps every call state going up and loses only the nam
   REQUIRE(store::put_call_state(*db, answered).has_value());
 
   auto const set = migrator_for(owned_scripts());
-  auto       out = set.revert(*db);
+  REQUIRE(set.revert(*db).has_value()); // 0019 first
+  auto out = set.revert(*db);
   REQUIRE(out.has_value());
-  CHECK(out->value_or(0) == migration_count);
+  CHECK(out->value_or(0) == migration_count - 1);
   CHECK(scalar(*db, "select count(*) from call_states") == 2);
   CHECK(scalar(*db, "select count(*) from pragma_table_info('call_states') where name like 'source_%'") == 0);
   CHECK(scalar(*db, "select count(*) from call_states where activity_id = 'act-2' and state_commit = '" + std::string(40, 'c') +
@@ -3883,7 +3889,8 @@ TEST_CASE("a store from before migration 0018 reads its call states with no sour
   directory const dir;
   {
     auto scripts = owned_scripts();
-    std::erase_if(scripts, [](auto const& script) { return script.first.starts_with("0018"); });
+    std::erase_if(scripts,
+                  [](auto const& script) { return script.first.starts_with("0018") || script.first.starts_with("0019"); });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
     REQUIRE(set.run(db).has_value());
@@ -4145,7 +4152,8 @@ TEST_CASE("a store from before migration 0016 has no start choices, call states 
   {
     auto scripts = owned_scripts();
     std::erase_if(scripts, [](auto const& script) {
-      return script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018");
+      return script.first.starts_with("0016") || script.first.starts_with("0017") || script.first.starts_with("0018") ||
+             script.first.starts_with("0019");
     });
     auto set = migrator_for(scripts);
     auto db  = raw_open(dir.path());
@@ -4161,4 +4169,290 @@ TEST_CASE("a store from before migration 0016 has no start choices, call states 
   CHECK(store::call_states(connection, "root-1")->empty());
   CHECK(store::resume_notes(connection, "root-1")->empty());
   CHECK(store::model_calls(connection, "root-1")->empty());
+}
+
+namespace {
+
+constexpr auto publication_block = std::string_view{"Publish acme/widgets\nbase main\nbranch centurion/change\n"};
+
+auto sample_publication(char head = 'a') -> store::publication {
+  return store::publication{.publication_id_ = std::string(64, 'e'),
+                            .step_key_       = "phase-1.publish",
+                            .owner_          = "acme",
+                            .repo_           = "widgets",
+                            .base_           = "main",
+                            .merge_base_     = std::string(40, 'b'),
+                            .branch_         = "centurion/change",
+                            .head_           = std::string(40, head),
+                            .commit_count_   = 2,
+                            .title_          = "Add the widget",
+                            .body_           = "A body.\n",
+                            .block_          = std::string{publication_block}};
+}
+
+auto publishing_gate() -> store::gate {
+  return store::gate{
+      .name_ = "pr", .summary_ = std::format("Approve?\n{}", publication_block), .answers_ = {"approve", "reject"}};
+}
+
+/// A publishing gate approved by the owner under `publish`, delivered.
+void approve_publication(store::database& db, std::string_view action = "publish", bool deliver = true) {
+  auto const acted = owner_attempt(db, action, "approve-1");
+  auto       given = store::put_gate_answer(db, "root", "writer", gate_key, sample_answer("answer-1", "approve"), acted);
+  REQUIRE(given.has_value());
+  REQUIRE(store::put_gate_settlement(db, "root", "writer", gate_key,
+                                     store::gate_settlement{.answer_id_ = "answer-1", .decision_ = "approve"})
+              .has_value());
+  if (deliver) {
+    REQUIRE(store::set_action_state(db, "root", "gate_answer", store::gate_answer_record_key("writer", gate_key, "answer-1"),
+                                    store::action_state::delivered)
+                .has_value());
+  }
+}
+
+} // namespace
+
+TEST_CASE("a publication is recorded once and read back", "[store][publication]") {
+  directory const dir;
+  auto            db = opened(dir);
+
+  auto first = store::put_publication(db, "root", sample_publication());
+  REQUIRE(first.has_value());
+  CHECK(first->created_);
+  auto again = store::put_publication(db, "root", sample_publication());
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  auto found = store::get_publication(db, "root", std::string(64, 'e'));
+  REQUIRE(found.has_value());
+  REQUIRE(found->has_value());
+  CHECK((*found)->content_.title_ == "Add the widget");
+  CHECK((*found)->content_.head_ == std::string(40, 'a'));
+
+  SECTION("another head under the same identifier is a conflict") {
+    auto changed = store::put_publication(db, "root", sample_publication('c'));
+    REQUIRE_FALSE(changed.has_value());
+    CHECK(changed.error().code() == store::error_code::record_conflict);
+  }
+  SECTION("another root run has none") {
+    auto other = store::get_publication(db, "other-root", std::string(64, 'e'));
+    REQUIRE(other.has_value());
+    CHECK_FALSE(other->has_value());
+  }
+  SECTION("a publication that breaks its bounds is refused") {
+    auto bad          = sample_publication();
+    bad.commit_count_ = 65;
+    CHECK_FALSE(store::put_publication(db, "root", bad).has_value());
+    bad        = sample_publication();
+    bad.title_ = "two\nlines";
+    CHECK_FALSE(store::put_publication(db, "root", bad).has_value());
+    bad       = sample_publication();
+    bad.head_ = "HEAD";
+    CHECK_FALSE(store::put_publication(db, "root", bad).has_value());
+    bad = sample_publication();
+    bad.block_.assign(store::max_publication_block_bytes + 1, 'x');
+    CHECK_FALSE(store::put_publication(db, "root", bad).has_value());
+    CHECK(scalar(db, "select count(*) from publications") == 1);
+  }
+}
+
+TEST_CASE("a gate that shows a publication holds its block byte for byte", "[store][publication][gate]") {
+  directory const dir;
+  auto            db = opened(dir);
+  REQUIRE(store::put_publication(db, "root", sample_publication()).has_value());
+  auto const id = std::string(64, 'e');
+
+  auto first = store::put_gate(db, "root", "writer", gate_key, publishing_gate(), id);
+  REQUIRE(first.has_value());
+  CHECK(first->created_);
+  auto shown = store::get_gate_publication(db, "root", "writer", gate_key);
+  REQUIRE(shown.has_value());
+  CHECK(shown->value_or("") == id);
+
+  SECTION("the same gate again changes nothing") {
+    auto again = store::put_gate(db, "root", "writer", gate_key, publishing_gate(), id);
+    REQUIRE(again.has_value());
+    CHECK_FALSE(again->created_);
+  }
+  SECTION("the same gate without the link is a conflict") {
+    auto plain = store::put_gate(db, "root", "writer", gate_key, publishing_gate());
+    REQUIRE_FALSE(plain.has_value());
+    CHECK(plain.error().code() == store::error_code::record_conflict);
+  }
+  SECTION("a summary that lacks the block is refused and writes nothing") {
+    auto bare     = publishing_gate();
+    bare.summary_ = "Approve?";
+    auto refused  = store::put_gate(db, "root", "writer", "phase-2.gate-1", bare, id);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == store::error_code::publication_not_shown);
+    CHECK(scalar(db, "select count(*) from gates") == 1);
+    CHECK(scalar(db, "select count(*) from gate_publications") == 1);
+  }
+  SECTION("a summary of a changed block is refused") {
+    auto altered     = publishing_gate();
+    altered.summary_ = std::format("Approve?\n{}", "Publish acme/widgets\nbase main\nbranch other\n");
+    auto refused     = store::put_gate(db, "root", "writer", "phase-2.gate-1", altered, id);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == store::error_code::publication_not_shown);
+  }
+  SECTION("a publication of another run is refused") {
+    auto refused = store::put_gate(db, "other-root", "writer", gate_key, publishing_gate(), id);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(scalar(db, "select count(*) from gates where run_id = 'other-root'") == 0);
+  }
+  SECTION("a summary of 32 KiB is allowed for a publishing gate and not for another") {
+    auto padded = publishing_gate();
+    padded.summary_ =
+        std::string(store::max_publishing_gate_summary_bytes - publication_block.size(), 'x') + std::string{publication_block};
+    CHECK(store::put_gate(db, "root", "writer", "phase-2.gate-1", padded, id).has_value());
+    auto plain = store::put_gate(db, "root", "writer", "phase-3.gate-1", padded);
+    REQUIRE_FALSE(plain.has_value());
+    CHECK(plain.error().code() == store::error_code::invalid_input);
+  }
+}
+
+TEST_CASE("a publication is approved only by a person's delivered publish answer to its own gate",
+          "[store][publication][approval]") {
+  directory const dir;
+  auto            db = opened(dir);
+  auto const      id = std::string(64, 'e');
+  using store::approval;
+  auto const asked = [&] { return store::publication_approval(db, "root", "writer", gate_key, id); };
+
+  REQUIRE(asked().has_value());
+  CHECK(*asked() == approval::publication_unknown);
+  REQUIRE(store::put_publication(db, "root", sample_publication()).has_value());
+  CHECK(*asked() == approval::gate_unknown);
+  REQUIRE(store::put_gate(db, "root", "writer", gate_key, publishing_gate(), id).has_value());
+  CHECK(*asked() == approval::not_settled);
+
+  SECTION("an approval under publish that reached the run") {
+    approve_publication(db);
+    CHECK(*asked() == approval::approved);
+  }
+  SECTION("an approval that has not reached the run yet") {
+    approve_publication(db, "publish", false);
+    CHECK(*asked() == approval::not_approved);
+  }
+  SECTION("an approval under another grant") {
+    approve_publication(db, "gate.answer");
+    CHECK(*asked() == approval::not_approved);
+  }
+  SECTION("a rejection") {
+    auto const acted = owner_attempt(db, "gate.answer", "reject-1");
+    REQUIRE(store::put_gate_answer(db, "root", "writer", gate_key, sample_answer("answer-1", "reject"), acted).has_value());
+    REQUIRE(store::put_gate_settlement(db, "root", "writer", gate_key,
+                                       store::gate_settlement{.answer_id_ = "answer-1", .decision_ = "reject"})
+                .has_value());
+    CHECK(*asked() == approval::not_approved);
+  }
+  SECTION("another gate in the same run") {
+    REQUIRE(store::put_gate(db, "root", "writer", "phase-2.gate-1", sample_gate()).has_value());
+    auto other = store::publication_approval(db, "root", "writer", "phase-2.gate-1", id);
+    REQUIRE(other.has_value());
+    CHECK(*other == approval::gate_shows_another);
+  }
+}
+
+TEST_CASE("a publication's result is written once", "[store][publication]") {
+  directory const dir;
+  auto            db     = opened(dir);
+  auto const      id     = std::string(64, 'e');
+  auto const      result = store::publication_result{.pr_number_ = 7,
+                                                     .node_id_   = "PR_node",
+                                                     .url_       = "https://github.com/acme/widgets/pull/7",
+                                                     .head_      = std::string(40, 'a'),
+                                                     .branch_    = "centurion/change",
+                                                     .outcome_   = "opened"};
+  REQUIRE(store::put_publication(db, "root", sample_publication()).has_value());
+  CHECK_FALSE(store::get_publication_result(db, "root", id)->has_value());
+  auto first = store::put_publication_result(db, "root", id, result);
+  REQUIRE(first.has_value());
+  CHECK(first->created_);
+  auto again = store::put_publication_result(db, "root", id, result);
+  REQUIRE(again.has_value());
+  CHECK_FALSE(again->created_);
+  auto read = store::get_publication_result(db, "root", id);
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  CHECK((*read)->pr_number_ == 7);
+
+  auto other       = result;
+  other.pr_number_ = 8;
+  auto conflict    = store::put_publication_result(db, "root", id, other);
+  REQUIRE_FALSE(conflict.has_value());
+  CHECK(conflict.error().code() == store::error_code::record_conflict);
+}
+
+TEST_CASE("the publish grant belongs to a person", "[store][publication][actor]") {
+  directory const dir;
+  auto            db    = opened(dir);
+  auto const      grant = std::vector<std::string>{"publish"};
+  auto            owner = store::actor_for_principal(db, "local");
+  REQUIRE(owner.has_value());
+  REQUIRE(owner->has_value());
+  CHECK((*owner)->holds("publish"));
+
+  auto flow = store::add_actor(db, store::actor_kind::workflow, "pipeline", "pipeline-bundle");
+  REQUIRE(flow.has_value());
+  auto refused = store::grant_actions(db, flow->first.actor_id_, grant, (*owner)->actor_id_);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == store::error_code::invalid_input);
+
+  auto person = store::add_actor(db, store::actor_kind::person, "reviewer", "reviewer-principal");
+  REQUIRE(person.has_value());
+  CHECK(store::grant_actions(db, person->first.actor_id_, grant, (*owner)->actor_id_).has_value());
+}
+
+TEST_CASE("the migration that adds publications keeps gates, answers, settlements and grants, and reverts",
+          "[store][publication][migration]") {
+  directory const dir;
+  apply_older(dir.path(), 18);
+  {
+    auto db = raw_open(dir.path());
+    run(db, "pragma foreign_keys = on");
+    auto const digest = std::string(64, 'd');
+    run(db,
+        std::format("insert into gates values ('root', 'writer', 'phase-1.gate-1', 'pr', 'Approve?', '[\"approve\"]', 1, '{}'), "
+                    "('root', 'writer', 'phase-2.gate-1', 'pr', 'Again?', '[\"approve\"]', 2, '{}')",
+                    digest, digest));
+    run(db,
+        std::format(
+            "insert into gate_answers values ('root', 'writer', 'phase-1.gate-1', 'a1', 'i1', 'approve', '', 'local', 3, '{}')",
+            digest));
+    run(db, std::format("insert into gate_settlements values ('root', 'writer', 'phase-1.gate-1', 'a1', 'approve', 4, '{}')",
+                        digest));
+    run(db,
+        "insert into action_records select 'root', 'gate_answer', 'writer/phase-1.gate-1/a1', actor_id, 'gate.answer', 'local', "
+        "'k1', 'delivered', null, 5 from actors where name = 'owner'");
+  }
+  auto db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  CHECK(scalar(*db, "select count(*) from gates") == 2);
+  CHECK(scalar(*db, "select count(*) from gate_answers") == 1);
+  CHECK(scalar(*db, "select count(*) from gate_settlements") == 1);
+  CHECK(scalar(*db, "select count(*) from action_records") == 1);
+  CHECK(scalar(*db, "select count(*) from action_grants where action = 'publish'") == 1);
+  CHECK(scalar(*db, "select count(*) from pragma_foreign_key_check") == 0);
+
+  // A gate may now hold 32 KiB, and an answer may be recorded under publish.
+  REQUIRE(store::put_gate(*db, "root", "writer", "phase-3.gate-1",
+                          store::gate{.name_ = "pr", .summary_ = std::string(20000, 'x'), .answers_ = {"approve"}})
+              .error()
+              .code() == store::error_code::invalid_input);
+  run(*db, std::format("insert into gates values ('root', 'writer', 'phase-3.gate-1', 'pr', '{}', '[\"approve\"]', 6, '{}')",
+                       std::string(20000, 'x'), std::string(64, 'd')));
+
+  auto const set = migrator_for(owned_scripts());
+  auto       out = set.revert(*db);
+  REQUIRE(out.has_value());
+  CHECK(out->value_or(0) == 19);
+  CHECK(scalar(*db, "select count(*) from gates") == 2);
+  CHECK(scalar(*db, "select count(*) from gate_answers") == 1);
+  CHECK(scalar(*db, "select count(*) from gate_settlements") == 1);
+  CHECK(scalar(*db, "select count(*) from action_records") == 1);
+  CHECK(scalar(*db, "select count(*) from action_grants where action = 'publish'") == 0);
+  CHECK(scalar(*db,
+               "select count(*) from sqlite_master where name in ('publications', 'gate_publications', 'publication_results')") ==
+        0);
+  CHECK(scalar(*db, "select count(*) from pragma_foreign_key_check") == 0);
 }

@@ -442,7 +442,7 @@ TEST_CASE("centuriond serves the actor operations: reads on the read pool, chang
     auto mine = owner.call("centurion.actor.grants");
     REQUIRE(mine.has_value());
     CHECK(mine->contains(R"("name":"owner")"));
-    CHECK(mine->contains(R"("grants":["comment","ready","begin","gate.answer","steer","manage"])"));
+    CHECK(mine->contains(R"("grants":["comment","ready","begin","gate.answer","steer","manage","publish"])"));
     auto listed = owner.call("centurion.actor.list");
     REQUIRE(listed.has_value());
     CHECK(listed->contains(R"("name":"centurion-delivery-conductor")"));

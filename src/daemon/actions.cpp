@@ -488,8 +488,19 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     }
     earlier = std::move(*found);
   }
+  // Approving a gate that shows a publication takes the action `publish`; rejecting one takes the gate's usual action.
+  auto publishing = false;
+  if (!picked->retry_ && *decision == "approve" && picked->gate_ != "spec") {
+    auto shown = store::get_gate_publication(target, picked->root_, picked->run_id_, picked->key_);
+    if (!shown) {
+      return store_refusal(shown.error());
+    }
+    publishing = shown->has_value();
+  }
   auto const grant = picked->retry_ ? (earlier ? earlier->action_ : std::string{})
-                                    : std::string{picked->gate_ == "spec" ? "begin" : "gate.answer"};
+                                    : std::string{publishing                ? "publish"
+                                                  : picked->gate_ == "spec" ? "begin"
+                                                                            : "gate.answer"};
   note_run(picked->run_id_, picked->root_.empty() && earlier ? earlier->run_id_ : picked->root_);
   note_grant(grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
   if (grant.empty() ? !caller->holds("begin") && !caller->holds("gate.answer") : !caller->holds(grant)) {

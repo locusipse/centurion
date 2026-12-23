@@ -90,7 +90,7 @@ TEST_CASE("actor list --local on a store only --local has opened shows owner and
   auto const  listed = here.cli({"actor", "list", "--local"});
   INFO(listed.out_ << listed.err_);
   REQUIRE(listed.code_ == 0);
-  CHECK(listed.out_.contains("owner  person  principal local  grants comment,ready,begin,gate.answer,steer,manage"));
+  CHECK(listed.out_.contains("owner  person  principal local  grants comment,ready,begin,gate.answer,steer,manage,publish"));
   CHECK(listed.out_.contains("centurion-delivery-conductor  workflow  bundle centurion-delivery-conductor  grants -"));
 
   auto const json = here.cli({"--json", "actor", "list", "--local"});
