@@ -52,10 +52,13 @@ EXEC_ENV = {"PATH", "HOME", "TMPDIR"}
 # A line that forbids `script run` says so before it names it: "Never use `centurion script run`".
 FORBIDS = re.compile(r"\b(never|do not|don't|must not|cannot|refused? by|instead of)\b[^\n]{0,40}\bscript run\b", re.I)
 # A line that says `script run` is refused or must not be used warns the reader and tells them nothing to do. The
-# refusal follows the name at once and ends its clause; a condition before it (if, when) or a way round after it
-# (unless, without, so) makes it an instruction again.
+# refusal follows the name at once and is the last thing on the line: only `)`, `.` and spaces may follow, or one short
+# tail ("for this bundle") that gives no instruction. A condition before it (if, when) or a way round after it (unless,
+# without, so) makes it an instruction again.
 SCRIPT_RUN_REFUSED = re.compile(r"\bscript run\b[`'\")]{0,2}\s+(?:(?:is|are|was|will be)\s+(?:refused|rejected|denied|not allowed)"
-                                r"|(?:must not|cannot|can't|may not|should not)\s+be\s+used)(?=\s*(?:[).;]|$))", re.I)
+                                r"|(?:must not|cannot|can't|may not|should not)\s+be\s+used)", re.I)
+REFUSAL_TAIL = re.compile(r"[\s).]*(?:\b(?:for|with|in|here)\b([^.;()]{0,40}))?[\s).]*$", re.I)
+INSTRUCTION_WORD = re.compile(r"\b(use|start|run|call|try|add|pass)", re.I)
 CONDITION_BEFORE = re.compile(r"\b(if|when)\b", re.I)
 WAY_ROUND_AFTER = re.compile(r"\b(unless|without|so)\b", re.I)
 # Verification evidence is a named check or run, a run's id, or an admitted gap: not the word "check" alone.
@@ -384,6 +387,9 @@ def refused_only(line):
     for m in re.finditer(r"\bscript run\b", line):
         refusal = SCRIPT_RUN_REFUSED.match(line, m.start())
         if not refusal or CONDITION_BEFORE.search(line[:m.start()]) or WAY_ROUND_AFTER.search(line[refusal.end():]):
+            return False
+        tail = REFUSAL_TAIL.match(line, refusal.end())
+        if not tail or INSTRUCTION_WORD.search(tail.group(1) or ""):
             return False
     return True
 
