@@ -15,6 +15,7 @@ import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
 import centurion.host.recording;
 import centurion.host.replay;
+import centurion.capabilities.git_publish;
 import centurion.capabilities.store_capability;
 import centurion.capabilities.store_read_capability;
 import centurion.capabilities.spec_annotations;
@@ -94,6 +95,21 @@ constexpr auto store_read_source = std::string_view{R"lua(return capability.call
 constexpr auto turn_source = std::string_view{R"lua(return capability.call("turn.call", input, { unclear = "fail" }))lua"};
 
 constexpr auto read_file_source = std::string_view{R"lua(return capability.call("workspace.read", input))lua"};
+
+// The publish activities' code: one capability, two operations. The capability's default (run again) is safe: a repeated
+// prepare finds its publication, and a repeated publish reads the remote and GitHub before it does anything.
+constexpr auto publish_prepare_source = std::string_view{R"lua(local call = {}
+for key, value in pairs(input) do
+  call[key] = value
+end
+call.operation = "prepare"
+return capability.call("git.publish", call))lua"};
+constexpr auto publish_source         = std::string_view{R"lua(local call = {}
+for key, value in pairs(input) do
+  call[key] = value
+end
+call.operation = "publish"
+return capability.call("git.publish", call))lua"};
 
 } // namespace
 
@@ -201,6 +217,34 @@ auto add_store_activity(engine::extension::registry& registry) -> std::expected<
     return registered;
   }
   return registry.authorize(descriptor.qualified_name(), {std::string{capabilities::store_capability::capability_name}});
+}
+
+auto add_publish_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
+  for (auto const& [name, source] : {std::pair{std::string_view{"publish-prepare"}, publish_prepare_source},
+                                     std::pair{std::string_view{"publish"}, publish_source}}) {
+    auto const descriptor = engine::extension::activity_descriptor{
+        .namespace_               = "centurion",
+        .name_                    = std::string{name},
+        .contract_version_        = 1,
+        .input_schema_digest_     = capabilities::git_publish::input_schema_sha256(),
+        .result_schema_digest_    = capabilities::git_publish::result_schema_sha256(),
+        .result_nullable_         = false,
+        .effect_                  = engine::store::activity_effect::idempotent,
+        .required_capabilities_   = {std::string{capabilities::git_publish::capability_name}},
+        .max_concurrent_attempts_ = 2};
+    if (auto registered =
+            registry.register_lua_activity(descriptor, engine::extension::lua_activity_source{.surface_ = "lua-5.5-activity-v1",
+                                                                                              .source_  = std::string{source}});
+        !registered) {
+      return registered;
+    }
+    if (auto authorized =
+            registry.authorize(descriptor.qualified_name(), {std::string{capabilities::git_publish::capability_name}});
+        !authorized) {
+      return authorized;
+    }
+  }
+  return {};
 }
 
 auto add_store_read_activity(engine::extension::registry& registry) -> std::expected<void, engine::extension::error> {
@@ -344,6 +388,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                       {capabilities::agent_capability::make(agent, store), capabilities::workspace_capability::make(agent, store),
                        capabilities::spec_capability::make(agent, store), capabilities::store_capability::make(store),
                        capabilities::store_read_capability::make(store), capabilities::workspace_read::make(),
+                       capabilities::git_publish::make({.file_ = store.file_, .identity_ = store.identity_, .probe_ = nullptr}),
                        capabilities::workspace_take::make(agent, store),
                        capabilities::turn_capability::make(agent, std::move(store), std::move(anthropic))},
                       {.order_    = capability::check_order::after,

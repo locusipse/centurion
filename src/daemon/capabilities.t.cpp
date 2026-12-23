@@ -51,6 +51,7 @@ public:
 constexpr auto live_table = std::string_view{
     R"table(agent.run v2 once agent.run/claude-headless@1 in=968e22e07db5d80289e1a0f80269071d692d4e0ef50501a0bb3fc44e05fbb34b out=ff512950f02f6e30a95c49cac8bdde9762af1704d724dd0c2a2bbc43346c1faa limits=cd71621f1e0672bd4a226cf52733039489202b4abeff5ffbb5049e0e59920b69
 clock v1 run_again real in=17ab3cf4814ccd19320929e3a1e9aa4fee8eef87c8dcfd986f33e5fae267dbfc out=f173872916cfe539bd21cbee6b6f9e7563c00bc891a583d55b7ea8420cf630d2 limits=38cb70e12ef73da3e365ec55ea8e4bf53705613f4aef6600c4838453f2c77deb
+git.publish v1 run_again git.publish/git-gh@1 in=239a51dc2e75d8ce1f93adfc529d6f630f59ea53f26c236916d469e77cda3119 out=44588c8b72a5edd918e3f1cffff2953b34d9a9abc1c9242c964fdfce1eb9e947 limits=e76e99aa449f847c45802321271d4922139c6d7d05d989840c092f120ef103d6
 process.exec v1 once real in=9c24ab358d2a89a29757ce65288dc200b3c7db80b9caaf76b6c57405809e6c7b out=22fb577a9f1cbc3fd26cce914d1620299afc810722da1e40beb33d2e7524fa97 limits=e31d1df906d64737b4a38a3d3ccb154e7709aff17a0badcc83d1dede5cfd7fd8
 spec.review v1 run_again real in=83aa369d8bc1473c1f9ae8eed4a18123a96e414bddbeefa323001ba5ca120fe8 out=6f106bfe05480ecffff15004b7aefe590a50094e246a4945633aa2f3b6144957 limits=44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
 store.document v1 run_again store.document/git@1 in=8a7cf85b390b301f6a3f4261a7455497ee46a6d5ddbb1234c0225bcf7f62a0f4 out=292420d1b642774546c1dfb6b6e46bcbf959f23acc7917026f085ae986f1a9b9 limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
@@ -66,6 +67,7 @@ workspace.take v1 run_again workspace.take/git@1 in=dc24f86992c7a263c89a358db8ce
 constexpr auto eval_table = std::string_view{
     R"table(agent.run v2 once agent.run/claude-headless@1 in=968e22e07db5d80289e1a0f80269071d692d4e0ef50501a0bb3fc44e05fbb34b out=ff512950f02f6e30a95c49cac8bdde9762af1704d724dd0c2a2bbc43346c1faa limits=cd71621f1e0672bd4a226cf52733039489202b4abeff5ffbb5049e0e59920b69
 clock v1 run_again real in=17ab3cf4814ccd19320929e3a1e9aa4fee8eef87c8dcfd986f33e5fae267dbfc out=f173872916cfe539bd21cbee6b6f9e7563c00bc891a583d55b7ea8420cf630d2 limits=38cb70e12ef73da3e365ec55ea8e4bf53705613f4aef6600c4838453f2c77deb
+git.publish v1 run_again git.publish/git-gh@1 in=239a51dc2e75d8ce1f93adfc529d6f630f59ea53f26c236916d469e77cda3119 out=44588c8b72a5edd918e3f1cffff2953b34d9a9abc1c9242c964fdfce1eb9e947 limits=e76e99aa449f847c45802321271d4922139c6d7d05d989840c092f120ef103d6
 process.exec v1 once real in=9c24ab358d2a89a29757ce65288dc200b3c7db80b9caaf76b6c57405809e6c7b out=22fb577a9f1cbc3fd26cce914d1620299afc810722da1e40beb33d2e7524fa97 limits=e31d1df906d64737b4a38a3d3ccb154e7709aff17a0badcc83d1dede5cfd7fd8
 spec.review v1 run_again real in=83aa369d8bc1473c1f9ae8eed4a18123a96e414bddbeefa323001ba5ca120fe8 out=6f106bfe05480ecffff15004b7aefe590a50094e246a4945633aa2f3b6144957 limits=44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
 store.document v1 run_again store.document/git@1 in=8a7cf85b390b301f6a3f4261a7455497ee46a6d5ddbb1234c0225bcf7f62a0f4 out=292420d1b642774546c1dfb6b6e46bcbf959f23acc7917026f085ae986f1a9b9 limits=961b110ff7b75b601dd5a6470702a3955dfddb95b37db3b892a000d9f72a72c6
@@ -81,6 +83,7 @@ workspace.take v1 run_again workspace.take/git@1 in=dc24f86992c7a263c89a358db8ce
 constexpr auto replay_table = std::string_view{
     R"table(agent.run v2 once replay in=968e22e07db5d80289e1a0f80269071d692d4e0ef50501a0bb3fc44e05fbb34b out=ff512950f02f6e30a95c49cac8bdde9762af1704d724dd0c2a2bbc43346c1faa limits=cd71621f1e0672bd4a226cf52733039489202b4abeff5ffbb5049e0e59920b69
 clock v1 run_again real in=17ab3cf4814ccd19320929e3a1e9aa4fee8eef87c8dcfd986f33e5fae267dbfc out=f173872916cfe539bd21cbee6b6f9e7563c00bc891a583d55b7ea8420cf630d2 limits=38cb70e12ef73da3e365ec55ea8e4bf53705613f4aef6600c4838453f2c77deb
+git.publish v1 run_again git.publish/git-gh@1 in=239a51dc2e75d8ce1f93adfc529d6f630f59ea53f26c236916d469e77cda3119 out=44588c8b72a5edd918e3f1cffff2953b34d9a9abc1c9242c964fdfce1eb9e947 limits=e76e99aa449f847c45802321271d4922139c6d7d05d989840c092f120ef103d6
 process.exec v1 once real in=9c24ab358d2a89a29757ce65288dc200b3c7db80b9caaf76b6c57405809e6c7b out=22fb577a9f1cbc3fd26cce914d1620299afc810722da1e40beb33d2e7524fa97 limits=e31d1df906d64737b4a38a3d3ccb154e7709aff17a0badcc83d1dede5cfd7fd8
 session.run v1 once replay in=8394ffa3d0799561302c14d85833db08af93adcdaab00078d0d353b17f3d1570 out=8b998f17d4b891a2602f432e896ccf7747d4eec1b2a2470f2b1aa4c27ab7e578 limits=535f476b66fadd3934a2a8852ab2be3248903f0e2b5e5a1f2b577e83d7bdcccf
 spec.review v1 run_again real in=83aa369d8bc1473c1f9ae8eed4a18123a96e414bddbeefa323001ba5ca120fe8 out=6f106bfe05480ecffff15004b7aefe590a50094e246a4945633aa2f3b6144957 limits=44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
@@ -438,6 +441,16 @@ constexpr auto live_refusals = std::array{
                 "only an installed bundle may run granted commands", false},
     refusal_row{"process.exec", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable,
                 "invalid_grant", "the limits have the unknown key 'unknown_key'", false},
+    // Installed bundles only for a branch that leaves the machine: a script run is refused whatever its grant says, and a bad
+    // grant of an installed bundle keeps the code `invalid_grant` and the parser's text.
+    refusal_row{"git.publish", "a script run", script, "{}", "{}", "publish_admission_refused",
+                "only an installed bundle may publish a branch", false},
+    refusal_row{"git.publish", "a script run, whose grant is unreadable", script, "{}", unreadable, "publish_admission_refused",
+                "only an installed bundle may publish a branch", false},
+    refusal_row{"git.publish", "an installed bundle under an unreadable grant", both_installed, "{}", unreadable, "invalid_grant",
+                "limits must have exactly repository, remote_url, github, base, branch_prefix, draft, git, gh, max_title_bytes "
+                "and max_body_bytes",
+                false},
     refusal_row{"process.exec", "an installed bundle with a grant that names nothing", both_installed, "{}", "{}",
                 "invalid_grant", "the limits must give worktree, programs, max_deadline_ms and max_output_bytes", false},
 };

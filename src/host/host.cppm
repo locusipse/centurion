@@ -72,6 +72,15 @@ export [[nodiscard]] auto add_store_activity(engine::extension::registry& regist
 export [[nodiscard]] auto add_store_read_activity(engine::extension::registry& registry)
     -> std::expected<void, engine::extension::error>;
 
+/// Registers and authorizes the publish activities `centurion.publish-prepare@1` and `centurion.publish@1`: Lua activities over
+/// the `git.publish` capability, which a runtime opened with `runtime_options` serves. The first prepares a publication of a
+/// branch and pushes nothing; the second pushes the approved head and opens a draft pull request after a person approved the
+/// gate that showed it. Both are safe to repeat.
+/// @param registry The registry to add them to.
+/// @return Success, or the registration's or authorization's error.
+export [[nodiscard]] auto add_publish_activity(engine::extension::registry& registry)
+    -> std::expected<void, engine::extension::error>;
+
 /// Registers and authorizes the spec activity `centurion.store-document@1`: a Lua activity over the `store.document`
 /// capability, which a runtime opened with `runtime_options` serves. Its `version` call reads one spec file of the root run's
 /// existing worktree and records it, with the answers it gives, as a version in Centurion's store; its `batch` call returns a
