@@ -1785,6 +1785,81 @@ TEST_CASE("a refused agent call is logged with what was refused and counted, and
   check_label_sets(points);
 }
 
+namespace {
+
+/// A `git.publish` stand-in that refuses with a code and a message that names planted text.
+class refusing_publish final : public cap::capability {
+  cap::capability_descriptor _descriptor{.name_                 = "git.publish",
+                                         .version_              = 1,
+                                         .input_schema_digest_  = "",
+                                         .output_schema_digest_ = "",
+                                         .limits_schema_digest_ = "",
+                                         .default_              = cap::call_default::run_again,
+                                         .implementation_       = "fake"};
+
+public:
+  [[nodiscard]] auto descriptor() const -> cap::capability_descriptor const& override {
+    return _descriptor;
+  }
+  auto call(cap::capability_context, json::value, json::value) -> centurion::engine::async::task<cap::call_outcome> override {
+    co_return std::unexpected(cap::capability_failure{
+        .code_ = "mention_in_text", .message_ = std::format("the body {} names someone", planted), .retryable_ = false});
+  }
+};
+
+} // namespace
+
+TEST_CASE("a publish call has its own span, counter and refusal log, and no title, body, branch, address or path is exported",
+          "[daemon][telemetry][publish]") {
+  auto const id       = std::string(64, 'e');
+  auto const prepared = std::format(R"({{"publication_id":"{}","block":"Title: {}\n| {}","head":"{}"}})", id, planted, planted,
+                                    std::string(40, 'a'));
+  auto const opened   = std::format(
+      R"({{"publication_id":"{}","pr_number":7,"node_id":"{}","url":"https://github.com/{}/x/pull/7","head":"{}","branch":"{}","outcome":"opened"}})",
+      id, planted, planted, std::string(40, 'a'), planted);
+  auto const input = [&](std::string_view operation) {
+    return std::format(R"({{"operation":"{}","branch":"{}","title":"{}","body":"{}","step_key":"phase-1.publish-1"}})", operation,
+                       planted, planted, planted);
+  };
+  fake_collector collector;
+  {
+    auto const installed = exporting_to(collector);
+    auto const prepare   = tel::observe(as_open(std::make_shared<canned>("git.publish", prepared)));
+    auto const publish   = tel::observe(as_open(std::make_shared<canned>("git.publish", opened)));
+    auto const refused   = tel::observe(as_open(std::make_shared<refusing_publish>()));
+    REQUIRE(call_agent(*prepare, input("prepare"), 0).has_value());
+    REQUIRE(
+        call_agent(*publish, std::format(R"({{"operation":"publish","publication_id":"{}","gate_key":"phase-1.gate-1"}})", id), 1)
+            .has_value());
+    REQUIRE_FALSE(call_agent(*refused, input("prepare"), 2).has_value());
+  }
+  auto const requests = collector.requests();
+  for (auto const& request : requests) {
+    INFO(request.path_);
+    CHECK_FALSE(request.body_.contains(planted));
+  }
+  auto const  spans = items_of(requests, "/v1/traces");
+  auto const* span  = find_item(spans, "centurion.publish", "capability", "git.publish");
+  REQUIRE(span != nullptr);
+  CHECK(span->attributes_.at("operation") == "prepare");
+  CHECK(span->attributes_.at("publication_id") == id);
+  auto const* opened_span = find_item(spans, "centurion.publish", "pr_number", "7");
+  REQUIRE(opened_span != nullptr);
+  CHECK(opened_span->attributes_.at("outcome") == "opened");
+  CHECK(find_item(spans, std::string{tel::capability_span}, "capability", "git.publish") == nullptr);
+
+  auto const  logs    = items_of(requests, "/v1/logs");
+  auto const* refusal = find_item(logs, "publish refused", "code", "mention_in_text");
+  REQUIRE(refusal != nullptr);
+  CHECK(refusal->attributes_.at("run_id") == root);
+
+  auto const points = points_of(requests);
+  CHECK(has_point(points, "centurion.publish.outcomes", {{"step", "prepare"}, {"outcome", "ok"}}));
+  CHECK(has_point(points, "centurion.publish.outcomes", {{"step", "publish"}, {"outcome", "opened"}}));
+  CHECK(has_point(points, "centurion.publish.outcomes", {{"step", "prepare"}, {"outcome", "mention_in_text"}}));
+  check_label_sets(points);
+}
+
 TEST_CASE("a snapshot's span says how many files and bytes it holds and no file or diff is exported", "[daemon][telemetry]") {
   auto const snapshot = std::format(
       R"({{"base_commit":"a","head":"b","files":[{{"path":"{0}"}},{{"path":"x"}}],"diff":"{0}","truncated":false}})", planted);

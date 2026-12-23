@@ -1,0 +1,37 @@
+#!/bin/sh
+# A stand-in for the granted `git` in offline tests of the publish capability. No network is used.
+#
+# A test copies this script into a directory of its own and puts three files beside the copy:
+#   real-git     the path of the real git
+#   remote-url   the GitHub URL the grant names
+#   remote-path  a local bare repository that stands for that remote
+# Every call appends its arguments, then its environment, to git.log beside the copy. A call that is not asking where a URL
+# leads has each argument equal to the granted URL replaced by the local path, and runs the real git; `ls-remote --get-url`
+# runs unchanged, so a rewrite of the URL by the operator's own configuration still shows.
+here=$(cd "$(dirname "$0")" && pwd)
+{
+  printf 'argv'
+  for word in "$@"; do
+    printf ' [%s]' "$word"
+  done
+  printf '\n'
+  printf 'env'
+  env | LC_ALL=C sort | while IFS= read -r line; do printf ' {%s}' "$line"; done
+  printf '\n'
+} >> "$here/git.log"
+real=$(cat "$here/real-git")
+url=$(cat "$here/remote-url")
+path=$(cat "$here/remote-path")
+for word in "$@"; do
+  if [ "$word" = "--get-url" ]; then
+    exec "$real" "$@"
+  fi
+done
+for word in "$@"; do
+  if [ "$word" = "$url" ]; then
+    word=$path
+  fi
+  set -- "$@" "$word"
+  shift
+done
+exec "$real" "$@"

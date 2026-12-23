@@ -29,11 +29,12 @@ constexpr log::logger model_log{"centurion.model"};
 constexpr log::logger session_log{"centurion.session"};
 constexpr log::logger workspace_log{"centurion.workspace"};
 constexpr log::logger check_log{"centurion.check"};
+constexpr log::logger publish_log{"centurion.publish"};
 /// The check activity's registered name, before its `@version`.
 constexpr std::string_view check_activity = "centurion.check@";
 
 /// What a capability's calls are, for the logs and metrics only some of them get.
-enum class call_kind : std::uint8_t { agent, turn, session, snapshot, take, exec, other };
+enum class call_kind : std::uint8_t { agent, turn, session, snapshot, take, exec, publish, other };
 
 auto kind_of(std::string_view name) -> call_kind {
   if (name == "agent.run") {
@@ -53,6 +54,9 @@ auto kind_of(std::string_view name) -> call_kind {
   }
   if (name == "process.exec") {
     return call_kind::exec;
+  }
+  if (name == "git.publish") {
+    return call_kind::publish;
   }
   return call_kind::other;
 }
@@ -438,6 +442,46 @@ auto agent_end_of(json::value receipt, std::string_view outcome) -> agent_end {
   return end;
 }
 
+/// The outcome label of a `git.publish` call: how it ended, from the closed set of the capability's results and refusal codes.
+auto publish_outcome_label(std::string_view outcome) -> std::string {
+  return closed(outcome, {"ok",
+                          "opened",
+                          "adopted",
+                          "recorded",
+                          "invalid_grant",
+                          "invalid_input",
+                          "branch_invalid",
+                          "branch_not_prefixed",
+                          "branch_is_base",
+                          "title_invalid",
+                          "body_too_large",
+                          "text_invalid",
+                          "mention_in_text",
+                          "too_many_commits",
+                          "too_many_paths",
+                          "path_not_listable",
+                          "path_dropped",
+                          "head_missing",
+                          "no_commits",
+                          "base_unreadable",
+                          "url_rewritten",
+                          "repository_unreadable",
+                          "publication_not_shown",
+                          "not_approved",
+                          "publication_mismatch",
+                          "remote_branch_diverged",
+                          "pull_request_exists",
+                          "push_rejected",
+                          "push_failed",
+                          "git_unauthenticated",
+                          "gh_unauthenticated",
+                          "gh_failed",
+                          "store_unavailable",
+                          "store_mismatch",
+                          "store_conflict",
+                          "publish_admission_refused"});
+}
+
 /// A capability with its calls observed. Its descriptor is the wrapped capability's, so the engine records the same
 /// contract and the same implementation.
 class observed_capability final : public centurion::capability::forwarding {
@@ -460,10 +504,13 @@ public:
     auto const position = context.position_;
     // The run's trace, and a span of its own under the run's span: the attempt's span closes only when its result
     // commits, so a call cannot name it yet. The id is fixed by the attempt and the call's position.
-    auto const trace_id  = otel::trace_id_of(root_id);
-    auto const span_id   = otel::span_id_of(attempt.empty() ? run_id : attempt, context.position_ + 1);
-    auto const in_span   = log::trace_context{.trace_id_ = trace_id, .span_id_ = span_id};
-    auto const is_model  = kind == call_kind::agent || kind == call_kind::turn;
+    auto const trace_id = otel::trace_id_of(root_id);
+    auto const span_id  = otel::span_id_of(attempt.empty() ? run_id : attempt, context.position_ + 1);
+    auto const in_span  = log::trace_context{.trace_id_ = trace_id, .span_id_ = span_id};
+    auto const is_model = kind == call_kind::agent || kind == call_kind::turn;
+    // Which of `git.publish`'s two operations the call is, from a closed set; the input's title, body and branch are never read.
+    auto const publish_step =
+        kind == call_kind::publish ? closed(text_at(input, "operation").value_or(""), {"prepare", "publish"}) : std::string{};
     auto const vendor_in = is_model ? text_at(input, "vendor").value_or("claude") : std::string{};
     auto const model_in  = is_model ? text_at(input, "model").value_or("") : std::string{};
     // The activity that makes the call. A check is a process.exec call of centurion.check@1.
@@ -684,6 +731,14 @@ public:
         }
       }
       break;
+    case call_kind::publish:
+      if (result.failed_) {
+        publish_log.in(in_span).warn("publish refused", {{"run_id", run_id},
+                                                         {"attempt_id", attempt},
+                                                         {"step", publish_step},
+                                                         {"code", publish_outcome_label(result.outcome_)}});
+      }
+      break;
     case call_kind::other:
       break;
     }
@@ -766,19 +821,32 @@ public:
           attributes.push_back(otel::attribute{.key_ = "conflicts", .value_ = static_cast<std::int64_t>(mark.take_->conflicts_)});
         }
       }
+      if (kind == call_kind::publish) {
+        // Ids and a count only: never a title, a body, an address, a branch or a path.
+        attributes.push_back(text("operation", publish_step));
+        if (outcome) {
+          if (auto id = text_at(outcome->value_.root(), "publication_id")) {
+            attributes.push_back(text("publication_id", *id));
+          }
+          if (auto number =
+                  outcome->value_.root().at_key("pr_number").and_then([](json::value v) { return v.get<std::int64_t>(); })) {
+            attributes.push_back(otel::attribute{.key_ = "pr_number", .value_ = *number});
+          }
+        }
+      }
       if (!activity_type.empty()) {
         attributes.push_back(text("activity_type", activity_type));
       }
       otel::emit(otel::span{.trace_id_       = trace_id,
                             .span_id_        = span_id,
                             .parent_span_id_ = otel::span_id_of(attempt.empty() ? run_id : attempt, 0),
-                            .name_           = std::string{capability_span},
-                            .kind_           = otel::span_kind::internal,
-                            .start_          = started_at,
-                            .end_            = ended_at,
-                            .status_         = result.failed_ ? otel::span_status::error : otel::span_status::unset,
-                            .attributes_     = std::move(attributes),
-                            .links_          = {}});
+                            .name_ = kind == call_kind::publish ? std::string{"centurion.publish"} : std::string{capability_span},
+                            .kind_ = otel::span_kind::internal,
+                            .start_      = started_at,
+                            .end_        = ended_at,
+                            .status_     = result.failed_ ? otel::span_status::error : otel::span_status::unset,
+                            .attributes_ = std::move(attributes),
+                            .links_      = {}});
       for (auto const& refused : tools.denied_) {
         otel::emit(metric("centurion.agent.tool_denials", "{denial}", otel::instrument::counter, 1,
                           {text("vendor", vendor_label(vendor)), text("tool", tool_label(refused.tool_)),
@@ -826,6 +894,9 @@ public:
       } else if (kind == call_kind::snapshot) {
         otel::emit(metric("centurion.snapshot.duration", "ms", otel::instrument::histogram, elapsed,
                           {text("outcome", result.outcome_)}));
+      } else if (kind == call_kind::publish) {
+        otel::emit(metric("centurion.publish.outcomes", "{call}", otel::instrument::counter, 1,
+                          {text("step", publish_step), text("outcome", publish_outcome_label(result.outcome_))}));
       }
     }
     co_return outcome;

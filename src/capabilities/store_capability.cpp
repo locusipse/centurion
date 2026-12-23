@@ -165,8 +165,12 @@ auto parse_plan(json::value const& element) -> parsed {
 }
 
 // The value of a gate: {name, summary, answers: [...]}. The bounds of each are the store's.
-auto parse_gate(json::value const& element) -> std::expected<store::gate, std::string> {
-  if (auto closed = only_keys(element, {"name", "summary", "answers"}, "value"); !closed) {
+auto parse_gate(json::value const& element, std::optional<std::string>& publication) -> std::expected<store::gate, std::string> {
+  // The `publication` key is optional: a gate that shows a publication carries it, any other gate does not.
+  auto const shows = element.at_key("publication").has_value();
+  if (auto closed = shows ? only_keys(element, {"name", "summary", "answers", "publication"}, "value")
+                          : only_keys(element, {"name", "summary", "answers"}, "value");
+      !closed) {
     return std::unexpected(std::move(closed.error()));
   }
   auto name    = text_at(element, "name", "value");
@@ -180,6 +184,17 @@ auto parse_gate(json::value const& element) -> std::expected<store::gate, std::s
   }
   if (!answers) {
     return std::unexpected(std::move(answers.error()));
+  }
+  if (shows) {
+    auto shown = text_at(element, "publication", "value");
+    if (!shown) {
+      return std::unexpected(std::move(shown.error()));
+    }
+    auto const hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+    if (shown->size() != 64 || !std::ranges::all_of(*shown, hex)) {
+      return std::unexpected("value.publication must be 64 lowercase hexadecimal digits");
+    }
+    publication = std::move(*shown);
   }
   return store::gate{.name_ = std::move(*name), .summary_ = std::move(*summary), .answers_ = std::move(*answers)};
 }
@@ -786,8 +801,13 @@ auto parse_eval_summary(json::value const& element) -> std::expected<store::eval
 }
 
 /// What one call writes: the parsed value of its kind.
-using record_value = std::variant<store::plan, store::gate, store::gate_settlement, store::delivery_request, store::pull_request,
-                                  store::review, store::decision, store::eval_case, store::eval_summary>;
+struct publishing_gate {
+  store::gate content_;        ///< The gate.
+  std::string publication_id_; ///< The publication its summary shows.
+};
+
+using record_value = std::variant<store::plan, store::gate, publishing_gate, store::gate_settlement, store::delivery_request,
+                                  store::pull_request, store::review, store::decision, store::eval_case, store::eval_summary>;
 
 // A plan's key is its revision: digits, no leading zero, at most nine of them.
 auto revision_of(std::string_view key) -> std::optional<std::int64_t> {
@@ -887,6 +907,8 @@ class store_putter {
             return store::put_plan(*opened, run_id, writer_run_id, *revision, content);
           } else if constexpr (std::is_same_v<content_type, store::gate>) {
             return store::put_gate(*opened, run_id, writer_run_id, key, content);
+          } else if constexpr (std::is_same_v<content_type, publishing_gate>) {
+            return store::put_gate(*opened, run_id, writer_run_id, key, content.content_, content.publication_id_);
           } else if constexpr (std::is_same_v<content_type, store::gate_settlement>) {
             return store::put_gate_settlement(*opened, run_id, writer_run_id, key, content);
           } else if constexpr (std::is_same_v<content_type, store::delivery_request>) {
@@ -910,6 +932,8 @@ class store_putter {
         return centurion::capability::refuse("record_conflict", std::string{put.error().message()});
       case store::error_code::invalid_input:
         return centurion::capability::refuse("invalid_input", std::string{put.error().message()});
+      case store::error_code::publication_not_shown:
+        return centurion::capability::refuse("publication_not_shown", std::string{put.error().message()});
       default:
         return centurion::capability::refuse("store_unavailable", std::string{put.error().message()}, true);
       }
@@ -1001,17 +1025,20 @@ public:
       break;
     }
     case record_kind::gate: {
-      auto parsed_gate = parse_gate(*body);
+      auto shown       = std::optional<std::string>{};
+      auto parsed_gate = parse_gate(*body, shown);
       if (!parsed_gate) {
         co_return centurion::capability::refuse("invalid_input", std::move(parsed_gate.error()));
       }
-      if (auto valid = store::validate(*parsed_gate); !valid) {
+      // A gate that shows a publication may hold a longer summary; the store checks it against its own bound.
+      if (auto valid = shown ? std::expected<void, store::error>{} : store::validate(*parsed_gate); !valid) {
         co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
       if (auto valid = store::validate_gate_key(*key); !valid) {
         co_return centurion::capability::refuse("invalid_input", std::string{valid.error().message()});
       }
-      content = record_value{std::move(*parsed_gate)};
+      content = shown ? record_value{publishing_gate{std::move(*parsed_gate), std::move(*shown)}}
+                      : record_value{std::move(*parsed_gate)};
       break;
     }
     case record_kind::gate_settlement: {

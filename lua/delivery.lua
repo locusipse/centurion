@@ -1513,6 +1513,9 @@ delivery.RECORD_ATTEMPTS = 1
 -- What the run holds back from `attempt_budget` for its last stretch: the escalate gate, the pr gate, the two reads that name the
 -- committed paths before them, the decision an escalation before the decide stage records and the pull request's record.
 delivery.HELD_ATTEMPTS = delivery.PATH_READ_ATTEMPTS + 2 * delivery.GATE_ATTEMPTS + 2 * delivery.RECORD_ATTEMPTS
+-- What a publishing chain holds back besides: the attempts of `wf.publish_prepare` and `wf.publish`, three each. Only a chain
+-- installed with `--publish-url` holds them, so the bound of every other chain is what it was.
+delivery.PUBLISH_ATTEMPTS = 6
 
 -- @p text cut to @p max bytes (on a character boundary) and then without control characters (a line feed and a tab stay).
 -- Text that is not UTF-8 keeps only its ASCII. Blank text becomes @p fallback (default "(none)"), so the result always passes a
@@ -1835,7 +1838,11 @@ function delivery.render_pr(state)
     add(delivery.clean_text(state.review_summary, 1500))
   end
   add("")
-  add("The chain's commits carry a Centurion-Step trailer and no sign-off. The chain never pushes: push the branch and open the pull request yourself.")
+  if state.publish then
+    add("The chain's commits carry a Centurion-Step trailer and no sign-off. This draft pull request was opened by the chain after a person approved this text.")
+  else
+    add("The chain's commits carry a Centurion-Step trailer and no sign-off. The chain never pushes: push the branch and open the pull request yourself.")
+  end
   local room = 14000 - #head_text - #files_text - 4
   local tail_text = room >= 200 and bounded(table.concat(lines, "\n"), room) or ""
   return title, head_text .. "\n\n" .. files_text .. "\n" .. tail_text

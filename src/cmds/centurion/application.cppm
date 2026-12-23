@@ -139,10 +139,14 @@ struct delivery_start_arguments {
 
 /// `delivery install`.
 struct delivery_install_arguments {
-  std::optional<std::string_view> repository_; ///< `--repository`.
-  std::optional<std::string_view> git_;        ///< `--git`.
-  std::vector<std::string_view>   checks_;     ///< Each `--check`.
-  std::optional<std::string_view> from_;       ///< `--from`.
+  std::optional<std::string_view> repository_;    ///< `--repository`.
+  std::optional<std::string_view> git_;           ///< `--git`.
+  std::vector<std::string_view>   checks_;        ///< Each `--check`.
+  std::optional<std::string_view> from_;          ///< `--from`.
+  std::optional<std::string_view> publish_url_;   ///< `--publish-url`.
+  std::optional<std::string_view> base_;          ///< `--base`.
+  std::optional<std::string_view> branch_prefix_; ///< `--branch-prefix`.
+  std::optional<std::string_view> gh_;            ///< `--gh`.
 };
 
 /// `plan show`.

@@ -23,19 +23,20 @@ export inline constexpr std::string_view location_variable = "CENTURION_STORE";
 
 /// Stable classification of store failures.
 export enum class error_code {
-  invalid_input,       ///< A record or an identifier breaks the bounds of its kind.
-  record_conflict,     ///< A record already exists under its key with different content. Not retryable.
-  too_many_batches,    ///< A root run already holds the most comment batches (`max_batches_per_root`).
-  ambiguous_conductor, ///< More than one conductor of a root run recorded spec versions and none was named.
-  store_unavailable,   ///< The file cannot be created or opened, or no store is configured.
-  version_skew,        ///< The file records a migration this binary does not know, or one it changed.
-  migration_failed,    ///< A migration could not be applied.
-  storage,             ///< SQLite rejected an operation, or a stored record is not what its writer made.
-  store_mismatch,      ///< The store belongs to another engine database than the one the caller serves.
-  migration_required,  ///< The store is not at this binary's version and this caller may not migrate it.
-  actor_not_found,     ///< No actor maps from the principal or bundle, or none has the name.
-  not_granted,         ///< The actor does not hold the action it asked to take.
-  daemon_serves,       ///< A daemon serves the engine database, and only its operations write this record.
+  invalid_input,         ///< A record or an identifier breaks the bounds of its kind.
+  record_conflict,       ///< A record already exists under its key with different content. Not retryable.
+  too_many_batches,      ///< A root run already holds the most comment batches (`max_batches_per_root`).
+  ambiguous_conductor,   ///< More than one conductor of a root run recorded spec versions and none was named.
+  store_unavailable,     ///< The file cannot be created or opened, or no store is configured.
+  version_skew,          ///< The file records a migration this binary does not know, or one it changed.
+  migration_failed,      ///< A migration could not be applied.
+  storage,               ///< SQLite rejected an operation, or a stored record is not what its writer made.
+  store_mismatch,        ///< The store belongs to another engine database than the one the caller serves.
+  migration_required,    ///< The store is not at this binary's version and this caller may not migrate it.
+  actor_not_found,       ///< No actor maps from the principal or bundle, or none has the name.
+  not_granted,           ///< The actor does not hold the action it asked to take.
+  daemon_serves,         ///< A daemon serves the engine database, and only its operations write this record.
+  publication_not_shown, ///< A gate that shows a publication does not hold the publication's block in its summary.
 };
 
 /// The store's classified error.
@@ -207,6 +208,10 @@ export [[nodiscard]] auto get_plan(database& source, std::string_view run_id, st
 
 /// The most bytes of a gate's summary.
 export inline constexpr std::size_t max_gate_summary_bytes = 16384;
+/// The most bytes of the summary of a gate that shows a publication.
+export inline constexpr std::size_t max_publishing_gate_summary_bytes = 32768;
+/// The most bytes of the block the host renders for a publication.
+export inline constexpr std::size_t max_publication_block_bytes = 30000;
 /// The most answers a gate accepts.
 export inline constexpr std::size_t max_gate_answers = 8;
 /// The most bytes of the reason that comes with a gate answer.
@@ -1404,8 +1409,10 @@ export [[nodiscard]] auto spec_history(database& source, std::string_view run_id
 
 /// The actions an actor may be granted, in the order readers list them: `comment` (send a batch of
 /// comments on a spec version), `ready` (mark a spec version ready), `begin` (answer the spec gate `approve` or `reject`),
-/// `gate.answer` (answer every other gate), `steer` (send a steering note) and `manage` (add actors, grant and revoke).
-export inline constexpr std::array<std::string_view, 6> actions{"comment", "ready", "begin", "gate.answer", "steer", "manage"};
+/// `gate.answer` (answer every other gate), `steer` (send a steering note), `manage` (add actors, grant and revoke) and `publish`
+/// (approve a gate that shows a publication; only a person may hold it).
+export inline constexpr std::array<std::string_view, 7> actions{"comment", "ready",  "begin",  "gate.answer",
+                                                                "steer",   "manage", "publish"};
 
 /// Whether @p action is one of `actions`.
 /// @param action The action's name.
@@ -1724,6 +1731,128 @@ export [[nodiscard]] auto list_spec_ready(database& source, std::string_view run
 /// @return The verdict, none when no delivered verdict names the version, or `storage`.
 export [[nodiscard]] auto ready_for_version(database& source, std::string_view run_id, std::string_view conductor_run_id,
                                             std::string_view blob) -> std::expected<std::optional<stored_spec_ready>, error>;
+
+/// What a workflow asks to publish: a branch of a repository at one head commit, with the text of its pull request, and the block
+/// of text the host rendered from them for a gate.
+export struct publication {
+  std::string  publication_id_; ///< The SHA-256 of the root run, the step key and the content: 64 lowercase hex digits.
+  std::string  step_key_;   ///< The workflow's key for the step, 1 to 160 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `/`, `-`.
+  std::string  owner_;      ///< The GitHub owner of the remote.
+  std::string  repo_;       ///< The GitHub repository's name.
+  std::string  base_;       ///< The base branch the pull request is against.
+  std::string  merge_base_; ///< The commit the branch's commits are counted from.
+  std::string  branch_;     ///< The branch to push.
+  std::string  head_;       ///< The commit the branch holds and that is pushed.
+  std::int64_t commit_count_{}; ///< The commits since the merge base, 1 to 64.
+  std::string  title_;          ///< One line, 1 to 256 bytes.
+  std::string  body_;           ///< At most 16 KiB.
+  std::string  block_;          ///< The text the host rendered; at most `max_publication_block_bytes`.
+};
+
+/// A publication as stored.
+export struct stored_publication {
+  std::string  run_id_;        ///< The root run.
+  std::int64_t created_at_ms_; ///< When it was first written.
+  publication  content_;       ///< The publication.
+};
+
+/// The pull request a publication opened or adopted.
+export struct publication_result {
+  std::int64_t pr_number_{}; ///< The pull request's number.
+  std::string  node_id_;     ///< Its GraphQL node id.
+  std::string  url_;         ///< Its address.
+  std::string  head_;        ///< The commit it was opened from.
+  std::string  branch_;      ///< The branch it was opened from.
+  std::string  outcome_;     ///< `opened`, or `adopted` for one that was already there.
+};
+
+/// Checks a publication: the identifiers and the bounds of every text.
+/// @param value The publication.
+/// @return Success, or `invalid_input` naming the first problem.
+export [[nodiscard]] auto validate(publication const& value) -> std::expected<void, error>;
+
+/// Records a publication under the root run @p run_id. The same publication again changes nothing; other content under the same
+/// identifier is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param value The publication.
+/// @return Whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_publication(database& target, std::string_view run_id, publication const& value)
+    -> std::expected<put_result, error>;
+
+/// Reads a publication.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param publication_id The publication's identifier.
+/// @return The publication, none when there is none, or `storage`.
+export [[nodiscard]] auto get_publication(database& source, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<stored_publication>, error>;
+
+/// Records a gate that shows a publication, as `put_gate` does, and in the same transaction the link from the gate to the
+/// publication. The publication must be recorded under @p run_id and the gate's summary must hold its block byte for byte
+/// (`publication_not_shown` otherwise); the summary may then be up to `max_publishing_gate_summary_bytes`. The same gate and link
+/// again change nothing; the same gate with another link, or with none, is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opens the gate.
+/// @param gate_key The workflow's key for the gate.
+/// @param value The gate.
+/// @param publication_id The publication the gate shows.
+/// @return The digest and whether a row was written, or `invalid_input`, `publication_not_shown`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_gate(database& target, std::string_view run_id, std::string_view gate_run_id,
+                                   std::string_view gate_key, gate const& value, std::string_view publication_id)
+    -> std::expected<put_result, error>;
+
+/// The publication a gate shows.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @return The publication's identifier, none when the gate shows none (or the store predates migration
+///         `0019_publications`), or `storage`.
+export [[nodiscard]] auto get_gate_publication(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                               std::string_view gate_key) -> std::expected<std::optional<std::string>, error>;
+
+/// Records the pull request a publication opened. The same result again changes nothing; another result is `record_conflict`.
+/// @param target A connection from `open_writer`.
+/// @param run_id The root run.
+/// @param publication_id The publication.
+/// @param value The result.
+/// @return Whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
+export [[nodiscard]] auto put_publication_result(database& target, std::string_view run_id, std::string_view publication_id,
+                                                 publication_result const& value) -> std::expected<put_result, error>;
+
+/// Reads the pull request a publication opened.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param publication_id The publication.
+/// @return The result, none when there is none, or `storage`.
+export [[nodiscard]] auto get_publication_result(database& source, std::string_view run_id, std::string_view publication_id)
+    -> std::expected<std::optional<publication_result>, error>;
+
+/// What the store says of a request to publish.
+export enum class approval : std::uint8_t {
+  approved,            ///< A person approved the gate that shows this publication, under the action `publish`.
+  publication_unknown, ///< The root run holds no such publication.
+  gate_unknown,        ///< The calling run opened no such gate.
+  gate_shows_another,  ///< The gate shows another publication, or none.
+  not_settled,         ///< The gate has no outcome yet.
+  not_approved,        ///< The outcome is not an approval by a person under `publish` whose action reached the run.
+};
+
+/// Reads whether the gate @p gate_key of the run @p gate_run_id, in the root run @p run_id, was approved for the publication
+/// @p publication_id: the publication exists, the gate shows it, the gate's outcome is `approve` and names an answer whose
+/// decision is `approve` and whose action record is `delivered` or still `pending` (never `failed` or `recorded`), under the
+/// action `publish`, by an actor that is a person.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param publication_id The publication.
+/// @return What the store says, or `storage`.
+export [[nodiscard]] auto publication_approval(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                               std::string_view gate_key, std::string_view publication_id)
+    -> std::expected<approval, error>;
 
 namespace detail {
 /// The embedded scripts, defined in a generated unit.

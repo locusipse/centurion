@@ -3816,7 +3816,7 @@ return workflow.complete(reply)
 TEST_CASE("an agent call whose outcome is unclear fails and never launches claude twice", "[centurion][agent]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
-  REQUIRE(bench.base_.capabilities_.size() == 8);
+  REQUIRE(bench.base_.capabilities_.size() == 9);
   REQUIRE(bench.base_.capabilities_[0]->descriptor().name_ == "agent.run");
   bench.base_.capabilities_[0] = std::make_shared<crash_after_launch>(bench.base_.capabilities_[0]);
   bench.bundle("agent-ask", agent_bench::ask, bench.grants());

@@ -329,6 +329,57 @@ TEST_CASE("the spec gate takes begin and the others gate.answer; a refusal write
   }
 }
 
+TEST_CASE("approving a gate that shows a publication takes publish; rejecting it takes gate.answer",
+          "[daemon][actions][publish]") {
+  bench      here;
+  auto const block = std::string{"Publish acme/widgets\nbase main\nbranch centurion/change\n"};
+  auto const id    = std::string(64, 'e');
+  auto const shown = store::publication{.publication_id_ = id,
+                                        .step_key_       = "phase-1.publish-1",
+                                        .owner_          = "acme",
+                                        .repo_           = "widgets",
+                                        .base_           = "main",
+                                        .merge_base_     = std::string(40, 'b'),
+                                        .branch_         = "centurion/change",
+                                        .head_           = std::string(40, 'a'),
+                                        .commit_count_   = 1,
+                                        .title_          = "Add the widget",
+                                        .body_           = "A body.",
+                                        .block_          = block};
+  REQUIRE(store::put_publication(*here.store_, root, shown).has_value());
+  REQUIRE(store::put_gate(*here.store_, root, root, "phase-1.gate-1",
+                          store::gate{.name_ = "pr", .summary_ = "Approve?\n" + block, .answers_ = {"approve", "reject"}}, id)
+              .has_value());
+  here.add_person("alice", {"gate.answer", "comment", "ready", "begin"});
+  here.add_person("bob", {"publish"});
+  fake_engine on;
+  on.pending_ = {{"i-pr", std::string{root}, "question", "centurion gate phase-1.gate-1"}};
+
+  auto const approve_by_alice = here.call("alice", on, daemon::gate_answer_operation, gate_answer_args("i-pr", "approve", "a-1"));
+  REQUIRE_FALSE(approve_by_alice.has_value());
+  CHECK(reason_of(approve_by_alice.error()) == "not_granted");
+  CHECK(answers_of(here, "phase-1.gate-1").empty());
+  CHECK(on.answers_.empty());
+
+  SECTION("a person who holds publish approves it") {
+    auto approved = here.call("bob", on, daemon::gate_answer_operation, gate_answer_args("i-pr", "approve", "b-1"));
+    INFO((approved ? *approved : approved.error().message_));
+    REQUIRE(approved.has_value());
+    CHECK(approved->contains(R"("grant":"publish")"));
+    CHECK(on.answers_.size() == 1);
+  }
+  SECTION("a person who only answers gates may reject it") {
+    auto rejected = here.call("alice", on, daemon::gate_answer_operation, gate_answer_args("i-pr", "reject", "a-2"));
+    REQUIRE(rejected.has_value());
+    CHECK(rejected->contains(R"("grant":"gate.answer")"));
+  }
+  SECTION("a person who holds publish and not gate.answer cannot reject it") {
+    auto rejected = here.call("bob", on, daemon::gate_answer_operation, gate_answer_args("i-pr", "reject", "b-2"));
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(reason_of(rejected.error()) == "not_granted");
+  }
+}
+
 TEST_CASE("a principal with no actor, or a run the caller does not own, is not_found", "[daemon][actions]") {
   bench here;
   here.open_gate("review", "phase-0.gate-1");

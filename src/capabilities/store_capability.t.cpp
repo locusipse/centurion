@@ -706,6 +706,13 @@ TEST_CASE("a gate or a settlement that breaks its shape or its key is refused an
     CHECK(code(put_input(R"({"name":"review","summary":"s","answers":["a","a"]})", "phase-1.gate-1", "gate")) == "invalid_input");
     CHECK(code(put_input(R"({"name":"review","summary":"s","answers":[1]})", "phase-1.gate-1", "gate")) == "invalid_input");
   }
+  SECTION("a gate value that names a publication") {
+    auto const gate = [](std::string_view publication) {
+      return std::format(R"({{"name":"pr","summary":"s","answers":["approve","reject"],"publication":{}}})", publication);
+    };
+    CHECK(code(put_input(gate("7"), "phase-1.gate-1", "gate")) == "invalid_input");
+    CHECK(code(put_input(gate(R"("")"), "phase-1.gate-1", "gate")) == "invalid_input");
+  }
   SECTION("a settlement value") {
     CHECK(code(put_input("{}", "phase-1.gate-1", "gate_settlement")) == "invalid_input");
     CHECK(code(put_input(R"({"decision":"approve","extra":1})", "phase-1.gate-1", "gate_settlement")) == "invalid_input");

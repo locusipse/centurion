@@ -41,6 +41,7 @@ gRPC.
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py) |
 | Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
+| Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action, `delivery install --publish-url` | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1), [delivery chain: publish the pull request](plugins/centurion/skills/author-workflow/references/delivery-chain.md#publish-the-pull-request) |
 | Taking the work an isolated call kept into the shared worktree (`wf.take`, `workspace.take`, `centurion.take@1`): the merge, its refusals, its resume | [Agent activity guide: Take kept work](docs/guides/agent-activity.md), [Lua reference: version 3](plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call) |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md), [bundles](plugins/centurion/delivery/README.md) |
@@ -111,7 +112,9 @@ Register every new README or spec in this table or from a linked document.
   (migration
   `0009_actors_and_grants` creates the person `owner` for principal `local`
   with every grant and the delivery conductor's workflow actor with none),
-  the action records that name who acted on a run under which grant and
+  the action records that name who acted on a run under which grant (including `publish`, which only a person holds and which
+  approving a gate that shows a publication takes, migration `0019_publications`, with the publications, their gate link and
+  results) and
   whether it reached the run, and the ready verdicts
   (migration `0010_action_records`), the Codex calls of a run tree and their
   tokens, for the per-run Codex token ceiling
@@ -185,6 +188,12 @@ Register every new README or spec in this table or from a linked document.
   the capability's pool. `workspace_read` is `workspace.read` behind
   `centurion.read_file@1`: one regular file of the granted
   repository, opened one component at a time without following a link.
+  `git_publish` is `git.publish` behind `centurion.publish-prepare@1` and `centurion.publish@1`: it reads a branch of the
+  granted repository through a temporary repository that borrows its objects (so the repository's hooks, remotes and
+  configuration do not apply to a fetch or push; the read of the branch head alone uses the repository's own `.git` and its
+  configuration, and a global or system remote for the granted address refuses the call), records a publication in the store, and, only when the store shows that a person approved the gate
+  that showed it under the action `publish`, pushes the approved head commit without a force and opens or adopts one draft pull
+  request; git and `gh` run from the granted absolute paths with a closed environment, and no token variable is passed.
   `telemetry` is Centurion's telemetry:
   `install`, which `centuriond` and `centurion` call first in `main` (the
   engine's OTLP/HTTP JSON exporter only when `OTEL_EXPORTER_OTLP_ENDPOINT`
