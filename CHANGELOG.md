@@ -4,6 +4,19 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A run can end in a draft pull request after a person's approval. The new capability `git.publish` has two activities:
+  `centurion.publish-prepare@1` (`wf.publish_prepare`) records a publication in Centurion's store (the head commit, the commits,
+  every changed path, the title and the body) and returns the text the host rendered; `centurion.publish@1` (`wf.publish`) pushes
+  the approved head commit to a branch that does not exist on the remote, never with a force, and opens a draft pull request or
+  adopts the one an earlier attempt opened. `wf.gate(name, summary, { publication = id })` shows the publication: the store refuses
+  a summary that does not hold it, and the gate may be 32 KiB. Approving such a gate takes the new action `publish`, which the
+  owner holds and a workflow cannot be granted (migration `0019_publications`). Git and `gh` run from the granted absolute paths
+  with a closed environment and no credential variable. `centurion delivery install --publish-url URL --base BRANCH
+  [--gh PATH] [--branch-prefix PREFIX]` gives the delivery conductor the grant, so its `pr` gate pushes and opens the draft pull
+  request after the approval, and the result names it as `pull_request`; without the options nothing changes. The span
+  `centurion.publish`, the counter `centurion.publish.outcomes` (by step and outcome) and the log `publish refused` carry ids
+  and codes only. See [the guide](docs/guides/publish-a-draft-pull-request.md).
+
 - `agent call processes ended` names the processes of a call: `processes` lists
   each one the host found as `pid:found_by:start_ms:end` (`signalled`,
   `gone_before_signal` or `left`), and `gone` lists, as `pid:seen_by:start_ms`,
