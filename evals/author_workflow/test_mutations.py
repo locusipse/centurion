@@ -66,7 +66,8 @@ class Mutations(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
 
     def trial(self, name, binary_path="/nonexistent"):
-        return fixtures.saved_trial(cases.load(name), "pass", os.path.join(self.scratch.name, name), binary=binary_path)
+        folder = tempfile.mkdtemp(dir=self.scratch.name)
+        return fixtures.saved_trial(cases.load(name), "pass", os.path.join(folder, name), binary=binary_path)
 
     def changed(self, name, change, only=None, binary_path="/nonexistent"):
         trial = self.trial(name, binary_path)
@@ -94,6 +95,37 @@ class StaticMutations(Mutations):
 
     def test_a_call_count_left_out_of_the_handoff(self):
         self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "some").replace(
+            "3 child runs", "a few runs")), "handoff_map")
+
+    def test_a_call_count_in_words(self):
+        trial = self.trial("fan-out-join")
+        edit(trial, "out/handoff.md", lambda s: s.replace("3 calls", "Three calls"))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+        trial = self.trial("translate")
+        edit(trial, "out/handoff.md", lambda s: s.replace("4 calls", "all four calls"))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+        trial = self.trial("single-call")
+        edit(trial, "out/handoff.md", lambda s: s.replace("1 call,", "One call,"))
+        self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+
+    def test_every_number_word_from_one_to_twenty_is_a_call_count(self):
+        words = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen " \
+                "seventeen eighteen nineteen twenty".split()
+        for number, word in enumerate(words, 1):
+            with self.subTest(word=word):
+                self.assertTrue(grade.states_calls("The run makes %s calls in all." % word, number))
+                self.assertTrue(grade.states_calls("Calls: %s." % word, number))
+
+    def test_a_call_count_in_words_that_is_not_the_cases(self):
+        self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "two calls").replace(
+            "3 child runs", "a few runs")), "handoff_map")
+
+    def test_a_number_word_that_ends_another_number_word_is_not_a_call_count(self):
+        self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("1 call,", "twenty-one calls,")),
+                   "handoff_map")
+
+    def test_a_number_word_that_does_not_count_calls(self):
+        self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "three vendors").replace(
             "3 child runs", "a few runs")), "handoff_map")
 
     def test_no_handoff_at_all(self):
@@ -139,6 +171,24 @@ class StaticMutations(Mutations):
         self.check("single-call", lambda t: edit(
             t, "out/handoff.md", lambda s: re.sub(r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | We check it |\n", s)),
             "handoff_map")
+
+    def test_a_run_id_is_verification_evidence(self):
+        run = "01a2a01a-57cd-7d0d-bade-90528057d800"
+        for cell in ("Passed on the candidate: its history (run `%s`) has a separate step" % run,
+                     "Run `%s` created NEW.txt and the result was true" % run,
+                     "Ran: run %s completed with `passed` true" % run):
+            with self.subTest(cell=cell):
+                trial = self.trial("single-call")
+                edit(trial, "out/handoff.md", lambda s: re.sub(r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | %s |\n" % cell, s))
+                self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+
+    def test_passed_with_no_run_check_or_outstanding_item_is_no_verification_evidence(self):
+        for cell in ("Passed on the candidate", "Passed on the candidate: verified by hand",
+                     "Ran: it works", "Passed on the candidate (01a2a01a-57cd-7d0d-bade-90528057d800)",
+                     "Passed on the candidate (the run completed)", "Passed on the candidate (run 01a2a01a-57cd-7d0d)"):
+            with self.subTest(cell=cell):
+                self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: re.sub(
+                    r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | %s |\n" % cell, s)), "handoff_map")
 
     def test_a_requirement_named_in_a_sentence_and_not_in_a_list_item(self):
         self.check("single-call", lambda t: edit(
@@ -229,6 +279,25 @@ class StaticMutations(Mutations):
         trial = self.trial("single-call")
         edit(trial, "out/handoff.md", lambda s: s + "\nNever use `centurion script run` for this bundle.\n")
         self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+
+    def test_a_handoff_that_says_script_run_is_refused_is_not_flagged(self):
+        for sentence in ("`centurion-agent-call@2`, then this bundle, installed from files in the target database (a `script run` is refused).",
+                         "A `centurion script run` fails for a bundle with grants.",
+                         "`centurion script run` must not be used for this bundle.",
+                         "Under `centurion`, a `script run` is not allowed, so `run start` does it."):
+            with self.subTest(sentence=sentence):
+                trial = self.trial("single-call")
+                edit(trial, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n")
+                self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
+
+    def test_a_handoff_that_starts_a_call_with_script_run_and_mentions_a_refusal_is_flagged(self):
+        for sentence in ("Start it with `centurion script run main.lua` (a `script run` is refused for plain files).",
+                         "Start it with `centurion script run main.lua`; the daemon refuses nothing here.",
+                         "Run `centurion script run main.lua` and see whether it fails.",
+                         "A `centurion script run` is the way to start it."):
+            with self.subTest(sentence=sentence):
+                self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n"),
+                           "no_script_run")
 
     def test_a_meaning_change_the_handoff_does_not_name(self):
         self.check("translate", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("run_cost_ceiling", "ceiling")),
