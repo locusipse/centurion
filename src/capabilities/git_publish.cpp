@@ -21,6 +21,10 @@ import centurion.supervisor;
 namespace centurion::capabilities::git_publish {
 namespace {
 
+// The two variables that keep git and gh from asking a person anything; they are the names those programs read.
+constexpr auto git_no_terminal_questions = std::string_view{"GIT_TERMINAL_PROMPT"};
+constexpr auto gh_no_questions           = std::string_view{"GH_PROMPT_DISABLED"};
+
 namespace cap   = engine::capability;
 namespace json  = engine::json;
 namespace async = engine::async;
@@ -313,9 +317,9 @@ class tools {
       if (!_agent.empty()) {
         entries.push_back({.name_ = "SSH_AUTH_SOCK", .value_ = _agent});
       }
-      entries.push_back({.name_ = "GIT_TERMINAL_PROMPT", .value_ = "0"});
+      entries.push_back({.name_ = std::string{git_no_terminal_questions}, .value_ = "0"});
     } else {
-      entries.push_back({.name_ = "GH_PROMPT_DISABLED", .value_ = "1"});
+      entries.push_back({.name_ = std::string{gh_no_questions}, .value_ = "1"});
       entries.push_back({.name_ = "GH_HOST", .value_ = "github.com"});
       entries.push_back({.name_ = "GH_NO_UPDATE_NOTIFIER", .value_ = "1"});
       entries.push_back({.name_ = "NO_COLOR", .value_ = "1"});

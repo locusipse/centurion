@@ -329,8 +329,9 @@ TEST_CASE("the spec gate takes begin and the others gate.answer; a refusal write
   }
 }
 
-TEST_CASE("approving a gate that shows a publication takes publish; rejecting it takes gate.answer", "[daemon][actions][publish]") {
-  bench here;
+TEST_CASE("approving a gate that shows a publication takes publish; rejecting it takes gate.answer",
+          "[daemon][actions][publish]") {
+  bench      here;
   auto const block = std::string{"Publish acme/widgets\nbase main\nbranch centurion/change\n"};
   auto const id    = std::string(64, 'e');
   auto const shown = store::publication{.publication_id_ = id,
