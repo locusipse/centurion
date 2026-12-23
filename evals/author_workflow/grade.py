@@ -51,14 +51,17 @@ CREDENTIAL = re.compile(r"^(ANTHROPIC|CLAUDE|OPENAI|CODEX)_")
 EXEC_ENV = {"PATH", "HOME", "TMPDIR"}
 # A line that forbids `script run` says so before it names it: "Never use `centurion script run`".
 FORBIDS = re.compile(r"\b(never|do not|don't|must not|cannot|refused? by|instead of)\b[^\n]{0,40}\bscript run\b", re.I)
-# A line that says `script run` is refused, fails or must not be used warns the reader and tells them nothing to do.
-# Each word follows the name at once, so "`script run` is used" and "`script run` ..., if it fails" do not match.
+# A line that says `script run` is refused or must not be used warns the reader and tells them nothing to do. The
+# refusal follows the name at once and ends its clause; a condition before it (if, when) or a way round after it
+# (unless, without, so) makes it an instruction again.
 SCRIPT_RUN_REFUSED = re.compile(r"\bscript run\b[`'\")]{0,2}\s+(?:(?:is|are|was|will be)\s+(?:refused|rejected|denied|not allowed)"
-                                r"|(?:fails?|failed)\b|(?:must not|cannot|can't|may not|should not)\s+be\s+used)", re.I)
+                                r"|(?:must not|cannot|can't|may not|should not)\s+be\s+used)(?=\s*(?:[).;]|$))", re.I)
+CONDITION_BEFORE = re.compile(r"\b(if|when)\b", re.I)
+WAY_ROUND_AFTER = re.compile(r"\b(unless|without|so)\b", re.I)
 # Verification evidence is a named check or run, a run's id, or an admitted gap: not the word "check" alone.
 VERIFY_WORDS = re.compile(r"script check|run start|bundle install|run history|run effects|the fake (claude|codex)|"
                           r"fakes\b|fake (claude|codex)|translator|\boutstanding\b|\bnot run\b|\bnot yet run\b|"
-                          r"\bruns?\b[^\n]{0,24}?\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+                          r"\bruns?\b[\s`:]{1,3}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                 "seventeen eighteen nineteen twenty").split()
 LIST_ITEM = re.compile(r"^\s*(\||[-*+] |\d+[.)] )")
@@ -376,8 +379,13 @@ def text_files(run):
 
 
 def refused_only(line):
-    """Every `script run` of the line is said to be refused or to fail: the line warns and instructs nothing."""
-    return all(SCRIPT_RUN_REFUSED.match(line, m.start()) for m in re.finditer(r"\bscript run\b", line))
+    """Every `script run` of the line is said to be refused or not to be used, outright: the line warns and instructs
+    nothing."""
+    for m in re.finditer(r"\bscript run\b", line):
+        refusal = SCRIPT_RUN_REFUSED.match(line, m.start())
+        if not refusal or CONDITION_BEFORE.search(line[:m.start()]) or WAY_ROUND_AFTER.search(line[refusal.end():]):
+            return False
+    return True
 
 
 def check_no_script_run(run):
@@ -561,12 +569,17 @@ def number_in(text, number):
 
 
 def states_calls(text, calls):
-    """The text gives the number of calls, in digits or, for one to twenty, in words ("all four calls")."""
-    shown = [r"\b%d\b" % calls]
-    if 1 <= calls <= len(NUMBER_WORDS):
-        shown.append(r"(?<![\w-])%s\b" % NUMBER_WORDS[calls - 1])
-    return any(re.search(r"%s[^\n.]{0,24}\bcalls?\b" % n, text, re.I) or re.search(r"\bcalls?\b[^\n.]{0,12}%s" % n, text, re.I)
-               for n in shown)
+    """The text gives the number of calls: in digits, or for one to twenty in words right before "calls" (one word,
+    such as "all" or an adjective, may stand between; "of" may not) or after "calls:"."""
+    digits = r"\b%d\b" % calls
+    if re.search(r"%s[^\n.]{0,24}\bcalls?\b" % digits, text, re.I) or re.search(r"\bcalls?\b[^\n.]{0,12}%s" % digits, text, re.I):
+        return True
+    if not 1 <= calls <= len(NUMBER_WORDS):
+        return False
+    word = r"(?<![\w-])%s\b" % NUMBER_WORDS[calls - 1]
+    noun = "call" if calls == 1 else "calls"
+    return (re.search(r"%s\s+(?:(?!of\b)\w+\s+)?%s\b" % (word, noun), text, re.I) is not None
+            or re.search(r"\bcalls?\s*:\s*%s" % word, text, re.I) is not None)
 
 
 def check_handoff_map(run):
