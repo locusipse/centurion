@@ -251,7 +251,7 @@ TEST_CASE("a Claude call's commands may not read another run's worktrees", "[hos
   auto const where = fixture::scope();
   auto const other = uuid();
   auto const own   = where.root_run_id_;
-  for (auto const& name : {other, other + ".calls", own + ".calls"}) {
+  for (auto const& name : {other, other + ".calls", other + ".home", own + ".calls", own + ".home"}) {
     REQUIRE(std::filesystem::create_directories(f.worktrees_ / name / "act"));
   }
   {
@@ -267,10 +267,12 @@ TEST_CASE("a Claude call's commands may not read another run's worktrees", "[hos
   CHECK(denied(f.worktrees_ / other));
   CHECK(denied(f.worktrees_ / (other + ".calls")));
   CHECK(denied(f.worktrees_ / (other + ".lock")));
+  CHECK(denied(f.worktrees_ / (other + ".home")));
   CHECK(denied(f.worktrees_.parent_path() / "states"));
   // Its own run's are its own.
   CHECK_FALSE(denied(f.worktrees_ / own));
   CHECK_FALSE(denied(f.worktrees_ / (own + ".calls")));
+  CHECK_FALSE(denied(f.worktrees_ / (own + ".home")));
 }
 
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {

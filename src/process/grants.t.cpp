@@ -103,19 +103,19 @@ TEST_CASE("a complete grant is parsed with every path resolved", "[process][gran
   dir.link("bin/gmake", bin);
 
   auto const result = parse(grant(dir.root() / "wtlink", {(dir.root() / "bin/gmake").string()},
-                                  R"("env":{"allow":["CC"],"pass":["PATH","HOME"],"secret":["NPM_TOKEN"]})"));
+                                  R"("env":{"allow":["CC"],"pass":["PATH","TERM"],"secret":["NPM_TOKEN"]})"));
   // NPM_TOKEN is not in pass: refused. Fix the grant and try again.
   CHECK_FALSE(result.has_value());
 
   auto const good = parse(grant(dir.root() / "wtlink", {(dir.root() / "bin/gmake").string()},
-                                R"("env":{"allow":["CC"],"pass":["PATH","HOME","NPM_TOKEN"],"secret":["NPM_TOKEN"]})"));
+                                R"("env":{"allow":["CC"],"pass":["PATH","TERM","NPM_TOKEN"],"secret":["NPM_TOKEN"]})"));
   REQUIRE(good.has_value());
   CHECK(good->worktree_ == wt);
   REQUIRE(good->programs_.size() == 1);
   CHECK(good->programs_[0].entry_ == (dir.root() / "bin/gmake").string());
   CHECK(good->programs_[0].real_ == bin);
   CHECK(good->env_.allow_ == std::vector<std::string>{"CC"});
-  CHECK(good->env_.pass_ == std::vector<std::string>{"PATH", "HOME", "NPM_TOKEN"});
+  CHECK(good->env_.pass_ == std::vector<std::string>{"PATH", "TERM", "NPM_TOKEN"});
   CHECK(good->env_.secret_ == std::vector<std::string>{"NPM_TOKEN"});
   CHECK(good->max_deadline_ == std::chrono::milliseconds{600000});
   CHECK(good->max_output_bytes_ == 1048576);
@@ -382,6 +382,24 @@ TEST_CASE("credential names are refused in allow, pass and secret", "[process][g
   CHECK_FALSE(grants::is_credential_name("PATH"));
   CHECK_FALSE(grants::is_credential_name("CLAUDE"));
   CHECK_FALSE(grants::is_credential_name("MY_CLAUDE_KEY"));
+}
+
+TEST_CASE("HOME and GIT_CONFIG_NOSYSTEM are the run's own and are refused in allow, pass and secret", "[process][grants]") {
+  auto const dir = tree{};
+  auto const wt  = dir.directory("wt");
+  auto const bin = dir.file("bin/make").string();
+  for (auto const* name : {"HOME", "GIT_CONFIG_NOSYSTEM"}) {
+    INFO(name);
+    CHECK(grants::is_run_owned_name(name));
+    auto const message = std::format("{} is the run's own; remove it from env.", name);
+    refused(grant(wt, {bin}, std::format(R"("env":{{"pass":["PATH","{}"]}})", name)), message + "pass");
+    refused(grant(wt, {bin}, std::format(R"("env":{{"allow":["{}"]}})", name)), message + "allow");
+    refused(grant(wt, {bin}, std::format(R"("env":{{"pass":["{0}"],"secret":["{0}"]}})", name)), message + "pass");
+    refused(grant(wt, {bin}, std::format(R"("env":{{"secret":["{}"]}})", name)), message + "secret");
+  }
+  CHECK_FALSE(grants::is_run_owned_name("PATH"));
+  CHECK_FALSE(grants::is_run_owned_name("HOMEDIR"));
+  CHECK_FALSE(grants::is_run_owned_name("home"));
 }
 
 TEST_CASE("allow, pass and secret follow the overlap rules", "[process][grants]") {

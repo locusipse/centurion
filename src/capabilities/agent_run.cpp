@@ -1006,8 +1006,8 @@ auto claude_environment(options const& settings, std::filesystem::path const& ca
 }
 
 /// What a Claude call's commands may not read: the state stores' root, and what the worktrees directory holds of any other run
-/// (its root worktree, the worktrees of its isolated calls and its lock), listed when the call starts. What belongs to the
-/// call's own run, whose names begin with its root run's id, is its own.
+/// (its root worktree, the worktrees of its isolated calls, its lock and the `HOME` of its `process.exec` commands), listed when
+/// the call starts. What belongs to the call's own run, whose names begin with its root run's id, is its own.
 auto claude_deny_read(roots const& place, scope const& where) -> std::vector<std::filesystem::path> {
   auto       out   = std::vector<std::filesystem::path>{};
   auto       error = std::error_code{};

@@ -5,6 +5,10 @@
 /// call, builds the child's environment from the grant and nothing else, and runs the blocking supervisor on a thread
 /// of its own for each call, so that nothing blocks the Lua home thread. It is not a sandbox: a granted command is
 /// trusted with the host.
+///
+/// Every call's environment also has `HOME`, the root run's own directory beside its worktree (made empty with mode 0700 on the
+/// run's first call, kept for its later ones), and `GIT_CONFIG_NOSYSTEM=1`. A grant names neither, so a command never reaches
+/// the operator's keys, git configuration, credential helpers or logins.
 export module centurion.process.exec;
 
 import std;
@@ -16,7 +20,8 @@ namespace centurion::process::exec {
 export struct options {
   /// How long a group has after SIGTERM before SIGKILL. Production uses five seconds; a test may shorten it.
   std::chrono::milliseconds grace_{5000};
-  /// The worktree path of a root run, by its id, or none when this runtime cannot name one. A grant
+  /// The worktree path of a root run, by its id, or none when this runtime cannot name one. The run's `HOME` is made beside
+  /// it, so a call of a run it cannot name is `home_unavailable`, whichever form the grant's worktree takes. A grant
   /// with `worktree: {"root_run": true, "repository": ...}` needs it. The path is checked on every call: it is missing
   /// (`worktree_missing`) until the run's first agent call makes it, and a path that is not a work tree of the granted
   /// repository is `worktree_mismatch`.

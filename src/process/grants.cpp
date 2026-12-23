@@ -36,6 +36,9 @@ auto read_names(json::value value, std::string_view what) -> std::expected<std::
     if (!name || !valid_env_name(*name)) {
       return refusal{std::format("env.{} holds a name that is not an environment variable name", what)};
     }
+    if (is_run_owned_name(*name)) {
+      return refusal{std::format("{} is the run's own; remove it from env.{}", *name, what)};
+    }
     if (is_credential_name(*name)) {
       return refusal{std::format(
           "env.{} names {}, a vendor credential: ANTHROPIC_*, CLAUDE_*, OPENAI_* and CODEX_* are never granted", what, *name)};
@@ -215,6 +218,10 @@ auto valid_env_name(std::string_view name) -> bool {
   auto const head = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_'; };
   auto const tail = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_'; };
   return head(name.front()) && std::ranges::all_of(name.substr(1), tail);
+}
+
+auto is_run_owned_name(std::string_view name) -> bool {
+  return name == "HOME" || name == "GIT_CONFIG_NOSYSTEM";
 }
 
 auto is_credential_name(std::string_view name) -> bool {
