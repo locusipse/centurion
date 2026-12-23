@@ -1260,8 +1260,13 @@ class publisher {
       auto const  number = one.at_key("number").and_then([](json::value const& v) { return v.get<std::int64_t>(); });
       auto const  node   = string_member(one, "node_id");
       auto const  url    = string_member(one, "html_url");
-      if (matching.size() != 1 || !state || *state != "open" || !draft || !*draft || !base || *base != what.base_ || !sha ||
-          *sha != what.head_ || !number || !node || !url) {
+      // Only the pull request this publication would have opened: the same title and body as the approved ones. A missing body
+      // is an empty one.
+      auto const title = string_member(one, "title");
+      auto const text  = string_member(one, "body");
+      auto const same  = title && *title == what.title_ && (text ? *text : std::string{}) == what.body_;
+      if (matching.size() != 1 || !same || !state || *state != "open" || !draft || !*draft || !base || *base != what.base_ ||
+          !sha || *sha != what.head_ || !number || !node || !url) {
         return refuse("pull_request_exists", "GitHub already has a pull request from this branch that is not the one to adopt");
       }
       pull.pr_number_ = *number;
