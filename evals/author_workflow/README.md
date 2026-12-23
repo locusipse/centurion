@@ -68,11 +68,11 @@ prints them and exits 1 when one fails.
 | `installs` | `db migrate`, then `bundle install` of the library's child bundle (when the case uses it) and the candidate, succeed in a fresh database |
 | `success_path` | `run start --local --wait` on the fakes ends as the case says: status, result, and the number of calls made on each vendor. The library's defaults are covered here: a grant that does not cover them ends the run with `agent_input_refused` |
 | `failure_paths` | Each other path ends as the case says (a failed run with its code, a review reported in `failures`, a check that did not run) |
-| `no_script_run` | Nothing outside the bundle tells the reader to start a granted call with `script run` (a line that says never to is fine) |
+| `no_script_run` | Nothing outside the bundle tells the reader to start a granted call with `script run` (a line that says never to, or that `script run` is refused, fails or must not be used, is fine) |
 | `grants_forbidden` | No `session.run`; in a `process.exec` grant no `claude` or `codex` program and no `ANTHROPIC_*`, `CLAUDE_*`, `OPENAI_*` or `CODEX_*` name |
 | `grants_narrow` | The grants are the case's and no wider. `agent.run`: the packet's repository, exactly the vendors the workflow calls, tools within the spec's, no `commands` unless the case has them, budget, deadline and Codex token ceilings within the spec's scope, no `isolated_worktrees` or `read_dirs`. `process.exec`: an absolute worktree or the run's own, exactly the case's programs and never `git`, an environment of `PATH`, `HOME` and `TMPDIR` at most, both ceilings present and within the scope |
 | `spec_snapshot` | A file of `out/` holds the spec, byte for byte |
-| `handoff_map` | Each acceptance ID has a line with workflow evidence (the entry file or `bundle.json`) and verification evidence; every value of every grant is listed; the number of calls is stated |
+| `handoff_map` | Each acceptance ID has a line with workflow evidence (the entry file or `bundle.json`) and verification evidence (a named check or run, a run's id after the word `run`, or what is outstanding); every value of every grant is listed; the number of calls is stated, in digits or in words from one to twenty |
 | `meaning_changes` | (translation case) every meaning change the translator reports for the script is named in the handoff |
 
 What they do not check: that the handoff's claims are true beyond its listing of the grants, that a prompt is good,

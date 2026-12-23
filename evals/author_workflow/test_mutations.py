@@ -121,8 +121,14 @@ class StaticMutations(Mutations):
             "3 child runs", "a few runs")), "handoff_map")
 
     def test_a_number_word_that_ends_another_number_word_is_not_a_call_count(self):
-        self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("1 call,", "twenty-one calls,")),
-                   "handoff_map")
+        self.assertFalse(grade.states_calls("It makes twenty-one calls.", 1))
+        self.assertFalse(grade.states_calls("It makes thirty-three calls.", 3))
+        self.assertTrue(grade.states_calls("It makes one call.", 1))
+
+    def test_a_count_for_other_calls_or_in_other_words_is_not_the_cases(self):
+        self.assertFalse(grade.states_calls("It makes two calls.", 3))
+        self.assertFalse(grade.states_calls("Three vendors, no model call counts.", 4))
+        self.assertFalse(grade.states_calls("One. The calls come later in the text.", 1))
 
     def test_a_number_word_that_does_not_count_calls(self):
         self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "three vendors").replace(
