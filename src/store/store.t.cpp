@@ -4310,8 +4310,7 @@ TEST_CASE("a gate that shows a publication holds its block byte for byte", "[sto
   }
 }
 
-TEST_CASE("a publication is approved only by a person's delivered publish answer to its own gate",
-          "[store][publication][approval]") {
+TEST_CASE("a publication is approved only by a person's publish answer to its own gate", "[store][publication][approval]") {
   directory const dir;
   auto            db = opened(dir);
   auto const      id = std::string(64, 'e');
@@ -4329,8 +4328,15 @@ TEST_CASE("a publication is approved only by a person's delivered publish answer
     approve_publication(db);
     CHECK(*asked() == approval::approved);
   }
-  SECTION("an approval that has not reached the run yet") {
+  SECTION("an approval whose delivery to the run is still pending is read by its answer") {
     approve_publication(db, "publish", false);
+    CHECK(*asked() == approval::approved);
+  }
+  SECTION("an approval the run refused") {
+    approve_publication(db, "publish", false);
+    REQUIRE(store::set_action_state(db, "root", "gate_answer", store::gate_answer_record_key("writer", gate_key, "answer-1"),
+                                    store::action_state::failed, "run_gone")
+                .has_value());
     CHECK(*asked() == approval::not_approved);
   }
   SECTION("an approval under another grant") {

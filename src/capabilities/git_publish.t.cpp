@@ -605,10 +605,6 @@ TEST_CASE("a publish without an approval pushes nothing and opens no pull reques
   SECTION("no gate was opened") {
     no_gate("not_approved");
   }
-  SECTION("a gate that was approved by a person but whose answer did not reach the run") {
-    space.answer_gate(id, "approve", "publish", false);
-    no_gate("not_approved");
-  }
   SECTION("a rejected gate") {
     space.answer_gate(id, "reject", "gate.answer");
     no_gate("not_approved");
@@ -1043,4 +1039,18 @@ TEST_CASE("a grant whose base branch lies under the branch prefix is refused", "
   CHECK_FALSE(with(R"("base":"main")", R"("base":"centurion/main")").has_value());
   CHECK_FALSE(with(R"("base":"main")", R"("base":"centurion/")").has_value());
   CHECK(with(R"("base":"main")", R"("base":"release/centurion")").has_value());
+}
+
+TEST_CASE("an approval whose delivery to the run is still pending publishes", "[publish]") {
+  auto const space = publish_space{};
+  auto const done  = space.prepare();
+  REQUIRE(done.ok_);
+  auto const id = field(done.value_, "publication_id");
+  // The daemon marks an answer delivered only after the run took it, so a publish may run first or the daemon may stop between.
+  space.answer_gate(id, "approve", "publish", false);
+  auto const published = space.publish(id);
+  INFO(published.code_ << " " << published.message_);
+  REQUIRE(published.ok_);
+  CHECK(space.remote_branches().contains("refs/heads/centurion/change"));
+  CHECK(space.probe().creates_.load() == 1);
 }
