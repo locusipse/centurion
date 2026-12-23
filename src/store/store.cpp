@@ -6189,7 +6189,10 @@ auto publication_approval(database& source, std::string_view run_id, std::string
   if (!record) {
     return std::unexpected(std::move(record.error()));
   }
-  if (!*record || (*record)->state_ != action_state::delivered || (*record)->action_ != "publish") {
+  // The daemon marks an answer delivered only after the run took it, so a publish may run before that mark, or the daemon may
+  // stop between: the answer row is what counts, and a record the run refused or that reaches no run does not.
+  auto const taken = *record && ((*record)->state_ == action_state::delivered || (*record)->state_ == action_state::pending);
+  if (!taken || (*record)->action_ != "publish") {
     return approval::not_approved;
   }
   auto actors = list_actors(source);

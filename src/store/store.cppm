@@ -1842,7 +1842,8 @@ export enum class approval : std::uint8_t {
 
 /// Reads whether the gate @p gate_key of the run @p gate_run_id, in the root run @p run_id, was approved for the publication
 /// @p publication_id: the publication exists, the gate shows it, the gate's outcome is `approve` and names an answer whose
-/// decision is `approve` and whose action record is `delivered`, under the action `publish`, by an actor that is a person.
+/// decision is `approve` and whose action record is `delivered` or still `pending` (never `failed` or `recorded`), under the
+/// action `publish`, by an actor that is a person.
 /// @param source An open connection.
 /// @param run_id The root run.
 /// @param gate_run_id The run that opened the gate.

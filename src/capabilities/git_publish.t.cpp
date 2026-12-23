@@ -489,11 +489,11 @@ TEST_CASE("prepare refuses what may not be published, and writes nothing", "[pub
   }
 }
 
-TEST_CASE("prepare refuses a branch that is the base", "[publish]") {
+TEST_CASE("prepare refuses a grant that makes the base a publishable branch", "[publish]") {
   auto const space = publish_space{"centurion/base", "centurion/"};
   auto const done  = space.prepare("centurion/base");
   REQUIRE_FALSE(done.ok_);
-  CHECK(done.code_ == "branch_is_base");
+  CHECK(done.code_ == "invalid_grant");
 }
 
 TEST_CASE("prepare refuses a branch with too many commits, too many paths, a path no gate can name and a dropped path",
