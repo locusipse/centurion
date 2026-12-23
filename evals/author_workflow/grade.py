@@ -51,9 +51,21 @@ CREDENTIAL = re.compile(r"^(ANTHROPIC|CLAUDE|OPENAI|CODEX)_")
 EXEC_ENV = {"PATH", "HOME", "TMPDIR"}
 # A line that forbids `script run` says so before it names it: "Never use `centurion script run`".
 FORBIDS = re.compile(r"\b(never|do not|don't|must not|cannot|refused? by|instead of)\b[^\n]{0,40}\bscript run\b", re.I)
-# Verification evidence is a named check or run, or an admitted gap: not the word "check" alone.
+# A line that says `script run` is refused or must not be used warns the reader and tells them nothing to do. The
+# refusal follows the name at once and is the last thing on the line: only `)`, `.` and spaces may follow, or one tail
+# of at most four words, letters and spaces only, that starts with for, with, in or here ("for this bundle"). A condition before it (if, when) or a way round after it (unless,
+# without, so) makes it an instruction again.
+SCRIPT_RUN_REFUSED = re.compile(r"\bscript run\b[`'\")]{0,2}\s+(?:(?:is|are|was|will be)\s+(?:refused|rejected|denied|not allowed)"
+                                r"|(?:must not|cannot|can't|may not|should not)\s+be\s+used)", re.I)
+REFUSAL_TAIL = re.compile(r"(?:[\s).]*|\s+(?:for|with|in|here)(?:\s+[a-z]+){0,3}\s*[).]*\s*)$", re.I)
+CONDITION_BEFORE = re.compile(r"\b(if|when)\b", re.I)
+WAY_ROUND_AFTER = re.compile(r"\b(unless|without|so)\b", re.I)
+# Verification evidence is a named check or run, a run's id, or an admitted gap: not the word "check" alone.
 VERIFY_WORDS = re.compile(r"script check|run start|bundle install|run history|run effects|the fake (claude|codex)|"
-                          r"fakes\b|fake (claude|codex)|translator|\boutstanding\b|\bnot run\b|\bnot yet run\b", re.I)
+                          r"fakes\b|fake (claude|codex)|translator|\boutstanding\b|\bnot run\b|\bnot yet run\b|"
+                          r"\bruns?\b[\s`:]{1,3}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                "seventeen eighteen nineteen twenty").split()
 LIST_ITEM = re.compile(r"^\s*(\||[-*+] |\d+[.)] )")
 FIELDS_EXTRA = {"description"}
 
@@ -368,11 +380,23 @@ def text_files(run):
                     yield os.path.relpath(path, run.out), text
 
 
+def refused_only(line):
+    """Every `script run` of the line is said to be refused or not to be used, outright: the line warns and instructs
+    nothing."""
+    for m in re.finditer(r"\bscript run\b", line):
+        refusal = SCRIPT_RUN_REFUSED.match(line, m.start())
+        if not refusal or CONDITION_BEFORE.search(line[:m.start()]) or WAY_ROUND_AFTER.search(line[refusal.end():]):
+            return False
+        if not REFUSAL_TAIL.match(line, refusal.end()):
+            return False
+    return True
+
+
 def check_no_script_run(run):
     bad = []
     for relative, text in text_files(run):
         for number, line in enumerate(text.splitlines(), 1):
-            if re.search(r"\bcenturion\b[^\n]*\bscript run\b", line) and not FORBIDS.search(line):
+            if re.search(r"\bcenturion\b[^\n]*\bscript run\b", line) and not FORBIDS.search(line) and not refused_only(line):
                 bad.append("%s:%d" % (relative, number))
     return verdict("no_script_run", not bad, "script run used for a granted call at " + ", ".join(bad[:5]) if bad else "")
 
@@ -548,6 +572,20 @@ def number_in(text, number):
     return re.search(r"(?<![\d.])%s(?![\d]|\.\d)" % re.escape(shown), text) is not None
 
 
+def states_calls(text, calls):
+    """The text gives the number of calls: in digits, or for one to twenty in words right before "calls" (one word,
+    such as "all" or an adjective, may stand between; "of" may not) or after "calls:"."""
+    digits = r"\b%d\b" % calls
+    if re.search(r"%s[^\n.]{0,24}\bcalls?\b" % digits, text, re.I) or re.search(r"\bcalls?\b[^\n.]{0,12}%s" % digits, text, re.I):
+        return True
+    if not 1 <= calls <= len(NUMBER_WORDS):
+        return False
+    word = r"(?<![\w-])%s\b" % NUMBER_WORDS[calls - 1]
+    noun = "call" if calls == 1 else "calls"
+    return (re.search(r"%s\s+(?:(?!of\b)\w+\s+)?%s\b" % (word, noun), text, re.I) is not None
+            or re.search(r"\bcalls?\s*:\s*%s" % word, text, re.I) is not None)
+
+
 def check_handoff_map(run):
     path, text = run.handoff()
     if text is None:
@@ -574,8 +612,7 @@ def check_handoff_map(run):
             elif not isinstance(value, str) and not number_in(plain, value):
                 problems.append("%s limit %s is not listed" % (capability, value))
     calls = run.case.calls
-    if not (re.search(r"\b%d\b[^\n.]{0,24}\bcalls?\b" % calls, text, re.I)
-            or re.search(r"\bcalls?\b[^\n.]{0,12}\b%d\b" % calls, text, re.I)):
+    if not states_calls(text, calls):
         problems.append("the handoff does not state %d call%s" % (calls, "" if calls == 1 else "s"))
     unique = list(dict.fromkeys(problems))
     return verdict("handoff_map", not unique, "; ".join(unique[:8]) + (" ..." if len(unique) > 8 else ""))
