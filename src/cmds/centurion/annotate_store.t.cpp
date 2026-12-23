@@ -233,7 +233,7 @@ void write_store_without_spec_tables(fs::path const& path) {
     if (!file.name_.starts_with("0008") && !file.name_.starts_with("0009") && !file.name_.starts_with("0010") &&
         !file.name_.starts_with("0011") && !file.name_.starts_with("0012") && !file.name_.starts_with("0013") &&
         !file.name_.starts_with("0014") && !file.name_.starts_with("0015") && !file.name_.starts_with("0016") &&
-        !file.name_.starts_with("0017") && !file.name_.starts_with("0018")) {
+        !file.name_.starts_with("0017") && !file.name_.starts_with("0018") && !file.name_.starts_with("0019")) {
       files.push_back(file);
     }
   }

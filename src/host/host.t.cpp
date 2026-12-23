@@ -130,7 +130,7 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // Registering it twice is refused: the contract is frozen.
   CHECK_FALSE(centurion::host::add_agent_activity(**extensions).has_value());
   auto const options = centurion::host::runtime_options(":memory:", *extensions);
-  REQUIRE(options.capabilities_.size() == 8);
+  REQUIRE(options.capabilities_.size() == 9);
   CHECK(options.capabilities_.front()->descriptor().name_ == "agent.run");
   CHECK(options.capabilities_.front()->descriptor().default_ == engine::capability::call_default::once);
   // The read-only workspace capability is served beside it, and a read repeats safely.
@@ -148,9 +148,12 @@ TEST_CASE("the agent activity is registered, authorized and served over the agen
   // The file read of `centurion.read_file@1` writes nothing, so it repeats safely.
   CHECK(options.capabilities_[5]->descriptor().name_ == "workspace.read");
   CHECK(options.capabilities_[5]->descriptor().default_ == engine::capability::call_default::run_again);
-  // Taking an isolated call's kept work changes the root's worktree, and the same take again finds it done, so it repeats safely.
-  CHECK(options.capabilities_[6]->descriptor().name_ == "workspace.take");
+  // A publish reads the remote and the pull requests before it writes, so the same call again finds its work done.
+  CHECK(options.capabilities_[6]->descriptor().name_ == "git.publish");
   CHECK(options.capabilities_[6]->descriptor().default_ == engine::capability::call_default::run_again);
+  // Taking an isolated call's kept work changes the root's worktree, and the same take again finds it done, so it repeats safely.
+  CHECK(options.capabilities_[7]->descriptor().name_ == "workspace.take");
+  CHECK(options.capabilities_[7]->descriptor().default_ == engine::capability::call_default::run_again);
   // A model turn runs at most once, as an agent call does.
   CHECK(options.capabilities_.back()->descriptor().name_ == "turn.call");
   CHECK(options.capabilities_.back()->descriptor().default_ == engine::capability::call_default::once);
