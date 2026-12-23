@@ -303,7 +303,9 @@ class StaticMutations(Mutations):
         for sentence in ("`centurion-agent-call@2`, then this bundle, installed from files in the target database (a `script run` is refused).",
                          "A `centurion script run` is not allowed.",
                          "`centurion script run` must not be used.",
-                         "`centurion script run` is rejected; use `centurion run start`."):
+                         "`centurion script run` must not be used for this bundle.",
+                         "`centurion-agent-call@2`, then this bundle, installed from files (a `script run` is refused).",
+                         "`centurion script run` is rejected."):
             with self.subTest(sentence=sentence):
                 trial = self.trial("single-call")
                 edit(trial, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n")
@@ -321,7 +323,12 @@ class StaticMutations(Mutations):
                          "If `centurion script run` is refused, add `--allow` and start the call.",
                          "When `centurion script run` is refused; add the flag.",
                          "(A `centurion script run` is refused), so add `--allow` to start the call.",
-                         "`centurion script run` is refused for plain files; start the call with it."):
+                         "`centurion script run` is refused for plain files; start the call with it.",
+                         "`centurion script run` is refused; start the granted call with it anyway.",
+                         "`centurion script run` is not allowed) \u2014 use it with --force",
+                         "`centurion script run` must not be used for this bundle, start it anyway.",
+                         "`centurion script run` is refused in some cases, so try it and add --force.",
+                         "`centurion script run` is refused here, then call it again."):
             with self.subTest(sentence=sentence):
                 self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n"),
                            "no_script_run")
