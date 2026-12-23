@@ -650,6 +650,28 @@ auto check_url(tools const& run, scratch const& space, limits const& grant) -> o
   if (trimmed(resolved->out_) != grant.remote_url_) {
     return refuse("url_rewritten", "git would rewrite the granted remote address");
   }
+  // A remote named by the granted address, or one that holds it as its address or its push address, may send a push elsewhere:
+  // git reads `remote.<name>.pushurl` when the push names a remote, and a remote may be named by the address itself.
+  auto remotes = run.git({git_dir, "config", "--get-regexp", R"(^remote\..*\.(push)?url$)"}, space.cwd());
+  if (!remotes) {
+    return std::unexpected(std::move(remotes.error()));
+  }
+  if (!(remotes->status_ && *remotes->status_ == 1)) {
+    if (!remotes->succeeded()) {
+      return std::unexpected(failure_of(*remotes, "url_rewritten"));
+    }
+    for (auto const& line : lines_of(remotes->out_)) {
+      auto const space_at = line.find(' ');
+      auto const key      = std::string_view{line}.substr(0, space_at);
+      auto const value    = space_at == std::string::npos ? std::string_view{} : std::string_view{line}.substr(space_at + 1);
+      auto const suffix   = key.ends_with(".pushurl") ? std::string_view{".pushurl"} : std::string_view{".url"};
+      auto const name =
+          key.substr(std::string_view{"remote."}.size(), key.size() - std::string_view{"remote."}.size() - suffix.size());
+      if (name == grant.remote_url_ || value == grant.remote_url_) {
+        return refuse("url_rewritten", "a git configuration names a remote for the granted remote address");
+      }
+    }
+  }
   auto rewrites = run.git({git_dir, "config", "--get-regexp", R"(^url\..*\.(push)?insteadof$)"}, space.cwd());
   if (!rewrites) {
     return std::unexpected(std::move(rewrites.error()));
