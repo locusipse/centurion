@@ -113,8 +113,18 @@ class StaticMutations(Mutations):
                 "seventeen eighteen nineteen twenty".split()
         for number, word in enumerate(words, 1):
             with self.subTest(word=word):
-                self.assertTrue(grade.states_calls("The run makes %s calls in all." % word, number))
+                noun = "call" if number == 1 else "calls"
+                self.assertTrue(grade.states_calls("The run makes %s %s in all." % (word, noun), number))
                 self.assertTrue(grade.states_calls("Calls: %s." % word, number))
+                self.assertTrue(grade.states_calls("It makes %s Claude %s." % (word, noun), number))
+        self.assertTrue(grade.states_calls("It makes all four calls.", 4))
+
+    def test_a_number_word_that_is_not_right_before_calls_is_no_call_count(self):
+        for text in ("one of the four calls", "The calls go to one vendor.", "no one calls the check",
+                     "One more thing: calls are logged.", "one of the calls", "Calls are made by one agent."):
+            with self.subTest(text=text):
+                self.assertFalse(grade.states_calls(text, 1), text)
+        self.assertTrue(grade.states_calls("one of the four calls", 4))
 
     def test_a_call_count_in_words_that_is_not_the_cases(self):
         self.check("fan-out-join", lambda t: edit(t, "out/handoff.md", lambda s: s.replace("3 calls", "two calls").replace(
@@ -191,7 +201,10 @@ class StaticMutations(Mutations):
     def test_passed_with_no_run_check_or_outstanding_item_is_no_verification_evidence(self):
         for cell in ("Passed on the candidate", "Passed on the candidate: verified by hand",
                      "Ran: it works", "Passed on the candidate (01a2a01a-57cd-7d0d-bade-90528057d800)",
-                     "Passed on the candidate (the run completed)", "Passed on the candidate (run 01a2a01a-57cd-7d0d)"):
+                     "Passed on the candidate (the run completed)", "Passed on the candidate (run 01a2a01a-57cd-7d0d)",
+                     "Passed. No run needed; id 01a2a01a-57cd-7d0d-bade-90528057d800",
+                     "Passed; never run; see 01a2a01a-57cd-7d0d-bade-90528057d800",
+                     "Passed; run on bundle 01a2a01a-57cd-7d0d-bade-90528057d800"):
             with self.subTest(cell=cell):
                 self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: re.sub(
                     r"\| AC-1 \|.*\n", "| AC-1 | `main.lua`: wf.agent | %s |\n" % cell, s)), "handoff_map")
@@ -288,9 +301,9 @@ class StaticMutations(Mutations):
 
     def test_a_handoff_that_says_script_run_is_refused_is_not_flagged(self):
         for sentence in ("`centurion-agent-call@2`, then this bundle, installed from files in the target database (a `script run` is refused).",
-                         "A `centurion script run` fails for a bundle with grants.",
-                         "`centurion script run` must not be used for this bundle.",
-                         "Under `centurion`, a `script run` is not allowed, so `run start` does it."):
+                         "A `centurion script run` is not allowed.",
+                         "`centurion script run` must not be used.",
+                         "`centurion script run` is rejected; use `centurion run start`."):
             with self.subTest(sentence=sentence):
                 trial = self.trial("single-call")
                 edit(trial, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n")
@@ -300,7 +313,15 @@ class StaticMutations(Mutations):
         for sentence in ("Start it with `centurion script run main.lua` (a `script run` is refused for plain files).",
                          "Start it with `centurion script run main.lua`; the daemon refuses nothing here.",
                          "Run `centurion script run main.lua` and see whether it fails.",
-                         "A `centurion script run` is the way to start it."):
+                         "A `centurion script run` is the way to start it.",
+                         "`centurion script run` is refused without `--allow`, so add that flag to start the call.",
+                         "If `centurion script run` fails, run it again with --verbose.",
+                         "`centurion script run` fails less often than `run start`; use it.",
+                         "`centurion script run` is refused unless the bundle has no grants.",
+                         "If `centurion script run` is refused, add `--allow` and start the call.",
+                         "When `centurion script run` is refused; add the flag.",
+                         "(A `centurion script run` is refused), so add `--allow` to start the call.",
+                         "`centurion script run` is refused for plain files; start the call with it."):
             with self.subTest(sentence=sentence):
                 self.check("single-call", lambda t: edit(t, "out/handoff.md", lambda s: s + "\n3. " + sentence + "\n"),
                            "no_script_run")
