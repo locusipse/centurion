@@ -101,7 +101,7 @@ bounds ends the run with `invalid_input` before any stage starts.
 - Every step check and acceptance check runs with `remove_new_files`: an untracked file a check writes is
   removed before the commit, the gates and the pull request text see the worktree. A check that must keep an output writes
   it to a path the repository ignores.
-- `build` runs the plan's checks on the host, as Centurion's user, with the network on and `HOME` passed. The plan is
+- `build` runs the plan's checks on the host, as Centurion's user, with the network on and the run's own empty `HOME`, so the operator's keys, git configuration and logins are out of reach. The plan is
   written by a model and approved by a person at a gate, and the checks run code the agent wrote. This is not a
   sandbox. The bundle never pushes; that holds for its own code only, and not for a conductor installed with
   `--publish-url`, which pushes once, after a person approves the `pr` gate under the action `publish`.
