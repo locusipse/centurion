@@ -281,15 +281,19 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"run metrics">(
           cmd::handle(host, &run_metrics, [](auto const& call) { return run_argument{cmd::field<"run">(call)}; })),
       etcli::on<"delivery">(cmd::group(host, "delivery")),
-      etcli::on<"delivery install">(cmd::handle(host, &delivery_install,
-                                                [](auto const& call) {
-                                                  return delivery_install_arguments{
-                                                      .repository_ = some(cmd::given<"--repository">(call),
-                                                                          cmd::field<"--repository">(call)),
-                                                      .git_        = some(cmd::given<"--git">(call), cmd::field<"--git">(call)),
-                                                      .checks_     = all(cmd::field<"--check">(call)),
-                                                      .from_ = some(cmd::given<"--from">(call), cmd::field<"--from">(call))};
-                                                })),
+      etcli::on<"delivery install">(
+          cmd::handle(host, &delivery_install,
+                      [](auto const& call) {
+                        return delivery_install_arguments{
+                            .repository_    = some(cmd::given<"--repository">(call), cmd::field<"--repository">(call)),
+                            .git_           = some(cmd::given<"--git">(call), cmd::field<"--git">(call)),
+                            .checks_        = all(cmd::field<"--check">(call)),
+                            .from_          = some(cmd::given<"--from">(call), cmd::field<"--from">(call)),
+                            .publish_url_   = some(cmd::given<"--publish-url">(call), cmd::field<"--publish-url">(call)),
+                            .base_          = some(cmd::given<"--base">(call), cmd::field<"--base">(call)),
+                            .branch_prefix_ = some(cmd::given<"--branch-prefix">(call), cmd::field<"--branch-prefix">(call)),
+                            .gh_            = some(cmd::given<"--gh">(call), cmd::field<"--gh">(call))};
+                      })),
       etcli::on<"delivery start">(cmd::handle(
           host, &delivery_start,
           [](auto const& call) {

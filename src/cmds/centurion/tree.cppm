@@ -316,7 +316,12 @@ consteval auto delivery() -> subtree {
            text("--git", "the git program (default: git on PATH)"),
            texts("--check", "a program a check may run, repeatable (default: /bin/sh and /usr/bin/make); a path without a comma"),
            path("--from", "a plugin directory such as plugins/centurion (default: ../share/centurion/plugins/centurion from this "
-                          "program's real path)")),
+                          "program's real path)"),
+           text("--publish-url", "let the chain push its branch and open a draft pull request after a person approves the pr "
+                                 "gate: the GitHub address of the repository's remote, such as git@github.com:owner/name.git"),
+           text("--base", "the branch the pull request targets (required with --publish-url)"),
+           text("--branch-prefix", "the prefix every published branch starts with (default: centurion/)"),
+           text("--gh", "the gh program the pull request is opened with (default: gh on PATH)")),
       one("start", "start a run of an installed bundle with the delivery budget (24 h, 4096 attempts)",
           word("bundle", "name (published version) or name@version"),
           declare::opt(

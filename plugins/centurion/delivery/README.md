@@ -9,7 +9,7 @@ starting the chain.
 
 | Bundle | Does |
 |---|---|
-| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification; a person may instead comment on its lines with `centurion annotate`, and the `revise` stage answers them, up to `max_revisions`), plan, then it records each plan revision in Centurion's store (`centurion.store@1`; `store_unavailable` or `record_conflict` end the run) and asks the `plan` gate, which names the run and revision and the command that reads the record (`centurion plan show RUN --revision R`), then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text. It records each round's review and decision, and the pull request text, in Centurion's store too (`centurion pr show RUN`, `centurion review show RUN`; `store_unavailable` or `record_conflict` end the run). It never pushes |
+| `conductor` | The root run. First it checks that `branch` does not exist yet (`branch_exists`, or `branch_unreadable` when the refs cannot be read, ends the run before any agent call), then spec, then the `spec` gate (approve commits the specification; a person may instead comment on its lines with `centurion annotate`, and the `revise` stage answers them, up to `max_revisions`), plan, then it records each plan revision in Centurion's store (`centurion.store@1`; `store_unavailable` or `record_conflict` end the run) and asks the `plan` gate, which names the run and revision and the command that reads the record (`centurion plan show RUN --revision R`), then rounds of build, the person's acceptance checks, review and decide; `done` or an escalation ends at the `pr` gate, which presents the branch, its head and the pull request text (with `--publish-url`, the approval of that gate also opens the draft pull request). It records each round's review and decision, and the pull request text, in Centurion's store too (`centurion pr show RUN`, `centurion review show RUN`; `store_unavailable` or `record_conflict` end the run). It never pushes, unless it was installed with `--publish-url` |
 
 | Stage | Does | Fails with | Grants it needs |
 |---|---|---|---|
@@ -61,6 +61,14 @@ models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minu
 person allows, copy this directory, edit the manifests and install the copy with `bundle install`, filling the
 placeholders in yourself. The bundle's grant is the most a run may use.
 
+With `--publish-url URL --base BRANCH [--gh PATH] [--branch-prefix PREFIX]` the command also adds a `git.publish` grant to
+the conductor's manifest, for the one remote `URL` names (a GitHub address), and turns on the line `local PUBLISH` of its
+installed `main.lua`. The `pr` gate then shows the text the host rendered, an approval under the action `publish` pushes the
+approved head commit to a new branch under the prefix (default `centurion/`) and opens a draft pull request, and the result
+names it as `pull_request`. Without the options the grant and the line are absent and nothing changes. The two installs are
+different manifests of the same bundles, so a database holds one of them
+([the chain's reference](../skills/author-workflow/references/delivery-chain.md#publish-the-pull-request)).
+
 ## Start the chain
 
 The conductor runs only through `centurion delivery start`, which gives the run the delivery budget (a 24-hour deadline,
@@ -95,7 +103,8 @@ bounds ends the run with `invalid_input` before any stage starts.
   it to a path the repository ignores.
 - `build` runs the plan's checks on the host, as Centurion's user, with the network on and `HOME` passed. The plan is
   written by a model and approved by a person at a gate, and the checks run code the agent wrote. This is not a
-  sandbox. The bundle never pushes; that holds for its own code only.
+  sandbox. The bundle never pushes; that holds for its own code only, and not for a conductor installed with
+  `--publish-url`, which pushes once, after a person approves the `pr` gate under the action `publish`.
 - Comments on the specification are stored in Centurion's store with the spec versions and the answers, and the gate's
   answer names a batch by its id; a batch names the gate it answers by its row in the store (`gate_run_id`, `gate_key`),
   and a gate takes comments because its row lists `revise`, not because of any text of its summary. They are never in a

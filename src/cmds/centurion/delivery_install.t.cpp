@@ -233,3 +233,66 @@ TEST_CASE("without --from the plugin is read from beside the executable's share/
   CHECK(beside->is_absolute());
   CHECK(beside->string().ends_with("/share/centurion/plugins/centurion"));
 }
+
+TEST_CASE("without --publish-url the chain holds no git.publish grant and the conductor does not publish",
+          "[centurion][delivery][publish]") {
+  bench const here;
+  REQUIRE(here.install(here.repository("repo")).code_ == 0);
+  auto const stored = here.stored();
+  CHECK_FALSE(stored.contains("remote_url"));
+  CHECK(stored.contains("local PUBLISH = false"));
+  CHECK_FALSE(stored.contains("local PUBLISH = true"));
+}
+
+TEST_CASE("--publish-url gives the conductor the git.publish grant for one remote and turns publishing on",
+          "[centurion][delivery][publish]") {
+  bench const here;
+  auto const  repository = here.repository("repo");
+  auto const  installed  = here.install(repository, {"--publish-url", "git@github.com:acme/widgets.git", "--base", "main", "--gh",
+                                                     "/opt/test/bin/gh", "--branch-prefix", "work/"});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+  auto const stored = here.stored();
+  CHECK(stored.contains("remote_url"));
+  CHECK(stored.contains("git@github.com:acme/widgets.git"));
+  CHECK(stored.contains("/opt/test/bin/gh"));
+  CHECK(stored.contains("work/"));
+  CHECK(stored.contains("local PUBLISH = true"));
+  CHECK_FALSE(stored.contains("local PUBLISH = false"));
+  CHECK_FALSE(stored.contains("/REPLACE/WITH"));
+}
+
+TEST_CASE("a chain installed to publish and one installed without are different manifests of the same bundles",
+          "[centurion][delivery][publish]") {
+  bench const here;
+  auto const  repository = here.repository("repo");
+  REQUIRE(here.install(repository).code_ == 0);
+  auto const publishing = here.install(
+      repository, {"--publish-url", "https://github.com/acme/widgets", "--base", "main", "--gh", "/opt/test/bin/gh"});
+  INFO(publishing.out_ << publishing.err_);
+  CHECK(publishing.code_ != 0);
+  CHECK(publishing.err_.contains("one repository's delivery chain"));
+}
+
+TEST_CASE("the publish options are checked before anything is installed", "[centurion][delivery][publish]") {
+  bench const here;
+  auto const  repository = here.repository("repo");
+  auto const  refused    = [&](std::vector<std::string> more) {
+    auto const outcome = here.install(repository, std::move(more));
+    INFO(outcome.err_);
+    CHECK(outcome.code_ != 0);
+    return outcome.err_;
+  };
+  CHECK(refused({"--publish-url", "git@github.com:acme/widgets.git"}).contains("--publish-url and --base go together"));
+  CHECK(refused({"--base", "main"}).contains("--publish-url and --base go together"));
+  CHECK(refused({"--publish-url", "git@example.com:acme/widgets.git", "--base", "main", "--gh", "/opt/test/bin/gh"})
+            .contains("--publish-url must be"));
+  CHECK(refused({"--publish-url", "https://github.com/acme", "--base", "main", "--gh", "/opt/test/bin/gh"})
+            .contains("--publish-url must be"));
+  CHECK(refused({"--publish-url", "git@github.com:acme/widgets.git", "--base", "main", "--gh", "no-such-program-here"})
+            .contains("is not on PATH"));
+  CHECK(refused({"--publish-url", "git@github.com:acme/widgets.git", "--base", "main", "--gh", "/opt/test/bin/gh",
+                 "--branch-prefix", "work"})
+            .contains("not valid"));
+  CHECK(here.cli({"bundle", "list"}).out_.empty());
+}

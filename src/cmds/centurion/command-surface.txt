@@ -135,9 +135,13 @@ option colours preflight --sha256
 [session] option colours run-reviewed --profile
 [session] option colours run-reviewed --sha256
 option definition modules --source
+option delivery install --base
+option delivery install --branch-prefix
 option delivery install --check
 option delivery install --from
+option delivery install --gh
 option delivery install --git
+option delivery install --publish-url
 option delivery install --repository
 option delivery start --effects
 option delivery start --input

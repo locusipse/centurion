@@ -22,6 +22,7 @@ import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.capabilities.git_publish;
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -162,9 +163,49 @@ auto split_programs(std::string_view list, std::vector<std::string> out = {}) ->
   return out;
 }
 
+// The GitHub repository a remote address names, as {owner, name}: `git@github.com:o/n`, `https://github.com/o/n` or
+// `ssh://git@github.com/o/n`, each with or without `.git`.
+auto github_repository(std::string_view url) -> std::optional<std::pair<std::string, std::string>> {
+  for (auto const prefix : {std::string_view{"git@github.com:"}, std::string_view{"https://github.com/"},
+                            std::string_view{"ssh://git@github.com/"}}) {
+    if (!url.starts_with(prefix)) {
+      continue;
+    }
+    auto rest = url.substr(prefix.size());
+    if (rest.ends_with(".git")) {
+      rest.remove_suffix(4);
+    }
+    auto const slash = rest.find('/');
+    if (slash == std::string_view::npos || slash == 0 || slash + 1 == rest.size() ||
+        rest.find('/', slash + 1) != std::string_view::npos) {
+      return std::nullopt;
+    }
+    return std::pair{std::string{rest.substr(0, slash)}, std::string{rest.substr(slash + 1)}};
+  }
+  return std::nullopt;
+}
+
+// The marker line of the conductor that `--publish-url` turns on, and what the installed copy holds in its place.
+constexpr auto publish_marker  = std::string_view{"local PUBLISH = false -- publish-installed"};
+constexpr auto publish_enabled = std::string_view{"local PUBLISH = true -- publish-installed"};
+
+// @p manifest with the grant @p grant added to its `grants` array (the last array of the manifest).
+auto with_grant(std::string manifest, std::string_view grant) -> std::optional<std::string> {
+  auto const close = manifest.rfind(']');
+  if (close == std::string::npos) {
+    return std::nullopt;
+  }
+  auto before = manifest.find_last_not_of(" \n\t", close - 1);
+  if (before == std::string::npos) {
+    return std::nullopt;
+  }
+  manifest.insert(before + 1, std::format(",\n    {}", grant));
+  return manifest;
+}
+
 // Copies the files of @p from into @p to, filling `bundle.json`. Fails naming a file that still holds a placeholder.
-auto copy_bundle(fs::path const& from, fs::path const& to, delivery_placeholders const& fill)
-    -> std::expected<void, std::string> {
+auto copy_bundle(fs::path const& from, fs::path const& to, delivery_placeholders const& fill,
+                 std::optional<std::string> const& publish_grant = std::nullopt) -> std::expected<void, std::string> {
   auto error = std::error_code{};
   fs::create_directories(to, error);
   if (error) {
@@ -183,12 +224,33 @@ auto copy_bundle(fs::path const& from, fs::path const& to, delivery_placeholders
         return std::unexpected(std::format("{}: cannot be read", entry.path().string()));
       }
       auto const text   = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
-      auto const filled = fill_delivery_placeholders(text, fill);
+      auto       filled = fill_delivery_placeholders(text, fill);
+      if (publish_grant) {
+        auto granted = with_grant(std::move(filled), *publish_grant);
+        if (!granted) {
+          return std::unexpected(std::format("{} has no grants to add the publish grant to", entry.path().string()));
+        }
+        filled = std::move(*granted);
+      }
       if (filled.contains(placeholder_prefix)) {
         return std::unexpected(std::format("{} holds a placeholder this command does not fill in", entry.path().string()));
       }
       auto out = std::ofstream{target, std::ios::binary};
       out << filled;
+      if (!out) {
+        return std::unexpected(std::format("{}: cannot be written", target.string()));
+      }
+    } else if (publish_grant && relative == "main.lua") {
+      auto in = std::ifstream{entry.path(), std::ios::binary};
+      if (!in) {
+        return std::unexpected(std::format("{}: cannot be read", entry.path().string()));
+      }
+      auto text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      if (!text.contains(publish_marker)) {
+        return std::unexpected(std::format("{} has no line {} to turn on", entry.path().string(), publish_marker));
+      }
+      auto out = std::ofstream{target, std::ios::binary};
+      out << replace_all(std::move(text), publish_marker, publish_enabled);
       if (!out) {
         return std::unexpected(std::format("{}: cannot be written", target.string()));
       }
@@ -262,6 +324,37 @@ auto delivery_install(engine::commands::context& invocation, delivery_install_ar
     }
   }
 
+  // `--publish-url` gives the conductor the `git.publish` grant: one repository, one remote, one base and a branch prefix.
+  auto publish_grant = std::optional<std::string>{};
+  if (args.publish_url_ || args.base_ || args.branch_prefix_ || args.gh_) {
+    if (!args.publish_url_ || !args.base_) {
+      return usage(
+          "--publish-url and --base go together: the remote the chain may push to and the branch the pull request targets");
+    }
+    auto const repo = github_repository(*args.publish_url_);
+    if (!repo) {
+      return usage("--publish-url must be git@github.com:owner/name, https://github.com/owner/name or "
+                   "ssh://git@github.com/owner/name, with or without .git");
+    }
+    auto gh = resolve_program(std::string{args.gh_.value_or("gh")});
+    if (!gh) {
+      return usage(std::format("--gh: {}; pass --gh PATH", gh.error()));
+    }
+    auto const grant = std::format(
+        R"({{"capability":"git.publish","limits":{{"repository":"{}","remote_url":"{}","github":{{"owner":"{}","name":"{}"}},)"
+        R"("base":"{}","branch_prefix":"{}","draft":true,"git":"{}","gh":"{}","max_title_bytes":256,"max_body_bytes":16384}}}})",
+        json_escape(repository.string()), json_escape(*args.publish_url_), json_escape(repo->first), json_escape(repo->second),
+        json_escape(*args.base_), json_escape(args.branch_prefix_.value_or("centurion/")), json_escape(git->string()),
+        json_escape(gh->string()));
+    auto const limits_start = grant.find(R"("limits":)") + 9;
+    if (auto valid = ::centurion::capabilities::git_publish::validate_limits(
+            std::string_view{grant}.substr(limits_start, grant.size() - limits_start - 1));
+        !valid) {
+      return usage(std::format("the publish options are not valid: {}", valid.error()));
+    }
+    publish_grant = grant;
+  }
+
   auto plugin = fs::path{};
   if (auto const from = args.from_) {
     plugin = fs::absolute(fs::path{*from}).lexically_normal();
@@ -280,7 +373,8 @@ auto delivery_install(engine::commands::context& invocation, delivery_install_ar
     return handlers::fail(invocation, "cannot make a scratch directory");
   }
   for (auto const stage : stages) {
-    auto copied = copy_bundle(plugin / "delivery" / stage, staging.path() / std::format("centurion-delivery-{}", stage), fill);
+    auto copied = copy_bundle(plugin / "delivery" / stage, staging.path() / std::format("centurion-delivery-{}", stage), fill,
+                              stage == "conductor" ? publish_grant : std::nullopt);
     if (!copied) {
       return handlers::fail(invocation, copied.error());
     }

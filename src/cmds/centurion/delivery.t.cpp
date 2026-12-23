@@ -169,23 +169,35 @@ struct gate_row {
 
 /// How a bench differs from the binary's composition, for the tests of what the conductor does when its store is not there.
 struct bench_options {
-  bool store_grant_     = true; ///< `false` installs the conductor without its `store.put` and `store.read` grants.
-  bool plan_grant_      = true; ///< `false` lets `store.put` write gates and their outcomes but not the plan.
-  bool store_reachable_ = true; ///< `false` points the store at a directory that does not exist, so it cannot be opened.
+  bool store_grant_     = true;  ///< `false` installs the conductor without its `store.put` and `store.read` grants.
+  bool plan_grant_      = true;  ///< `false` lets `store.put` write gates and their outcomes but not the plan.
+  bool store_reachable_ = true;  ///< `false` points the store at a directory that does not exist, so it cannot be opened.
+  bool publish_         = false; ///< `true` installs the conductor as `delivery install --publish-url` does, over a local remote.
 };
 
 /// A repository, the fake claude and the composition the binary builds (a main one that serves runs, and a client's), with the
 /// conductor, the six stage bundles and the test bundle for the module's cases installed.
 class chain_bench {
-  bench_options                                _bench;
-  fs::path                                     _root;
-  std::string                                  _git;
-  engine::async::thread_executor               _executor;
-  engine::async::thread_executor               _client_executor;
-  std::shared_ptr<engine::extension::registry> _registry;
-  std::shared_ptr<engine::extension::registry> _client_registry;
-  engine::runtime::runtime_options             _options;
-  engine::runtime::runtime_options             _client_options;
+  bench_options                                                   _bench;
+  fs::path                                                        _root;
+  std::string                                                     _git;
+  engine::async::thread_executor                                  _executor;
+  engine::async::thread_executor                                  _client_executor;
+  std::shared_ptr<engine::extension::registry>                    _registry;
+  std::shared_ptr<engine::extension::registry>                    _client_registry;
+  engine::runtime::runtime_options                                _options;
+  engine::runtime::runtime_options                                _client_options;
+  std::vector<std::pair<std::string, std::optional<std::string>>> _before; ///< The environment a publishing bench changed.
+
+  void set_environment(std::string const& name, std::optional<std::string> const& value) {
+    auto const* current = std::getenv(name.c_str());
+    _before.emplace_back(name, current != nullptr ? std::optional<std::string>{current} : std::nullopt);
+    if (value) {
+      ::setenv(name.c_str(), value->c_str(), 1);
+    } else {
+      ::unsetenv(name.c_str());
+    }
+  }
 
   [[nodiscard]] auto compose(engine::async::executor& executor, std::shared_ptr<engine::extension::registry>& registry) const
       -> engine::runtime::runtime_options {
@@ -197,6 +209,7 @@ class chain_bench {
     REQUIRE(centurion::host::add_store_activity(*registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*registry).has_value());
     REQUIRE(centurion::host::add_store_document_activity(*registry).has_value());
+    REQUIRE(centurion::host::add_publish_activity(*registry).has_value());
     auto const agent = settings();
     auto       out   = _bench.store_reachable_
                            ? centurion::host::runtime_options(_root / "centurion.db", registry, agent)
@@ -219,6 +232,24 @@ public:
     REQUIRE(shell("git init -q -b main '" + repository().string() + "' && git -C '" + repository().string() +
                   "' add -A && git -C '" + repository().string() +
                   "' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init") == 0);
+    if (_bench.publish_) {
+      // No operator configuration is read: HOME holds an empty git configuration, and no ssh agent or token is named.
+      fs::create_directories(_root / "home");
+      write(_root / "home" / ".gitconfig", "");
+      set_environment("HOME", (_root / "home").string());
+      set_environment("SSH_AUTH_SOCK", std::nullopt);
+      for (auto const* name : {"GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH_COMMAND"}) {
+        set_environment(name, std::nullopt);
+      }
+      REQUIRE(shell("git init -q --bare -b main '" + remote().string() + "' && git -C '" + repository().string() + "' push -q '" +
+                    remote().string() + "' main") == 0);
+      fs::create_directories(bin());
+      fs::copy_file(CENTURION_FAKE_GIT, bin() / "fake-git", fs::copy_options::overwrite_existing);
+      fs::copy_file(CENTURION_FAKE_GH, bin() / "fake-gh", fs::copy_options::overwrite_existing);
+      write(bin() / "real-git", _git);
+      write(bin() / "remote-url", "git@github.com:acme/widgets.git");
+      write(bin() / "remote-path", remote().string());
+    }
     _options        = compose(_executor, _registry);
     _client_options = compose(_client_executor, _client_registry);
     install_bundles();
@@ -229,6 +260,13 @@ public:
   auto operator=(chain_bench const&) -> chain_bench& = delete;
   ~chain_bench() {
     ::unsetenv("CENTURION_ANNOTATIONS");
+    for (auto const& [name, value] : _before | std::views::reverse) {
+      if (value) {
+        ::setenv(name.c_str(), value->c_str(), 1);
+      } else {
+        ::unsetenv(name.c_str());
+      }
+    }
     auto error = std::error_code{};
     fs::remove_all(_root, error);
   }
@@ -238,6 +276,14 @@ public:
   }
   [[nodiscard]] auto repository() const -> fs::path {
     return _root / "repo";
+  }
+  /// The local bare repository that stands for the GitHub remote of a publishing bench.
+  [[nodiscard]] auto remote() const -> fs::path {
+    return _root / "remote.git";
+  }
+  /// The stand-ins for `git` and `gh` of a publishing bench, and their logs.
+  [[nodiscard]] auto bin() const -> fs::path {
+    return _root / "bin";
   }
   /// Centurion's store, which `runtime_options` puts beside the engine's database.
   [[nodiscard]] auto store_file() const -> fs::path {
@@ -612,6 +658,28 @@ private:
     for (auto const* stage : {"conductor", "spec", "plan", "build", "review", "decide", "revise"}) {
       copy_bundle(delivery / stage, bundles / (std::string{"delivery-"} + stage), repository().string(), _git);
     }
+    if (_bench.publish_) {
+      // What `delivery install --publish-url` does to the conductor: the grant, and the line that turns publishing on.
+      auto const manifest = bundles / "delivery-conductor" / "bundle.json";
+      auto       text     = read(manifest);
+      auto const close    = text.rfind(']');
+      REQUIRE(close != std::string::npos);
+      auto const before = text.find_last_not_of(" \n\t", close - 1);
+      text.insert(before + 1, std::format(R"(,
+    {{"capability":"git.publish","limits":{{"repository":{},"remote_url":"git@github.com:acme/widgets.git",)"
+                                          R"("github":{{"owner":"acme","name":"widgets"}},"base":"main","branch_prefix":"feat/",)"
+                                          R"("draft":true,"git":{},"gh":{},"max_title_bytes":256,"max_body_bytes":16384}}}})",
+                                          quote(repository().string()), quote((bin() / "fake-git").string()),
+                                          quote((bin() / "fake-gh").string())));
+      write(manifest, text);
+      auto const main = bundles / "delivery-conductor" / "main.lua";
+      auto       lua  = read(main);
+      auto const mark = std::string_view{"local PUBLISH = false -- publish-installed"};
+      auto const at   = lua.find(mark);
+      REQUIRE(at != std::string::npos);
+      lua.replace(at, mark.size(), "local PUBLISH = true -- publish-installed");
+      write(main, lua);
+    }
     if (!_bench.store_grant_) {
       auto const file = bundles / "delivery-conductor" / "bundle.json";
       auto       text = read(file);
@@ -856,6 +924,61 @@ TEST_CASE("the chain reaches the pr gate through the spec and plan gates, with o
   CHECK_FALSE(message.contains("Signed-off-by"));
   CHECK(space.git("log --format=%B refs/heads/feat/chain~2").contains("Centurion-Step: feat/chain/spec"));
   check_no_network_git(space.effects());
+#endif
+}
+
+// With the chain installed to publish, the pr gate shows the text the host rendered, only the approval pushes, and the approval
+// pushes the approved head and opens one draft pull request, which the run's result names.
+TEST_CASE("a chain installed to publish pushes and opens a draft pull request only when the pr gate is approved",
+          "[delivery][chain][publish]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{{.publish_ = true}};
+  auto const started = space.start(conductor_input("happy"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+
+  auto const head    = space.git("rev-parse refs/heads/feat/chain");
+  auto const pr_gate = space.only_gate(run, "pr");
+  CHECK(pr_gate.summary_.contains("Nothing has been pushed: approve to push the branch and open a draft pull request."));
+  CHECK(pr_gate.summary_.contains("Publish to GitHub: acme/widgets"));
+  CHECK(pr_gate.summary_.contains("Head: " + head));
+  CHECK(pr_gate.summary_.contains("Title: Add two files. @\u200bfake:happy"));
+  CHECK_FALSE(pr_gate.summary_.contains("@fake"));
+  // Nothing left the machine before the answer.
+  CHECK(capture("git -C '" + space.remote().string() + "' for-each-ref --format='%(refname)'", space.root()) ==
+        "refs/heads/main");
+  CHECK_FALSE(std::filesystem::exists(space.bin() / "pulls.json"));
+
+  auto const finished = space.answer(run, "pr", true);
+  REQUIRE(status_of(finished) == "completed");
+  CHECK(string_at(finished, "/result/pull_request/outcome") == "opened");
+  CHECK(string_at(finished, "/result/pull_request/head") == head);
+  CHECK(string_at(finished, "/result/pull_request/branch") == "feat/chain");
+  CHECK(string_at(finished, "/result/pull_request/url") == "https://github.com/acme/widgets/pull/1");
+  CHECK(string_at(finished, "/result/pr_title") == "Add two files. @\u200bfake:happy");
+  CHECK(capture("git -C '" + space.remote().string() + "' rev-parse refs/heads/feat/chain", space.root()) == head);
+  auto const pulls = parse(read(space.bin() / "pulls.json"));
+  CHECK(string_at(pulls, "/0/title") == "Add two files. @\u200bfake:happy");
+  CHECK(string_at(pulls, "/0/base/ref") == "main");
+  CHECK(string_at(pulls, "/0/head/sha") == head);
+#endif
+}
+
+TEST_CASE("a chain installed to publish pushes nothing when the pr gate is rejected", "[delivery][chain][publish]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space   = chain_bench{{.publish_ = true}};
+  auto const started = space.start(conductor_input("happy"));
+  REQUIRE(status_of(started) == "waiting_user");
+  auto const run = string_at(started, "/id");
+  REQUIRE(status_of(space.answer(run, "spec", true)) == "waiting_user");
+  REQUIRE(status_of(space.answer(run, "plan", true)) == "waiting_user");
+  auto const rejected = space.answer(run, "pr", false, "not now");
+  CHECK(status_of(rejected) == "failed");
+  CHECK(capture("git -C '" + space.remote().string() + "' for-each-ref --format='%(refname)'", space.root()) ==
+        "refs/heads/main");
+  CHECK_FALSE(std::filesystem::exists(space.bin() / "pulls.json"));
 #endif
 }
 

@@ -3,7 +3,8 @@
 The delivery chain turns a task into a branch of reviewed commits and a pull-request text, with a person at four gates.
 It is seven installed bundles, in the plugin's [`delivery/`](../../../delivery/README.md) directory: the conductor (the root run)
 and the stages spec, plan, build, review, decide and revise (the last answers a person's comments on the spec). The workflow
-never pushes: its last gate presents the branch and the text, and a person pushes.
+never pushes unless it was installed to ([publish the pull request](#publish-the-pull-request)): its last gate presents
+the branch and the text, and a person pushes.
 
 ## Install it
 
@@ -29,6 +30,33 @@ centurion --database "$db" bundle list
 
 The manifests allow the models `haiku` and `sonnet`, the efforts `low` and `medium`, 0.5 USD and 15 minutes a call.
 Change them to what the person allows before installing: a bundle's grant is the most a run may use.
+
+### Publish the pull request
+
+By default the chain ends at the `pr` gate and a person pushes the branch and opens the pull request. Install it with a
+remote and a base and the same gate pushes and opens a draft pull request:
+
+```sh
+centurion --database "$db" delivery install --repository /path/to/repo \
+  --publish-url git@github.com:owner/name.git --base main [--gh PATH] [--branch-prefix centurion/]
+```
+
+`--publish-url` is the GitHub address of the repository's remote (`git@github.com:o/n`, `https://github.com/o/n` or
+`ssh://git@github.com/o/n`, with or without `.git`) and `--base` the branch the pull request targets; they go together.
+`--gh` defaults to `gh` on `PATH` and `--branch-prefix` to `centurion/`, which the run's `--input` branch must start with.
+The conductor then holds a `git.publish` grant for that one remote, and the `pr` gate changes:
+
+- The gate shows the text the host rendered (repository, base, branch, head, commits, every changed path, title and body)
+  and the store refuses a gate that does not hold it.
+- Approving takes the action `publish`, which the owner holds and a workflow cannot be granted. Rejecting needs only
+  `gate.answer`.
+- An approval pushes the approved head commit to a new branch, never with a force, and opens a draft pull request. The
+  run's result gains `pull_request` with `{pr_number, url, head, branch, outcome}`. The pull request text has `@` followed by
+  a zero-width space where it would name someone.
+- The attempts the run holds back grow by the six the two publish calls use.
+
+An install with `--publish-url` and one without are different manifests: a database holds one of them. The
+[publish guide](../../../../../docs/guides/publish-a-draft-pull-request.md) has the checks and the refusals.
 
 ## Start it
 
@@ -83,7 +111,7 @@ by `delivery.conductor_input` and refused whole when anything is outside its bou
 | `spec` | The summary and the snapshot (`wf.changes`) after the spec stage: every changed path by name, then the diff; the recorded version (its blob and line count); while revisions are left, the gate's row in the store also lists the answer `revise` (no line of the summary says so) | Commits the specification on the branch | Ends the run (`spec_rejected`) |
 | `plan` | A digest of the plan, at most 12 KiB, and the line `Recorded as plan revision R of run RUN: centurion plan show RUN --revision R`; again after every re-plan | Starts the build | Ends the run (`plan_rejected`) |
 | `escalate` | Why the chain stopped, what failed, then every changed path by name and the diff | Goes to `pr` with the verdict `escalated` | Ends the run (`escalation_rejected`) |
-| `pr` | The branch, its head and the pull request title and body, which name every changed path | Completes the run | Ends the run (`pr_rejected`) |
+| `pr` | The branch, its head and the pull request title and body, which name every changed path; with `--publish-url`, the text the host rendered | Completes the run; with `--publish-url`, first pushes the branch and opens the draft pull request (needs the action `publish`) | Ends the run (`pr_rejected`) |
 
 ```sh
 centurion gate list RUN
@@ -218,12 +246,14 @@ answer` can settle a gate too, without a reason.
 
 - A child holds the capabilities of its stage and the limits of the conductor: narrowing drops capabilities and not
   limits. That the review and the plan only read, and that git runs only through `centurion.commit@1` (fixed argv, no
-  fetch, push or remote, hooks and fsmonitor off, no sign-off) and the cleanup of `centurion.check@1`, are rules of the
+  fetch, push or remote, hooks and fsmonitor off, no sign-off; `git.publish` is the one that pushes, for a chain installed
+  to publish) and the cleanup of `centurion.check@1`, are rules of the
   reviewed Lua, not of the engine.
 - Every check runs with `remove_new_files`: an untracked file a check writes, such as a test cache, is removed
   before anything is committed or shown at a gate. A file the repository ignores is left alone.
 - Checks run code the agent wrote, on the host, as Centurion's user, with the network on and `HOME` passed. This is not a
-  sandbox, and "never pushes" holds for the workflow's own code only.
+  sandbox, and "never pushes" holds for the workflow's own code only, and not at all for a chain installed with
+  `--publish-url`, whose one push is the `git.publish` call after a person's approval under the action `publish`.
 - The branch and its commits land in the shared repository's refs through the worktree's git common directory. The work
   happens in the run's worktree.
 - The agents' output, a secret included, is recorded verbatim in the effect log and the run history. The plan is also in

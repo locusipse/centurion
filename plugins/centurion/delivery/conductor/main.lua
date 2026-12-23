@@ -18,7 +18,10 @@
 --                  rework_plan   back to the plan stage and through the `plan` gate again
 --                  escalate      the `escalate` gate; approve goes to the `pr` gate with the verdict `escalated`
 --   4. pr        wf.changes, then the pull request text is recorded in Centurion's store and the `pr` gate presents the branch, its head and the text, and names `centurion pr show`. Approve completes
---                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes.
+--                the run; reject ends it (`pr_rejected`). The workflow never fetches or pushes: a person pushes, unless the chain was
+--                installed with `--publish-url`: then the gate shows the text the host rendered (wf.publish_prepare), only a person
+--                who holds the action `publish` can approve it, and the approval pushes the approved head to the branch and opens a
+--                draft pull request (wf.publish), which the result names as `pull_request`.
 --
 -- What the chain decides is recorded in Centurion's store too, not left in the stages' results: each round's review
 -- after the review stage (the verdict the conductor synthesizes when a step failed and no review ran included), each round's
@@ -72,6 +75,7 @@
 -- changed between a committed write and its retry); `max_revisions` 0 records no version and offers no revise. Every revision,
 -- and every batch read, is checked against the bounds first, like any stage. The store is the record of versions, batches and
 -- answers; what the engine keeps of a call, a child's input or a gate's text is a by-product that nothing reads.
+-- A chain installed with `--publish-url` also holds the `git.publish` grant.
 -- Grants: agent.run (the union of the stages' models, efforts and tools, and the per-call ceiling), process.exec (the root
 -- run's worktree: git for the commits and the check programs), workspace.changes, store.document (the spec's versions and
 -- batches in Centurion's store), store.put (records: plan, gate, gate_settlement, delivery_request, pull_request, review,
@@ -89,6 +93,9 @@ local CHECK_ACTIVITY = "centurion.check@1"
 local COMMIT_ACTIVITY = "centurion.commit@1"
 local STORE_ACTIVITY = "centurion.store@1"
 local GATE_BYTES = 15000
+-- `centurion delivery install --publish-url` rewrites this line to `true` in the installed copy and adds the `git.publish`
+-- grant to the manifest: the pr gate then shows a publication and an approval pushes the branch and opens a draft pull request.
+local PUBLISH = false -- publish-installed
 local ANSWER_LINES_BYTES = 4000
 local CHANGE_LINES_BYTES = 3000
 
@@ -416,8 +423,15 @@ local function file_paths(snapshot, pending)
   return paths
 end
 
--- The last gate: the branch, its head and the pull request text. Approve returns the result the run completes with; nothing is
--- pushed. (workflow.complete does not end the evaluation, so the chain returns its result up to the end of the script.)
+-- The text of @p text as GitHub would not read a mention in it: an `@` before a name character is followed by a zero-width space,
+-- and the characters the host refuses in published text (C1 controls and bidirectional controls) are dropped.
+local function publishable(text)
+  local cleaned = regex.gsub(text, [=[[\x{80}-\x{9f}\x{61c}\x{200e}\x{200f}\x{202a}-\x{202e}\x{2066}-\x{2069}]+]=], "")
+  return (regex.gsub(cleaned, [=[@([A-Za-z0-9_-])]=], "@\u{200B}\\1"))
+end
+
+-- The last gate: the branch, its head and the pull request text. Approve returns the result the run completes with; without
+-- `PUBLISH` nothing is pushed. (workflow.complete does not end the evaluation, so the chain returns its result up to the end of the script.)
 local function present(verdict, reason)
   wf.phase("Pull request")
   attempts_used = attempts_used + delivery.GATE_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
@@ -440,7 +454,13 @@ local function present(verdict, reason)
     review_summary = last.review_summary,
     files = file_paths(snapshot, false),
     uncommitted = file_paths(snapshot, true),
+    publish = PUBLISH,
   })
+  if PUBLISH then
+    title = publishable(title)
+    body = publishable(body)
+    attempts_used = attempts_used + delivery.PUBLISH_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
+  end
   -- The record: Centurion's store holds the pull request text before a person is asked to approve it.
   attempts_used = attempts_used + delivery.RECORD_ATTEMPTS -- held back from every stage (delivery.HELD_ATTEMPTS)
   local recorded_as = record("pr.store", "pull_request", "pr", delivery.store_pull_request({
@@ -451,14 +471,29 @@ local function present(verdict, reason)
     branch = input.branch,
     head = head,
   }), "the pull request text", "Branch " .. input.branch .. " holds what was committed; nothing was pushed.")
-  local approved, gate_key = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
-    ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself. Recorded as the " ..
-    "pull request of run " .. recorded_as .. ": " .. delivery.pr_show_command(recorded_as) .. "\n\nTitle: " .. title .. "\n\n" ..
-    body)
-  if not approved then
-    return rejected("pr_rejected", "pr", gate_key)
+  local pull_request = nil
+  if PUBLISH then
+    -- The host renders what will be sent and the gate must show it as it is: no cut and no cleaning of the block.
+    local prepared = wf.publish_prepare({ branch = input.branch, title = title, body = body })
+    local approved, answer = wf.gate("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
+      ". Nothing has been pushed: approve to push the branch and open a draft pull request. Recorded as the pull request of run " ..
+      recorded_as .. ": " .. delivery.pr_show_command(recorded_as) .. "\n\n" .. prepared.block,
+      { publication = prepared.publication_id })
+    if not approved then
+      return rejected("pr_rejected", "pr", answer.key)
+    end
+    pull_request = wf.publish(prepared.publication_id, answer.key)
+  else
+    local approved, gate_key = ask("pr", "Verdict: " .. verdict .. ". Branch " .. input.branch .. " at " .. tostring(head) ..
+      ". Nothing was pushed: approve to finish the run, then push the branch and open the pull request yourself. Recorded as the " ..
+      "pull request of run " .. recorded_as .. ": " .. delivery.pr_show_command(recorded_as) .. "\n\nTitle: " .. title ..
+      "\n\n" .. body)
+    if not approved then
+      return rejected("pr_rejected", "pr", gate_key)
+    end
   end
   return {
+    pull_request = pull_request,
     actor = ACTOR,
     verdict = verdict,
     branch = input.branch,
@@ -512,6 +547,11 @@ local function usd(value)
   return tostring(rounded)
 end
 
+-- What the run holds back from the attempt budget for its last stretch; a publishing chain also holds the two calls that publish.
+local function held_attempts()
+  return delivery.HELD_ATTEMPTS + (PUBLISH and delivery.PUBLISH_ATTEMPTS or 0)
+end
+
 -- Whether @p bounds fit in what is left. Returns true, or false and the reason.
 local function fits(name, bounds)
   local worst = spend + bounds.calls * input.max_call_usd
@@ -524,9 +564,9 @@ local function fits(name, bounds)
       " used, over the " .. input.attempt_budget .. " the run may use"
   end
   -- The escalate and pr gates and the reads that name the committed paths before them are held back, so they never pass the budget.
-  if attempts_used + bounds.attempts + delivery.HELD_ATTEMPTS > input.attempt_budget then
+  if attempts_used + bounds.attempts + held_attempts() > input.attempt_budget then
     return false, "the " .. name .. " stage needs up to " .. bounds.attempts .. " attempts with " .. attempts_used .. " used and " ..
-      delivery.HELD_ATTEMPTS .. " held for the escalate and pr gates, their records and the reads of the committed paths, over the " ..
+      held_attempts() .. " held for the escalate and pr gates, their records and the reads of the committed paths, over the " ..
       input.attempt_budget .. " the run may use"
   end
   if children_used + bounds.children > delivery.CHILD_CEILING then
@@ -837,7 +877,7 @@ local function chain()
     local bounds = delivery.stage_bounds("plan")
     -- The plan must leave room for this stage, the decide stage and its own worst case.
     local left = input.attempt_budget - attempts_used - bounds.attempts - delivery.stage_bounds("decide").attempts -
-      delivery.HELD_ATTEMPTS
+      held_attempts()
     local result, _, final = stage("plan", "centurion-delivery-plan@1", stage_input({
       check_programs = input.check_programs,
       attempts_left = math.max(left, 0),
