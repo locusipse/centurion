@@ -11,6 +11,7 @@ import centurion.cmd.centurion.application;
 import centurion.daemon;
 import centurion.engine.commands;
 import centurion.engine.json;
+import centurion.engine.runtime;
 
 namespace {
 
@@ -121,8 +122,9 @@ class publish_space {
   std::string         _git;
   environment         _environment;
   daemon::composition _composition;
+  daemon::composition _client;
 
-  [[nodiscard]] auto sh(std::string const& command) const -> void {
+  void sh(std::string const& command) const {
     INFO(command);
     REQUIRE(shell(command) == 0);
   }
@@ -168,6 +170,9 @@ public:
     auto composed = daemon::compose(_root / "centurion.db");
     REQUIRE(composed.has_value());
     _composition = std::move(*composed);
+    auto client  = daemon::compose(_root / "centurion.db");
+    REQUIRE(client.has_value());
+    _client = std::move(*client);
     install_bundle();
   }
   publish_space(publish_space const&)                    = delete;
@@ -221,7 +226,7 @@ public:
   [[nodiscard]] auto grant() const -> std::string {
     return std::format(R"({{"capability":"git.publish","limits":{{"repository":{},"remote_url":{},)"
                        R"("github":{{"owner":"acme","name":"widgets"}},"base":"main","branch_prefix":"centurion/",)"
-                       R"("draft":true,"git":{},"gh":{}}}}})",
+                       R"("draft":true,"git":{},"gh":{},"max_title_bytes":256,"max_body_bytes":16384}}}})",
                        quote(repository().string()), quote(remote_url), quote((bin() / "fake-git").string()),
                        quote((bin() / "fake-gh").string()));
   }
@@ -238,30 +243,84 @@ public:
                       R"({{"capability":"store.read","limits":{{"records":["gate_answer"]}}}}]}})",
                       grant()));
     write(bundle / "main.lua", R"lua(
+local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
-local prepared = json.decode(workflow.activity("prepare", "centurion.publish-prepare@1", json.encode({
-  branch = input.branch or "centurion/change", title = "Add the widget", body = "Adds the widget.\n", step_key = "publish-1" })))
-local published = json.decode(workflow.activity("publish", "centurion.publish@1", json.encode({
-  publication_id = prepared.publication_id, gate_key = "phase-1.gate-1" })))
-return workflow.complete(json.encode(published))
+if input.mode == "direct" then
+  local prepared = json.decode(workflow.activity("prepare", "centurion.publish-prepare@1", json.encode({
+    branch = "centurion/change", title = "Add the widget", body = "Adds the widget.\n", step_key = "publish-1" })))
+  local published = json.decode(workflow.activity("publish", "centurion.publish@1", json.encode({
+    publication_id = prepared.publication_id, gate_key = "phase-1.gate-1" })))
+  return workflow.complete(json.encode(published))
+end
+local prepared = wf.publish_prepare({ branch = "centurion/change", title = "Add the widget", body = "Adds the widget.\n" })
+local approved, answer
+if input.mode == "unshown" then
+  approved, answer = wf.gate("pr", "Open the pull request?", { publication = prepared.publication_id })
+elseif input.mode == "plain" then
+  approved, answer = wf.gate("pr", "Open this pull request?\n\n" .. prepared.block)
+else
+  approved, answer = wf.gate("pr", "Open this pull request?\n\n" .. prepared.block, { publication = prepared.publication_id })
+end
+if not approved then
+  return wf.fail("pr_rejected", "the pr gate (" .. answer.key .. ") was rejected")
+end
+local pull = wf.publish(prepared.publication_id, answer.key)
+return workflow.complete(json.encode(pull))
 )lua");
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
   }
 
-  [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
+  [[nodiscard]] auto cli(std::vector<std::string> words, bool as_client = false) const -> outcome {
     words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
     auto pointers = std::vector<char const*>{};
     for (auto const& word : words) {
       pointers.push_back(word.c_str());
     }
-    auto application = app::make_application(_composition.options_, centurion::engine::commands::daemon_mode::join);
+    auto application = app::make_application(as_client ? _client.options_ : _composition.options_,
+                                             centurion::engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto out  = std::ostringstream{};
     auto err  = std::ostringstream{};
     auto code = application->run(pointers, out, err);
     return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  /// The options a runtime that serves the run is opened with.
+  [[nodiscard]] auto options() const -> centurion::engine::runtime::runtime_options const& {
+    return _composition.options_;
+  }
+
+  /// Opens a runtime on the database, as `serve` does, until the run @p run ends, and returns `run show --json` of it.
+  [[nodiscard]] auto serve_until_done(std::string const& run) const -> outcome {
+    auto host = centurion::engine::runtime::runtime::open(options());
+    REQUIRE(host.has_value());
+    REQUIRE(host->recover().has_value());
+    REQUIRE(host->start().has_value());
+    auto shown = outcome{};
+    for (auto tries = 0; tries < 600; ++tries) {
+      shown = cli({"--json", "run", "show", run}, true);
+      if (shown.out_.contains(R"("status":"completed")") || shown.out_.contains(R"("status":"failed")")) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{100});
+    }
+    static_cast<void>(host->stop());
+    return shown;
+  }
+
+  /// The id of the one question that waits.
+  [[nodiscard]] auto question() const -> std::string {
+    auto const listed = cli({"--json", "interaction", "list"}, true);
+    REQUIRE(listed.code_ == 0);
+    auto parsed = json::document::parse(listed.out_);
+    REQUIRE(parsed.has_value());
+    auto const list = parsed->root().get_array().or_else(
+        [&](auto const&) { return parsed->root().at_key("interactions").and_then([](json::value v) { return v.get_array(); }); });
+    REQUIRE(list.has_value());
+    REQUIRE(list->size() == 1);
+    return (*list->begin()).at_key("id").and_then([](json::value v) { return v.get<std::string>(); }).value_or("");
   }
 
   /// Starts the bundle in mode @p mode and waits for it.
@@ -285,4 +344,120 @@ TEST_CASE("publish without an approved gate pushes nothing and opens no pull req
   // The remote still holds only main, and the pull request list is untouched.
   CHECK(space.remote_branches() == space.git("rev-parse main").insert(0, "refs/heads/main "));
   CHECK(space.pull_requests() == 0);
+}
+
+namespace {
+
+auto parse(std::string const& text) -> json::document {
+  INFO(text);
+  auto parsed = json::document::parse(text);
+  REQUIRE(parsed.has_value());
+  return std::move(*parsed);
+}
+
+auto string_at(json::document const& document, std::string_view pointer) -> std::string {
+  CAPTURE(pointer);
+  auto found = document.root().at_pointer(pointer).and_then([](json::value v) { return v.get<std::string>(); });
+  REQUIRE(found.has_value());
+  return *found;
+}
+
+/// Starts the bundle in @p mode and returns the id of its run once it waits at the gate.
+auto start_to_gate(publish_space const& space, std::string const& mode) -> std::string {
+  auto const ran = space.start(mode, mode);
+  INFO(ran.out_ << ran.err_);
+  auto const waiting = parse(ran.out_);
+  REQUIRE(string_at(waiting, "/status") == "waiting_user");
+  return string_at(waiting, "/id");
+}
+
+auto nothing_left_the_machine(publish_space const& space) -> void {
+  CHECK(space.remote_branches() == space.git("rev-parse main").insert(0, "refs/heads/main "));
+  CHECK(space.pull_requests() == 0);
+  CHECK_FALSE(read(space.bin() / "git.log").contains("[push]"));
+}
+
+} // namespace
+
+TEST_CASE("a person's approval of the gate ends the run in a draft pull request", "[publish]") {
+  auto const space = publish_space{};
+  auto const run   = start_to_gate(space, "full");
+  // Until the gate is answered nothing has left the machine.
+  nothing_left_the_machine(space);
+
+  auto const approved = space.cli({"gate", "approve", run, "--key", "approve-1"}, true);
+  INFO(approved.out_ << approved.err_);
+  REQUIRE(approved.code_ == 0);
+  auto const shown = space.serve_until_done(run);
+  INFO(shown.out_ << shown.err_);
+  auto const done = parse(shown.out_);
+  REQUIRE(string_at(done, "/status") == "completed");
+  CHECK(string_at(done, "/result/outcome") == "opened");
+  CHECK(string_at(done, "/result/branch") == "centurion/change");
+  CHECK(string_at(done, "/result/url") == "https://github.com/acme/widgets/pull/1");
+  CHECK(string_at(done, "/result/head") == space.git("rev-parse centurion/change"));
+
+  CHECK(space.remote_branches().contains("refs/heads/centurion/change " + space.git("rev-parse centurion/change")));
+  REQUIRE(space.pull_requests() == 1);
+  auto const pulls = parse(read(space.bin() / "pulls.json"));
+  CHECK(pulls.root().at_pointer("/0/draft").and_then([](json::value v) { return v.get<bool>(); }).value_or(false));
+  CHECK(string_at(pulls, "/0/title") == "Add the widget");
+  CHECK(string_at(pulls, "/0/base/ref") == "main");
+}
+
+TEST_CASE("a rejected gate publishes nothing", "[publish]") {
+  auto const space = publish_space{};
+  auto const run   = start_to_gate(space, "full");
+  REQUIRE(space.cli({"gate", "reject", run, "--reason", "not now", "--key", "reject-1"}, true).code_ == 0);
+  auto const shown = space.serve_until_done(run);
+  INFO(shown.out_ << shown.err_);
+  CHECK(shown.out_.contains(R"("status":"failed")"));
+  CHECK(shown.out_.contains("pr_rejected"));
+  nothing_left_the_machine(space);
+}
+
+TEST_CASE("the engine's own answer to the question is not a person's approval under publish", "[publish]") {
+  auto const space = publish_space{};
+  auto const run   = start_to_gate(space, "full");
+  auto const asked = space.question();
+  REQUIRE(space.cli({"interaction", "answer", asked, R"({"decision":"approve"})", "--key", "raw-1"}, true).code_ == 0);
+  auto const shown = space.serve_until_done(run);
+  INFO(shown.out_ << shown.err_);
+  CHECK(shown.out_.contains(R"("status":"failed")"));
+  CHECK(shown.out_.contains("not_approved"));
+  nothing_left_the_machine(space);
+}
+
+TEST_CASE("a gate whose summary does not show the publication is refused before anyone is asked", "[publish]") {
+  auto const space = publish_space{};
+  auto const ran   = space.start("unshown", "unshown");
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK((ran.out_ + ran.err_).contains("publication_not_shown"));
+  nothing_left_the_machine(space);
+}
+
+TEST_CASE("a gate that shows no publication cannot authorise one", "[publish]") {
+  auto const space = publish_space{};
+  auto const run   = start_to_gate(space, "plain");
+  REQUIRE(space.cli({"gate", "approve", run, "--key", "plain-1"}, true).code_ == 0);
+  auto const shown = space.serve_until_done(run);
+  INFO(shown.out_ << shown.err_);
+  CHECK(shown.out_.contains(R"("status":"failed")"));
+  CHECK(shown.out_.contains("publication_mismatch"));
+  nothing_left_the_machine(space);
+}
+
+TEST_CASE("a pull request whose answer was lost is adopted by the retry, and one pull request exists", "[publish]") {
+  auto const space = publish_space{};
+  auto const run   = start_to_gate(space, "full");
+  REQUIRE(space.cli({"gate", "approve", run, "--key", "approve-2"}, true).code_ == 0);
+  write(space.bin() / "mode", "create_then_crash");
+  auto const shown = space.serve_until_done(run);
+  INFO(shown.out_ << shown.err_);
+  auto const done = parse(shown.out_);
+  REQUIRE(string_at(done, "/status") == "completed");
+  CHECK(string_at(done, "/result/outcome") == "adopted");
+  CHECK(space.pull_requests() == 1);
+  CHECK(space.remote_branches().contains("refs/heads/centurion/change"));
 }
