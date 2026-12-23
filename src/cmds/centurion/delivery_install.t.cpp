@@ -244,7 +244,7 @@ TEST_CASE("without --publish-url the chain holds no git.publish grant and the co
   CHECK_FALSE(stored.contains("local PUBLISH = true"));
 }
 
-TEST_CASE("--publish-url gives the conductor the git.publish grant for one remote and turns publishing on",
+TEST_CASE("the publish-url option gives the conductor the git.publish grant for one remote and turns publishing on",
           "[centurion][delivery][publish]") {
   bench const here;
   auto const  repository = here.repository("repo");
