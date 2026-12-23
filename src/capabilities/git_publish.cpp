@@ -908,6 +908,9 @@ auto validate_limits(std::string_view limits_json) -> std::expected<limits, std:
   if (!prefix || prefix->size() < 2 || !prefix->ends_with('/') || !plain_branch(prefix->substr(0, prefix->size() - 1))) {
     return fixed("branch_prefix must be a plain branch name followed by /");
   }
+  if (base->starts_with(*prefix)) {
+    return fixed("base must not lie under branch_prefix: a published branch may never be the base");
+  }
   auto const draft = root.at_key("draft").and_then([](json::value const& v) { return v.get<bool>(); });
   if (!draft || !*draft) {
     return fixed("draft must be true: a pull request opens as a draft");
