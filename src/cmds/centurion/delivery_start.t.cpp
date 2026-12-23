@@ -15,6 +15,7 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
+import centurion.capabilities.agent_run;
 import centurion.host;
 import centurion.process.install;
 import centurion.store;
@@ -60,6 +61,12 @@ class bench {
   std::shared_ptr<engine::extension::registry> _client_registry;
   engine::runtime::runtime_options             _client_options;
 
+  /// Where the runs' directories are: the checks run in the static worktree, and each run's `HOME` is made beside this place.
+  [[nodiscard]] auto resolver() const {
+    return centurion::host::worktree_resolver(
+        centurion::capabilities::agent_run::options{.worktrees_root_ = _root / "worktrees"});
+  }
+
 public:
   /// @param short_root Whether the directory is under /tmp, so that a socket path beside the database fits.
   explicit bench(bool short_root = false) {
@@ -73,7 +80,7 @@ public:
     REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
     _options = centurion::host::runtime_options(_root / "centurion.db", _registry);
-    REQUIRE(centurion::process::install(*_registry, _options).has_value());
+    REQUIRE(centurion::process::install(*_registry, _options, {.worktree_for_root_run_ = resolver()}).has_value());
     // A client process has a registry of its own, apart from the one a daemon's runtime serves.
     auto client = centurion::host::make_extensions(_client_executor);
     REQUIRE(client.has_value());
@@ -81,7 +88,7 @@ public:
     REQUIRE(centurion::host::add_store_activity(*_client_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_client_registry).has_value());
     _client_options = centurion::host::runtime_options(_root / "centurion.db", _client_registry);
-    REQUIRE(centurion::process::install(*_client_registry, _client_options).has_value());
+    REQUIRE(centurion::process::install(*_client_registry, _client_options, {.worktree_for_root_run_ = resolver()}).has_value());
     install_bundle();
   }
   bench(bench const&)                    = delete;
