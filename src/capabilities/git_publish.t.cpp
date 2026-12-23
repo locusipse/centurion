@@ -1029,3 +1029,18 @@ TEST_CASE("a remote configured for the granted address with another push address
   CHECK(read(evil / "HEAD").starts_with("ref:"));
   CHECK(space.probe().pushes_.load() == 0);
 }
+
+TEST_CASE("a grant whose base branch lies under the branch prefix is refused", "[publish]") {
+  auto const space = publish_space{};
+  auto const with  = [&](std::string_view from, std::string_view to) {
+    auto text = space.grant_text();
+    auto at   = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    return gp::validate_limits(text);
+  };
+  // The base is the branch every publication targets, and a published branch may never be it.
+  CHECK_FALSE(with(R"("base":"main")", R"("base":"centurion/main")").has_value());
+  CHECK_FALSE(with(R"("base":"main")", R"("base":"centurion/")").has_value());
+  CHECK(with(R"("base":"main")", R"("base":"release/centurion")").has_value());
+}
