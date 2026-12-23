@@ -49,6 +49,8 @@ if(TARGET centurion_tests)
     CENTURION_CHECK_EXAMPLE="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples/check"
     CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
     CENTURION_FAKE_CODEX="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-codex"
+    CENTURION_FAKE_GIT="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-git"
+    CENTURION_FAKE_GH="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-gh"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
     CENTURION_LUA="${PROJECT_SOURCE_DIR}/lua"
     CENTURION_PLUGIN="${PROJECT_SOURCE_DIR}/plugins/centurion"

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""A stand-in for `gh` in offline tests of the publish capability. No network is used and nothing is stored but beside the copy.
+
+A test copies this script into a directory of its own. Beside the copy:
+  pulls.json   the pull requests the fake holds, a JSON list; created when absent
+  mode         optional: `unauthenticated` (every call fails as an unauthenticated gh does), `create_then_crash` (the next
+               create stores the pull request and then fails with no answer; the mode is cleared) or `server_error` (every
+               call fails with an HTTP 502)
+  remote-path  a local bare repository whose branches answer for the branches of the pull requests
+Every call appends one JSON line to gh.log: its arguments, its standard input and its environment.
+
+It answers `api repos/OWNER/NAME/pulls?...` as a list, and `api -X POST repos/OWNER/NAME/pulls --input -` as a create.
+"""
+import json
+import os
+import subprocess
+import sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+with open(os.path.join(here, "gh.log"), "a") as log:
+    log.write(json.dumps({"argv": args, "stdin": stdin, "env": dict(os.environ)}) + "\n")
+
+
+def read(name, default):
+    try:
+        with open(os.path.join(here, name)) as handle:
+            return handle.read().strip()
+    except OSError:
+        return default
+
+
+mode = read("mode", "")
+if mode == "unauthenticated":
+    sys.stderr.write("To get started with GitHub CLI, please run:  gh auth login\n")
+    sys.exit(4)
+if mode == "server_error":
+    sys.stderr.write("gh: Bad Gateway (HTTP 502)\n")
+    sys.exit(1)
+
+pulls = json.loads(read("pulls.json", "[]"))
+
+
+def save():
+    with open(os.path.join(here, "pulls.json"), "w") as handle:
+        json.dump(pulls, handle)
+
+
+if len(args) < 2 or args[0] != "api":
+    sys.stderr.write("fake gh: unsupported command\n")
+    sys.exit(2)
+rest = args[1:]
+method = "GET"
+if "-X" in rest:
+    method = rest[rest.index("-X") + 1]
+endpoint = [word for word in rest if word.startswith("repos/")][0]
+path, _, query = endpoint.partition("?")
+owner, name = path.split("/")[1:3]
+if method == "GET":
+    params = dict(part.split("=", 1) for part in query.split("&") if part)
+    wanted = params.get("head", "")
+    states = params.get("state", "open")
+    chosen = []
+    for pull in pulls:
+        if wanted and pull["head"]["label"] != wanted:
+            continue
+        if states != "all" and pull["state"] != states:
+            continue
+        chosen.append(pull)
+    print(json.dumps(chosen))
+    sys.exit(0)
+
+body = json.loads(stdin)
+branch = body["head"]
+sha = ""
+remote = read("remote-path", "")
+if remote:
+    done = subprocess.run(["git", "--git-dir", remote, "rev-parse", "refs/heads/" + branch], capture_output=True, text=True)
+    sha = done.stdout.strip()
+number = len(pulls) + 1
+pull = {
+    "number": number,
+    "node_id": "PR_fake%d" % number,
+    "html_url": "https://github.com/%s/%s/pull/%d" % (owner, name, number),
+    "state": "open",
+    "draft": body.get("draft", False),
+    "title": body["title"],
+    "body": body.get("body", ""),
+    "merged_at": None,
+    "head": {"ref": branch, "label": "%s:%s" % (owner, branch), "sha": sha},
+    "base": {"ref": body["base"]},
+}
+pulls.append(pull)
+save()
+if mode == "create_then_crash":
+    os.remove(os.path.join(here, "mode"))
+    sys.stderr.write("gh: connection reset by peer\n")
+    sys.exit(1)
+print(json.dumps(pull))
