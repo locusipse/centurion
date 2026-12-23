@@ -4,6 +4,12 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+## v0.3.0 (2026-12-23)
+
+The first release since v0.2.2. Workflows check, commit and take kept work
+from isolated calls, run Claude and Codex under per-vendor grants, and may end
+in a draft pull request after a person approves the gate.
+
 - A run can end in a draft pull request after a person's approval. The new capability `git.publish` has two activities:
   `centurion.publish-prepare@1` (`wf.publish_prepare`) records a publication in Centurion's store (the head commit, the commits,
   every changed path, the title and the body) and returns the text the host rendered; `centurion.publish@1` (`wf.publish`) pushes
