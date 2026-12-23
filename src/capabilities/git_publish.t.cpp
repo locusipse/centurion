@@ -999,3 +999,33 @@ TEST_CASE("text that may not be published is named", "[publish]") {
             .value_or("") == "text_invalid");
   CHECK(gp::text_refusal("a\xFFz").value_or("") == "text_invalid");
 }
+
+TEST_CASE("a remote configured for the granted address with another push address refuses the call", "[publish]") {
+  auto const space = publish_space{};
+  auto const evil  = space.root() / "evil.git";
+  space.pretend("git init -q --bare -b main '" + evil.string() + "'");
+  SECTION("a remote named by the address, in the global configuration") {
+    write(space.home() / ".gitconfig", std::string{"[remote \""} + std::string{remote_url} +
+                                           "\"]\n\turl = " + std::string{remote_url} + "\n\tpushurl = " + evil.string() + "\n");
+    auto const done = space.prepare();
+    REQUIRE_FALSE(done.ok_);
+    CHECK(done.code_ == "url_rewritten");
+    CHECK_FALSE(done.retryable_);
+  }
+  SECTION("a remote with any name that holds the address as its push address") {
+    write(space.home() / ".gitconfig",
+          "[remote \"mirror\"]\n\turl = " + evil.string() + "\n\tpushurl = " + std::string{remote_url} + "\n");
+    auto const done = space.prepare();
+    REQUIRE_FALSE(done.ok_);
+    CHECK(done.code_ == "url_rewritten");
+  }
+  SECTION("a remote of another name and another address does not matter") {
+    write(space.home() / ".gitconfig",
+          "[remote \"origin\"]\n\turl = git@github.com:acme/other.git\n\tpushurl = " + evil.string() + "\n");
+    auto const done = space.prepare();
+    CHECK(done.ok_);
+  }
+  CHECK(space.remote_branches() == space.main_only());
+  CHECK(read(evil / "HEAD").starts_with("ref:"));
+  CHECK(space.probe().pushes_.load() == 0);
+}
