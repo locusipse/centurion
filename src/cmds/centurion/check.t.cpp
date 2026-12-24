@@ -75,7 +75,11 @@ public:
     REQUIRE(centurion::host::add_store_read_activity(**extensions).has_value());
     _options = centurion::host::runtime_options(_root / "centurion.db", *extensions);
     if (with_install) {
-      auto installed = centurion::process::install(**extensions, _options);
+      // The run's `HOME` is made beside the place a run's worktree would be.
+      auto installed =
+          centurion::process::install(**extensions, _options,
+                                      {.worktree_for_root_run_ = centurion::host::worktree_resolver(
+                                           centurion::capabilities::agent_run::options{.worktrees_root_ = _root / "worktrees"})});
       REQUIRE(installed.has_value());
     }
   }

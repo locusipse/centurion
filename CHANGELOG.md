@@ -4,6 +4,16 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `process.exec` gives each root run its own `HOME`: the directory `<worktrees>/<root run id>.home`, beside the run's worktree,
+  made empty with mode 0700 at the run's first call and kept for its later ones, so caches a check writes there last for the
+  run. It also sets `GIT_CONFIG_NOSYSTEM=1`. A command no longer sees the operator's `HOME`, so the operator's ssh keys, git
+  configuration, credential helper and `gh` login are out of its reach, and it cannot push or open a pull request around
+  `git.publish`'s gate. A grant that names `HOME` or `GIT_CONFIG_NOSYSTEM` in `env.pass`, `env.allow` or `env.secret` is
+  refused (`HOME is the run's own; remove it from env.pass`), so a bundle installed with `HOME` in `env.pass` fails its
+  check until the name is removed; the shipped `build` and `conductor` delivery bundles no longer list it. A call whose run
+  has no directory for its home fails with `home_unavailable`. An agent call's sandbox denies another run's `.home` as it
+  denies its worktree. The network is still open, and other variables in `env.pass`, such as `SSH_AUTH_SOCK`, are still the
+  grant author's choice.
 - Every Codex call also turns off `statsig_gates`, so no remote feature gates are loaded and no Statsig events are sent;
   Codex 0.180.0, which has that feature, is now the lowest version the runner accepts (it was 0.179.0).
 

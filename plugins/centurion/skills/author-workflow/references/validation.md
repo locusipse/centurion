@@ -349,7 +349,7 @@ attempt with `capability_not_granted`. Only an installed bundle may hold it: a
     "limits": {
       "worktree": "/abs/wt",
       "programs": ["/usr/bin/make"],
-      "env": {"allow": ["CC"], "pass": ["PATH", "HOME"], "secret": ["NPM_TOKEN"]},
+      "env": {"allow": ["CC"], "pass": ["PATH"], "secret": ["NPM_TOKEN"]},
       "max_deadline_ms": 600000,
       "max_output_bytes": 1048576
     }
@@ -362,7 +362,7 @@ attempt with `capability_not_granted`. Only an installed bundle may hold it: a
 | `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string, or the closed object `{"root_run": true, "repository": "/abs/repo"}` for the run's own worktree (see the rules below). |
 | `programs` | Required, 1 to 64 absolute paths to existing executables. |
 | `env.allow` | Names the workflow's input may set. |
-| `env.pass` | Names copied from Centurion's own environment when set. There are no default variables: list `PATH`, `HOME`, `TMPDIR` and the like when the build needs them. |
+| `env.pass` | Names copied from Centurion's own environment when set. There are no default variables but two that every call gets and no grant may name: `HOME`, the root run's own empty directory beside its worktree (mode 0700, kept between the run's calls, never the operator's home), and `GIT_CONFIG_NOSYSTEM=1`. Naming either in `allow`, `pass` or `secret` is refused: `HOME is the run's own; remove it from env.pass`. List `PATH`, `TMPDIR` and the like when the build needs them. |
 | `env.secret` | Optional. Names that are a subset of `pass` and disjoint from `allow`. Their values, at least 8 bytes each, are scrubbed from both streams as `[redacted:NAME]`. Input never sets a secret. |
 | `max_deadline_ms` | Required, 1 to 86400000. |
 | `max_output_bytes` | Required, 1 to 4194304, per stream, measured on the encoded text. |
@@ -382,6 +382,8 @@ is refused with `invalid_grant` (at start, the run fails with
   basename starts with `claude-` or `codex-`;
 - a name in `allow`, `pass` or `secret` matches `ANTHROPIC_*`, `CLAUDE_*`,
   `OPENAI_*` or `CODEX_*`;
+- a name in `allow`, `pass` or `secret` is `HOME` or `GIT_CONFIG_NOSYSTEM`, which every call sets itself
+  (`HOME is the run's own; remove it from env.pass`);
 - a name is not an environment variable name or is listed twice in one list;
 - `allow` and `pass` overlap, `secret` is not a subset of `pass`, or `secret`
   overlaps `allow`;
@@ -423,6 +425,12 @@ Rules for the author and the reviewer:
   start one, so a reviewer rejects such a grant. Do not name `ANTHROPIC_*`,
   `CLAUDE_*`, `OPENAI_*` or `CODEX_*` variables, and do not put a secret in
   the input: the engine records input verbatim.
+- **Do not pass the operator's tool configuration back in.** `process.exec`
+  gives every command its own empty `HOME` so that git, `gh` and ssh find none
+  of the operator's configuration. A grant that passes `XDG_CONFIG_HOME`,
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT` or `GIT_CONFIG_KEY_*`,
+  `GIT_SSH_COMMAND`, `GH_CONFIG_DIR` or `SSH_AUTH_SOCK` hands the command that
+  configuration or the agent again, and a reviewer rejects it.
 - **Grants are reviewed before admission.** Put the full `process.exec` block
   in the handoff, with the reason for each program, environment name and
   ceiling. The operator reviews it before the run is admitted.

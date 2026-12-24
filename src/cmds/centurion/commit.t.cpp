@@ -499,7 +499,8 @@ TEST_CASE("a tracked symlink is not committed as a plain file and the gate's fil
 
   // The worktree holds the link as a link, so plain git there sees nothing changed in it.
   for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
-    if (entry.is_directory()) {
+    // A run's `HOME` is beside its worktree and is no work tree.
+    if (entry.is_directory() && entry.path().extension() != ".home") {
       CHECK(fs::is_symlink(fs::symlink_status(entry.path() / "CLAUDE.md")));
       CHECK(capture("git -C '" + entry.path().string() + "' status --porcelain", space.root()).find("CLAUDE.md") ==
             std::string::npos);
@@ -538,7 +539,8 @@ TEST_CASE("a commit refuses a type change and more paths than a gate lists, and 
   CHECK((typed.out_ + typed.err_).contains("type_change"));
   CHECK(space.git("rev-list --count refs/heads/feat/typed") == "2");
   for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
-    if (entry.is_directory()) {
+    // A run's `HOME` is beside its worktree and is no work tree.
+    if (entry.is_directory() && entry.path().extension() != ".home") {
       // Nothing is left staged.
       CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
     }
@@ -594,7 +596,8 @@ TEST_CASE("a commit counts the paths since the base, so several commits cannot p
   CHECK((ran.out_ + ran.err_).contains("too_many_paths"));
   CHECK(space.git("rev-list --count refs/heads/feat/sum") == "2");
   for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
-    if (entry.is_directory()) {
+    // A run's `HOME` is beside its worktree and is no work tree.
+    if (entry.is_directory() && entry.path().extension() != ".home") {
       CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
     }
   }
@@ -626,7 +629,8 @@ TEST_CASE("a commit refuses to drop a path an earlier commit since the base adde
   CHECK((reverted.out_ + reverted.err_).contains("path_dropped"));
   CHECK(space.git("rev-list --count refs/heads/feat/revert") == "2");
   for (auto const& entry : fs::directory_iterator{space.worktrees()}) {
-    if (entry.is_directory()) {
+    // A run's `HOME` is beside its worktree and is no work tree.
+    if (entry.is_directory() && entry.path().extension() != ".home") {
       CHECK(capture("git -C '" + entry.path().string() + "' diff --cached --name-only", space.root()).empty());
     }
   }

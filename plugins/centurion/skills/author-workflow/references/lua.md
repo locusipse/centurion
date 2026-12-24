@@ -119,7 +119,7 @@ Input is a JSON object. Unknown keys are refused with `invalid_input`.
 |---|---|
 | `argv` | Required. 1 to 256 strings, no NUL, 256 KiB in total. `argv[0]` is a granted absolute path or a bare name equal to the basename of exactly one granted program. `PATH` is never searched. |
 | `cwd` | Optional. A path relative to the grant's worktree, default `"."`. It must stay inside the worktree. With the root-run form of the grant (`"worktree": {"root_run": true, "repository": ...}`) the worktree is the one `centurion.agent@1` made for this run, so a check that runs before the run's first agent call fails with `worktree_missing`. |
-| `env` | Optional. `{NAME: value}` for names the grant's `env.allow` lists, 64 KiB in total. Never put a secret here: the engine records the input verbatim. |
+| `env` | Optional. `{NAME: value}` for names the grant's `env.allow` lists, 64 KiB in total. Never put a secret here: the engine records the input verbatim. Every command also gets `HOME`, the root run's own directory (empty at its first call, mode 0700, kept between the run's calls, never the operator's home), and `GIT_CONFIG_NOSYSTEM=1`; the grant names neither. |
 | `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
 | `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
 | `name` | Optional. A string of at most 128 bytes, returned unchanged as `name`. Use it to label the check in results. |
@@ -154,7 +154,7 @@ workflow decides what that means. Check `passed` (or `timed_out` and
 itself could not run: `exec_admission_refused` (a script run, not an
 installed bundle), `invalid_input`, `invalid_grant`, `program_not_granted`,
 `cwd_outside_worktree`, `env_not_granted`, `deadline_over_ceiling`,
-`worktree_missing`, `worktree_mismatch`, `spawn_failed`,
+`worktree_missing`, `worktree_mismatch`, `home_unavailable`, `spawn_failed`,
 `termination_unconfirmed`, `supervisor_error` or `cancelled`.
 Every one of them has `retryable = false` except `cancelled`. Use
 `workflow.try_activity` to handle a raised failure as a value.

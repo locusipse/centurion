@@ -118,12 +118,13 @@ whole when any part is refused. The sandbox of a call with commands also lists
 in its `filesystem.denyRead` the directory that holds the root runs' state
 stores (below) and, as the call starts, each entry of the worktrees directory
 that belongs to another run (its root worktree, the worktrees of its isolated
-calls and its lock file; what a run holds begins with its root run's id), so a
-command reads no other run's kept work; a run's own entries stay readable, and
-a worktree another run makes after the call started is not in the list. This
-key has not been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
-note too: a command that writes, such as a test run, fails there because of
-the sandbox, not because of the code. Every
+calls, its lock file and the `HOME` its `process.exec` commands have; what a
+run holds begins with its root run's id), so a command reads no other run's
+kept work; a run's own entries stay readable. The run's `HOME` is made with
+its worktree, but an entry another run makes after the call started is not in
+the list. This key has not been seen against a live Claude Code. A Codex call
+whose worktree is read-only gets a note too: a command that writes, such as a
+test run, fails there because of the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
 Claude Code matches; `Write` is covered by the `Edit` rule.
 
@@ -544,7 +545,8 @@ still write the tree, and swapping a directory of the tree for a link to a direc
 worktree remove` or `rm -r` deletes it makes the removal delete through the link, with your permissions. The
 host's own removal is confined; yours is not. Check `ps` for what the call started before you remove it.
 After you have read or taken what
-you need from it, remove the worktree, its `<root run id>.lock` file beside it
+you need from it, remove the worktree, its `<root run id>.lock` file and
+`<root run id>.home` directory (the `HOME` of the run's `process.exec` commands) beside it
 and the run's evidence. Set `root` to `$CENTURION_WORKTREES` when it is set,
 else to `$HOME/.local/state/centurion/worktrees`:
 
@@ -553,6 +555,7 @@ root="${CENTURION_WORKTREES:-$HOME/.local/state/centurion/worktrees}"
 git -C /absolute/repository worktree remove --force "$root/ROOT_RUN_ID"
 git -C /absolute/repository worktree prune
 rm -f "$root/ROOT_RUN_ID.lock"
+rm -r "$root/ROOT_RUN_ID.home"
 rm -r "$(dirname "$root")/evidence/RUN_ID"
 ```
 

@@ -49,6 +49,33 @@ public:
   }
 };
 
+constexpr auto default_run = std::string_view{"00000000-0000-4000-8000-000000000000"};
+constexpr auto first_run   = std::string_view{"11111111-1111-4111-8111-111111111111"};
+constexpr auto second_run  = std::string_view{"22222222-2222-4222-8222-222222222222"};
+
+/// The place a test's root runs have their directories: `<root>/state/<root run id>`, where the worktree of a run would be and
+/// beside which its `HOME` is made.
+auto state_resolver(fs::path root) -> std::function<std::optional<fs::path>(std::string_view)> {
+  return [root = std::move(root)](std::string_view id) -> std::optional<fs::path> {
+    if (id.empty()) {
+      return std::nullopt;
+    }
+    return root / "state" / std::string{id};
+  };
+}
+
+/// One directory for the tests that do not look at where a run's home is, removed when the tests end.
+auto shared_state() -> fs::path {
+  static auto const dir = tree{};
+  return dir.root();
+}
+
+/// A `process.exec` whose root runs have their directories under @p root.
+auto exec_in(fs::path root, centurion::process::exec::options settings = {}) -> std::shared_ptr<cap::capability> {
+  settings.worktree_for_root_run_ = state_resolver(std::move(root));
+  return centurion::process::exec::make_capability(std::move(settings));
+}
+
 auto quote(std::string_view text) -> std::string {
   auto result = std::string{"\""};
   for (auto const c : text) {
@@ -94,6 +121,7 @@ auto installed_context() -> cap::capability_context {
   auto context                = cap::capability_context{};
   context.caller_.origin_     = centurion::engine::store::workflow_origin::file;
   context.granted_by_.origin_ = centurion::engine::store::workflow_origin::file;
+  context.root_run_id_        = std::string{default_run};
   return context;
 }
 
@@ -112,7 +140,7 @@ auto invoke(cap::capability& capability, std::string const& call_input, std::str
     auto context          = installed_context();
     context.cancellation_ = stop;
     context.deadline_     = deadline;
-    context.root_run_id_  = root_run;
+    context.root_run_id_  = root_run.empty() ? std::string{default_run} : root_run;
     seen.before_          = std::this_thread::get_id();
     seen.outcome_         = co_await capability.call(std::move(context), data->root(), grant_limits->root());
     seen.after_           = std::this_thread::get_id();
@@ -126,7 +154,7 @@ auto invoke(cap::capability& capability, std::string const& call_input, std::str
 auto run(std::string const& call_input, std::string const& limits, std::shared_ptr<cap::capability> capability = nullptr)
     -> cap::call_outcome {
   if (!capability) {
-    capability = centurion::process::exec::make_capability();
+    capability = exec_in(shared_state());
   }
   return std::move(*invoke(*capability, call_input, limits).outcome_);
 }
@@ -178,6 +206,16 @@ auto lines(std::string const& output) -> std::set<std::string> {
     result.insert(output.substr(begin, end == std::string::npos ? std::string::npos : end - begin));
     begin = end == std::string::npos ? output.size() : end + 1;
   }
+  return result;
+}
+
+/// The lines of @p output, without `HOME` and `GIT_CONFIG_NOSYSTEM`, which every call has and which are checked on their own.
+auto lines_without_run_owned(std::string const& output) -> std::set<std::string> {
+  auto result = lines(output);
+  CHECK(std::ranges::count_if(result, [](std::string const& line) { return line.starts_with("HOME="); }) == 1);
+  CHECK(result.contains("GIT_CONFIG_NOSYSTEM=1"));
+  std::erase_if(result,
+                [](std::string const& line) { return line.starts_with("HOME=") || line.starts_with("GIT_CONFIG_NOSYSTEM="); });
   return result;
 }
 
@@ -420,17 +458,18 @@ TEST_CASE("the environment is exactly what the grant passes and allows", "[proce
   auto const marker = host_variable{"CENTURION_PROCESS_TEST_PASS", "from-host"};
   auto const other  = host_variable{"CENTURION_PROCESS_TEST_OTHER", "not-granted"};
 
-  SECTION("no variable by default") {
+  SECTION("no variable by default but the run's own HOME and GIT_CONFIG_NOSYSTEM") {
     auto const result = run(input({"--print-env"}), grant(dir.worktree()));
     REQUIRE(result.has_value());
-    CHECK(text(*result, "stdout").empty());
+    CHECK(lines_without_run_owned(text(*result, "stdout")).empty());
   }
   SECTION("passed names are copied when set, and the input sets the allowed ones") {
     auto const result =
         run(input({"--print-env"}, R"("env":{"CC":"clang"})"),
             grant(dir.worktree(), R"("env":{"allow":["CC"],"pass":["CENTURION_PROCESS_TEST_PASS","CENTURION_UNSET"]})"));
     REQUIRE(result.has_value());
-    CHECK(lines(text(*result, "stdout")) == std::set<std::string>{"CENTURION_PROCESS_TEST_PASS=from-host", "CC=clang"});
+    CHECK(lines_without_run_owned(text(*result, "stdout")) ==
+          std::set<std::string>{"CENTURION_PROCESS_TEST_PASS=from-host", "CC=clang"});
   }
   SECTION("the input may not set a name that is not allowed, nor one that is passed") {
     auto const limits = grant(dir.worktree(), R"("env":{"allow":["CC"],"pass":["CENTURION_PROCESS_TEST_PASS"]})");
@@ -439,13 +478,106 @@ TEST_CASE("the environment is exactly what the grant passes and allows", "[proce
     refused(run(input({}, R"("env":{"CC":"ok","CENTURION_PROCESS_TEST_OTHER":"x"})"), limits), "env_not_granted");
     refused(run(input({}, R"("env":{"PATH":"/tmp"})"), grant(dir.worktree())), "env_not_granted");
   }
-  SECTION("HOME is the host's and only when the grant lists it") {
-    auto const result = run(input({"--print-env"}), grant(dir.worktree(), R"("env":{"pass":["HOME"]})"));
-    REQUIRE(result.has_value());
-    if (auto const* home = std::getenv("HOME")) {
-      CHECK(lines(text(*result, "stdout")) == std::set<std::string>{std::string{"HOME="} + home});
+  SECTION("HOME and GIT_CONFIG_NOSYSTEM are the run's own: no grant names them, in any list") {
+    for (auto const* name : {"HOME", "GIT_CONFIG_NOSYSTEM"}) {
+      refused(run(input({}), grant(dir.worktree(), std::format(R"("env":{{"pass":["{}"]}})", name))), "invalid_grant");
+      refused(run(input({}), grant(dir.worktree(), std::format(R"("env":{{"allow":["{}"]}})", name))), "invalid_grant");
+      refused(run(input({}), grant(dir.worktree(), std::format(R"("env":{{"pass":["{0}"],"secret":["{0}"]}})", name))),
+              "invalid_grant");
+      refused(run(input({}), grant(dir.worktree(), std::format(R"("env":{{"secret":["{}"]}})", name))), "invalid_grant");
     }
   }
+  SECTION("the input may not set them either") {
+    refused(run(input({}, R"("env":{"HOME":"/tmp"})"), grant(dir.worktree())), "env_not_granted");
+    refused(run(input({}, R"("env":{"GIT_CONFIG_NOSYSTEM":"0"})"), grant(dir.worktree())), "env_not_granted");
+  }
+}
+
+TEST_CASE("each root run has its own private HOME, kept between its calls", "[process][exec][home]") {
+  auto const dir        = tree{};
+  auto const capability = exec_in(dir.root());
+  auto const limits     = grant(dir.worktree());
+  auto const call       = [&](std::string_view root_run, std::vector<std::string> const& flags) {
+    return std::move(*invoke(*capability, input(flags), limits, {}, {}, std::string{root_run}).outcome_);
+  };
+  auto const home_of = [&](cap::call_outcome const& outcome) {
+    REQUIRE(outcome.has_value());
+    for (auto const& line : lines(text(*outcome, "stdout"))) {
+      if (line.starts_with("HOME=")) {
+        return fs::path{line.substr(5)};
+      }
+    }
+    FAIL("the command saw no HOME");
+    return fs::path{};
+  };
+  auto const first_home  = dir.root() / "state" / (std::string{first_run} + ".home");
+  auto const second_home = dir.root() / "state" / (std::string{second_run} + ".home");
+  REQUIRE_FALSE(fs::exists(first_home));
+
+  SECTION("HOME is the run's directory, empty and mode 0700 at the first call, and never the host's") {
+    auto const seen = call(first_run, {"--print-env"});
+    CHECK(home_of(seen) == first_home);
+    if (auto const* host = std::getenv("HOME")) {
+      CHECK(home_of(seen) != fs::path{host});
+    }
+    CHECK(lines(text(*seen, "stdout")).contains("GIT_CONFIG_NOSYSTEM=1"));
+    REQUIRE(fs::is_directory(first_home));
+    CHECK(fs::is_empty(first_home));
+    struct stat info{};
+    REQUIRE(::lstat(first_home.c_str(), &info) == 0);
+    CHECK((info.st_mode & 07777) == 0700);
+  }
+  SECTION("two root runs get two directories, and one run's files are not the other's") {
+    REQUIRE(call(first_run, {"--write-home", "note", "from the first run"}).has_value());
+    auto const second = call(second_run, {"--print-env", "--read-home", "note"});
+    CHECK(home_of(second) == second_home);
+    CHECK(home_of(second) != first_home);
+    CHECK(fs::is_directory(second_home));
+    CHECK_FALSE(fs::exists(second_home / "note"));
+    CHECK(fs::exists(first_home / "note"));
+  }
+  SECTION("a later call of the run sees what an earlier one wrote") {
+    REQUIRE(call(first_run, {"--write-home", "note", "kept"}).has_value());
+    auto const again = call(first_run, {"--read-home", "note"});
+    REQUIRE(again.has_value());
+    CHECK(text(*again, "stdout") == "kept");
+  }
+  SECTION("a home that was left open to others is made private again") {
+    fs::create_directories(first_home);
+    ::chmod(first_home.c_str(), 0755);
+    REQUIRE(call(first_run, {}).has_value());
+    struct stat info{};
+    REQUIRE(::lstat(first_home.c_str(), &info) == 0);
+    CHECK((info.st_mode & 07777) == 0700);
+  }
+  SECTION("a link in the home's place is refused, and nothing runs") {
+    auto const elsewhere = dir.root() / "elsewhere";
+    fs::create_directories(elsewhere);
+    fs::create_directories(first_home.parent_path());
+    fs::create_directory_symlink(elsewhere, first_home);
+    refused(call(first_run, {"--write-home", "note", "x"}), "home_unavailable");
+    CHECK_FALSE(fs::exists(elsewhere / "note"));
+  }
+  SECTION("a run whose directory cannot be named has no home, so the command does not run") {
+    auto const bare = centurion::process::exec::make_capability();
+    refused(std::move(*invoke(*bare, input({"--out", "never"}), limits, {}, {}, std::string{first_run}).outcome_),
+            "home_unavailable");
+  }
+}
+
+TEST_CASE("git run by a command reads no configuration of the host", "[process][exec][home]") {
+  auto const git = fs::path{"/usr/bin/git"};
+  if (!fs::exists(git)) {
+    SKIP("no /usr/bin/git on this machine");
+  }
+  auto const dir    = tree{};
+  auto const result = run(R"({"argv":[)" + quote(git.string()) + R"(,"config","--show-origin","--list"]})",
+                          grant(dir.worktree(), {}, "600000", "1048576", {git.string()}));
+  REQUIRE(result.has_value());
+  INFO(text(*result, "stderr"));
+  CHECK(number(*result, "/exit_status") == 0);
+  // No system, global or user file: the system file is ignored and the user's are looked for in the run's empty home.
+  CHECK(text(*result, "stdout").empty());
 }
 
 TEST_CASE("a secret is scrubbed from both streams, in the value and in the record", "[process][exec]") {
@@ -456,7 +588,8 @@ TEST_CASE("a secret is scrubbed from both streams, in the value and in the recor
 
   auto const result = run(input({"--print-env", "--err", "leak hunter2-hunter2 here"}), limits);
   REQUIRE(result.has_value());
-  CHECK(text(*result, "stdout") == "CENTURION_PROCESS_TEST_TOKEN=[redacted:CENTURION_PROCESS_TEST_TOKEN]\n");
+  CHECK(lines_without_run_owned(text(*result, "stdout")) ==
+        std::set<std::string>{"CENTURION_PROCESS_TEST_TOKEN=[redacted:CENTURION_PROCESS_TEST_TOKEN]"});
   CHECK(text(*result, "stderr") == "leak [redacted:CENTURION_PROCESS_TEST_TOKEN] here");
   for (auto const* document : {&result->value_, &result->recorded_}) {
     auto const written = json::minify(document->root()).value();
@@ -470,7 +603,7 @@ TEST_CASE("a secret is scrubbed from both streams, in the value and in the recor
         run(input({"--print-env"}),
             grant(dir.worktree(), R"("env":{"pass":["CENTURION_PROCESS_TEST_NONE"],"secret":["CENTURION_PROCESS_TEST_NONE"]})"));
     REQUIRE(absent.has_value());
-    CHECK(text(*absent, "stdout").empty());
+    CHECK(lines_without_run_owned(text(*absent, "stdout")).empty());
   }
 }
 
@@ -529,14 +662,14 @@ TEST_CASE("the deadline is the shortest of the input's, the grant's and the atte
     CHECK(flag(*result, "/timed_out"));
   }
   SECTION("the attempt's own deadline") {
-    auto const capability = centurion::process::exec::make_capability();
+    auto const capability = exec_in(dir.root());
     auto const seen =
         invoke(*capability, input({"--sleep", "20000"}), grant(dir.worktree()), {}, std::chrono::steady_clock::now() + 300ms);
     REQUIRE(seen.outcome_->has_value());
     CHECK(flag(**seen.outcome_, "/timed_out"));
   }
   SECTION("an attempt deadline that has passed fails the call") {
-    auto const capability = centurion::process::exec::make_capability();
+    auto const capability = exec_in(dir.root());
     auto const seen       = invoke(*capability, input({}), grant(dir.worktree()), {}, std::chrono::steady_clock::now() - 1s);
     refused(*seen.outcome_, "deadline_over_ceiling");
   }
@@ -545,7 +678,7 @@ TEST_CASE("the deadline is the shortest of the input's, the grant's and the atte
     CHECK(run(input({}, R"("deadline_ms":600)"), grant(dir.worktree(), {}, "600")).has_value());
   }
   SECTION("a command that ignores SIGTERM ends by SIGKILL after the grace") {
-    auto const capability = centurion::process::exec::make_capability({.grace_ = 200ms});
+    auto const capability = exec_in(dir.root(), {.grace_ = 200ms});
     auto const result =
         run(input({"--ignore-term", "--sleep", "20000"}, R"("deadline_ms":200)"), grant(dir.worktree()), capability);
     REQUIRE(result.has_value());
@@ -566,7 +699,7 @@ TEST_CASE("a command that cannot be started is spawn_failed", "[process][exec]")
 
 TEST_CASE("a cancelled call fails with cancelled, which is not retryable", "[process][exec]") {
   auto const dir        = tree{};
-  auto const capability = centurion::process::exec::make_capability();
+  auto const capability = exec_in(dir.root());
 
   SECTION("before it starts") {
     auto source = std::stop_source{};
@@ -589,7 +722,7 @@ TEST_CASE("a cancelled call fails with cancelled, which is not retryable", "[pro
 
 TEST_CASE("the call resumes on the caller's executor, and the supervisor runs off it", "[process][exec]") {
   auto const dir        = tree{};
-  auto const capability = centurion::process::exec::make_capability();
+  auto const capability = exec_in(dir.root());
   auto const seen       = invoke(*capability, input({"--sleep", "100"}), grant(dir.worktree()));
   REQUIRE(seen.outcome_->has_value());
   CHECK(seen.before_ == seen.after_);
@@ -655,9 +788,6 @@ auto root_run_grant(fs::path const& repository) -> std::string {
       R"({{"worktree":{{"root_run":true,"repository":{}}},"programs":{},"max_deadline_ms":600000,"max_output_bytes":1048576}})",
       quote(repository.string()), list({std::string{fixture}}));
 }
-
-constexpr auto first_run  = std::string_view{"11111111-1111-4111-8111-111111111111"};
-constexpr auto second_run = std::string_view{"22222222-2222-4222-8222-222222222222"};
 
 /// A capability whose resolver is a table from root run to path, and the ids it was asked for.
 struct resolving {
@@ -784,4 +914,43 @@ TEST_CASE("a root-run worktree that is not a work tree of the repository is work
     host.paths_[std::string{second_run}] = dir.root() / "wt";
     refused(host.call(second_run, limits), "worktree_mismatch");
   }
+}
+
+TEST_CASE("a root-run grant gives each run its own HOME beside its worktree", "[process][exec][worktree][home]") {
+  auto const dir  = tree{};
+  auto const repo = linked_repository{dir.root() / "repo"};
+  auto       host = resolving{};
+  auto const wt1  = dir.root() / "state/one";
+  auto const wt2  = dir.root() / "state/two";
+  repo.add(wt1, "one");
+  repo.add(wt2, "two");
+  host.paths_[std::string{first_run}]  = wt1;
+  host.paths_[std::string{second_run}] = wt2;
+  auto const limits                    = root_run_grant(repo.repository());
+  auto const home_line                 = [](cap::call_outcome const& outcome) {
+    REQUIRE(outcome.has_value());
+    auto const seen = lines(text(*outcome, "stdout"));
+    auto const home = std::ranges::find_if(seen, [](std::string const& line) { return line.starts_with("HOME="); });
+    REQUIRE(home != seen.end());
+    CHECK(seen.contains("GIT_CONFIG_NOSYSTEM=1"));
+    return *home;
+  };
+
+  auto const one = host.call(first_run, limits, {"--print-env", "--write-home", "note", "one"});
+  CHECK(home_line(one) == "HOME=" + wt1.string() + ".home");
+  auto const two = host.call(second_run, limits, {"--print-env", "--read-home", "note"});
+  CHECK(home_line(two) == "HOME=" + wt2.string() + ".home");
+  CHECK_FALSE(fs::exists(wt2.string() + ".home/note"));
+  auto const again = host.call(first_run, limits, {"--read-home", "note"});
+  REQUIRE(again.has_value());
+  CHECK(text(*again, "stdout") == "one");
+  struct stat info{};
+  REQUIRE(::lstat((wt1.string() + ".home").c_str(), &info) == 0);
+  CHECK((info.st_mode & 07777) == 0700);
+
+  // A run whose worktree is not made yet has no home made either.
+  auto const third                                    = dir.root() / "state/three";
+  host.paths_["33333333-3333-4333-8333-333333333333"] = third;
+  refused(host.call("33333333-3333-4333-8333-333333333333", limits), "worktree_missing");
+  CHECK_FALSE(fs::exists(third.string() + ".home"));
 }

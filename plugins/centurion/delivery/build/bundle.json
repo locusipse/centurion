@@ -59,8 +59,7 @@
         ],
         "env": {
           "pass": [
-            "PATH",
-            "HOME"
+            "PATH"
           ]
         },
         "max_deadline_ms": 600000,
