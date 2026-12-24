@@ -32,7 +32,9 @@ gRPC.
 | The engine pin, how it builds, and the one dependency set | [docs/engine.md](docs/engine.md) |
 | The Impulsor session library pin, platform option and fixture test | [docs/impulsor.md](docs/impulsor.md) |
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/cli.md`, `docs/use-cases.md`, `src/examples/`) |
+| Another program driving a run over the socket: `centurion.run.get`, following, answering gates, delegated actors, error codes | [docs/run-contract.md](docs/run-contract.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
+| Workflow folders: the setting, `workflows.json`, prefixed names, `centurion workflow list` and `install` | [docs/guides/workflow-folders.md](docs/guides/workflow-folders.md) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md) |
 | Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [diff-summary example](plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua) (Claude, Codex, Claude in one run) |
@@ -50,7 +52,7 @@ gRPC.
 | How the product is tested and verified | The Build and verify section below; tests sit beside the code as `*.t.cpp`, and `make test-all` runs them |
 | How-to guides: authoring, evals, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | Why an agent call failed or was blocked: the run page, the refusal records, the span, the effect row, the stream | [docs/guides/why-did-an-agent-call-fail.md](docs/guides/why-did-an-agent-call-fail.md) |
-| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from a live run for the turn eval and from the fakes for the two examples), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals) |
+| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from live runs), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/README.md) and the tag `legacy/daemon-final` |
@@ -116,7 +118,8 @@ Register every new README or spec in this table or from a linked document.
   approving a gate that shows a publication takes, migration `0019_publications`, with the publications, their gate link and
   results) and
   whether it reached the run, and the ready verdicts
-  (migration `0010_action_records`), the Codex calls of a run tree and their
+  (migration `0010_action_records`), the two kinds of gate (`kind_of`: a question, else an approval), delegated actors
+  (`acts_for`, which may hold only `question.answer`) and the route each action took (migration `0020_gate_kinds`), the Codex calls of a run tree and their
   tokens, for the per-run Codex token ceiling
   (migration `0011_codex_calls`), the progress row of each
   running model turn, written at most once a second and deleted when
@@ -208,7 +211,8 @@ Register every new README or spec in this table or from a linked document.
   span names the calling activity's type, a
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.
-- `src/host/`: `centurion.host`, Centurion's composition of the engine: the
+- `src/host/`: `centurion.host`, Centurion's composition of the engine: `workflow_folders` reads the folders
+  `config.toml` lists, without running their code, and installs a workflow under its prefixed name; the
   registry of its activities and its runtime options, which register the
   capabilities of `src/capabilities/` (it imports them; none imports it). The runtime
   options derive the store's file from the database path and `CENTURION_STORE`,
@@ -255,14 +259,16 @@ Register every new README or spec in this table or from a linked document.
   `.revoke` (mutations, which only a person holding `manage` may make); each
   resolves the caller's principal to a person, and an unmapped principal is
   `not_found`. `actions.cpp` holds the write operations,
-  `centurion.gate.answer`, `centurion.steer`, `centurion.spec.send` (one
+  `centurion.gate.answer` (never an approval from a delegated actor, which reaches the runs of
+  the person it acts for), `centurion.steer`, `centurion.spec.send` (one
   batch and its `revise`, refused `version_ready` on a version marked ready)
   and `centurion.spec.ready` (a ready verdict, and the signal `spec.ready` to
   the conductor for its current version; it never answers the spec gate):
   actor and grant check, the store row and its action record in one
   transaction, then the answer or the signal as the caller with ids only, over
   a `run_engine` that is the operation's context in `centuriond` and the
-  runtime with `--local`. `review.cpp` is the capability `spec.review` behind
+  runtime with `--local`. It also holds the read `centurion.run.get`, which other programs rely on
+  ([docs/run-contract.md](docs/run-contract.md), pinned by `run_contract.t.cpp`). `review.cpp` is the capability `spec.review` behind
   the activity `centurion.review@1`: a reviewer workflow
   installed from a file runs `send`, `ready` and `answer` through the same
   handlers, as the workflow actor its calling run's bundle maps to (never an
@@ -327,7 +333,8 @@ Register every new README or spec in this table or from a linked document.
   `centuriond` that serves the database, or one it starts on demand, and
   `--local` or `--daemon never` acts in-process, refused while a daemon
   serves (tests build the tree with `join`, so none starts a daemon unasked;
-  `daemon_mode.t.cpp` runs the built `centuriond`), plus `run watch` (which names each finished
+  `daemon_mode.t.cpp` runs the built `centuriond`), plus `workflow list` and `workflow install` (`workflows.cpp`, which `run start` and `delivery start` of a
+  prefixed name also call), `run watch` (which names each finished
   agent call's vendor), `gate` and `steer` (`gate
   approve|reject` and `steer` call `centurion.gate.answer` and
   `centurion.steer`; `--local` runs the same handler in-process), `actor`

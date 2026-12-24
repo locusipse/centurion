@@ -226,6 +226,30 @@ export struct gate {
   std::vector<std::string> answers_; ///< 1 to 8 decisions the gate accepts, each 1 to 32 characters of a-z, 0-9, `_`, `-`.
 };
 
+/// Who gave a recorded gate answer, and from where.
+export struct answer_origin {
+  std::string actor_kind_;  ///< `person` or `workflow`.
+  std::string actor_name_;  ///< The actor's name.
+  bool        delegated_{}; ///< A delegated actor gave it.
+  std::string source_;      ///< `daemon`, `local` or `workflow`; empty for an answer recorded before the store kept it.
+};
+
+/// Whether a gate asks for information or for authority.
+export enum class gate_kind : std::uint8_t {
+  approval, ///< Asks for authority. Every gate that is not marked a question.
+  question, ///< Asks for information.
+};
+
+/// The first answer of a question gate, which marks it, and the decision recorded for an answer in free text.
+export inline constexpr std::string_view question_marker = "answer";
+
+/// The kind of a gate, from the answers it records: a question lists `answer` first and none of `approve`, `reject` and
+/// `revise`; its other answers are its choices. Anything else is an approval, so a gate is never taken for a question
+/// unless it says so.
+/// @param value The gate.
+/// @return The kind.
+export [[nodiscard]] auto kind_of(gate const& value) -> gate_kind;
+
 /// A gate as stored, with the identity it was written under.
 export struct stored_gate {
   std::string  run_id_;       ///< The root run.
@@ -384,6 +408,17 @@ export struct note_result {
 /// @return The identifier, digest and whether a row was written, or `invalid_input`, `record_conflict` or `storage`.
 export [[nodiscard]] auto put_steering_note(database& target, std::string_view run_id, steering_note const& value)
     -> std::expected<note_result, error>;
+
+/// Who gave a recorded answer of a gate.
+/// @param source An open connection.
+/// @param run_id The root run.
+/// @param gate_run_id The run that opened the gate.
+/// @param gate_key The gate's key.
+/// @param answer_id The answer.
+/// @return The actor and the route; none when no action record names the answer.
+export [[nodiscard]] auto get_answer_origin(database& source, std::string_view run_id, std::string_view gate_run_id,
+                                            std::string_view gate_key, std::string_view answer_id)
+    -> std::expected<std::optional<answer_origin>, error>;
 
 /// Reads a gate. A store without the table has nothing recorded.
 /// @param source An open connection.
@@ -1411,8 +1446,8 @@ export [[nodiscard]] auto spec_history(database& source, std::string_view run_id
 /// comments on a spec version), `ready` (mark a spec version ready), `begin` (answer the spec gate `approve` or `reject`),
 /// `gate.answer` (answer every other gate), `steer` (send a steering note), `manage` (add actors, grant and revoke) and `publish`
 /// (approve a gate that shows a publication; only a person may hold it).
-export inline constexpr std::array<std::string_view, 7> actions{"comment", "ready",  "begin",  "gate.answer",
-                                                                "steer",   "manage", "publish"};
+export inline constexpr std::array<std::string_view, 8> actions{"comment", "ready",  "begin",   "gate.answer",
+                                                                "steer",   "manage", "publish", "question.answer"};
 
 /// Whether @p action is one of `actions`.
 /// @param action The action's name.
@@ -1445,6 +1480,9 @@ export struct actor {
   std::optional<std::string> bundle_;          ///< A workflow's bundle name; none for a person.
   std::int64_t               created_at_ms_{}; ///< When it was added, in milliseconds since the epoch.
   std::vector<std::string>   grants_;          ///< The actions it holds, in the order of `actions`.
+  /// The principal a delegated actor speaks for; none for the person themselves and for a workflow. A delegated actor
+  /// may hold `question.answer` only, and reaches that person's runs.
+  std::optional<std::string> acts_for_{};
 
   /// Whether the actor holds @p action.
   /// @param action The action.
@@ -1463,9 +1501,12 @@ export [[nodiscard]] auto validate_actor_name(std::string_view name) -> std::exp
 /// @param kind Person or workflow.
 /// @param name The actor's name.
 /// @param mapped_from A person's principal (a valid scope, 1 to 64 characters) or a workflow's bundle name (1 to 128 bytes).
+/// @param acts_for For a delegated actor, the principal of the person it acts for: a person who acts for nobody, and not
+///        the actor's own.
 /// @return The actor and whether this call added it; `invalid_input`; or `record_conflict` when the name of that kind, the
 ///         principal or the bundle already belongs to another actor.
-export [[nodiscard]] auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from)
+export [[nodiscard]] auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from,
+                                    std::optional<std::string_view> acts_for = std::nullopt)
     -> std::expected<std::pair<actor, bool>, error>;
 
 /// Lists every actor with its grants, by kind (persons first) and then by name.
@@ -1548,6 +1589,7 @@ export struct action_attempt {
   std::string                action_;      ///< The grant the operation checked, or `revise_loop` for the conductor's writes.
   std::optional<std::string> principal_;   ///< The caller's principal, for a person; none for a workflow.
   std::optional<std::string> request_key_; ///< The operation's request key, 1 to 128 bytes, when it has one.
+  std::optional<std::string> source_{};    ///< How it came: `daemon`, `local` or `workflow`; none for the conductor's writes.
 };
 
 /// An action record as stored.

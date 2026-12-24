@@ -92,6 +92,8 @@ local PUBLISH_ATTEMPTS = 3
 local GATE_ANSWER_ID_MAX_BYTES = 128 -- the store's bound on an answer attempt's identifier
 local GATE_ANSWERS = { "approve", "reject" }
 local GATE_REVISE_ANSWERS = { "approve", "reject", "revise" } -- a gate opened with { revise = true }
+local QUESTION_MARKER = "answer" -- the first answer of a question gate, which marks its kind
+local MAX_CHOICES = 7 -- the store's bound of 8 answers, less the marker
 local STORE_ATTEMPT_TIMEOUT_MS = 60000
 -- The prompt of a gate's engine interaction: a fixed reference to the gate's key, never its name or summary. A reader finds
 -- a gate by the run and by exact equality with the reference, not by parsing the prompt.
@@ -584,27 +586,37 @@ local function store_call(activity, key, request, attempts, what)
   return json.decode(body)
 end
 
--- The row of the answer attempt @p answer_id of the gate @p gate_key, when the store holds it and agrees with the engine's
--- answer (`decision`, `interaction_id`): its `value` {decision, reason, by, ...}. Nil when there is no such row or it names
--- another decision or interaction, so a row that does not belong to this answer is never used.
-local function stored_answer(gate_key, answer)
-  if #answer.answer_id > GATE_ANSWER_ID_MAX_BYTES or answer.interaction_id == nil then
+-- The row of the answer attempt @p answer_id of the gate @p gate_key: its `value` {decision, reason, by, interaction_id},
+-- or nil when the store holds none.
+local function stored_row(gate_key, answer_id)
+  if #answer_id > GATE_ANSWER_ID_MAX_BYTES then
     return nil
   end
-  local row_key = gate_key .. "/" .. answer.answer_id
+  local row_key = gate_key .. "/" .. answer_id
   local result = store_call(wf.STORE_READ_ACTIVITY, gate_key .. ".answer", { record = "gate_answer", keys = { row_key } }, 2,
     "reading the answer of gate " .. gate_key)
   local item = type(result) == "table" and type(result.items) == "table" and result.items[1] or nil
   if type(item) ~= "table" or item.key ~= row_key or type(item.value) ~= "table" then
     return nil
   end
-  if item.value.decision ~= answer.decision or item.value.interaction_id ~= answer.interaction_id then
-    return nil
-  end
   return item.value
 end
 
--- Waits for a person to answer. It records the gate in Centurion's store under the key phase-N.gate-M (the name, the summary
+-- That row when it agrees with the engine's answer (`decision`, `interaction_id`), so a row that does not belong to this
+-- answer is never used.
+local function stored_answer(gate_key, answer)
+  if answer.interaction_id == nil then
+    return nil
+  end
+  local row = stored_row(gate_key, answer.answer_id)
+  if row == nil or row.decision ~= answer.decision or row.interaction_id ~= answer.interaction_id then
+    return nil
+  end
+  return row
+end
+
+-- Waits for a person to approve: an approval gate, which asks for authority (wf.ask asks for information). Only a person
+-- who is not delegated answers it, never a conversation or a workflow. It records the gate in Centurion's store under the key phase-N.gate-M (the name, the summary
 -- and the decisions it accepts), then opens one engine `question` interaction under that key whose prompt is the reference
 -- `centurion gate <key>`, and the run waits in waiting_user, holding no worker and no lease. A person answers with
 -- `centurion gate approve|reject`, which records the answer attempt (its reason and the approver) in the store and answers
@@ -709,6 +721,116 @@ function wf.gate(name, summary, opts)
     "recording the outcome of gate " .. name)
   wf.log("gate " .. name .. " (" .. key .. "): " .. answer.decision)
   return answer.decision == "approve", answer
+end
+
+-- A choice of a question: 1 to 32 of a-z, 0-9, '_' and '-'.
+local function valid_choice(choice)
+  if type(choice) ~= "string" or #choice < 1 or #choice > 32 then
+    return false
+  end
+  for index = 1, #choice do
+    local byte = string.byte(choice, index)
+    local word = (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95 or byte == 45
+    if not word then
+      return false
+    end
+  end
+  return true
+end
+
+-- Asks a person for information, as a question gate. wf.gate asks for authority: a question's answer approves nothing, so
+-- never act on one as an approval. It records the gate like wf.gate does, under the key phase-N.gate-M, opens one engine
+-- `question` interaction and waits. It is answered with `centurion gate answer TARGET ANSWER` or the daemon's
+-- `centurion.gate.answer`, by a person or a delegated actor holding `question.answer`.
+--
+-- With `opts.choices` (1 to 7 distinct words of a-z, 0-9, '_' and '-', 1 to 32 characters, none of `approve`, `reject`,
+-- `revise` and `answer`) the answer is one of them; without, it is free text of 1 to 8192 bytes. It returns `value, answer`:
+-- the chosen word or the text, and `answer` = {key, reason, by_claimed, interaction_id}. The value is read from the answer
+-- Centurion's store holds, so it is nil when the engine was answered some other way. It needs the same grants as wf.gate.
+-- Sequential only: refused inside a parallel thunk.
+-- @param name 1 to 64 characters of a-z, 0-9, '.', '_' and '-'.
+-- @param summary The question, at most 16 KiB.
+-- @param opts Optional {choices = list}.
+function wf.ask(name, summary, opts)
+  if collecting then
+    refuse("gate_in_thunk", "ask() cannot run inside a parallel thunk: gates are sequential")
+  end
+  if not valid_gate_name(name) then
+    refuse("invalid_gate", "gate name must be 1 to 64 characters of a-z, 0-9, '.', '_' and '-'")
+  end
+  if type(summary) ~= "string" or summary == "" or utf8.len(summary) == nil or #summary > GATE_SUMMARY_MAX_BYTES then
+    refuse("invalid_gate", "a question must be a non-empty UTF-8 string of at most " .. GATE_SUMMARY_MAX_BYTES .. " bytes")
+  end
+  if opts ~= nil and type(opts) ~= "table" then
+    refuse("invalid_gate", "ask options must be a table")
+  end
+  local answers = { QUESTION_MARKER }
+  for key in pairs(opts or {}) do
+    if key ~= "choices" then
+      refuse("invalid_gate", "ask option " .. tostring(key) .. " is not choices")
+    end
+  end
+  if opts ~= nil and opts.choices ~= nil then
+    local choices = opts.choices
+    if type(choices) ~= "table" or #choices < 1 or #choices > MAX_CHOICES then
+      refuse("invalid_gate", "choices must be a list of 1 to " .. MAX_CHOICES .. " words")
+    end
+    local seen = { approve = true, reject = true, revise = true, [QUESTION_MARKER] = true }
+    for _, choice in ipairs(choices) do
+      if not valid_choice(choice) or seen[choice] then
+        refuse("invalid_gate", "a choice is a distinct word of a-z, 0-9, '_' and '-', not " .. tostring(choice))
+      end
+      seen[choice] = true
+      answers[#answers + 1] = choice
+    end
+  end
+  sequence = sequence + 1
+  local key = "phase-" .. phase_index .. ".gate-" .. sequence
+  store_call(wf.STORE_ACTIVITY, key .. ".record",
+    { record = "gate", key = key, value = { name = name, summary = summary, answers = answers } }, 1,
+    "recording question " .. name)
+  local response = workflow.interact(key, json.encode({ version = 1, type = "question", prompt = wf.GATE_REFERENCE_PREFIX .. key }))
+  local ok, text = pcall(json.decode, response)
+  if not ok or type(text) ~= "string" then
+    text = response
+  end
+  local decoded, document = pcall(json.decode, trim(text))
+  local answer = { key = key }
+  local value = nil
+  local settled_by = nil
+  if decoded and type(document) == "table" and document.decision == QUESTION_MARKER then
+    answer.interaction_id = text_or_nil(document.interaction_id)
+    local answer_id = text_or_nil(document.answer_id)
+    if answer_id ~= nil and answer.interaction_id ~= nil then
+      local row = stored_row(key, answer_id)
+      if row ~= nil and row.interaction_id == answer.interaction_id then
+        if row.decision == QUESTION_MARKER and #answers == 1 then
+          value = text_or_nil(row.reason)
+        else
+          for index = 2, #answers do
+            if row.decision == answers[index] then
+              value = row.decision
+              answer.reason = text_or_nil(row.reason)
+            end
+          end
+        end
+        if value ~= nil then
+          settled_by = answer_id
+          answer.by_claimed = text_or_nil(row.by)
+        end
+      end
+    end
+  end
+  local decision = "unanswered"
+  if value ~= nil then
+    decision = #answers == 1 and QUESTION_MARKER or value
+  else
+    wf.log("question " .. name .. " (" .. key .. "): no stored answer agrees with the engine's; there is no value")
+  end
+  store_call(wf.STORE_ACTIVITY, key .. ".settled",
+    { record = "gate_settlement", key = key, value = { decision = decision, answer_id = settled_by } }, 1,
+    "recording the outcome of question " .. name)
+  return value, answer
 end
 
 -- The notes sent to this run with `centurion steer` since the last call, oldest first: a list of {note, by_claimed, note_id}.

@@ -58,3 +58,20 @@ lists them. A reused call also gets a `call_states` row for the resumed run, wit
 itself). A `workspace.take` call writes a `call_states` row too: the worktree after the merge. A reused call
 is a `model_calls` row with implementation `reuse`, cost 0 and the run and
 activity it was taken from.
+
+## Actors, gates and who answered
+
+An actor is a person (mapped from a principal), a workflow (mapped from a bundle)
+or a delegated actor: a person who `acts_for` another's principal and may hold
+`question.answer` only. `centurion actor list`, `add`, `grant` and `revoke`
+manage them. `question.answer` is also given to every person who held
+`gate.answer` when the store was migrated.
+
+A gate is an approval or a question. A gate whose answers start with `answer`
+and offer no decision is a question; every other gate, including every gate
+recorded before there were two kinds, is an approval, which a delegated
+actor never answers. Each action record names the actor, the principal, the
+grant and the route the request took (`daemon`, `local` or `workflow`), and
+`centurion gate list RUN --json` carries the gate's `kind` and, on its
+settlement, the `actor` and `source`. The [run contract](../run-contract.md) is
+what another program may rely on.

@@ -67,7 +67,8 @@ For a model that answers from files it asks for, with no tool of the vendor's
 own, use `wf.tool_loop` with `wf.tools.read_file`, as the
 [read-and-answer example](examples/read-and-answer/main.lua) and the
 [Lua reference](references/lua.md#model-turns-and-tools) show. For two vendors in one loop with no tool of their own (one drafts, the other
-checks, the first revises), the [diff-summary example](examples/diff-summary/main.lua) is the model. Ship an eval beside a loop, as those two
+checks, the first revises), the [diff-summary example](examples/diff-summary/main.lua) is the model. It also checks in code what the
+answer must hold, and sends the answer back a bounded number of times. Ship an eval beside a loop, as those two
 do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua reference](references/lua.md#evals)). For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
@@ -101,6 +102,8 @@ Checklist for agent calls in a bundle:
   read-only or write disjoint paths.
 - Count the calls against the tree-wide 16, and check with the checks in
   [library bundles](references/validation.md#check-a-bundle-that-uses-the-workflow-library).
+- `wf.ask(name, summary, {choices = list})` asks for information and returns
+  `value, answer`; its answer approves nothing.
 - `wf.gate(name, summary)` stops for a person and returns `approved, answer`;
   any answer that is not an approval rejects. It records the gate in Centurion's
   store, so the bundle needs `store.put` for `gate` and `gate_settlement` and

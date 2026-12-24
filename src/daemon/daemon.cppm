@@ -210,7 +210,8 @@ export [[nodiscard]] auto compose_eval(std::filesystem::path const& database, ev
 export inline constexpr std::string_view actor_grants_operation = "centurion.actor.grants";
 /// The read operation that lists every actor and its grants: `{}` to `{"actors": [...]}`.
 export inline constexpr std::string_view actor_list_operation = "centurion.actor.list";
-/// The mutation that adds an actor: `{kind, name, principal | bundle, request_key}` to
+/// The mutation that adds an actor: `{kind, name, principal | bundle, acts_for?, request_key}` (`acts_for` makes a person
+/// delegated, speaking for the person of that principal) to
 /// `{"actor": ..., "added": bool}`.
 export inline constexpr std::string_view actor_add_operation = "centurion.actor.add";
 /// The mutation that grants actions: `{name, kind?, actions, request_key}` to
@@ -241,7 +242,9 @@ export [[nodiscard]] auto actor_operation_reads(std::string_view operation) -> b
 export [[nodiscard]] auto actor_operation(store::database& target, std::string_view principal, std::string_view operation,
                                           std::string_view args_json) -> std::expected<std::string, engine::wire::failure>;
 
-/// The mutation that answers a gate: `{target, gate?, decision, reason?, request_key}` to the answer.
+/// The mutation that answers a gate: `{target, gate?, decision | answer, reason?, request_key}` to the answer. An
+/// approval gate takes `decision` and a person who is not delegated; a question gate takes `answer` and the grant
+/// `question.answer`.
 export inline constexpr std::string_view gate_answer_operation = "centurion.gate.answer";
 /// The mutation that steers a run: `{run_id, note, request_key}` to the note and the signal.
 export inline constexpr std::string_view steer_operation = "centurion.steer";
@@ -257,6 +260,9 @@ export inline constexpr std::string_view ready_signal = "spec.ready";
 /// The signal a steering note's id travels in, which `wf.steering()` drains; `lua/workflow.lua`
 /// exports the same name as `wf.STEER_SIGNAL`.
 export inline constexpr std::string_view steer_signal = "centurion.steer";
+
+/// The read that gives a run by its id: `{run_id}` to `centurion.run.v1`, its status, step, result and pending gates.
+export inline constexpr std::string_view run_get_operation = "centurion.run.get";
 
 /// One interaction pending for the caller, as a write operation reads it to find a gate.
 export struct pending_interaction {
@@ -299,6 +305,20 @@ public:
   /// @return `run.signal`'s result JSON, or its failure.
   [[nodiscard]] virtual auto signal(std::string_view run_id, std::string_view name, std::string_view payload_json,
                                     std::string_view request_key) -> std::expected<std::string, engine::wire::failure> = 0;
+
+  /// The engine as another principal reaches it, for a delegated actor acting for that person.
+  /// @param principal The person's principal.
+  /// @return The engine, or null when this one cannot reach it.
+  [[nodiscard]] virtual auto acting_for([[maybe_unused]] std::string_view principal) -> std::unique_ptr<run_engine> {
+    return nullptr;
+  }
+
+  /// How an interaction of a run the caller owns ended.
+  /// @param interaction_id The interaction.
+  /// @return `answered`, `cancelled` or `expired`; none when it is pending, unknown or another's.
+  [[nodiscard]] virtual auto closed([[maybe_unused]] std::string_view interaction_id) -> std::optional<std::string> {
+    return std::nullopt;
+  }
 };
 
 /// The engine of this process as @p principal reaches it: the runtime's own repositories, answer and signal, with the
@@ -344,6 +364,8 @@ export struct write_caller {
   std::string principal_;
   /// The calling run's bundle, for a workflow; none for a person.
   std::optional<std::string> bundle_;
+  /// Where the call came from, recorded with the action: `daemon`, `local` or `workflow`.
+  std::string source_{"local"};
 };
 
 /// Runs one of Centurion's write operations as @p who: the same handlers, grant checks, store rows and action records as the
@@ -548,6 +570,11 @@ export [[nodiscard]] auto operations(std::filesystem::path const& database) -> s
 /// @param database The engine database the daemon serves.
 /// @return The operations.
 [[nodiscard]] auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
+
+/// The read `centurion.run.get` that `operations` serves. Module-internal.
+/// @param database The engine database the daemon serves.
+/// @return The operations.
+[[nodiscard]] auto run_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation>;
 
 /// The workspace reads and the watch that `operations` serves, over the consumer operation's context.
 /// Module-internal.

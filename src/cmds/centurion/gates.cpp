@@ -491,8 +491,10 @@ auto run_write(engine::commands::context& invocation, bool local, std::string_vi
   return std::move(*result);
 }
 
+auto send_answer(engine::commands::context& invocation, gate_answer_arguments const& args, std::string_view field_name,
+                 std::string_view value_text) -> exit_code;
+
 auto settle_gate(engine::commands::context& invocation, gate_answer_arguments const& args, bool approve) -> exit_code {
-  auto const target = args.target_;
   auto const name   = args.gate_;
   auto       reason = args.reason_;
   if (name && !valid_gate_name(*name)) {
@@ -507,13 +509,18 @@ auto settle_gate(engine::commands::context& invocation, gate_answer_arguments co
   if (!approve && !reason) {
     return usage(invocation, "a reject needs its reason: --reason TEXT");
   }
-  auto const decision = approve ? "approve" : "reject";
-  auto       request  = engine::json::writer{};
-  request.begin_object().key("target").value(target);
-  if (name) {
-    request.key("gate").value(*name);
+  return send_answer(invocation, args, "decision", approve ? "approve" : "reject");
+}
+
+auto send_answer(engine::commands::context& invocation, gate_answer_arguments const& args, std::string_view field_name,
+                 std::string_view value_text) -> exit_code {
+  auto const reason  = args.reason_;
+  auto       request = engine::json::writer{};
+  request.begin_object().key("target").value(args.target_);
+  if (args.gate_) {
+    request.key("gate").value(*args.gate_);
   }
-  request.key("decision").value(decision);
+  request.key(field_name).value(value_text);
   if (reason) {
     request.key("reason").value(*reason);
   }
@@ -542,7 +549,7 @@ auto settle_gate(engine::commands::context& invocation, gate_answer_arguments co
     invocation.out_ << std::format("resolved gate {} to interaction {} (run {})\n", display(field(root, "gate")),
                                    field(root, "id"), field(root, "run_id"));
   }
-  invocation.out_ << std::format("{}  {}  {}{}\n", field(root, "id"), decision, field(root, "outcome"),
+  invocation.out_ << std::format("{}  {}  {}{}\n", field(root, "id"), field(root, "decision"), field(root, "outcome"),
                                  flag("released") ? std::format("  run {} is runnable", field(root, "run_id")) : std::string{});
   return exit_code::ok;
 }
@@ -689,7 +696,8 @@ struct gate_state {
   std::string                                  status_;      ///< pending, settled or closed.
   std::string                                  interaction_; ///< The pending interaction's id, or empty.
   std::optional<store::stored_gate_settlement> settlement_;
-  std::optional<store::stored_gate_answer>     answer_; ///< The attempt the settlement names, when it names one.
+  std::optional<store::stored_gate_answer>     answer_;   ///< The attempt the settlement names, when it names one.
+  std::optional<store::answer_origin>          origin_{}; ///< Who gave that attempt, and from where.
 };
 
 auto write_settlement(engine::json::writer& out, gate_state const& state) -> void {
@@ -704,6 +712,14 @@ auto write_settlement(engine::json::writer& out, gate_state const& state) -> voi
   }
   if (state.answer_) {
     out.key("by").value(std::string_view{state.answer_->content_.by_principal_});
+  }
+  if (state.origin_) {
+    out.key("actor").begin_object().key("kind").value(std::string_view{state.origin_->actor_kind_});
+    out.key("name").value(std::string_view{state.origin_->actor_name_});
+    out.key("delegated").value(state.origin_->delegated_).end_object();
+    if (!state.origin_->source_.empty()) {
+      out.key("source").value(std::string_view{state.origin_->source_});
+    }
   }
   out.key("settled_at_ms").value(state.settlement_->settled_at_ms_).end_object();
 }
@@ -727,6 +743,11 @@ auto read_settlement(store::database& connection, gate_state& state, std::string
       return failed(std::string{answer.error().message()});
     }
     state.answer_ = std::move(*answer);
+    auto origin   = store::get_answer_origin(connection, gate.run_id_, gate.gate_run_id_, gate.gate_key_, *answer_id);
+    if (!origin) {
+      return failed(std::string{origin.error().message()});
+    }
+    state.origin_ = std::move(*origin);
   }
   return std::nullopt;
 }
@@ -742,6 +763,8 @@ auto write_gate(engine::json::writer& out, gate_state const& state) -> void {
       .value(std::string_view{state.gate_.content_.name_})
       .key("summary")
       .value(std::string_view{state.gate_.content_.summary_})
+      .key("kind")
+      .value(store::kind_of(state.gate_.content_) == store::gate_kind::question ? "question" : "approval")
       .key("answers")
       .begin_array();
   for (auto const& answer : state.gate_.content_.answers_) {
@@ -932,6 +955,16 @@ auto gate_approve(engine::commands::context& invocation, gate_answer_arguments c
 
 auto gate_reject(engine::commands::context& invocation, gate_answer_arguments const& args) -> exit_code {
   return settle_gate(invocation, args, false);
+}
+
+auto gate_answer(engine::commands::context& invocation, gate_answer_arguments const& args) -> exit_code {
+  if (args.gate_ && !valid_gate_name(*args.gate_)) {
+    return usage(invocation, "--gate takes 1 to 64 of a-z, 0-9, '.', '_' and '-'");
+  }
+  if (args.answer_.empty() || args.answer_.size() > store::max_reason_bytes) {
+    return usage(invocation, std::format("an answer is 1 to {} bytes", store::max_reason_bytes));
+  }
+  return send_answer(invocation, args, "answer", args.answer_);
 }
 
 auto open_run_access(engine::commands::context& invocation) -> std::expected<std::unique_ptr<run_access>, std::string> {

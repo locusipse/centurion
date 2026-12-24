@@ -439,6 +439,7 @@ moved to version 2.
 | `wf.log(message)` | Adds a line to the log. Return it with `wf.finish(value)`, which completes with `{result, logs, phase}`, or in the failure of `wf.fail`. |
 | `wf.fail(code, message)` | Ends the run as failed with `{code, message, retryable = false, logs, phase}`. |
 | `wf.gate(name, summary, opts)` | Stops for a person. Returns `approved, answer` (see [Gates and steering](#gates-and-steering)). `opts.revise = true` also takes a `revise` answer (see [Spec versions and comments](#spec-versions-and-comments)). |
+| `wf.ask(name, summary, {choices = list})` | Asks a question (see [Gates and steering](#gates-and-steering)). Returns `value, answer`; a question's answer approves nothing. |
 | `wf.steering()` | Reads the notes people sent to the run, from Centurion's store. Returns a list of `{note, by_claimed, note_id}`. |
 | `wf.ready()` | Reads the ready verdicts sent to the run (signal `spec.ready`). Returns a list of `{verdict_id, blob}`; compare each blob with the current spec version. |
 | `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
@@ -595,6 +596,20 @@ local notes = wf.steering()
   `{ publication = id }`, the id `wf.publish_prepare` returned, makes the gate show a
   publication: its summary may then be 32 KiB and must hold the publication's block
   ([publish a branch](#publish-a-branch-with-centurionpublish1)); it cannot be combined with `revise`.
+- **Two kinds of gate.** `wf.gate` asks for authority: it is an approval, which
+  a person answers, or a reviewer workflow a person granted the action. A
+  delegated actor is refused whatever it sends (`approval_needs_person`). `wf.ask(name, summary, opts)`
+  asks for information: it is a question, which a person or a delegated actor
+  holding `question.answer` answers with `centurion gate answer TARGET ANSWER`.
+  With `opts.choices` (1 to 7 distinct words of `a-z`, `0-9`, `_` and `-`, at
+  most 32 characters, none of `approve`, `reject`, `revise` or `answer`) the
+  answer is one of them; without, it is free text of 1 to 8192 bytes. It
+  returns `value, answer`, with `value` the word or the text from Centurion's
+  store (nil when the engine was answered some other way) and `answer` =
+  `{key, reason, by_claimed, interaction_id}`. It takes the same grants,
+  summary bound (16 KiB) and store calls as `wf.gate`. Never act on a
+  question's answer as on an approval: ask with `wf.gate` for anything that
+  needs a yes.
 - **Grants and installation.** A bundle that gates declares `store.put` with
   `{"records": ["gate", "gate_settlement"]}` and `store.read` with
   `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a
@@ -661,8 +676,9 @@ local notes = wf.steering()
   serves the database, both commands are its operations `centurion.gate.answer`
   and `centurion.steer`:
   the caller's actor must hold `begin` (the `spec` gate), `gate.answer` (any
-  other gate) or `steer`, the store records who acted under which grant, and
-  `gate approve|reject` take only those two decisions. The daemon withholds
+  other approval), `question.answer` (a question) or `steer`, the store records who acted under which grant, and
+  `gate approve|reject` take only those two decisions. Another program uses the
+  [run contract](../../../../../docs/run-contract.md). The daemon withholds
   the engine's own `interaction answer` and `run signal`; in-process
   (`--local`, or `--daemon never`), a process of the same user can still use
   them, which is not a rule about who may approve. A workflow author, a skill
@@ -922,6 +938,11 @@ when the model asks for them. The
 [read-and-answer example](../examples/read-and-answer/main.lua) is a loop
 with the read tool.
 
+On Claude Code and Codex a tool is not one of the vendor's own: the model asks
+for it in its reply. The turn's system text says so and lists each tool with its
+`description`, after the request's `system`, so write the description for the
+model. The descriptions together are cut to 64 KiB.
+
 ```lua
 local wf = require("centurion.workflow")
 local result = wf.tool_loop({
@@ -1172,7 +1193,13 @@ database and run it against both fakes with a diff of two files
 (`{"diff": "diff --git a/a.txt b/a.txt\n...\ndiff --git a/b.txt b/b.txt\n..."}`, whose lines the fakes read).
 The run completes with `revised` true and both files in `files`; with one changed
 file Codex's check finds nothing, `revised` is false and there are two turns,
-not three. `centurion eval` runs it over three case diffs
+not three. The workflow reads the changed files from the diff itself (renames by
+their new path) and compares them with the summary's `files`, path by path: a
+summary that leaves one out is sent back with the missing names, at most twice,
+and then the run fails `files_not_named`. The result's `sent_back` counts the
+returns. An input with no `diff --git` line fails `no_files_in_diff`, and
+one made with `--no-prefix` fails `diff_without_prefixes`. Check
+what a model must not get wrong this way, in the workflow. `centurion eval` runs it over three case diffs
 ([`main_eval.lua`](../examples/diff-summary/main_eval.lua)).
 
 The [agent-answer](../examples/agent-answer/main.lua) example needs a real

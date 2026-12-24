@@ -36,13 +36,14 @@ set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
+  INTERFACES workflow_folders.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
+  SOURCES workflow_folders.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion::capabilities
     centurion::capability
+    centurion::config
     centurion_engine::async
     centurion_engine::capability
     centurion_engine::crypto

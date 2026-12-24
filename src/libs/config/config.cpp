@@ -213,6 +213,10 @@ auto document::declare(std::string_view table) -> bool {
   return _tables.try_emplace(std::string{table}).second;
 }
 
+auto document::declared(std::string_view table) const -> bool {
+  return _tables.contains(table);
+}
+
 auto document::names_under(std::string_view parent) const -> std::vector<std::string> {
   auto const prefix = std::string{parent} + ".";
   auto       names  = std::vector<std::string>{};
@@ -275,7 +279,7 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
         header += "." + quoted->text_;
         after = quoted->rest_;
       } else if (after.starts_with('.')) {
-        return fail("dotted table names are not supported");
+        return fail(std::format("dotted table names are not supported: {}", line));
       }
       after = trim(after);
       if (bare.empty() || !after.starts_with(']')) {
@@ -307,7 +311,7 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
     }
     auto entry = read_value(written, line_no);
     if (!entry) {
-      return fail(entry.error());
+      return fail(std::format("the key '{}': {}", key, entry.error()));
     }
     if (!result.add(table, key, std::move(*entry))) {
       return fail(std::format("the key '{}' is written twice in the table [{}]", key, table));

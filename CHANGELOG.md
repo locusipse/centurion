@@ -4,6 +4,23 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A model turn with tools on Claude Code or Codex now lists each tool with its description in the system text and says
+  it is asked for in the reply. The description never reached the model before, and the read-and-answer example could
+  call `read_file` as a tool of its own, read nothing and not answer.
+- The diff-summary example checks in the workflow that the summary's file list names every changed file, sends it back at
+  most twice with the missing names, and then fails `files_not_named`. It takes a diff as `git diff` writes it.
+- Two kinds of gate. `wf.gate` is an approval, which only a person answers; `wf.ask` is a question, which a person or a
+  delegated actor (`centurion actor add person NAME --for-principal P --acts-for local`, granted `question.answer`)
+  answers, with `centurion gate answer`. Migration `0020_gate_kinds` adds the grant and records the route of each action.
+  A second answer and an answer to an ended run are `conflict` with `details.reason` `already_answered` and `run_ended`.
+- `centurion.run.get` reads a run's state, step, outputs and pending gates in one request. What another program may rely on
+  is written down in [the run contract](docs/run-contract.md).
+- Workflow folders: each `[workflow_folder."<label>"]` table of `config.toml` names a folder of bundles that declares its
+  prefix in `workflows.json`. `centurion workflow list` shows the workflows and each problem (`--json` is
+  `centurion.workflows.v1`), `centurion workflow install` installs them, and `run start` and `delivery start` take a prefixed
+  name such as `acme/extract`. Two workflows with one name are both refused. With no such table, nothing changes. See
+  [the guide](docs/guides/workflow-folders.md).
+
 ## v0.3.0 (2026-12-23)
 
 The first release since v0.2.2. Workflows check, commit and take kept work

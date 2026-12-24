@@ -4,6 +4,7 @@
 // gave that actor. The runtime is the one `compose` builds, bound with `bind_review`, in this process; no model is called.
 #include <catch2/catch_test_macros.hpp>
 
+#include <sqlite3.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -14,6 +15,7 @@ import centurion.engine.capability;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.store.sqlite;
 import centurion.store;
 
 namespace {
@@ -22,6 +24,7 @@ namespace daemon = centurion::daemon;
 namespace engine = centurion::engine;
 namespace cap    = centurion::engine::capability;
 namespace json   = centurion::engine::json;
+namespace sqlite = centurion::engine::store::sqlite;
 namespace store  = centurion::store;
 namespace fs     = std::filesystem;
 
@@ -278,6 +281,12 @@ TEST_CASE("a reviewer workflow sends a batch on a run its root's principal owns;
   CHECK((**record).actor_id_ == actor_id);
   CHECK((**record).action_ == "comment");
   CHECK_FALSE((**record).principal_.has_value());
+  // The record says the action came from a workflow.
+  auto from = sqlite::statement{};
+  REQUIRE(from.prepare(writer.native_handle(), "select source = 'workflow' from action_records where record = 'spec_batch'")
+              .has_value());
+  REQUIRE(sqlite3_step(from.get()) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(from.get(), 0) == 1);
   CHECK((**record).state_ == store::action_state::delivered);
 
   // The target received the revise with ids only, and ends with it.

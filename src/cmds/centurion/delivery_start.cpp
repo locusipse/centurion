@@ -172,6 +172,10 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   if (auto refused = handlers::refuse_local(invocation, args.local_)) {
     return *refused;
   }
+  // Before the choices are checked, which reads the installed bundle's grants.
+  if (auto refused = load_named_workflow(invocation, args.bundle_)) {
+    return *refused;
+  }
   // The request key is made once, here, so the row of the start's choices and the run it starts name the same one.
   auto const by_daemon = handlers::through_daemon(invocation, args.local_);
   auto const key       = args.key_ ? std::string{*args.key_} : engine::crypto::random_hex_token();

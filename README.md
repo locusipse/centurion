@@ -88,6 +88,8 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Engine dependency](docs/engine.md) | The engine pin and how it builds |
 | [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
+| [Workflow folders](docs/guides/workflow-folders.md) | Listing folders of workflows and starting one by its prefixed name |
+| [The run contract](docs/run-contract.md) | What another program relies on to start, read, follow and answer a run over the daemon's socket |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |

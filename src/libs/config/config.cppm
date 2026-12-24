@@ -47,6 +47,11 @@ public:
   /// @param table The table's name.
   auto declare(std::string_view table) -> bool;
 
+  /// Whether the table is there: its header was written, or a key was added to it.
+  /// @param table The table's name.
+  /// @return Whether it is.
+  [[nodiscard]] auto declared(std::string_view table) const -> bool;
+
   /// The names of the tables written as `[parent."name"]`, in order.
   /// @param parent The table's bare name.
   /// @return The decoded names.
