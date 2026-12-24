@@ -91,7 +91,7 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
-| [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, scorers, recordings, replayed and live runs |
+| [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, checks, scorers, a starting template, recordings, replayed and live runs |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications (a maintainers' record: it needs an unpublished guest image) |
 | [Run the agent activity](docs/guides/agent-activity.md) | Granting, running, inspecting and cleaning up `centurion.agent@1`, `@2` and `@3`: Claude Code, Codex, commands and a worktree per call |
 | [Link a pull-request check to Explorer](docs/guides/explorer-link.md) | The `explorer-link` composite action (a maintainers' record: it needs a hosted Explorer deployment) |
