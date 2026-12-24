@@ -204,7 +204,7 @@ local reply = wf.model({
 return workflow.complete(json.encode({ outcome = reply.outcome, colour = reply.structured and reply.structured.colour or "none" }))
 )lua"};
 
-/// An eval of the ask bundle: three cases, a pass scorer and a score with a threshold.
+/// An eval of the ask bundle: three cases, a check and a scorer with a threshold.
 auto ask_eval(std::string_view extra = "", std::string_view note = "") -> std::string {
   return std::format(R"lua(
 return {{
@@ -213,8 +213,10 @@ return {{
     {{ name = "second", input = {{ scenario = "turn-answer", tag = "PLANTED-TAG-2" }}, expect = "teal" }},
     {{ name = "third", input = {{ scenario = "turn-answer", tag = "PLANTED-TAG-3" }}, expect = "teal" }},
   }},
-  scorers = {{
+  checks = {{
     colour = function(case, output) return output.colour == case.expect, "{}" end,
+  }},
+  scorers = {{
     outcome = function(case, output) return output.outcome == "completed" and 1.0 or 0.0 end,
   }},
   thresholds = {{ outcome = 0.5 }},
@@ -252,7 +254,7 @@ return {
     { name = "two", input = { n = 2 }, expect = 4 },
     { name = "three", input = { n = 3 }, expect = 6 },
   },
-  scorers = {
+  checks = {
     exact = function(case, output) return output.doubled == case.expect end,
   },
 }
@@ -363,7 +365,7 @@ return {
     { name = "right", input = { n = 2 }, expect = 4 },
     { name = "wrong", input = { n = 3 }, expect = 7 },
   },
-  scorers = { exact = function(case, output) return output.doubled == case.expect, "wanted " .. case.expect end },
+  checks = { exact = function(case, output) return output.doubled == case.expect, "wanted " .. case.expect end },
 }
 )lua");
 
@@ -371,9 +373,12 @@ return {
     auto const result = tree.eval({"--out", "out", "ok"});
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 0);
-    CHECK(result.out_.contains("PASS"));
-    CHECK(result.out_.contains("  model calls: 0 real, 0 replayed;"));
-    CHECK(result.out_.contains("  tokens: in -, out -, cache read -, cache write -\n"));
+    CHECK(result.out_.contains("\u2713 two"));
+    CHECK(result.out_.contains("2 passed, 0 failed"));
+    // The file made no model call, so the report has no figures for them, and no run id without --verbose.
+    CHECK_FALSE(result.out_.contains("model calls"));
+    CHECK_FALSE(result.out_.contains("tokens"));
+    CHECK_FALSE(result.out_.contains("run "));
     auto const report = reported(tree, "out");
     CHECK(text_at(report, "/format") == "centurion.eval.v1");
     CHECK(text_at(report, "/mode") == "replay");
@@ -410,11 +415,15 @@ return {
   SECTION("a case that fails: exit 1, and the scorer's note is in the report") {
     auto const result = tree.eval({"--out", "out", "bad"});
     CHECK(result.code_ == 1);
-    CHECK(result.out_.contains("FAIL"));
+    CHECK(result.out_.contains("\u2717 wrong"));
     CHECK(result.out_.contains("wanted 7"));
+    // The note of a check that held stays out of the text report; the JSON report keeps it.
+    CHECK_FALSE(result.out_.contains("wanted 4"));
+    CHECK(result.out_.contains("1 passed, 1 failed"));
     auto const report = reported(tree, "out");
     CHECK(number_at(report, "/totals/passed") == 1);
     CHECK(number_at(report, "/totals/failed") == 1);
+    CHECK(text_at(report, "/evals/0/cases/0/scores/0/note") == "wanted 4");
     CHECK(text_at(report, "/evals/0/cases/1/verdict") == "fail");
     CHECK(text_at(report, "/evals/0/cases/1/scores/0/note") == "wanted 7");
   }
@@ -435,7 +444,8 @@ return {
     auto const result = tree.eval({"--out", "out", "scored"});
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 1);
-    CHECK(result.out_.contains("FAIL"));
+    CHECK(result.out_.contains("\u2717 far"));
+    CHECK(result.out_.contains("\u2717 nearness   0.01 (< 0.90)  near"));
     auto const report = reported(tree, "out");
     CHECK(number_at(report, "/totals/passed") == 1);
     CHECK(number_at(report, "/totals/failed") == 1);
@@ -452,7 +462,7 @@ return {
     CHECK(rows->at(1).content_.verdict_ == "fail");
     CHECK_FALSE(rows->at(1).content_.scores_.at(0).met_);
   }
-  SECTION("a case whose run does not complete is an error, and so is a scorer that raises") {
+  SECTION("a case whose run does not complete is an error, and so is a check that raises") {
     write_double(tree, "broken",
                  R"lua(
 return {
@@ -460,7 +470,7 @@ return {
     { name = "refused", input = { n = "not a number" } },
     { name = "raises", input = { n = 1 } },
   },
-  scorers = { exact = function(case, output) if case.name == "raises" then error("boom") end return true end },
+  checks = { exact = function(case, output) if case.name == "raises" then error("boom") end return true end },
 }
 )lua");
     auto const result = tree.eval({"--out", "out", "broken"});
@@ -503,7 +513,7 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
   SECTION("a file that names another bundle as its target is refused as invalid input") {
     write_double(
         tree, "other",
-        R"lua(return { target = { bundle = "../ok" }, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+        R"lua(return { target = { bundle = "../ok" }, cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end } })lua");
     auto const result = tree.eval({"--out", "out", "other"});
     CHECK(result.code_ == 2);
     CHECK(result.err_.contains("target.bundle is not supported"));
@@ -513,25 +523,25 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
   SECTION("a target that is not an activity string, or has another key") {
     write_double(
         tree, "plain",
-        R"lua(return { target = {}, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+        R"lua(return { target = {}, cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end } })lua");
     CHECK(tree.eval({"--out", "out", "plain"}).code_ == 2);
     write_double(
         tree, "extra",
-        R"lua(return { target = { activity = "centurion.read_file@1", bundle = "x" }, cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+        R"lua(return { target = { activity = "centurion.read_file@1", bundle = "x" }, cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end } })lua");
     CHECK(tree.eval({"--out", "out2", "extra"}).code_ == 2);
   }
   SECTION("a file with an unknown key, no scorer, or no case") {
     write_double(
         tree, "key",
-        R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end }, surprise = 1 })lua");
+        R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end }, surprise = 1 })lua");
     CHECK(tree.eval({"--out", "out", "key"}).code_ == 2);
     write_double(tree, "nosc", R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = {} })lua");
     CHECK(tree.eval({"--out", "out2", "nosc"}).code_ == 2);
-    write_double(tree, "nocase", R"lua(return { cases = {}, scorers = { x = function() return true end } })lua");
+    write_double(tree, "nocase", R"lua(return { cases = {}, checks = { x = function() return true end } })lua");
     CHECK(tree.eval({"--out", "out3", "nocase"}).code_ == 2);
     write_double(
         tree, "twice",
-        R"lua(return { cases = {{ name = "a", input = { n = 1 } }, { name = "a", input = { n = 2 } }}, scorers = { x = function() return true end } })lua");
+        R"lua(return { cases = {{ name = "a", input = { n = 1 } }, { name = "a", input = { n = 2 } }}, checks = { x = function() return true end } })lua");
     CHECK(tree.eval({"--out", "out4", "twice"}).code_ == 2);
   }
   SECTION("more than 64 cases is refused before anything starts") {
@@ -539,7 +549,7 @@ TEST_CASE("a usage error or an eval that does not load exits 2 before anything r
                  R"lua(
 local cases = {}
 for index = 1, 65 do cases[index] = { name = "case-" .. index, input = { n = index } } end
-return { cases = cases, scorers = { x = function() return true end } }
+return { cases = cases, checks = { x = function() return true end } }
 )lua");
     auto const result = tree.eval({"--out", "out", "many"});
     CHECK(result.code_ == 2);
@@ -580,7 +590,7 @@ return {
   target = { activity = "centurion.read_file@1" },
   grants = { { capability = "workspace.read", limits = { repository = "repo" } } },
   cases_from = { "cases/one.json", "cases/two.json" },
-  scorers = {
+  checks = {
     read = function(case, output)
       if case.expect == "none" then return output.outcome == "not_found" end
       return output.outcome == "read" and output.content == "Teal is the colour.\n"
@@ -688,7 +698,7 @@ return {
     { name = "first", input = { scenario = "turn-answer", tag = "one" } },
     { name = "second", input = { scenario = "turn-answer", tag = "two" } },
   },
-  scorers = {
+  checks = {
     judged = function(case, output)
       local reply = wf.model({
         vendor = "claude", model = "sonnet", effort = "low", deadline_ms = 60000, max_budget_usd = 0.4,
@@ -836,7 +846,7 @@ return {
     { name = "second", input = { scenario = "turn-answer", tag = "PLANTED-TAG-2" }, expect = "teal" },
     { name = "third", input = { scenario = "turn-answer", tag = "PLANTED-TAG-3" }, expect = "teal" },
   },
-  scorers = {
+  checks = {
     colour = function(case, output) return output.colour == case.expect, "PLANTED-NOTE" end,
     judged = function(case, output)
       local reply = wf.model({
@@ -1011,6 +1021,255 @@ TEST_CASE("the shipped evals pass replayed with no login, no key and no model", 
     CHECK(number_at(report, "/totals/passed") == 11);
     CHECK(number_at(report, "/totals/failed") == 0);
     CHECK(number_at(report, "/totals/errors") == 0);
+  }
+  CHECK(tree.daemon_untouched());
+}
+
+/// The eval the report tests share: a check that holds, a check that does not for the second case, and a score under its
+/// threshold for the same case. Its checks and scorer are named so that the report's order, checks before scorers and each by
+/// name, shows.
+constexpr auto report_eval = std::string_view{R"lua(
+local eval = { checks = {}, scorers = {} }
+
+eval.cases = {
+  { name = "right", input = { n = 2 }, expect = 4 },
+  { name = "wrong", input = { n = 3 }, expect = 7 },
+}
+
+-- This note is never shown: the check holds in both cases but the second, where `exact` fails first by name.
+function eval.checks.positive(case, output)
+  return output.doubled > 0, "the note of a check that held"
+end
+
+function eval.checks.exact(case, output)
+  return output.doubled == case.expect, "wanted " .. case.expect
+end
+
+function eval.scorers.near(case, output)
+  return math.min(output.doubled, case.expect) / math.max(output.doubled, case.expect), "off by " .. math.abs(output.doubled - case.expect)
+end
+eval.thresholds = { near = 0.9 }
+
+return eval
+)lua"};
+
+/// A report with the one figure that changes from run to run, the time, replaced.
+auto without_time(std::string text) -> std::string {
+  return std::regex_replace(text, std::regex{"   [0-9.]+(ms|s|m[0-9]{2}s)   "}, "   <time>   ");
+}
+
+TEST_CASE("a check passes or fails and a scorer scores: the wrong type is refused in words, and a name is used once",
+          "[eval][checks]") {
+  auto const tree = space{};
+
+  SECTION("a check and a scorer together, each kind in the report as it was") {
+    write_double(tree, "both", report_eval);
+    auto const result = tree.eval({"--out", "out", "both"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    auto const report = reported(tree, "out");
+    CHECK(size_at(report, "/evals/0/cases/1/scores") == 3);
+    // The checks run first, each kind by name.
+    CHECK(text_at(report, "/evals/0/cases/1/scores/0/name") == "exact");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/0/kind") == "pass");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/0/passed") == "false");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/1/name") == "positive");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/2/name") == "near");
+    CHECK(text_at(report, "/evals/0/cases/1/scores/2/kind") == "score");
+    CHECK(number_at(report, "/evals/0/cases/1/scores/2/threshold") == 0.9);
+  }
+  SECTION("a scorer alone, or a check alone, is an eval") {
+    write_double(tree, "scored",
+                 R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return 0.5 end } })lua");
+    CHECK(tree.eval({"--out", "out", "scored"}).code_ == 0);
+    write_double(tree, "checked",
+                 R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end } })lua");
+    CHECK(tree.eval({"--out", "out2", "checked"}).code_ == 0);
+  }
+  SECTION("a check that returns a number is an error that sends the author to scorers") {
+    write_double(tree, "number",
+                 R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return 0.5 end } })lua");
+    auto const result = tree.eval({"--out", "out", "number"});
+    CHECK(result.code_ == 1);
+    auto const report = reported(tree, "out");
+    CHECK(text_at(report, "/evals/0/cases/0/verdict") == "error");
+    CHECK(text_at(report, "/evals/0/cases/0/note").contains("scores belong in `scorers`"));
+    CHECK(result.out_.contains("scores belong in `scorers`"));
+  }
+  SECTION("a scorer that returns a boolean is an error that sends the author to checks") {
+    write_double(tree, "boolean",
+                 R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, scorers = { x = function() return true end } })lua");
+    auto const result = tree.eval({"--out", "out", "boolean"});
+    CHECK(result.code_ == 1);
+    auto const report = reported(tree, "out");
+    CHECK(text_at(report, "/evals/0/cases/0/verdict") == "error");
+    CHECK(text_at(report, "/evals/0/cases/0/note").contains("pass or fail belongs in `checks`"));
+  }
+  SECTION("a name is used once across both, thresholds name scorers, and an eval has something to run") {
+    write_double(
+        tree, "twice",
+        R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end }, scorers = { x = function() return 1 end } })lua");
+    auto const twice = tree.eval({"--out", "out", "twice"});
+    CHECK(twice.code_ == 2);
+    CHECK(twice.err_.contains("both a check and a scorer"));
+    write_double(
+        tree, "limit",
+        R"lua(return { cases = {{ name = "a", input = { n = 1 } }}, checks = { x = function() return true end }, thresholds = { x = 0.5 } })lua");
+    auto const limit = tree.eval({"--out", "out", "limit"});
+    CHECK(limit.code_ == 2);
+    CHECK(limit.err_.contains("thresholds name scorers"));
+    write_double(tree, "nothing", R"lua(return { cases = {{ name = "a", input = { n = 1 } }} })lua");
+    auto const nothing = tree.eval({"--out", "out", "nothing"});
+    CHECK(nothing.code_ == 2);
+    CHECK(nothing.err_.contains("at least one check or scorer"));
+  }
+  SECTION("32 checks and scorers together, and not one more") {
+    auto const many = [](int checks, int scorers) {
+      return std::format(R"lua(
+local checks, scorers = {{}}, {{}}
+for index = 1, {} do checks["check_" .. index] = function() return true end end
+for index = 1, {} do scorers["scorer_" .. index] = function() return 1 end end
+return {{ cases = {{{{ name = "a", input = {{ n = 1 }} }}}}, checks = checks, scorers = scorers }}
+)lua",
+                         checks, scorers);
+    };
+    write_double(tree, "full", many(20, 12));
+    CHECK(tree.eval({"--out", "out", "full"}).code_ == 0);
+    write_double(tree, "over", many(20, 13));
+    auto const over = tree.eval({"--out", "out2", "over"});
+    CHECK(over.code_ == 2);
+    CHECK(over.err_.contains("at most 32"));
+  }
+  SECTION("the regex table is there for a check to use") {
+    write_double(tree, "pattern",
+                 R"lua(return { cases = {{ name = "a", input = { n = 21 } }}, checks = {
+  digits = function(case, output) return regex.find(tostring(output.doubled), "^4[0-9]$") ~= nil, "42 has two digits" end,
+  plain = function(case, output) return regex.find("a.b", regex.escape(".")) ~= nil end,
+} })lua");
+    auto const result = tree.eval({"--out", "out", "pattern"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 0);
+  }
+  CHECK(tree.daemon_untouched());
+}
+
+TEST_CASE("the text report is one line for each case and the notes of what went wrong, and matches its saved output",
+          "[eval][report]") {
+  auto const tree = space{};
+  write_double(tree, "brief", report_eval);
+
+  SECTION("the default report") {
+    auto const result = tree.eval({"--out", "out", "brief"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(without_time(result.out_) == read(fs::path{CENTURION_EVAL_REPORTS} / "default.txt"));
+  }
+  SECTION("--verbose lists every check and score, the run ids and the report's path") {
+    auto const result = tree.eval({"--verbose", "--out", "out", "brief"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    auto const report = reported(tree, "out");
+    auto       text   = result.out_;
+    // The ids differ from run to run: name each by what it is, then compare with the saved output.
+    for (auto const& [pointer, name] :
+         {std::pair{"/evals/0/root_run_id", "<root>"}, std::pair{"/evals/0/cases/0/run_id", "<run-1>"},
+          std::pair{"/evals/0/cases/1/run_id", "<run-2>"}, std::pair{"/out", "<out>"}}) {
+      auto const value = text_at(report, pointer);
+      for (auto at = text.find(value); at != std::string::npos; at = text.find(value, at + std::string_view{name}.size())) {
+        text.replace(at, value.size(), name);
+      }
+    }
+    CHECK(without_time(text) == read(fs::path{CENTURION_EVAL_REPORTS} / "verbose.txt"));
+  }
+  SECTION("--json is the same report whatever --verbose says") {
+    auto const plain   = tree.eval({"--out", "out", "brief"}, true);
+    auto const verbose = tree.eval({"--verbose", "--out", "out2", "brief"}, true);
+    CHECK(text_at(parse(plain.out_), "/evals/0/cases/1/scores/0/name") ==
+          text_at(parse(verbose.out_), "/evals/0/cases/1/scores/0/name"));
+    CHECK(text_at(parse(plain.out_), "/format") == "centurion.eval.v1");
+  }
+  SECTION("the model-call figures come with a model call, and only then") {
+    write_ask(tree);
+    auto const live = tree.eval({"--live", "--update", "--max-usd", "1", "--out", "live", "ask"});
+    CHECK(live.code_ == 0);
+    auto const replayed = tree.eval({"--out", "replayed", "ask"});
+    INFO(replayed.out_ << replayed.err_);
+    CHECK(replayed.code_ == 0);
+    CHECK(replayed.out_.contains("  model calls: 0 real, 3 replayed; latency p50"));
+    CHECK(replayed.out_.contains("  tokens: in "));
+  }
+  CHECK(tree.daemon_untouched());
+}
+
+TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example check fails with a message to replace it",
+          "[eval][new]") {
+  auto const tree = space{};
+
+  SECTION("the file is named after the entry, has the sections, and the bundle's required input") {
+    write_double(tree, "doubling", std::string{"return { }"});
+    fs::remove(tree.path("doubling/main_eval.lua"));
+    auto const made = tree.eval({"--new", "doubling"});
+    INFO(made.out_ << made.err_);
+    CHECK(made.code_ == 0);
+    CHECK(made.out_.contains("doubling/main_eval.lua"));
+    auto const text = read(tree.path("doubling/main_eval.lua"));
+    CHECK(text.contains("-- Eval: the double-it bundle."));
+    CHECK(text.contains("-- GRANTS: the bundle's, unless named here."));
+    CHECK(text.contains("-- CASES"));
+    CHECK(text.contains("-- CHECKS"));
+    CHECK(text.contains("{ name = \"example\", input = { n = 0 } }"));
+    CHECK(text.contains("function eval.checks.replace_me(case, output)"));
+
+    // It loads, and its example check fails with the message.
+    auto const ran = tree.eval({"--out", "out", "doubling"});
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 1);
+    CHECK(ran.out_.contains("✗ replace_me   replace this example check with one that tests the bundle's output"));
+    auto const report = reported(tree, "out");
+    CHECK(text_at(report, "/evals/0/cases/0/verdict") == "fail");
+    CHECK(text_at(report, "/evals/0/cases/0/scores/0/note") ==
+          "replace this example check with one that tests the bundle's output");
+  }
+  SECTION("each kind of required input gets a value of its type, and the file loads") {
+    tree.write(
+        "kinds/bundle.json",
+        R"({"schema_version":1,"name":"kinds","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+        R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"a":"string","b":"number","c":"boolean","d":"object","e":"array","end":"any"}},)"
+        R"("authorized_principals":["local"]})");
+    tree.write("kinds/main.lua", R"lua(return workflow.complete(json.encode({ ok = true })))lua");
+    CHECK(tree.eval({"--new", "kinds"}).code_ == 0);
+    auto const text = read(tree.path("kinds/main_eval.lua"));
+    CHECK(text.contains(
+        R"(input = { a = "example", b = 0, c = false, d = json.object({}), e = json.array({}), ["end"] = "example" })"));
+    auto const ran = tree.eval({"--out", "out", "kinds"});
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 1);
+    CHECK(text_at(reported(tree, "out"), "/evals/0/cases/0/verdict") == "fail");
+  }
+  SECTION("a file that is there is never overwritten") {
+    write_double(tree, "doubling", doubling_eval);
+    auto const before = read(tree.path("doubling/main_eval.lua"));
+    auto const again  = tree.eval({"--new", "doubling"});
+    CHECK(again.code_ == 2);
+    CHECK(again.err_.contains("exists already"));
+    CHECK(read(tree.path("doubling/main_eval.lua")) == before);
+  }
+  SECTION("a folder with no bundle, or none at all, is refused and nothing is written") {
+    tree.write("empty/notes.txt", "x");
+    auto const empty = tree.eval({"--new", "empty"});
+    CHECK(empty.code_ == 2);
+    CHECK(empty.err_.contains("holds no bundle"));
+    CHECK_FALSE(fs::exists(tree.path("empty/main_eval.lua")));
+    CHECK(tree.eval({"--new", "nowhere"}).code_ == 2);
+    CHECK_FALSE(fs::exists(tree.path("nowhere")));
+  }
+  SECTION("it takes no other option and no package") {
+    write_double(tree, "doubling", std::string{"return { }"});
+    fs::remove(tree.path("doubling/main_eval.lua"));
+    CHECK(tree.eval({"--new", "doubling", "--live"}).code_ == 2);
+    CHECK(tree.eval({"--new", "doubling", "--verbose"}).code_ == 2);
+    CHECK(tree.eval({"--new", "doubling", "doubling"}).code_ == 2);
+    CHECK_FALSE(fs::exists(tree.path("doubling/main_eval.lua")));
   }
   CHECK(tree.daemon_untouched());
 }

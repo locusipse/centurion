@@ -155,10 +155,12 @@ option eval --concurrency
 option eval --live
 option eval --max-usd
 option eval --model
+option eval --new
 option eval --out
 [retired] option eval --packages
 option eval --run
 option eval --update
+option eval --verbose
 option gate approve --gate
 option gate approve --key
 option gate approve --local

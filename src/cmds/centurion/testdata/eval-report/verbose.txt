@@ -1,0 +1,16 @@
+brief/main                                    replay
+  run <root>
+
+  ✓ right                                        3/3
+      run <run-1>
+      ✓ exact
+      ✓ positive
+      ✓ near   1.00 (>= 0.90)
+  ✗ wrong                                        1/3
+      run <run-2>
+      ✗ exact   wanted 7
+      ✓ positive
+      ✗ near   0.86 (< 0.90)  off by 1
+
+  1 passed, 1 failed   <time>   $0.00
+report: <out>/report.json
