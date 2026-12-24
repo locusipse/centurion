@@ -85,7 +85,8 @@ TEST_CASE("A Codex call's argv has its fixed order", "[host][agent_contract][cod
       "skills.bundled.enabled=false"};
   for (auto const feature : {"apps", "plugins", "remote_plugin", "plugin_sharing", "skill_mcp_dependency_install", "browser_use",
                              "browser_use_external", "browser_use_full_cdp_access", "in_app_browser", "computer_use",
-                             "image_generation", "hooks", "multi_agent", "daemon_auto_start", "external_agent_memory_import"}) {
+                             "image_generation", "hooks", "multi_agent", "daemon_auto_start", "external_agent_memory_import",
+                             "statsig_gates"}) {
     expected.emplace_back("--disable");
     expected.emplace_back(feature);
   }

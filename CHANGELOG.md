@@ -14,6 +14,8 @@ What changed in each tagged release of this repository, newest first.
   has no directory for its home fails with `home_unavailable`. An agent call's sandbox denies another run's `.home` as it
   denies its worktree. The network is still open, and other variables in `env.pass`, such as `SSH_AUTH_SOCK`, are still the
   grant author's choice.
+- Every Codex call also turns off `statsig_gates`, so no remote feature gates are loaded and no Statsig events are sent;
+  Codex 0.180.0, which has that feature, is now the lowest version the runner accepts (it was 0.179.0).
 
 ## v0.3.0 (2026-12-23)
 
