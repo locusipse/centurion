@@ -432,6 +432,19 @@ fi
 # every file but the last when the diff changes two or more; a transcript that asks to "Revise the summary" is answered with
 # every file. Paths must hold no space or quote.
 if [ "$from" = stdin ] && case "$last" in *"@turn:"*) false ;; *"diff --git "*) true ;; *) false ;; esac; then
+  # A test's own file lists, when FAKE_CLAUDE_FILES is a directory: `first` for a summary or a revision, `again` for one the
+  # workflow sent back for the files it left out, each a JSON array. The sent-back prompt is kept in `asked`.
+  if [ -d "$FAKE_CLAUDE_FILES" ]; then
+    list=$FAKE_CLAUDE_FILES/first
+    case "$last" in
+    *"leaves out these changed files"*)
+      list=$FAKE_CLAUDE_FILES/again
+      printf '%s' "$last" >"$FAKE_CLAUDE_FILES/asked"
+      ;;
+    esac
+    emit_structured "{\"answer\":{\"summary\":\"Changes files.\",\"files\":$(cat "$list")},\"tool_calls\":null}"
+    exit 0
+  fi
   files=$(printf '%s\n' "$last" | sed -n 's/^diff --git a\/\([^ ]*\) b\/.*$/\1/p')
   count=$(printf '%s\n' "$files" | grep -c .)
   shown=$files
