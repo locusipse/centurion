@@ -1201,6 +1201,103 @@ TEST_CASE("the text report is one line for each case and the notes of what went 
   CHECK(tree.daemon_untouched());
 }
 
+TEST_CASE("a reader of centurion.eval.v1 written before checks existed still reads --json", "[eval][report][compat]") {
+  auto const tree = space{};
+  write_double(tree, "brief", report_eval);
+  auto const result = tree.eval({"--out", "out", "brief"}, true);
+  INFO(result.out_ << result.err_);
+  auto const report = parse(result.out_);
+
+  // Every field the report had, with the kind of value it had: a reader that took one of these before reads it now.
+  auto const kind_of = [&](std::string_view pointer) -> std::string {
+    auto const value = report.root().at_pointer(pointer);
+    INFO(pointer);
+    REQUIRE(value.has_value());
+    switch (value->type()) {
+    case json::value_type::object:
+      return "object";
+    case json::value_type::array:
+      return "array";
+    case json::value_type::string:
+      return "string";
+    case json::value_type::boolean:
+      return "boolean";
+    case json::value_type::null:
+      return "null";
+    default:
+      return "number";
+    }
+  };
+  using fields      = std::vector<std::pair<std::string_view, std::string_view>>;
+  auto const expect = [&](fields const& list) {
+    for (auto const& [pointer, kind] : list) {
+      CHECK(kind_of(pointer) == kind);
+    }
+  };
+  expect({{"/format", "string"},
+          {"/mode", "string"},
+          {"/models", "object"},
+          {"/out", "string"},
+          {"/ceiling_usd", "null"},
+          {"/estimate_usd", "null"},
+          {"/spent_usd", "number"},
+          {"/overrun_usd", "number"},
+          {"/totals/evals", "number"},
+          {"/totals/cases", "number"},
+          {"/totals/passed", "number"},
+          {"/totals/failed", "number"},
+          {"/totals/errors", "number"},
+          {"/totals/skipped", "number"},
+          {"/evals", "array"},
+          {"/exit", "number"}});
+  expect({{"/evals/0/name", "string"},
+          {"/evals/0/file", "string"},
+          {"/evals/0/directory", "string"},
+          {"/evals/0/root_run_id", "string"},
+          {"/evals/0/status", "string"},
+          {"/evals/0/error", "null"},
+          {"/evals/0/eval_sha256", "string"},
+          {"/evals/0/case_files", "object"},
+          {"/evals/0/recordings/sha256", "null"},
+          {"/evals/0/recordings/written", "null"},
+          {"/evals/0/recordings/note", "null"},
+          {"/evals/0/counts/total", "number"},
+          {"/evals/0/counts/passed", "number"},
+          {"/evals/0/counts/failed", "number"},
+          {"/evals/0/counts/errors", "number"},
+          {"/evals/0/counts/skipped", "number"},
+          {"/evals/0/spent_usd", "number"},
+          {"/evals/0/ceiling_usd", "null"},
+          {"/evals/0/overrun_usd", "number"},
+          {"/evals/0/estimate_usd", "null"},
+          {"/evals/0/metrics/calls", "number"},
+          {"/evals/0/metrics/replayed_calls", "number"},
+          {"/evals/0/metrics/tokens", "object"},
+          {"/evals/0/metrics/cost_usd", "number"},
+          {"/evals/0/metrics/latency_ms", "object"},
+          {"/evals/0/cases", "array"}});
+  // A case: its name, verdict, run, note and scores. The pass outcomes are a check's, and the score is a scorer's.
+  expect({{"/evals/0/cases/1/name", "string"},
+          {"/evals/0/cases/1/verdict", "string"},
+          {"/evals/0/cases/1/run_id", "string"},
+          {"/evals/0/cases/1/note", "null"},
+          {"/evals/0/cases/1/scores", "array"},
+          {"/evals/0/cases/1/scores/0/name", "string"},
+          {"/evals/0/cases/1/scores/0/kind", "string"},
+          {"/evals/0/cases/1/scores/0/passed", "boolean"},
+          {"/evals/0/cases/1/scores/0/met", "boolean"},
+          {"/evals/0/cases/1/scores/0/note", "string"},
+          {"/evals/0/cases/1/scores/2/name", "string"},
+          {"/evals/0/cases/1/scores/2/kind", "string"},
+          {"/evals/0/cases/1/scores/2/score", "number"},
+          {"/evals/0/cases/1/scores/2/threshold", "number"},
+          {"/evals/0/cases/1/scores/2/met", "boolean"},
+          {"/evals/0/cases/1/scores/2/note", "string"}});
+  CHECK(text_at(report, "/evals/0/cases/1/scores/0/kind") == "pass");
+  CHECK(text_at(report, "/evals/0/cases/1/scores/2/kind") == "score");
+  CHECK(result.out_ == read(tree.path("out") / "report.json"));
+}
+
 TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example check fails with a message to replace it",
           "[eval][new]") {
   auto const tree = space{};
@@ -1229,6 +1326,18 @@ TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example
     CHECK(text_at(report, "/evals/0/cases/0/verdict") == "fail");
     CHECK(text_at(report, "/evals/0/cases/0/scores/0/note") ==
           "replace this example check with one that tests the bundle's output");
+  }
+  SECTION("a contract with no required field gets an empty object, and the file loads") {
+    tree.write(
+        "bare/bundle.json",
+        R"({"schema_version":1,"name":"bare","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+        R"("input_contract":{"schema_version":1,"additional_properties":false,"required":{}},"authorized_principals":["local"]})");
+    tree.write("bare/main.lua", R"lua(return workflow.complete(json.encode({ ok = true })))lua");
+    CHECK(tree.eval({"--new", "bare"}).code_ == 0);
+    CHECK(read(tree.path("bare/main_eval.lua")).contains("input = json.object({}) }"));
+    auto const ran = tree.eval({"--out", "out", "bare"});
+    INFO(ran.out_ << ran.err_);
+    CHECK(text_at(reported(tree, "out"), "/evals/0/cases/0/verdict") == "fail");
   }
   SECTION("each kind of required input gets a value of its type, and the file loads") {
     tree.write(

@@ -842,7 +842,11 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   result.eval_sha256_       = each.sha256_;
   result.case_files_        = each.case_files_;
   result.recordings_sha256_ = each.recordings_sha256_;
-  auto const fail           = [&](std::string message) {
+  auto const timed          = [&] {
+    result.duration_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+  };
+  auto const fail = [&](std::string message) {
+    timed();
     result.status_  = "not_started";
     result.failure_ = std::move(message);
     for (auto const& entry : each.cases_) {
@@ -854,9 +858,6 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
     }
     verdict_count(result);
     return result;
-  };
-  auto const timed = [&] {
-    result.duration_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
   };
   if (auto written = write_bundles(directory / "bundles", each, principal, each.grants_); !written) {
     return fail(written.error());
@@ -1376,7 +1377,7 @@ local eval = {{ checks = {{}} }}
 -- CASES
 -- A case is a name and the input the bundle requires; any other field is for the checks to read.
 eval.cases = {{
-  {{ name = "example", input = {{ {} }} }},
+  {{ name = "example", input = {} }},
 }}
 
 -- CHECKS
@@ -1389,7 +1390,7 @@ end
 
 return eval
 )lua",
-                     name, *input, example_check_message);
+                     name, input->empty() ? "json.object({})" : std::format("{{ {} }}", *input), example_check_message);
 }
 
 /// `centurion eval --new DIR`: writes `<entry>_eval.lua` beside the bundle in @p directory, and nothing else.

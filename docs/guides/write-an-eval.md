@@ -158,7 +158,7 @@ tokens (input, output, cache read and cache write; `-` where the vendor reported
 none).
 
 ```text
-brief                                         replay
+brief/main                                    replay
 
   ✓ one-record                                   5/5
   ✗ first-batch                                  4/5

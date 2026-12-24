@@ -8,7 +8,7 @@ What changed in each tagged release of this repository, newest first.
   score from 0 to 1 and is where a model judges. An eval has at least one of the two, at most 32 of both together, and a name
   is used once across them. Both may return a note. A check that returns a number is refused with a message that says scores
   belong in `scorers`, and a scorer that returns a boolean with one that says pass or fail belongs in `checks`; the case is an
-  `error`. **Breaking:** a scorer that returned a boolean now fails its case, so move it to `checks`. `thresholds` name
+  `error`. **Breaking:** a scorer that returns a boolean, or a check that returns a number, makes its case an `error`, so move a boolean scorer to `checks`. `thresholds` name
   scorers only. The three evals that ship moved to `checks` where they return booleans, with their recordings unchanged. The
   records and `centurion.eval.v1` keep their fields: a check is kind `pass` and a scorer kind `score`.
 - The text report of `centurion eval` is shorter: a header line with the eval's name and mode, one line for each case with how
@@ -22,7 +22,6 @@ What changed in each tagged release of this repository, newest first.
   bundle and never overwrites a file.
 - The Lua reference no longer says the sandbox has no string patterns: it has no `string.find`, `string.match`, `string.gmatch`
   or `string.gsub`, but `regex` (RE2) is there, and the reference says so.
-
 - `process.exec` gives each root run its own `HOME`: the directory `<worktrees>/<root run id>.home`, beside the run's worktree,
   made empty with mode 0700 at the run's first call and kept for its later ones, so caches a check writes there last for the
   run. It also sets `GIT_CONFIG_NOSYSTEM=1`. A command no longer sees the operator's `HOME`, so the operator's ssh keys, git
