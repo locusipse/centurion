@@ -8,16 +8,9 @@
 -- Run it replayed (no login, no key, no network): `centurion eval <this folder>`; it answers every turn from
 -- testdata/main_eval/recordings.jsonl.
 --
--- RECORDINGS FROM THE FAKES. testdata/main_eval/recordings.jsonl was made with `centurion eval --live --update` against the
--- repository's fake `claude` and `codex` (src/host/testdata/fake-claude and fake-codex), never against a model. The fakes
--- read the diff's `diff --git` lines and the first line it adds to each file: their first summary leaves out the last changed
--- file, their Codex check reports that file as missed when the diff changes two or more, and their revision names every file.
--- The real recordings come from an observed live run (`centurion eval --live --update --max-usd N`), which rewrites the
--- file from the models' own turns. It calls the models and costs money; run it deliberately.
---
--- LIVE RESULT, 2026-12-15: two of three cases passed on Claude Code and Codex. In `sine-model` the first summary left out
--- README.md and Codex did not report it missed, so the workflow did not revise. The recordings stay the fakes' until the
--- owner decides what that case should show (the maintainers track it).
+-- RECORDINGS FROM A LIVE RUN, 2026-12-24, on Claude Code (sonnet) and Codex: `centurion eval --live --update --max-usd N`
+-- made testdata/main_eval/recordings.jsonl. It calls the models and costs money; run it deliberately. Both models did well
+-- in it, so no recorded case has a revision or a summary sent back: the fakes of src/host/testdata cover those paths.
 
 -- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
 local function contains(text, needle)
@@ -76,8 +69,9 @@ return {
       return true, "every named file is in the diff"
     end,
     -- The summary states the facts of the change: in each group, one of its words.
+    -- Code quoted in backticks counts as its words: "return `hi`" states "return hi".
     states_the_change = function(case, output)
-      local text = string.lower(output.summary)
+      local text = regex.gsub(string.lower(output.summary), "`", "")
       for index, group in ipairs(case.mentions) do
         local found = false
         for _, word in ipairs(group) do

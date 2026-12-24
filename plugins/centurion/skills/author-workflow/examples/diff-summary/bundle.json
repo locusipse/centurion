@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "example-diff-summary",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
