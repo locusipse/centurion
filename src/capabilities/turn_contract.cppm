@@ -119,8 +119,8 @@ export [[nodiscard]] auto render_transcript(std::string_view messages_json) -> s
 /// @return The schema, minified, or nothing when the call needs none (no tools and no response schema).
 export [[nodiscard]] auto reply_schema(input const& call) -> std::optional<std::string>;
 
-/// The agent call that runs the turn: no tools, the reply schema, the transcript as the prompt, the author's system text
-/// and `turn_note`.
+/// The agent call that runs the turn: no tools, the reply schema, the transcript as the prompt, and as system text the
+/// author's, what each of the request's tools does and how to ask for one, and `turn_note`.
 /// @param call The validated input.
 /// @return The agent runner's input, version 2.
 export [[nodiscard]] auto agent_input(input const& call) -> agent_contract::input;

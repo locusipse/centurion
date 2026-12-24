@@ -9,15 +9,8 @@
 -- testdata/main_eval/recordings.jsonl. A `workspace.read` grant needs a git work tree and a checked-in folder cannot hold a
 -- `.git`, so run `git init -q testdata/main_eval/repo` first (the test of this eval does, in a copy of the example).
 --
--- RECORDINGS FROM THE FAKES. testdata/main_eval/recordings.jsonl was made with `centurion eval --live --update` against the
--- repository's fake `claude` (src/host/testdata/fake-claude), never against a model: the fake asks for the file a question
--- names and answers from the wording of the question, as a model would. The real recordings come from an observed live run
--- (`centurion eval --live --update --max-usd N`), which rewrites the file from the model's own turns. It calls the
--- model and costs money; run it deliberately.
---
--- LIVE RESULT, 2026-12-15: both cases failed on Claude Code (claude-sonnet-5-5). The model tried to call `read_file` as a
--- tool of its own instead of returning it in the reply's `tool_calls`, read nothing and said it could not answer. The
--- recordings stay the fakes' until that is fixed (the maintainers track it); a live run then refreshes them.
+-- RECORDINGS FROM A LIVE RUN, 2026-12-24, on Claude Code (sonnet): `centurion eval --live --update --max-usd N` made
+-- testdata/main_eval/recordings.jsonl. It calls the model and costs money; run it deliberately.
 
 -- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
 local function contains(text, needle)
