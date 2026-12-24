@@ -2,13 +2,13 @@
 /// @brief The `process.exec` capability: runs one granted command in the run's worktree.
 ///
 /// Centurion's implementation of the engine's capability interface over the supervisor. It enforces the grant on every
-/// call, builds the child's environment from the grant and nothing else, and runs the blocking supervisor on a thread
-/// of its own for each call, so that nothing blocks the Lua home thread. It is not a sandbox: a granted command is
+/// call, builds the child's environment from the grant plus two variables of its own, and runs the blocking supervisor on
+/// a thread of its own for each call, so that nothing blocks the Lua home thread. It is not a sandbox: a granted command is
 /// trusted with the host.
 ///
-/// Every call's environment also has `HOME`, the root run's own directory beside its worktree (made empty with mode 0700 on the
-/// run's first call, kept for its later ones), and `GIT_CONFIG_NOSYSTEM=1`. A grant names neither, so a command never reaches
-/// the operator's keys, git configuration, credential helpers or logins.
+/// The two variables are `HOME`, the root run's own directory beside its worktree (made empty with mode 0700 on the run's
+/// first call, kept for its later ones), and `GIT_CONFIG_NOSYSTEM=1`. A grant names neither, so a command never reaches
+/// the operator's keys, git configuration, credential helpers or logins through them.
 export module centurion.process.exec;
 
 import std;

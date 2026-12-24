@@ -118,12 +118,13 @@ whole when any part is refused. The sandbox of a call with commands also lists
 in its `filesystem.denyRead` the directory that holds the root runs' state
 stores (below) and, as the call starts, each entry of the worktrees directory
 that belongs to another run (its root worktree, the worktrees of its isolated
-calls, its lock file and the `HOME` its commands of `process.exec` have; what a run holds begins with its root run's id), so a
-command reads no other run's kept work; a run's own entries stay readable, and
-a worktree another run makes after the call started is not in the list. This
-key has not been seen against a live Claude Code. A Codex call whose worktree is read-only gets a
-note too: a command that writes, such as a test run, fails there because of
-the sandbox, not because of the code. Every
+calls, its lock file and the `HOME` its `process.exec` commands have; what a
+run holds begins with its root run's id), so a command reads no other run's
+kept work; a run's own entries stay readable. The run's `HOME` is made with
+its worktree, but an entry another run makes after the call started is not in
+the list. This key has not been seen against a live Claude Code. A Codex call
+whose worktree is read-only gets a note too: a command that writes, such as a
+test run, fails there because of the sandbox, not because of the code. Every
 call's `--allowedTools` names only `Read(./**)` and `Edit(./**)`, the path rules
 Claude Code matches; `Write` is covered by the `Edit` rule.
 

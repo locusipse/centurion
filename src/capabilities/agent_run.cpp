@@ -530,6 +530,11 @@ auto prepare_locked(scope const& where, agent_contract::limits const& granted, o
   if (!commit_id(head)) {
     return std::unexpected(reason::worktree_failed);
   }
+  // The `HOME` of the run's `process.exec` commands is made with the worktree, empty and private, so a call of another run
+  // that starts later lists it and denies it, as it does the worktree, however late the run's first command makes use of it.
+  if (!make_private(place.worktrees_ / (where.root_run_id_ + ".home"))) {
+    return std::unexpected(reason::worktree_failed);
+  }
   return worktree{path, *head, false, *expected_real};
 }
 

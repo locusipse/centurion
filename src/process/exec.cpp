@@ -203,7 +203,9 @@ auto run_home(fs::path const& worktree) -> std::expected<fs::path, cap::capabili
     if (fs::create_directories(home.parent_path(), error); error) {
       return failed(std::format("cannot make {}: {}", home.parent_path().string(), error.message()));
     }
-    ::chmod(home.parent_path().c_str(), 0700);
+    if (::chmod(home.parent_path().c_str(), 0700) != 0) {
+      return failed(std::format("cannot make {} private: {}", home.parent_path().string(), std::strerror(errno)));
+    }
   }
   if (::mkdir(home.c_str(), 0700) != 0 && errno != EEXIST) {
     return failed(std::format("cannot make the run's home {}: {}", home.string(), std::strerror(errno)));

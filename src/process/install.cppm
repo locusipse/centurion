@@ -45,7 +45,9 @@ export [[nodiscard]] auto commit_result_schema_digest() -> std::string;
 /// @param registry The registry the options serve. It must be the registry in `options.extensions_`.
 /// @param options The runtime composition to extend.
 /// @param exec How `process.exec` is built. A runtime that evaluates runs sets `worktree_for_root_run_` (the host's
-///        `worktree_resolver`), or a grant of `worktree: {"root_run": true, ...}` fails every call.
+///        `worktree_resolver`), or every call fails with `home_unavailable`: the run's `HOME` is made beside the place the
+///        resolver names, whichever form the grant's worktree takes, and a grant of `worktree: {"root_run": true, ...}`
+///        needs the resolver for the worktree itself.
 /// @return Success, or the registry's refusal. On failure the options are unchanged.
 export [[nodiscard]] auto install(engine::extension::registry& registry, engine::runtime::runtime_options& options,
                                   exec::options exec = {}) -> std::expected<void, engine::extension::error>;

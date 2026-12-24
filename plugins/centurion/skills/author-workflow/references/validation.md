@@ -425,6 +425,12 @@ Rules for the author and the reviewer:
   start one, so a reviewer rejects such a grant. Do not name `ANTHROPIC_*`,
   `CLAUDE_*`, `OPENAI_*` or `CODEX_*` variables, and do not put a secret in
   the input: the engine records input verbatim.
+- **Do not pass the operator's tool configuration back in.** `process.exec`
+  gives every command its own empty `HOME` so that git, `gh` and ssh find none
+  of the operator's configuration. A grant that passes `XDG_CONFIG_HOME`,
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT` or `GIT_CONFIG_KEY_*`,
+  `GIT_SSH_COMMAND`, `GH_CONFIG_DIR` or `SSH_AUTH_SOCK` hands the command that
+  configuration or the agent again, and a reviewer rejects it.
 - **Grants are reviewed before admission.** Put the full `process.exec` block
   in the handoff, with the reason for each program, environment name and
   ceiling. The operator reviews it before the run is admitted.

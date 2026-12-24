@@ -565,6 +565,21 @@ TEST_CASE("each root run has its own private HOME, kept between its calls", "[pr
   }
 }
 
+TEST_CASE("git run by a command reads no configuration of the host", "[process][exec][home]") {
+  auto const git = fs::path{"/usr/bin/git"};
+  if (!fs::exists(git)) {
+    SKIP("no /usr/bin/git on this machine");
+  }
+  auto const dir    = tree{};
+  auto const result = run(R"({"argv":[)" + quote(git.string()) + R"(,"config","--show-origin","--list"]})",
+                          grant(dir.worktree(), {}, "600000", "1048576", {git.string()}));
+  REQUIRE(result.has_value());
+  INFO(text(*result, "stderr"));
+  CHECK(number(*result, "/exit_status") == 0);
+  // No system, global or user file: the system file is ignored and the user's are looked for in the run's empty home.
+  CHECK(text(*result, "stdout").empty());
+}
+
 TEST_CASE("a secret is scrubbed from both streams, in the value and in the record", "[process][exec]") {
   auto const dir    = tree{};
   auto const secret = host_variable{"CENTURION_PROCESS_TEST_TOKEN", "hunter2-hunter2"};
@@ -899,4 +914,43 @@ TEST_CASE("a root-run worktree that is not a work tree of the repository is work
     host.paths_[std::string{second_run}] = dir.root() / "wt";
     refused(host.call(second_run, limits), "worktree_mismatch");
   }
+}
+
+TEST_CASE("a root-run grant gives each run its own HOME beside its worktree", "[process][exec][worktree][home]") {
+  auto const dir  = tree{};
+  auto const repo = linked_repository{dir.root() / "repo"};
+  auto       host = resolving{};
+  auto const wt1  = dir.root() / "state/one";
+  auto const wt2  = dir.root() / "state/two";
+  repo.add(wt1, "one");
+  repo.add(wt2, "two");
+  host.paths_[std::string{first_run}]  = wt1;
+  host.paths_[std::string{second_run}] = wt2;
+  auto const limits                    = root_run_grant(repo.repository());
+  auto const home_line                 = [](cap::call_outcome const& outcome) {
+    REQUIRE(outcome.has_value());
+    auto const seen = lines(text(*outcome, "stdout"));
+    auto const home = std::ranges::find_if(seen, [](std::string const& line) { return line.starts_with("HOME="); });
+    REQUIRE(home != seen.end());
+    CHECK(seen.contains("GIT_CONFIG_NOSYSTEM=1"));
+    return *home;
+  };
+
+  auto const one = host.call(first_run, limits, {"--print-env", "--write-home", "note", "one"});
+  CHECK(home_line(one) == "HOME=" + wt1.string() + ".home");
+  auto const two = host.call(second_run, limits, {"--print-env", "--read-home", "note"});
+  CHECK(home_line(two) == "HOME=" + wt2.string() + ".home");
+  CHECK_FALSE(fs::exists(wt2.string() + ".home/note"));
+  auto const again = host.call(first_run, limits, {"--read-home", "note"});
+  REQUIRE(again.has_value());
+  CHECK(text(*again, "stdout") == "one");
+  struct stat info{};
+  REQUIRE(::lstat((wt1.string() + ".home").c_str(), &info) == 0);
+  CHECK((info.st_mode & 07777) == 0700);
+
+  // A run whose worktree is not made yet has no home made either.
+  auto const third                                    = dir.root() / "state/three";
+  host.paths_["33333333-3333-4333-8333-333333333333"] = third;
+  refused(host.call("33333333-3333-4333-8333-333333333333", limits), "worktree_missing");
+  CHECK_FALSE(fs::exists(third.string() + ".home"));
 }
