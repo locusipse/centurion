@@ -8,8 +8,13 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `69d91c0` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `16d749e` (the engine's `main`). What the recent pins brought, newest first:
 
+- `16d749e`: [etcli-cpp](https://github.com/locusipse/etcli-cpp) v0.3.0, and the
+  engine's command templates take a tree by reference, so symbol names and
+  debug information no longer spell out the whole command tree. A tree must be
+  a constant with static storage, and a template here that forwards one must
+  take `auto const& Tree`.
 - `69d91c0`: the engine's `main` up to the merge of its telemetry change. Run
   and attempt lifecycle signals are taken from the store's commit point; the
   backlog gauges, the lease, recovery and pruning counters exist; a request is
