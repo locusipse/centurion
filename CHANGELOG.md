@@ -4,6 +4,10 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- The `centurion` program is smaller. Its symbol names held the whole command
+  tree, help text included, once for every function that used it; with
+  etcli-cpp v0.3.0 they only name the tree. Commands behave as before.
+
 ## v0.3.0 (2026-12-23)
 
 The first release since v0.2.2. Workflows check, commit and take kept work
