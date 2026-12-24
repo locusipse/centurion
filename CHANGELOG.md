@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- Every Codex call also turns off `statsig_gates`, so no remote feature gates are loaded and no events are logged;
+  Codex 0.180.0, which has that feature, is now the lowest version the runner accepts (it was 0.179.0).
+
 ## v0.3.0 (2026-12-23)
 
 The first release since v0.2.2. Workflows check, commit and take kept work
