@@ -2544,7 +2544,9 @@ class RunTest(unittest.TestCase):
             made = (next(worktrees.glob("*.calls")) / "made").read_text().split()
             self.assertEqual(len(made), 5)
             self.assertLess({path.name for path in calls}, set(made))
-            roots = [path for path in worktrees.iterdir() if path.is_dir() and not path.name.endswith(".calls")]
+            # Beside the root's worktree are its calls' worktrees and the run's own home.
+            roots = [path for path in worktrees.iterdir()
+                     if path.is_dir() and not path.name.endswith((".calls", ".home"))]
             self.assertEqual(len(roots), 1)
             self.assertFalse((roots[0] / "NEW.txt").exists())
 
