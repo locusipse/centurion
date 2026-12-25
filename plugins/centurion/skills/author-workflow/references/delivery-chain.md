@@ -258,7 +258,7 @@ answer` can settle a gate too, without a reason.
   happens in the run's worktree.
 - The agents' output, a secret included, is recorded verbatim in the effect log and the run history. The plan is also in
   Centurion's store, a file of mode 0600 that the engine does not read.
-- Gate approval is the owner's: a skill that watches the run relays, and never answers a gate.
+- The chain's gates are approvals: a delegated actor is refused. Gate approval is the owner's: a skill that watches the run relays, and never answers a gate.
 
 ## Check a candidate offline
 

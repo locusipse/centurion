@@ -178,7 +178,7 @@ TEST_CASE("a missing file is empty and an unreadable one names its path", "[conf
   auto const failed = cfg::read(bad);
   REQUIRE_FALSE(failed.has_value());
   CHECK(failed.error().starts_with(bad.string() + ":2: "));
-  CHECK(failed.error().contains("arrays are not supported"));
+  CHECK(failed.error().contains("the key 'database': arrays are not supported"));
   std::filesystem::remove_all(directory);
 }
 

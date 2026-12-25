@@ -180,6 +180,16 @@ auto action_entries(cmd::session& host) {
                                                   .key_    = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
                                                   .local_  = cmd::field<"--local">(call)};
                                             })),
+      etcli::on<"gate answer">(cmd::handle(host, &gate_answer,
+                                           [](auto const& call) {
+                                             return gate_answer_arguments{
+                                                 .target_ = cmd::field<"target">(call),
+                                                 .gate_   = some(cmd::given<"--gate">(call), cmd::field<"--gate">(call)),
+                                                 .reason_ = std::nullopt,
+                                                 .key_    = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
+                                                 .local_  = cmd::field<"--local">(call),
+                                                 .answer_ = cmd::field<"answer">(call)};
+                                           })),
       etcli::on<"gate reject">(cmd::handle(host, &gate_reject,
                                            [](auto const& call) {
                                              return gate_answer_arguments{
@@ -206,9 +216,10 @@ auto action_entries(cmd::session& host) {
                                                .name_ = cmd::field<"name">(call),
                                                .for_principal_ =
                                                    some(cmd::given<"--for-principal">(call), cmd::field<"--for-principal">(call)),
-                                               .bundle_ = some(cmd::given<"--bundle">(call), cmd::field<"--bundle">(call)),
-                                               .key_    = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
-                                               .local_  = cmd::field<"--local">(call)};
+                                               .acts_for_ = some(cmd::given<"--acts-for">(call), cmd::field<"--acts-for">(call)),
+                                               .bundle_   = some(cmd::given<"--bundle">(call), cmd::field<"--bundle">(call)),
+                                               .key_      = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
+                                               .local_    = cmd::field<"--local">(call)};
                                          })),
       etcli::on<"actor grant">(cmd::handle(host, &actor_grant,
                                            [](auto const& call) {
@@ -280,6 +291,11 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"run watch">(cmd::handle(host, &watch, [](auto const& call) { return run_argument{cmd::field<"run">(call)}; })),
       etcli::on<"run metrics">(
           cmd::handle(host, &run_metrics, [](auto const& call) { return run_argument{cmd::field<"run">(call)}; })),
+      etcli::on<"workflow">(cmd::group(host, "workflow")),
+      etcli::on<"workflow list">(cmd::handle(host, &workflow_list, [](auto const&) { return workflow_list_arguments{}; })),
+      etcli::on<"workflow install">(
+          cmd::handle(host, &workflow_install,
+                      [](auto const& call) { return workflow_install_arguments{.names_ = all(cmd::field<"name">(call))}; })),
       etcli::on<"delivery">(cmd::group(host, "delivery")),
       etcli::on<"delivery install">(
           cmd::handle(host, &delivery_install,
@@ -384,18 +400,19 @@ auto tool_entries(cmd::session& host) {
                                                                                  .count_guest_ = std::nullopt,
                                                                                  .green_guest_ = std::nullopt};
                                                   })),
-      etcli::on<"colours codex-interactive">(cmd::handle(
-          host, &colours_client<host::colours_live::client::codex_interactive>,
-          [](auto const& call) {
-            return colours_run_arguments{
-                .socket_         = cmd::field<"socket">(call),
-                .guest_          = cmd::field<"guest">(call),
-                .evidence_       = cmd::field<"evidence">(call),
-                .live_terminals_ = cmd::field<"--live-terminals">(call),
-                .all_tasks_      = cmd::field<"--all-tasks">(call),
-                .count_guest_    = some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
-                .green_guest_    = some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call))};
-          })),
+      etcli::on<"colours codex-interactive">(cmd::handle(host, &colours_client<host::colours_live::client::codex_interactive>,
+                                                         [](auto const& call) {
+                                                           return colours_run_arguments{
+                                                               .socket_         = cmd::field<"socket">(call),
+                                                               .guest_          = cmd::field<"guest">(call),
+                                                               .evidence_       = cmd::field<"evidence">(call),
+                                                               .live_terminals_ = cmd::field<"--live-terminals">(call),
+                                                               .all_tasks_      = cmd::field<"--all-tasks">(call),
+                                                               .count_guest_ = some(cmd::given<"--parallel-count-guest">(call),
+                                                                                    cmd::field<"--parallel-count-guest">(call)),
+                                                               .green_guest_ = some(cmd::given<"--parallel-green-guest">(call),
+                                                                                    cmd::field<"--parallel-green-guest">(call))};
+                                                         })),
 #endif
   };
 }
@@ -430,6 +447,47 @@ auto hold(cmd::reading_handler<Arguments, Reader>& handler, std::string_view hol
   holding_work<Arguments>::command_ = handler.run_;
   holding_work<Arguments>::holder_  = holder;
   handler.run_                      = &holding_work<Arguments>::run;
+}
+
+// `run start` of a prefixed name installs the workflow from its folder first; the engine's command is then called unchanged,
+// so a repeat with the same `--key` is the same request.
+template <typename Arguments> struct loading_workflow {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
+
+  static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
+    namespace handlers = engine::commands::handlers;
+    if (arguments.bundle_.contains('/')) {
+      // A start the daemon's presence refuses installs nothing.
+      if (auto refused = handlers::refuse_local(invocation, arguments.local_)) {
+        return *refused;
+      }
+      if (auto refused = load_named_workflow(invocation, arguments.bundle_)) {
+        return *refused;
+      }
+    }
+    return command_(invocation, arguments);
+  }
+};
+
+// Puts `loading_workflow` in front of `run start`.
+template <typename Arguments, typename Reader> auto load_first(cmd::reading_handler<Arguments, Reader>& handler) -> void {
+  loading_workflow<Arguments>::command_ = handler.run_;
+  handler.run_                          = &loading_workflow<Arguments>::run;
+}
+
+auto load_on_start(auto entries) {
+  std::apply(
+      [](auto&... entry) {
+        (
+            [](auto& each) {
+              if constexpr (std::remove_cvref_t<decltype(each)>::path() == std::string_view{"run start"}) {
+                load_first(each.handler_);
+              }
+            }(entry),
+            ...);
+      },
+      entries);
+  return entries;
 }
 
 // The paths of the engine's starts that may wait, and what each names itself in the work lock.
@@ -492,7 +550,7 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   auto const table =
       cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
                              hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
-                             hold_work<run_start_path>(cmd::run_entries(host)), cmd::interaction_entries(host),
+                             load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
                              daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
 }

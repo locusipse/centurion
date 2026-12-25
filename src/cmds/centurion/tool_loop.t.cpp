@@ -107,7 +107,9 @@ public:
     settings.codex_          = CENTURION_FAKE_CODEX;
     settings.worktrees_root_ = _root / "state/worktrees";
     settings.evidence_root_  = _root / "state/evidence";
-    settings.environment_    = {{"FAKE_CLAUDE_LOG", log().string()}, {"FAKE_CODEX_LOG", (_root / "codex.log").string()}};
+    settings.environment_    = {{"FAKE_CLAUDE_LOG", log().string()},
+                                {"FAKE_CODEX_LOG", (_root / "codex.log").string()},
+                                {"FAKE_CLAUDE_FILES", files().string()}};
     _options                 = centurion::host::runtime_options(_root / "centurion.db", _registry, settings);
     install();
   }
@@ -123,6 +125,16 @@ public:
   }
   [[nodiscard]] auto database() const -> fs::path {
     return _root / "centurion.db";
+  }
+  /// Where a test puts the file lists the fake claude answers a diff summary with.
+  [[nodiscard]] auto files() const -> fs::path {
+    return _root / "files";
+  }
+  /// Installs the diff-summary example as it is checked in.
+  auto install_diff_summary() const -> void {
+    auto const installed = cli({"bundle", "install", (fs::path{CENTURION_EXAMPLES} / "diff-summary").string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
   }
   /// A directory holding a Codex login, for `CODEX_HOME`.
   [[nodiscard]] auto codex_home() const -> fs::path {
@@ -691,5 +703,194 @@ TEST_CASE("a Codex turn, and one that ran a command of its own, each write one r
   CHECK(std::stod(text_at(metrics, "/models/0/cost_usd")) > 0.0);
   CHECK(text_at(metrics, "/models/0/cost_estimated_usd") == text_at(metrics, "/models/0/cost_usd"));
   CHECK(text_at(metrics, "/models/0/subscription_calls") == "0");
+#endif
+}
+
+namespace {
+
+// A rename, a deletion, a path with spaces, one Git quotes, a path that is the start of another, a binary file and a
+// change of mode: every form a changed file takes in a diff. The hunk's `--- ` line is a removed line, not a path.
+constexpr auto odd_diff = std::string_view{R"diff(diff --git a/src/old name.c b/src/new name.c
+similarity index 100%
+rename from src/old name.c
+rename to src/new name.c
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 1111111..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+--- a/not-a-file.txt
+diff --git "a/caf\303\251 \"x\".txt" "b/caf\303\251 \"x\".txt"
+index 1111111..2222222 100644
+--- "a/caf\303\251 \"x\".txt"
++++ "b/caf\303\251 \"x\".txt"
+@@ -1 +1 @@
+-one
++two
+diff --git a/src/foo b/src/foo
+new file mode 100644
+index 0000000..e69de29
+diff --git a/src/foo.c b/src/foo.c
+index 1111111..2222222 100644
+--- a/src/foo.c
++++ b/src/foo.c
+@@ -1 +1 @@
+-a
++b
+diff --git a/logo.png b/logo.png
+index 1111111..2222222 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/run me.sh b/run me.sh
+old mode 100644
+new mode 100755
+)diff"};
+
+constexpr auto every_file =
+    std::string_view{R"(["src/new name.c","gone.txt","café \"x\".txt","src/foo","src/foo.c","logo.png","run me.sh"])"};
+
+/// Runs the installed diff-summary example over `odd_diff`.
+auto summarise(loop_space const& space) -> outcome {
+  auto const home = scoped_environment{"CODEX_HOME", space.codex_home().string()};
+  auto       out  = engine::json::writer{};
+  out.begin_object().key("diff").value(odd_diff).end_object();
+  auto const input = out.finish();
+  REQUIRE(input.has_value());
+  return space.cli({"--json", "run", "start", "example-diff-summary", "--input", *input, "--wait", "--timeout", "60", "--local"});
+}
+
+} // namespace
+
+TEST_CASE("the diff-summary example sends a summary back until it names every changed file", "[tool_loop][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  space.install_diff_summary();
+  // `src/foo.c` is listed and `src/foo` is not: one path does not stand for another it starts.
+  write(space.files() / "first", R"(["gone.txt","src/foo.c","logo.png"])");
+  write(space.files() / "again", every_file);
+  auto const ran = summarise(space);
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(text_at(result, "/status") == "completed");
+  CHECK(text_at(result, "/result/sent_back") == "1");
+  CHECK(text_at(result, "/result/files/3") == "src/foo");
+  auto       file  = std::ifstream{space.files() / "asked"};
+  auto const asked = std::string{std::istreambuf_iterator<char>{file}, {}};
+  for (auto const* missing : {"\"src/new name.c\"", "\"src/foo\"", "\"run me.sh\"", "\"café \\\"x\\\".txt\""}) {
+    INFO(missing);
+    CHECK(asked.contains(missing));
+  }
+#endif
+}
+
+TEST_CASE("the diff-summary example fails after two returns that still leave a changed file out", "[tool_loop][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  space.install_diff_summary();
+  write(space.files() / "first", R"(["gone.txt"])");
+  write(space.files() / "again", R"(["gone.txt","src/foo.c"])");
+  auto const ran = summarise(space);
+  INFO(ran.out_ << ran.err_);
+  auto const result = parse(ran.out_);
+  CHECK(text_at(result, "/status") == "failed");
+  CHECK(text_at(result, "/error/code") == "files_not_named");
+  CHECK(ran.out_.contains("src/foo"));
+  // The summary, its revision and two returns: the limit is reached and no further turn is made.
+  CHECK(space.vendor_calls() == 4);
+#endif
+}
+
+TEST_CASE("the diff-summary example reads the files of a diff at its size limit", "[tool_loop][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  space.install_diff_summary();
+  auto diff = std::string{"diff --git a/long b/long\n--- a/long\n+++ b/long\n@@ -1 +1 @@\n"};
+  while (diff.size() < 65'000) {
+    diff += "+x\n";
+  }
+  write(space.files() / "first", R"(["long"])");
+  auto const home = scoped_environment{"CODEX_HOME", space.codex_home().string()};
+  auto       out  = engine::json::writer{};
+  out.begin_object().key("diff").value(std::string_view{diff}).end_object();
+  auto const input = out.finish();
+  REQUIRE(input.has_value());
+  auto const ran =
+      space.cli({"--json", "run", "start", "example-diff-summary", "--input", *input, "--wait", "--timeout", "60", "--local"});
+  INFO(ran.err_);
+  CHECK(text_at(parse(ran.out_), "/status") == "completed");
+#endif
+}
+
+TEST_CASE("the diff-summary example reads long quoted names, combined diffs and refuses a path that is not UTF-8",
+          "[tool_loop][example]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = loop_space{};
+  space.install_diff_summary();
+  auto const home = scoped_environment{"CODEX_HOME", space.codex_home().string()};
+  auto const run  = [&](std::string_view diff, std::string_view listed) {
+    write(space.files() / "first", listed);
+    write(space.files() / "again", listed);
+    auto out = engine::json::writer{};
+    out.begin_object().key("diff").value(diff).end_object();
+    auto const input = out.finish();
+    REQUIRE(input.has_value());
+    return space.cli(
+        {"--json", "run", "start", "example-diff-summary", "--input", *input, "--wait", "--timeout", "60", "--local"});
+  };
+  SECTION("forty quoted names of thirty characters each") {
+    // Each name is ten times U+6F22, as Git quotes it: every byte an octal escape.
+    auto diff   = std::string{};
+    auto listed = std::string{"["};
+    for (auto file = 10; file < 50; ++file) {
+      auto quoted = std::string{};
+      auto plain  = std::string{};
+      for (auto at = 0; at < 30; ++at) {
+        quoted += R"(\346\274\242)";
+        plain += "\xE6\xBC\xA2";
+      }
+      diff += std::format("diff --git \"a/{0}{1}\" \"b/{0}{1}\"\n--- \"a/{0}{1}\"\n+++ \"b/{0}{1}\"\n@@ -1 +1 @@\n-a\n+b\n",
+                          quoted, file);
+      listed += std::format("{}\"{}{}\"", file == 10 ? "" : ",", plain, file);
+    }
+    listed += "]";
+    REQUIRE(diff.size() < 65'536);
+    auto const ran = run(diff, listed);
+    INFO(ran.err_);
+    auto const result = parse(ran.out_);
+    CHECK(text_at(result, "/status") == "completed");
+    CHECK(text_at(result, "/result/sent_back") == "0");
+  }
+  SECTION("a combined diff of a merge conflict is a file of its own") {
+    auto const diff = std::string_view{"diff --git a/z b/z\nold mode 100644\nnew mode 100755\n"
+                                       "diff --cc foo\nindex 1111111,2222222..0000000\n--- a/foo\n+++ b/foo\n"
+                                       "@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n"
+                                       "diff --combined bar\nindex 1111111,2222222..3333333\n"};
+    auto const ran  = run(diff, R"(["none"])");
+    INFO(ran.out_ << ran.err_);
+    auto const result = parse(ran.out_);
+    CHECK(text_at(result, "/error/code") == "files_not_named");
+    for (auto const* missing : {R"(\"z\")", R"(\"foo\")", R"(\"bar\")"}) {
+      INFO(missing);
+      CHECK(ran.out_.contains(missing));
+    }
+  }
+  SECTION("a diff without its a/ and b/ prefixes") {
+    for (auto const* header : {"diff --git src/foo.c src/foo.c\n--- src/foo.c\n+++ src/foo.c\n",
+                               "diff --git \"src/a\\tb\" \"src/a\\tb\"\nold mode 100644\nnew mode 100755\n"}) {
+      auto const ran = run(header, R"(["x"])");
+      INFO(ran.out_ << ran.err_);
+      auto const result = parse(ran.out_);
+      CHECK(text_at(result, "/error/code") == "diff_without_prefixes");
+      CHECK(space.vendor_calls() == 0);
+    }
+  }
+  SECTION("a path that is not UTF-8") {
+    auto const ran = run("diff --git \"a/caf\\351.txt\" \"b/caf\\351.txt\"\nold mode 100644\nnew mode 100755\n", R"(["x"])");
+    INFO(ran.out_ << ran.err_);
+    auto const result = parse(ran.out_);
+    CHECK(text_at(result, "/error/code") == "path_not_utf8");
+    CHECK(space.vendor_calls() == 0);
+  }
 #endif
 }

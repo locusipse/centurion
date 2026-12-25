@@ -2652,6 +2652,43 @@ TEST_CASE("gate list shows the gates of a run tree and approve by interaction id
 #endif
 }
 
+TEST_CASE("gate answer answers a question with a choice or with text, and the store says who did from where",
+          "[centurion][agent][gate-cli]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto bench = agent_bench{};
+  install_gate_test(bench);
+  auto const waiting = parsed(bench.start("workflow-gate", R"({"mode":"ask"})"));
+  auto const run     = text_field(waiting, "/id");
+  auto const first   = only_gate(bench);
+
+  CHECK(bench.cli({"gate", "approve", first.id_}).code_ == 2);
+  CHECK(bench.cli({"gate", "answer", first.id_, "green"}).code_ == 2);
+  auto const chosen = bench.cli({"gate", "answer", first.id_, "blue"});
+  INFO(chosen.out_ << chosen.err_);
+  REQUIRE(chosen.code_ == 0);
+  CHECK(chosen.out_.contains("answer  answered"));
+  static_cast<void>(settle(bench, run));
+
+  auto const second = only_gate(bench);
+  auto const texted = bench.cli({"gate", "answer", second.id_, "Like the sea.", "--local"});
+  INFO(texted.out_ << texted.err_);
+  REQUIRE(texted.code_ == 0);
+  auto const finished = settle(bench, run);
+  auto const doc      = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/colour") == "blue");
+  CHECK(text_field(doc, "/result/result/why") == "Like the sea.");
+
+  auto const listed = parsed(bench.cli({"--json", "gate", "list", run}));
+  for (auto const* gate : {"/gates/0", "/gates/1"}) {
+    CHECK(text_field(listed, std::string{gate} + "/kind") == "question");
+    CHECK(text_field(listed, std::string{gate} + "/settlement/actor/name") == "owner");
+    CHECK(text_field(listed, std::string{gate} + "/settlement/source") == "local");
+    CHECK(listed.root().at_pointer(std::string{gate} + "/settlement/actor/delegated").has_value());
+  }
+#endif
+}
+
 TEST_CASE("gate reject carries its reason to the workflow, and approve may carry a note", "[centurion][agent][gate-cli]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};

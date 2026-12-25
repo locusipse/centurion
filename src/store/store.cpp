@@ -1137,6 +1137,13 @@ auto digest(gate const& value) -> std::string {
   return digest_of(canonical(value));
 }
 
+auto kind_of(gate const& value) -> gate_kind {
+  auto const decides = [](std::string const& each) { return each == "approve" || each == "reject" || each == "revise"; };
+  return !value.answers_.empty() && value.answers_.front() == question_marker && std::ranges::none_of(value.answers_, decides)
+             ? gate_kind::question
+             : gate_kind::approval;
+}
+
 auto canonical(gate_answer const& value) -> std::string {
   json::writer out;
   out.begin_object()
@@ -1375,12 +1382,13 @@ auto record_action(sqlite3* connection, std::string_view run_id, std::string_vie
     }
     return conflict(std::format("the action record of {} {}", record, record_key), std::format("run {}", run_id));
   }
-  if (auto inserted = execute(connection,
-                              "insert into action_records (run_id, record, record_key, actor_id, action, principal, request_key, "
-                              "state, error, acted_at_ms) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, null, ?9)",
-                              {run_id, record, record_key, std::string_view{acted.actor_id_}, std::string_view{acted.action_},
-                               nullable(acted.principal_), nullable(acted.request_key_), state, now_ms()},
-                              "record who acted");
+  if (auto inserted =
+          execute(connection,
+                  "insert into action_records (run_id, record, record_key, actor_id, action, principal, request_key, "
+                  "state, error, acted_at_ms, source) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, null, ?9, ?10)",
+                  {run_id, record, record_key, std::string_view{acted.actor_id_}, std::string_view{acted.action_},
+                   nullable(acted.principal_), nullable(acted.request_key_), state, now_ms(), nullable(acted.source_)},
+                  "record who acted");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
   }
@@ -1691,6 +1699,38 @@ auto get_gate_answer(database& source, std::string_view run_id, std::string_view
       std::format("select {} from gate_answers where run_id = ?1 and gate_run_id = ?2 and gate_key = ?3 and answer_id = ?4",
                   answer_columns),
       {run_id, gate_run_id, gate_key, answer_id}, "read a gate answer", stored_answer_of));
+}
+
+auto get_answer_origin(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key,
+                       std::string_view answer_id) -> std::expected<std::optional<answer_origin>, error> {
+  auto const connection = handle_of(source);
+  if (!connection) {
+    return std::unexpected(connection.error());
+  }
+  auto const absent = table_missing(*connection, "action_records");
+  if (!absent) {
+    return std::unexpected(absent.error());
+  }
+  if (*absent) {
+    return std::optional<answer_origin>{};
+  }
+  // A store from before migration 0020 names no source and no delegation (a reader never migrates).
+  auto const kept = has_column(*connection, "action_records", "source");
+  if (!kept) {
+    return std::unexpected(kept.error());
+  }
+  auto const record_key = gate_answer_record_key(gate_run_id, gate_key, answer_id);
+  auto const sql        = std::format(
+      "select a.kind, a.name, {} from action_records as r join actors as a on a.actor_id = r.actor_id where r.run_id = ?1 "
+      "and r.record = 'gate_answer' and r.record_key = ?2",
+      *kept ? "a.acts_for is not null, r.source" : "0, null");
+  return first_of(query_rows<answer_origin>(*connection, sql, {run_id, std::string_view{record_key}}, "read who answered",
+                                            [](sqlite3_stmt* row) -> std::expected<answer_origin, error> {
+                                              return answer_origin{.actor_kind_ = column_text(row, 0),
+                                                                   .actor_name_ = column_text(row, 1),
+                                                                   .delegated_  = sqlite3_column_int(row, 2) != 0,
+                                                                   .source_     = column_text(row, 3)};
+                                            }));
 }
 
 auto list_gate_answers(database& source, std::string_view run_id, std::string_view gate_run_id, std::string_view gate_key)
@@ -4381,7 +4421,9 @@ namespace {
 
 constexpr auto max_bundle_bytes = std::size_t{128};
 
-constexpr auto actor_columns = std::string_view{"actor_id, kind, name, principal, bundle, created_at_ms"};
+constexpr auto actor_columns = std::string_view{"actor_id, kind, name, principal, bundle, created_at_ms, acts_for"};
+// The columns of a store from before migration 0020, which a reader reads as it is.
+constexpr auto old_actor_columns = std::string_view{"actor_id, kind, name, principal, bundle, created_at_ms, null"};
 
 auto actor_of(sqlite3_stmt* row) -> std::expected<actor, error> {
   auto kind = parse_actor_kind(column_text(row, 1));
@@ -4394,7 +4436,8 @@ auto actor_of(sqlite3_stmt* row) -> std::expected<actor, error> {
                .principal_     = optional_text(row, 3),
                .bundle_        = optional_text(row, 4),
                .created_at_ms_ = sqlite3_column_int64(row, 5),
-               .grants_        = {}};
+               .grants_        = {},
+               .acts_for_      = optional_text(row, 6)};
 }
 
 /// Fills each actor's grants, in the order of `actions`.
@@ -4416,11 +4459,24 @@ auto with_grants(sqlite3* connection, std::vector<actor> found) -> std::expected
 }
 
 /// The actors @p sql selects (it names `actor_columns`), with their grants; none when the tables do not exist yet.
-auto actors_where(database& source, std::string_view sql, std::initializer_list<argument> arguments, std::string_view context)
+auto actors_where(database& source, std::string sql, std::initializer_list<argument> arguments, std::string_view context)
     -> std::expected<std::vector<actor>, error> {
   auto const connection = handle_of(source);
   if (!connection) {
     return std::unexpected(connection.error());
+  }
+  auto const absent = table_missing(*connection, "actors");
+  if (!absent) {
+    return std::unexpected(absent.error());
+  }
+  if (!*absent) {
+    auto const delegation = has_column(*connection, "actors", "acts_for");
+    if (!delegation) {
+      return std::unexpected(delegation.error());
+    }
+    if (!*delegation) {
+      sql.replace(sql.find(actor_columns), actor_columns.size(), old_actor_columns);
+    }
   }
   auto rows = query_rows_in<actor>(*connection, "actors", sql, arguments, context, actor_of);
   if (!rows) {
@@ -4440,9 +4496,9 @@ auto check_actions(std::span<std::string const> named) -> std::expected<void, er
   }
   for (auto const& each : named) {
     if (!valid_action(each)) {
-      return invalid(
-          std::format("unknown action {:?}: the actions are comment, ready, begin, gate.answer, steer, manage and publish",
-                      each.substr(0, 64)));
+      return invalid(std::format(
+          "unknown action {:?}: the actions are comment, ready, begin, gate.answer, question.answer, steer, manage and publish",
+          each.substr(0, 64)));
     }
   }
   return {};
@@ -4492,8 +4548,8 @@ auto validate_actor_name(std::string_view name) -> std::expected<void, error> {
   return {};
 }
 
-auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from)
-    -> std::expected<std::pair<actor, bool>, error> {
+auto add_actor(database& target, actor_kind kind, std::string_view name, std::string_view mapped_from,
+               std::optional<std::string_view> acts_for) -> std::expected<std::pair<actor, bool>, error> {
   if (auto valid = validate_actor_name(name); !valid) {
     return std::unexpected(std::move(valid.error()));
   }
@@ -4505,12 +4561,27 @@ auto add_actor(database& target, actor_kind kind, std::string_view name, std::st
   if (!connection) {
     return std::unexpected(connection.error());
   }
+  if (acts_for && (!person || *acts_for == mapped_from)) {
+    return invalid("only a person is delegated, and to another person's principal");
+  }
   sqlite::writer_transaction transaction{*connection};
   if (auto begun = begin_write(transaction, "add an actor"); !begun) {
     return std::unexpected(std::move(begun.error()));
   }
-  auto const column = person ? std::string_view{"principal"} : std::string_view{"bundle"};
-  auto       taken  = query_rows<actor>(
+  if (acts_for) {
+    auto own =
+        find_digest(*connection, "select actor_id from actors where kind = 'person' and principal = ?1 and acts_for is null",
+                    {*acts_for}, "look for the person delegated from");
+    if (!own) {
+      return std::unexpected(std::move(own.error()));
+    }
+    if (!*own) {
+      return invalid(std::format("no person who is not delegated maps from the principal {:?}", acts_for->substr(0, 64)));
+    }
+  }
+  auto const delegated = acts_for ? std::optional<std::string>{*acts_for} : std::nullopt;
+  auto const column    = person ? std::string_view{"principal"} : std::string_view{"bundle"};
+  auto       taken     = query_rows<actor>(
       *connection, std::format("select {} from actors where (kind = ?1 and name = ?2) or {} = ?3", actor_columns, column),
       {to_string(kind), name, mapped_from}, "look for the actor", actor_of);
   if (!taken) {
@@ -4519,7 +4590,8 @@ auto add_actor(database& target, actor_kind kind, std::string_view name, std::st
   if (!taken->empty()) {
     auto const& found = taken->front();
     auto const  same  = taken->size() == 1 && found.kind_ == kind && found.name_ == name &&
-                        (person ? found.principal_ : found.bundle_) == std::optional<std::string>{mapped_from};
+                        (person ? found.principal_ : found.bundle_) == std::optional<std::string>{mapped_from} &&
+                        found.acts_for_ == delegated;
     if (!same) {
       return std::unexpected(
           error(error_code::record_conflict, std::format("the {} name {:?} or the {} {:?} already belongs to another actor",
@@ -4537,12 +4609,13 @@ auto add_actor(database& target, actor_kind kind, std::string_view name, std::st
                      .principal_     = person ? std::optional<std::string>{mapped_from} : std::nullopt,
                      .bundle_        = person ? std::nullopt : std::optional<std::string>{mapped_from},
                      .created_at_ms_ = now_ms(),
-                     .grants_        = {}};
+                     .grants_        = {},
+                     .acts_for_      = delegated};
   if (auto inserted = execute(*connection,
-                              "insert into actors (actor_id, kind, name, principal, bundle, created_at_ms) values (?1, ?2, ?3, "
-                              "?4, ?5, ?6)",
+                              "insert into actors (actor_id, kind, name, principal, bundle, created_at_ms, acts_for) values "
+                              "(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                               {std::string_view{added.actor_id_}, to_string(kind), name, nullable(added.principal_),
-                               nullable(added.bundle_), added.created_at_ms_},
+                               nullable(added.bundle_), added.created_at_ms_, nullable(added.acts_for_)},
                               "add an actor");
       !inserted) {
     return std::unexpected(storage(inserted.error()));
@@ -4615,6 +4688,17 @@ auto grant_actions(database& target, std::string_view actor_id, std::span<std::s
     }
     if (!*exists) {
       return std::unexpected(error(error_code::actor_not_found, std::format("no actor {:?}", id.substr(0, 64))));
+    }
+  }
+  // A delegated actor answers questions and nothing that gives authority.
+  if (std::ranges::any_of(granted, [](std::string const& each) { return each != "question.answer"; })) {
+    auto delegated = find_digest(*connection, "select acts_for from actors where actor_id = ?1 and acts_for is not null",
+                                 {actor_id}, "look for the actor's delegation");
+    if (!delegated) {
+      return std::unexpected(std::move(delegated.error()));
+    }
+    if (*delegated) {
+      return invalid("a delegated actor may hold question.answer only");
     }
   }
   // Publishing leaves the machine, so only a person may hold the grant that approves it.

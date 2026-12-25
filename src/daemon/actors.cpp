@@ -58,6 +58,9 @@ auto write_actor(json::writer& out, store::actor const& value) -> void {
   out.key("bundle");
   value.bundle_ ? out.value(*value.bundle_) : out.null();
   out.key("created_at_ms").value(value.created_at_ms_);
+  if (value.acts_for_) {
+    out.key("acts_for").value(*value.acts_for_);
+  }
   out.key("grants").begin_array();
   for (auto const& action : value.grants_) {
     out.value(action);
@@ -271,7 +274,7 @@ auto list(store::database& target, std::string_view principal, std::string_view 
 
 auto add(store::database& target, std::string_view principal, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
-  static constexpr auto allowed = std::array<std::string_view, 4>{"kind", "name", "principal", "bundle"};
+  static constexpr auto allowed = std::array<std::string_view, 5>{"kind", "name", "principal", "bundle", "acts_for"};
   auto                  args    = args_of(args_json, allowed);
   if (!args) {
     return std::unexpected(std::move(args.error()));
@@ -300,7 +303,12 @@ auto add(store::database& target, std::string_view principal, std::string_view a
   if (!mapped) {
     return std::unexpected(std::move(mapped.error()));
   }
-  auto added = store::add_actor(target, **kind, *name, *mapped);
+  auto acts_for = text_arg(*args, "acts_for");
+  if (!acts_for) {
+    return std::unexpected(std::move(acts_for.error()));
+  }
+  auto added =
+      store::add_actor(target, **kind, *name, *mapped, *acts_for ? std::optional<std::string_view>{**acts_for} : std::nullopt);
   if (!added) {
     return refusal_of(added.error());
   }
@@ -414,6 +422,9 @@ auto operations(std::filesystem::path const& database) -> std::vector<engine::tr
         .stream_ = {}});
   }
   for (auto& each : write_operations(database)) {
+    served.push_back(std::move(each));
+  }
+  for (auto& each : run_operations(database)) {
     served.push_back(std::move(each));
   }
   for (auto& each : workspace_operations(database)) {

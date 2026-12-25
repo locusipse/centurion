@@ -14,6 +14,11 @@ A bundle starts with `bundle.json` and a Lua entry file. Use a new version
 when any installed bundle input changes. Child bundle definitions must be
 available to the target runtime. For child calls and runnable examples, see the [Lua authoring reference](lua.md).
 
+A bundle may also live in a workflow folder that `config.toml` lists, and then
+starts by a prefixed name such as `acme/extract`
+([workflow folders](https://github.com/locusipse/centurion/blob/main/docs/guides/workflow-folders.md)).
+Its `name` stays unprefixed, and a changed file still needs a new version.
+
 ## Check in a disposable database
 
 Start with `centurion script check ENTRY --engine-version VERSION --input JSON`.

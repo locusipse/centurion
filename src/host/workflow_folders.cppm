@@ -1,0 +1,112 @@
+/// @file
+/// @brief Workflow folders: the folders `config.toml` lists, the workflows in them and their prefixed names.
+///
+/// Each entry of the setting is its own table, `[workflow_folder."<label>"]`, with the folder in `path`: an installer
+/// appends its table and never edits another's. `path` is absolute, or relative to Centurion's home and inside it. A folder
+/// declares its prefix in `workflows.json`, so moving or copying the folder keeps its workflows' names. Each directory in
+/// the folder that holds a `bundle.json` is one workflow, named `<prefix>/<name of its manifest>`.
+///
+/// Reading a folder parses JSON and reads the Lua files as bytes; it never runs them.
+export module centurion.host.workflow_folders;
+
+import std;
+import centurion.config;
+import centurion.engine.runtime;
+import centurion.engine.store;
+
+namespace centurion::host::workflow_folders {
+
+/// The table of `config.toml` under which each entry is written.
+export inline constexpr std::string_view setting = "workflow_folder";
+
+/// The file in a folder that declares its prefix.
+export inline constexpr std::string_view declaration_file = "workflows.json";
+
+/// One entry of the setting.
+export struct entry {
+  std::string           label_; ///< The quoted name of the table; it only identifies the entry.
+  std::filesystem::path path_;  ///< The folder, absolute.
+};
+
+/// One listed folder, as read.
+export struct folder {
+  std::string              label_;    ///< The entry's label.
+  std::filesystem::path    path_;     ///< The folder.
+  std::string              prefix_;   ///< The declared prefix; empty when none could be read.
+  std::vector<std::string> problems_; ///< Why none, some or all of its workflows are missing.
+};
+
+/// One workflow found in a folder.
+export struct workflow {
+  std::string              name_;      ///< `<prefix>/<name>`; empty when the manifest gives no usable name.
+  std::uint64_t            version_{}; ///< The manifest's version; zero when unread.
+  std::filesystem::path    directory_; ///< The bundle directory.
+  std::string              label_;     ///< The entry that lists its folder.
+  std::vector<std::string> problems_;  ///< Why it cannot be run; empty when it can.
+
+  /// @return True when the workflow can be installed and started.
+  [[nodiscard]] auto ready() const -> bool {
+    return problems_.empty();
+  }
+};
+
+/// Everything the listed folders hold.
+export struct catalogue {
+  std::vector<folder>   folders_;   ///< In the order of the entries' labels.
+  std::vector<workflow> workflows_; ///< In name order; those without a name first.
+};
+
+/// Whether @p text is a prefix: a lower-case letter, then up to 31 of `a-z`, `0-9` and `-`.
+/// @param text The text.
+/// @return True when it is.
+export [[nodiscard]] auto valid_prefix(std::string_view text) -> bool;
+
+/// Whether @p text is a workflow's own name: a lower-case letter or digit, then up to 63 of `a-z`, `0-9`, `.`, `_`, `-`.
+/// @param text The text.
+/// @return True when it is.
+export [[nodiscard]] auto valid_name(std::string_view text) -> bool;
+
+/// The entries of the setting.
+/// @param settings The settings of `config.toml`.
+/// @param home Centurion's home, which a relative path starts at.
+/// @return The entries, none when the setting is not written; or an error that names the key.
+export [[nodiscard]] auto entries(config::document const& settings, std::filesystem::path const& home)
+    -> std::expected<std::vector<entry>, std::string>;
+
+/// Reads the folders. A folder or a workflow that cannot be read is reported in the result and hides no other. Two
+/// workflows with one name are both refused. A folder listed twice, or reached by two paths, is read once.
+/// @param listed The entries.
+/// @return What they hold.
+export [[nodiscard]] auto load(std::span<entry const> listed) -> catalogue;
+
+/// Reads `config.toml` in Centurion's home and the folders it lists.
+/// @return What they hold, or what is wrong with the file or the setting.
+export [[nodiscard]] auto load_configured() -> std::expected<catalogue, std::string>;
+
+/// The workflow with a name.
+/// @param found The folders' content.
+/// @param name A prefixed name, without a version.
+/// @return The workflow; null when no folder holds the name; or why it cannot be run.
+export [[nodiscard]] auto find(catalogue const& found, std::string_view name) -> std::expected<workflow const*, std::string>;
+
+/// What installing one workflow did.
+export struct installed {
+  std::string qualified_name_; ///< `<prefix>/<name>@<version>`.
+  std::string source_sha256_;  ///< Digest of the entry's source.
+  bool        reinstalled_{};  ///< An identical bundle was already installed.
+};
+
+/// Installs and publishes a workflow under its prefixed name, frozen as the files are now. A changed bundle under an
+/// installed name and version is refused, as `bundle install` refuses it.
+/// @param bundles The bundle repository.
+/// @param found A ready workflow.
+/// @param identifiers Identifier source.
+/// @param installed_at Installation time.
+/// @param host_modules The runtime's modules.
+/// @return What was installed, or why not.
+export [[nodiscard]] auto install(engine::store::bundle_repository& bundles, workflow const& found,
+                                  std::function<std::string()> const& identifiers, engine::store::timestamp installed_at,
+                                  std::span<engine::runtime::lua_module const> host_modules)
+    -> std::expected<installed, std::string>;
+
+} // namespace centurion::host::workflow_folders

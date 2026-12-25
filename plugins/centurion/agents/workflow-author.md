@@ -78,6 +78,8 @@ held past it ends the run at the next agent call, so state the
 `run_deadline_ms` the workflow needs in the handoff. The conductor (the root
 run) drains steering between stages and passes the notes to its children. A person
 answers with `centurion gate approve|reject` and steers with `centurion steer`.
+Use `wf.ask` when the run needs information and not permission: a delegated actor may answer it, so never treat
+its answer as an approval.
 Never answer a gate or send steering yourself, and never run those commands, and check these calls with the checks
 in the [validation reference](../skills/author-workflow/references/validation.md#check-a-bundle-that-uses-gates-and-steering).
 

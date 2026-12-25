@@ -46,13 +46,14 @@ struct gate_list_arguments {
   bool             recorded_{}; ///< `--recorded`.
 };
 
-/// `gate approve` and `gate reject`.
+/// `gate approve`, `gate reject` and `gate answer`.
 struct gate_answer_arguments {
-  std::string_view                target_;  ///< An interaction identifier, or a run.
-  std::optional<std::string_view> gate_;    ///< `--gate`.
-  std::optional<std::string_view> reason_;  ///< `--note` of an approval, `--reason` of a rejection.
-  std::optional<std::string_view> key_;     ///< `--key`.
-  bool                            local_{}; ///< `--local`.
+  std::string_view                target_;   ///< An interaction identifier, or a run.
+  std::optional<std::string_view> gate_;     ///< `--gate`.
+  std::optional<std::string_view> reason_;   ///< `--note` of an approval, `--reason` of a rejection.
+  std::optional<std::string_view> key_;      ///< `--key`.
+  bool                            local_{};  ///< `--local`.
+  std::string_view                answer_{}; ///< `gate answer`'s answer.
 };
 
 /// `steer`.
@@ -73,6 +74,7 @@ struct actor_add_arguments {
   std::string_view                kind_;          ///< `person` or `workflow`.
   std::string_view                name_;          ///< The actor's name.
   std::optional<std::string_view> for_principal_; ///< `--for-principal`.
+  std::optional<std::string_view> acts_for_{};    ///< `--acts-for`.
   std::optional<std::string_view> bundle_;        ///< `--bundle`.
   std::optional<std::string_view> key_;           ///< `--key`.
   bool                            local_{};       ///< `--local`.
@@ -304,6 +306,12 @@ auto gate_approve(engine::commands::context& invocation, gate_answer_arguments c
 /// @return The exit code.
 auto gate_reject(engine::commands::context& invocation, gate_answer_arguments const& args) -> engine::commands::exit_code;
 
+/// Answers a question gate, addressed as `gate_approve` is.
+/// @param invocation The database, principal and output streams.
+/// @param args The target, the answer, `--gate`, `--key` and `--local`.
+/// @return The exit code.
+auto gate_answer(engine::commands::context& invocation, gate_answer_arguments const& args) -> engine::commands::exit_code;
+
 /// @cond implementation
 /// One pending question in a run's tree, as the annotate commands read it.
 export struct tree_question {
@@ -452,6 +460,38 @@ auto spec_ready(engine::commands::context& invocation, spec_ready_arguments cons
 /// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
 /// @return The budget, every value set.
 export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
+
+/// `workflow list`.
+struct workflow_list_arguments {};
+
+/// `workflow install`.
+struct workflow_install_arguments {
+  std::vector<std::string_view> names_; ///< The prefixed names; none installs every one that can run.
+};
+
+/// Lists the workflows of the folders `config.toml` names (`workflow list`; `--json` is `centurion.workflows.v1`), with
+/// each folder and what is wrong. It reads the folders and runs nothing.
+/// @param invocation The output streams.
+/// @param args Nothing.
+/// @return 0, also when a folder or a workflow has a problem; 1 when `config.toml` or the setting is wrong.
+auto workflow_list(engine::commands::context& invocation, workflow_list_arguments const& args) -> engine::commands::exit_code;
+
+/// Installs workflows of the listed folders under their prefixed names (`workflow install`).
+/// @param invocation The database and output streams.
+/// @param args The names; none installs every workflow that can run.
+/// @return 0, or 1 when a name is not found or cannot be installed.
+auto workflow_install(engine::commands::context& invocation, workflow_install_arguments const& args)
+    -> engine::commands::exit_code;
+
+/// What a command that starts a bundle does first with its reference. For a prefixed name that a listed folder holds, it
+/// installs that workflow as the folder has it now, and the others of its folder so that its children resolve by name; a
+/// sibling that cannot be installed is a warning. A reference without `/`, a name no folder holds and a version the folder
+/// does not hold are left to the installed bundles.
+/// @param invocation The database and output streams.
+/// @param reference `name` or `name@version`, as given.
+/// @return None to go on with the start, or the exit code of a start that is refused.
+auto load_named_workflow(engine::commands::context& invocation, std::string_view reference)
+    -> std::optional<engine::commands::exit_code>;
 
 /// Starts a bundle run with the delivery budget, in-process or through the daemon that serves the database.
 /// @param invocation The database, principal and output streams.

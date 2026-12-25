@@ -174,7 +174,7 @@ class reviewer {
           std::string{opened.error().message()}, opened.error().code() != store::error_code::store_mismatch);
     }
     auto       on  = in_process_engine(host, owners->front());
-    auto const who = write_caller{.principal_ = owners->front(), .bundle_ = context.caller_.name_};
+    auto const who = write_caller{.principal_ = owners->front(), .bundle_ = context.caller_.name_, .source_ = "workflow"};
     auto       ran = write_operation(*opened, who, *on, call.operation_, call.args_json_);
     if (!ran) {
       if (ran.error().code_ == wire::status::unavailable) {

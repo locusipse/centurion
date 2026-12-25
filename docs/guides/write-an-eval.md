@@ -109,19 +109,16 @@ model CLIs out of reach.
   evaluates the two-vendor loop of that example with `cases_from`: three small
   diffs, each a JSON file under `testdata/main_eval/cases/`.
 
-The turn eval's recordings come from an observed live run on Claude Code and
-Codex (2026-12-15, all six cases passed). The two examples' recordings still
-come from the repository's fake `claude` and `codex`
-(`src/host/testdata/`), which pick a reply from the wording of the turn, or,
-for a diff, from its `diff --git` lines and the first line it adds to each
-file. The cases carry no marker of the fakes' and are written so that a real
-model can pass them: the checks test structure (a choice the schema allows,
-a well-formed tool call, files that exist) and facts present in the input,
-never wording. Replies only a fake can produce on demand (an empty reply, a
-vendor that runs a shell of its own) stay in the C++ tests. The recordings
-keep the replayed evals honest about the loop's shape, not about what a real
-model says. An observed live run, made deliberately because it calls the
-models and spends money, replaces them: `centurion eval --live --update --max-usd N ./...`.
+The recordings come from observed live runs: the turn eval's on Claude Code and
+Codex (2026-12-15, all six cases passed), and the two examples' on
+2026-12-24, `read-and-answer` on Claude Code and `diff-summary` on Claude Code
+and Codex. The checks test structure (a choice the schema allows, a
+well-formed tool call, files that exist) and facts present in the input, never
+wording. What a live run does not show on demand (an empty reply, a vendor that
+runs a shell of its own, a summary sent back) is in the C++ tests, with the
+repository's fake `claude` and `codex` (`src/host/testdata/`). A new observed
+live run, made deliberately because it calls the models and spends money,
+replaces the recordings: `centurion eval --live --update --max-usd N ./...`.
 
 ## Run it
 

@@ -1,0 +1,310 @@
+/// @file
+/// @brief Implements the workflow folders.
+module centurion.host.workflow_folders;
+
+import std;
+import centurion.config;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+
+namespace centurion::host::workflow_folders {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr auto manifest_file = std::string_view{"bundle.json"};
+
+auto lower_or_digit(char c) -> bool {
+  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+
+auto read_text(fs::path const& path) -> std::optional<std::string> {
+  auto status = std::error_code{};
+  if (!fs::is_regular_file(path, status)) {
+    return std::nullopt;
+  }
+  auto in = std::ifstream{path, std::ios::binary};
+  if (!in) {
+    return std::nullopt;
+  }
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+// Whether the real path of @p path is below the real path @p root.
+auto stays_in(fs::path const& root, fs::path const& path) -> bool {
+  auto       failure  = std::error_code{};
+  auto const real     = fs::canonical(path, failure);
+  auto const relative = real.lexically_relative(root);
+  return !failure && !relative.empty() && *relative.begin() != "..";
+}
+
+// The prefix `workflows.json` declares, or what is wrong with the file.
+auto read_prefix(fs::path const& directory) -> std::expected<std::string, std::string> {
+  auto const file = directory / declaration_file;
+  auto const text = read_text(file);
+  if (!text) {
+    return std::unexpected(std::format("{} is missing or cannot be read; a folder declares its prefix there", file.string()));
+  }
+  auto const shape    = std::format(R"({} must be {{"schema_version":1,"prefix":"<prefix>"}})", file.string());
+  auto const document = engine::json::document::parse(*text);
+  if (!document) {
+    return std::unexpected(shape);
+  }
+  auto const object = document->root().get_object();
+  if (!object) {
+    return std::unexpected(shape);
+  }
+  auto version = false;
+  auto prefix  = std::string{};
+  for (auto const [key, element] : *object) {
+    if (key == "schema_version") {
+      auto const value = element.get<std::int64_t>();
+      version          = value && *value == 1;
+    } else if (key == "prefix") {
+      if (auto value = element.get<std::string>()) {
+        prefix = std::move(*value);
+      }
+    } else {
+      return std::unexpected(shape);
+    }
+  }
+  if (!version || prefix.empty()) {
+    return std::unexpected(shape);
+  }
+  if (!valid_prefix(prefix)) {
+    return std::unexpected(
+        std::format("{}: the prefix '{}' is not a lower-case letter then up to 31 of a-z, 0-9 and '-'", file.string(), prefix));
+  }
+  return prefix;
+}
+
+auto read_workflow(fs::path const& root, fs::path const& directory, std::string const& prefix, std::string const& label)
+    -> workflow {
+  auto       found = workflow{.name_ = {}, .version_ = 0, .directory_ = directory, .label_ = label, .problems_ = {}};
+  auto const file  = directory / manifest_file;
+  // A link to nothing, or a directory that cannot be entered.
+  auto unreachable = std::error_code{};
+  static_cast<void>(fs::canonical(file, unreachable));
+  if (unreachable) {
+    found.problems_.push_back(std::format("{} cannot be read: {}", file.string(), unreachable.message()));
+    return found;
+  }
+  if (!stays_in(root, file)) {
+    found.problems_.push_back(std::format("{} resolves outside its folder", file.string()));
+    return found;
+  }
+  auto const text = read_text(file);
+  if (!text) {
+    found.problems_.push_back(std::format("{} cannot be read", file.string()));
+    return found;
+  }
+  auto const manifest = engine::runtime::parse_bundle_manifest(*text);
+  if (!manifest) {
+    found.problems_.push_back(std::format("{}: {}", file.string(), manifest.error().message()));
+    return found;
+  }
+  if (!valid_name(manifest->name_)) {
+    found.problems_.push_back(
+        std::format("{}: the name '{}' is not a lower-case letter or digit then up to 63 of a-z, 0-9, '.', '_' and '-'",
+                    file.string(), manifest->name_));
+    return found;
+  }
+  found.name_    = std::format("{}/{}", prefix, manifest->name_);
+  found.version_ = manifest->version_;
+  if (auto const whole = engine::runtime::read_bundle(directory); !whole) {
+    found.problems_.push_back(std::format("{}: {}", directory.string(), whole.error().message()));
+  }
+  return found;
+}
+
+void read_folder(folder& listed, fs::path const& root, std::vector<workflow>& into) {
+  auto prefix = read_prefix(root);
+  if (!prefix) {
+    listed.problems_.push_back(std::move(prefix.error()));
+    return;
+  }
+  listed.prefix_   = std::move(*prefix);
+  auto directories = std::vector<fs::path>{};
+  auto failure     = std::error_code{};
+  for (auto walk = fs::directory_iterator{root, failure}; !failure && walk != fs::directory_iterator{}; walk.increment(failure)) {
+    auto ignored = std::error_code{};
+    // Only a manifest that is not there at all leaves a directory out: any other is a workflow, with its problem if it has one.
+    if (!walk->path().filename().string().starts_with('.') && walk->is_directory(ignored) &&
+        fs::symlink_status(walk->path() / manifest_file, ignored).type() != fs::file_type::not_found) {
+      directories.push_back(listed.path_ / walk->path().filename());
+    }
+  }
+  if (failure) {
+    listed.problems_.push_back(std::format("{} cannot be read: {}", listed.path_.string(), failure.message()));
+  }
+  std::ranges::sort(directories);
+  for (auto const& directory : directories) {
+    into.push_back(read_workflow(root, directory, listed.prefix_, listed.label_));
+  }
+}
+
+} // namespace
+
+auto valid_prefix(std::string_view text) -> bool {
+  return !text.empty() && text.size() <= 32U && text.front() >= 'a' && text.front() <= 'z' &&
+         std::ranges::all_of(text, [](char c) { return lower_or_digit(c) || c == '-'; });
+}
+
+auto valid_name(std::string_view text) -> bool {
+  return !text.empty() && text.size() <= 64U && lower_or_digit(text.front()) &&
+         std::ranges::all_of(text, [](char c) { return lower_or_digit(c) || c == '.' || c == '_' || c == '-'; });
+}
+
+auto entries(config::document const& settings, std::filesystem::path const& home)
+    -> std::expected<std::vector<entry>, std::string> {
+  // The two ways of writing the key that name no entry.
+  if (settings.find("", setting) != nullptr || settings.declared(setting)) {
+    return std::unexpected(std::format(R"({0}: each folder is its own table, [{0}."<label>"] with path = "<folder>")", setting));
+  }
+  auto listed = std::vector<entry>{};
+  for (auto const& label : settings.names_under(setting)) {
+    auto const  key   = std::format(R"({}."{}".path)", setting, label);
+    auto const* value = settings.find_under(setting, label, "path");
+    if (value == nullptr) {
+      return std::unexpected(std::format("{} is missing", key));
+    }
+    if (value->kind_ != config::value_kind::string) {
+      return std::unexpected(std::format("{} (line {}) must be a string", key, value->line_));
+    }
+    if (value->string_.empty()) {
+      return std::unexpected(std::format("{} (line {}) is empty", key, value->line_));
+    }
+    auto path = fs::path{value->string_};
+    if (path.is_relative()) {
+      auto const within = path.lexically_normal();
+      if (value->string_.starts_with('~') || within == "." || *within.begin() == "..") {
+        return std::unexpected(std::format("{} (line {}) is '{}': a relative path names a folder inside {}, without '~'", key,
+                                           value->line_, value->string_, home.string()));
+      }
+      path = home / within;
+    }
+    path = path.lexically_normal();
+    if (!path.has_filename() && path.has_relative_path()) {
+      path = path.parent_path();
+    }
+    listed.push_back(entry{.label_ = label, .path_ = std::move(path)});
+  }
+  return listed;
+}
+
+auto load(std::span<entry const> listed) -> catalogue {
+  auto found = catalogue{};
+  auto seen  = std::map<fs::path, std::string>{};
+  for (auto const& each : listed) {
+    auto& added = found.folders_.emplace_back(folder{.label_ = each.label_, .path_ = each.path_, .prefix_ = {}, .problems_ = {}});
+    auto  failure   = std::error_code{};
+    auto const root = fs::canonical(each.path_, failure);
+    if (failure || !fs::is_directory(root, failure)) {
+      added.problems_.push_back(std::format("{} is not a folder that can be read", each.path_.string()));
+      continue;
+    }
+    if (auto const [at, fresh] = seen.try_emplace(root, each.label_); !fresh) {
+      added.problems_.push_back(
+          std::format("{} is the folder of the entry \"{}\"; it is read once", each.path_.string(), at->second));
+      continue;
+    }
+    read_folder(added, root, found.workflows_);
+  }
+  std::ranges::stable_sort(found.workflows_, {}, &workflow::name_);
+  // Two or more with one name: none of them runs, and each says where the others are.
+  for (auto first = found.workflows_.begin(); first != found.workflows_.end();) {
+    auto const last = std::find_if(first, found.workflows_.end(), [&](workflow const& w) { return w.name_ != first->name_; });
+    if (!first->name_.empty() && std::distance(first, last) > 1) {
+      auto files = std::string{};
+      for (auto const& each : std::ranges::subrange(first, last)) {
+        files += std::format("{}{}", files.empty() ? "" : " and ", (each.directory_ / manifest_file).string());
+      }
+      for (auto& each : std::ranges::subrange(first, last)) {
+        each.problems_.push_back(std::format("two workflows are named {}: {}; neither runs", each.name_, files));
+      }
+    }
+    first = last;
+  }
+  return found;
+}
+
+auto load_configured() -> std::expected<catalogue, std::string> {
+  auto const home     = config::home();
+  auto const settings = config::read(home / config::file_name);
+  if (!settings) {
+    return std::unexpected(settings.error());
+  }
+  auto const listed = entries(*settings, home);
+  if (!listed) {
+    return std::unexpected(std::format("{}: {}", (home / config::file_name).string(), listed.error()));
+  }
+  return load(*listed);
+}
+
+auto find(catalogue const& found, std::string_view name) -> std::expected<workflow const*, std::string> {
+  auto const at = std::ranges::find(found.workflows_, name, &workflow::name_);
+  if (at == found.workflows_.end()) {
+    return nullptr;
+  }
+  if (!at->ready()) {
+    return std::unexpected(std::format("{}: {}", name, at->problems_.back()));
+  }
+  return std::addressof(*at);
+}
+
+auto install(engine::store::bundle_repository& bundles, workflow const& found, std::function<std::string()> const& identifiers,
+             engine::store::timestamp installed_at, std::span<engine::runtime::lua_module const> host_modules)
+    -> std::expected<installed, std::string> {
+  auto const failed   = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", found.name_, why)); };
+  auto       manifest = engine::runtime::read_bundle(found.directory_);
+  if (!manifest) {
+    return failed(manifest.error().message());
+  }
+  // The file may have changed since it was listed: the name installed is the one that was asked for.
+  if (!found.name_.ends_with("/" + manifest->name_)) {
+    return failed("its manifest was renamed while it was being read");
+  }
+  if (engine::runtime::loads_modules(manifest->engine_version_)) {
+    auto modules = engine::runtime::with_host_modules(std::move(manifest->modules_), host_modules);
+    if (!modules) {
+      return failed(modules.error().message());
+    }
+    manifest->modules_ = std::move(*modules);
+  }
+  auto const added = bundles.install(engine::store::install_workflow_bundle_request{
+      .id_           = identifiers(),
+      .identity_     = engine::store::workflow_bundle_identity{.name_                  = found.name_,
+                                                               .version_               = manifest->version_,
+                                                               .input_contract_json_   = manifest->input_contract_json_,
+                                                               .input_contract_sha256_ = manifest->input_contract_sha256_,
+                                                               .authorized_principals_ = manifest->authorized_principals_,
+                                                               .grants_                = manifest->grants_},
+      .definition_   = engine::store::workflow_definition{.id_                    = identifiers(),
+                                                          .name_                  = found.name_,
+                                                          .version_               = manifest->version_,
+                                                          .source_                = manifest->source_,
+                                                          .source_sha256_         = manifest->source_sha256_,
+                                                          .lua_version_           = manifest->lua_version_,
+                                                          .engine_version_        = manifest->engine_version_,
+                                                          .capabilities_json_     = "{}",
+                                                          .default_policy_json_   = "{}",
+                                                          .origin_                = engine::store::workflow_origin::file,
+                                                          .created_by_session_id_ = std::nullopt,
+                                                          .created_at_            = installed_at,
+                                                          .modules_               = manifest->modules_},
+      .installed_at_ = installed_at,
+  });
+  if (!added) {
+    return failed(added.error().message());
+  }
+  if (auto const published = bundles.publish(found.name_, manifest->version_, installed_at); !published) {
+    return failed(published.error().message());
+  }
+  return installed{.qualified_name_ = added->bundle_.qualified_name_,
+                   .source_sha256_  = manifest->source_sha256_,
+                   .reinstalled_    = added->reinstalled_};
+}
+
+} // namespace centurion::host::workflow_folders

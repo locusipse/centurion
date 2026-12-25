@@ -562,9 +562,38 @@ auto reply_schema(input const& call) -> std::optional<std::string> {
   return schema;
 }
 
+namespace {
+
+// The most bytes of tool descriptions a turn's system text carries: it is one command-line argument of the vendor's
+// program, which the system bounds.
+constexpr std::size_t listed_descriptions_max = 64 * 1024;
+
+/// What each tool does. The reply schema carries only a tool's name and input, and a model that is not told more takes a
+/// listed tool for one of its own and calls it by name, which runs nothing.
+auto tool_list(std::vector<tool> const& tools) -> std::string {
+  auto       out = std::string{"The tools listed here are not functions you can call. To use one, reply in the given JSON schema "
+                               "with `tool_calls` holding its name and input.\n"};
+  auto const each_max = listed_descriptions_max / tools.size();
+  for (auto const& each : tools) {
+    auto size = std::min(each.description_.size(), each_max);
+    // Never cut inside a UTF-8 character.
+    while (size < each.description_.size() && size > 0 &&
+           (static_cast<unsigned char>(each.description_[size]) & 0xC0U) == 0x80U) {
+      --size;
+    }
+    out += std::format("- {}: {}\n", each.name_, std::string_view{each.description_}.substr(0, size));
+  }
+  return out;
+}
+
+} // namespace
+
 auto agent_input(input const& call) -> agent_contract::input {
   auto system = call.system_.value_or(std::string{});
   system += system.empty() ? "" : "\n\n";
+  if (!call.tools_.empty()) {
+    system += tool_list(call.tools_) + "\n";
+  }
   system += turn_note;
   return agent_contract::input{.contract_       = 2,
                                .vendor_         = call.vendor_,

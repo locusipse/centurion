@@ -1,0 +1,339 @@
+// Workflow folders: the setting, the prefixed names, listing and starting by name.
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdlib.h>
+
+import std;
+import centurion.cmd.centurion.application;
+import centurion.config;
+import centurion.daemon;
+import centurion.engine.activity;
+import centurion.engine.async;
+import centurion.engine.commands;
+import centurion.engine.crypto;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.host;
+import centurion.host.workflow_folders;
+
+namespace {
+
+namespace app     = centurion::cmd::centurion;
+namespace engine  = centurion::engine;
+namespace folders = centurion::host::workflow_folders;
+namespace fs      = std::filesystem;
+
+constexpr std::string_view echo_schema = R"({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}})";
+
+// `test.echo@1`: returns its input.
+class echo_handler final : public engine::extension::activity_handler {
+public:
+  auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
+      -> engine::async::task<engine::activity::execution_result> override {
+    co_return engine::activity::execution_result{.status_        = engine::activity::execution_status::succeeded,
+                                                 .result_json_   = std::move(context.claim_.activity_.input_json_),
+                                                 .error_class_   = {},
+                                                 .error_message_ = {},
+                                                 .error_json_    = std::nullopt,
+                                                 .retry_after_   = std::nullopt};
+  }
+};
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+// A home of its own, with folders beside it, and `centurion` over a database in it.
+struct bench {
+  fs::path root_ = fs::temp_directory_path() /
+                   std::format("centurion-folders-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  fs::path home_ = root_ / "home";
+  std::optional<std::string>                   before_;
+  engine::async::thread_executor               executor_;
+  std::shared_ptr<engine::extension::registry> registry_;
+  engine::runtime::runtime_options             base_;
+
+  bench() {
+    fs::create_directories(home_);
+    if (auto const* value = std::getenv("CENTURION_HOME")) {
+      before_ = value;
+    }
+    ::setenv("CENTURION_HOME", home_.c_str(), 1);
+    auto made = centurion::host::make_extensions(executor_);
+    REQUIRE(made.has_value());
+    registry_ = std::move(*made);
+    auto const descriptor =
+        engine::extension::activity_descriptor{.namespace_               = "test",
+                                               .name_                    = "echo",
+                                               .contract_version_        = 1,
+                                               .input_schema_digest_     = engine::crypto::sha256_hex(echo_schema),
+                                               .result_schema_digest_    = engine::crypto::sha256_hex(echo_schema),
+                                               .result_nullable_         = false,
+                                               .effect_                  = engine::store::activity_effect::pure,
+                                               .required_capabilities_   = {},
+                                               .max_concurrent_attempts_ = 1};
+    REQUIRE(registry_->register_extension(descriptor, [] { return std::make_unique<echo_handler>(); }, executor_).has_value());
+    REQUIRE(registry_->authorize(descriptor.qualified_name(), {}).has_value());
+    base_ = centurion::host::runtime_options(root_ / "centurion.db", registry_);
+  }
+  bench(bench const&)                    = delete;
+  auto operator=(bench const&) -> bench& = delete;
+  ~bench() {
+    before_ ? ::setenv("CENTURION_HOME", before_->c_str(), 1) : ::unsetenv("CENTURION_HOME");
+    auto ignored = std::error_code{};
+    fs::remove_all(root_, ignored);
+  }
+
+  static void write(fs::path const& file, std::string_view text) {
+    fs::create_directories(file.parent_path());
+    std::ofstream{file, std::ios::binary | std::ios::trunc} << text;
+  }
+
+  void settings(std::string_view text) const {
+    write(home_ / "config.toml", text);
+  }
+
+  static auto entry(std::string_view label, fs::path const& folder) -> std::string {
+    return std::format("[workflow_folder.\"{}\"]\npath = \"{}\"\n", label, folder.string());
+  }
+
+  // A folder that declares @p prefix.
+  auto folder(std::string_view directory, std::string_view prefix) const -> fs::path {
+    auto const path = root_ / directory;
+    write(path / "workflows.json", std::format(R"({{"schema_version":1,"prefix":"{}"}})", prefix));
+    return path;
+  }
+
+  // A workflow that completes with `{"said": <what>}` through `test.echo@1`.
+  static void workflow(fs::path const& folder, std::string_view name, std::string_view said = "hi") {
+    write(folder / name / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",
+"engine_version":"lua-5.5-v5","input_contract":{{"schema_version":1,"additional_properties":false,"required":{{}}}},
+"authorized_principals":["local"]}})",
+                      name));
+    write(folder / name / "main.lua",
+          std::format(R"lua(local reply = json.decode(workflow.activity("echo", "test.echo@1", json.encode({{ text = "{}" }})))
+workflow.complete(json.encode({{ said = reply.text }})))lua",
+                      said));
+  }
+
+  auto cli(std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", base_.database_.path_});
+    auto application = app::make_application(base_, engine::commands::daemon_mode::join);
+    REQUIRE(application.has_value());
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  auto start(std::string const& name) const -> outcome {
+    return cli({"--json", "run", "start", name, "--wait", "--timeout", "30"});
+  }
+};
+
+auto settings_of(std::string_view text) -> std::expected<std::vector<folders::entry>, std::string> {
+  auto const parsed = centurion::config::parse(text, "config.toml");
+  REQUIRE(parsed.has_value());
+  return folders::entries(*parsed, "/home/x/.centurion");
+}
+
+} // namespace
+
+TEST_CASE("the workflow folder setting is a table for each folder, absolute or inside the home", "[centurion][workflows]") {
+  auto const none = settings_of("[daemon]\nidle_exit = \"5m\"\n");
+  REQUIRE(none.has_value());
+  CHECK(none->empty());
+
+  auto const two = settings_of("[workflow_folder.\"b\"]\npath = \"share/flows/\"\n[workflow_folder.\"a\"]\npath = \"/opt/a\"\n");
+  REQUIRE(two.has_value());
+  REQUIRE(two->size() == 2);
+  CHECK((*two)[0].path_ == "/opt/a");
+  CHECK((*two)[1].path_ == "/home/x/.centurion/share/flows");
+}
+
+TEST_CASE("a bad workflow folder setting is refused by its key", "[centurion][workflows]") {
+  for (auto const text : std::array<std::string_view, 11>{
+           "workflow_folder = \"/opt/a\"\n", "[workflow_folder]\npath = \"/opt/a\"\n", "[workflow_folder.\"a\"]\n",
+           "[workflow_folder.\"a\"]\npath = 3\n", "[workflow_folder.\"a\"]\npath = \"\"\n",
+           "[workflow_folder.\"a\"]\npath = \"../flows\"\n", "[workflow_folder.\"a\"]\npath = \"x/../..\"\n",
+           "[workflow_folder.\"a\"]\npath = \"~/flows\"\n", "[workflow_folder]\n", "[workflow_folder]\nfolder = \"/x\"\n",
+           "[workflow_folder]\npaths = \"/x\"\n"}) {
+    CAPTURE(text);
+    auto const read = settings_of(text);
+    REQUIRE_FALSE(read.has_value());
+    CHECK(read.error().contains("workflow_folder"));
+  }
+}
+
+TEST_CASE("prefixes and names have one form, which no path fits", "[centurion][workflows]") {
+  CHECK(folders::valid_prefix("acme-2"));
+  CHECK(folders::valid_name("read-and.answer_2"));
+  for (auto const bad : std::array<std::string_view, 8>{"", ".", "..", "a/b", "A", "a@1", "-a", "a b"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(folders::valid_prefix(bad));
+    CHECK_FALSE(folders::valid_name(bad));
+  }
+  CHECK_FALSE(folders::valid_prefix(std::string(33, 'a')));
+  CHECK_FALSE(folders::valid_name(std::string(65, 'a')));
+}
+
+TEST_CASE("a prefixed name starts the folder's workflow, and a run keeps what it started with", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::workflow(acme, "extract", "first");
+  bench::workflow(acme, "child", "child");
+  space.settings(bench::entry("acme", acme));
+
+  auto const started = space.start("acme/extract");
+  INFO(started.out_ << started.err_);
+  REQUIRE(started.code_ == 0);
+  CHECK(started.out_.contains("first"));
+  auto const run = engine::json::document::parse(started.out_);
+  REQUIRE(run.has_value());
+  auto const id = run->root().at_pointer("/id").and_then([](engine::json::value v) { return v.get<std::string>(); });
+  REQUIRE(id.has_value());
+
+  // The others of its folder are installed with it, so it can call them by name.
+  auto const listed = space.cli({"bundle", "list"});
+  CHECK(listed.out_.contains("acme/extract@1"));
+  CHECK(listed.out_.contains("acme/child@1"));
+
+  // A changed file under the installed version is refused, as for `bundle install`; the run replays what it ran.
+  bench::workflow(acme, "extract", "second");
+  auto const changed = space.start("acme/extract");
+  CHECK(changed.code_ != 0);
+  CHECK(changed.err_.contains("acme/extract"));
+  fs::remove_all(acme);
+  auto const replayed = space.cli({"--json", "run", "replay", *id});
+  INFO(replayed.out_ << replayed.err_);
+  CHECK(replayed.out_.contains("consistent"));
+}
+
+TEST_CASE("an unset workflow folder setting leaves names to the installed bundles", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::workflow(acme, "extract");
+
+  auto const started = space.start("acme/extract");
+  CHECK(started.code_ != 0);
+  CHECK_FALSE(started.err_.contains("workflow_folder"));
+
+  auto const listed = space.cli({"--json", "workflow", "list"});
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.contains(R"("folders":[],"workflows":[])"));
+}
+
+TEST_CASE("workflow list reports each problem and hides no other workflow", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const one   = space.folder("one", "acme");
+  auto const two   = space.folder("two", "acme");
+  auto const none  = space.root_ / "undeclared";
+  bench::workflow(one, "good");
+  bench::workflow(one, "twice");
+  bench::workflow(two, "twice");
+  bench::write(one / "broken" / "bundle.json", "{");
+  bench::write(one / "climbs" / "bundle.json", R"({"schema_version":1,"name":"../x","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v5","input_contract":{}})");
+  bench::workflow(none, "lost");
+  fs::create_directory_symlink(one, space.root_ / "also-one");
+  // A workflow directory that links out of its folder is not one of its workflows.
+  auto const outside = space.folder("outside", "other");
+  bench::workflow(outside, "escaped");
+  fs::create_directory_symlink(outside / "escaped", two / "escaped");
+  space.settings(bench::entry("a", one) + bench::entry("b", two) + bench::entry("c", space.root_ / "also-one") +
+                 bench::entry("d", space.root_ / "missing") + bench::entry("e", none));
+
+  auto const listed = space.cli({"workflow", "list"});
+  INFO(listed.out_ << listed.err_);
+  CHECK(listed.code_ == 0);
+  CHECK(listed.out_.contains("acme/good@1"));
+  CHECK(listed.out_.contains(std::format("two workflows are named acme/twice: {} and {}; neither runs",
+                                         (one / "twice" / "bundle.json").string(), (two / "twice" / "bundle.json").string())));
+  CHECK(listed.out_.contains("is the folder of the entry \"a\"; it is read once"));
+  CHECK(listed.out_.contains("is not a folder that can be read"));
+  CHECK(listed.out_.contains("a folder declares its prefix there"));
+  CHECK(listed.out_.contains("the name '../x'"));
+  CHECK(listed.out_.contains("resolves outside its folder"));
+  CHECK_FALSE(listed.out_.contains("acme/lost"));
+
+  auto const json = space.cli({"--json", "workflow", "list"});
+  auto const read = engine::json::document::parse(json.out_);
+  REQUIRE(read.has_value());
+  CHECK(json.out_.contains(R"("format":"centurion.workflows.v1")"));
+
+  // Neither of the two runs, by any command that takes the name; the others do.
+  for (auto const& words : std::vector<std::vector<std::string>>{
+           {"run", "start", "acme/twice"}, {"delivery", "start", "acme/twice"}, {"workflow", "install", "acme/twice"}}) {
+    auto const refused = space.cli(words);
+    CAPTURE(words);
+    CHECK(refused.code_ != 0);
+    CHECK(refused.err_.contains("neither runs"));
+  }
+  auto const good = space.start("acme/good");
+  INFO(good.out_ << good.err_);
+  CHECK(good.code_ == 0);
+  CHECK_FALSE(space.cli({"bundle", "list"}).out_.contains("acme/twice"));
+}
+
+TEST_CASE("workflow install installs by name, and a bad setting stops only what reads it", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::workflow(acme, "extract");
+  space.settings(bench::entry("acme", acme));
+
+  auto const installed = space.cli({"workflow", "install"});
+  INFO(installed.out_ << installed.err_);
+  CHECK(installed.code_ == 0);
+  CHECK(installed.out_.contains("installed acme/extract@1"));
+  CHECK(space.cli({"workflow", "install", "acme/extract@1"}).out_.contains("unchanged acme/extract@1"));
+  CHECK(space.cli({"workflow", "install", "acme/nothing"}).code_ != 0);
+
+  space.settings("[workflow_folder.\"acme\"]\npath = 1\n");
+  for (auto const& words : std::vector<std::vector<std::string>>{{"workflow", "list"}, {"run", "start", "acme/extract"}}) {
+    auto const refused = space.cli(words);
+    CAPTURE(words);
+    CHECK(refused.code_ != 0);
+    CHECK(refused.err_.contains(R"(workflow_folder."acme".path)"));
+  }
+  // A name without a prefix reads no folder.
+  CHECK_FALSE(space.cli({"run", "start", "extract"}).err_.contains("workflow_folder"));
+}
+
+TEST_CASE("a workflow that cannot be reached is listed with its problem, and install names every one it refuses",
+          "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::workflow(acme, "good");
+  fs::create_directories(acme / "dangling");
+  fs::create_symlink("/nonexistent", acme / "dangling" / "bundle.json");
+  bench::workflow(acme, "noread");
+  fs::permissions(acme / "noread", fs::perms::none);
+  bench::write(acme / "broken" / "bundle.json", "{");
+  space.settings(bench::entry("acme", acme));
+
+  auto const listed    = space.cli({"--json", "workflow", "list"});
+  auto const installed = space.cli({"workflow", "install"});
+  fs::permissions(acme / "noread", fs::perms::owner_all);
+
+  INFO(listed.out_ << listed.err_);
+  CHECK(listed.out_.contains((acme / "dangling").string()));
+  CHECK(listed.out_.contains((acme / "noread").string()));
+  CHECK_FALSE(listed.out_.contains("resolves outside its folder"));
+
+  INFO(installed.out_ << installed.err_);
+  CHECK(installed.code_ != 0);
+  CHECK(installed.out_.contains("installed acme/good@1"));
+  for (auto const* each : {"broken", "dangling", "noread"}) {
+    INFO(each);
+    CHECK(installed.err_.contains((acme / each).string()));
+  }
+}

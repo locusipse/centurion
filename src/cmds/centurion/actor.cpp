@@ -56,12 +56,14 @@ auto list_of(json::value const& root, std::string_view key) -> std::string {
   return words.empty() ? std::string{"-"} : std::ranges::to<std::string>(words | std::views::join_with(','));
 }
 
-/// One actor on one line: name, kind, what it maps from, and its grants.
+/// One actor on one line: name, kind, what it maps from, whom it acts for when it is delegated, and its grants.
 auto actor_line(json::value const& actor) -> std::string {
-  auto const kind   = text_of(actor, "kind");
-  auto const person = kind == "person";
-  return std::format("{}  {}  {} {}  grants {}", display(text_of(actor, "name")), kind, person ? "principal" : "bundle",
-                     display(text_of(actor, person ? "principal" : "bundle")), list_of(actor, "grants"));
+  auto const kind      = text_of(actor, "kind");
+  auto const person    = kind == "person";
+  auto const acts_for  = text_of(actor, "acts_for");
+  auto const delegated = acts_for.empty() ? std::string{} : std::format("  acts for {}", display(acts_for));
+  return std::format("{}  {}  {} {}{}  grants {}", display(text_of(actor, "name")), kind, person ? "principal" : "bundle",
+                     display(text_of(actor, person ? "principal" : "bundle")), delegated, list_of(actor, "grants"));
 }
 
 auto print(engine::commands::context& invocation, std::string_view operation, std::string_view result) -> exit_code {
@@ -161,7 +163,14 @@ auto actor_add(engine::commands::context& invocation, actor_add_arguments const&
   }
   auto request = json::writer{};
   request.begin_object().key("kind").value(store::to_string(*kind)).key("name").value(args.name_);
+  if (args.acts_for_ && !person) {
+    invocation.err_ << "error: only a person is delegated: --acts-for takes no workflow\n";
+    return exit_code::usage;
+  }
   request.key(person ? "principal" : "bundle").value(person ? *principal : *bundle);
+  if (args.acts_for_) {
+    request.key("acts_for").value(*args.acts_for_);
+  }
   return run_operation(invocation, args.key_, args.local_, daemon::actor_add_operation, request);
 }
 

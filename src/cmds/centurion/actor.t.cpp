@@ -114,6 +114,11 @@ TEST_CASE("owner adds a person and grants it actions; that person cannot grant i
   REQUIRE(granted.code_ == 0);
   CHECK(granted.out_.contains("granted comment,ready: alice  person  principal alice  grants comment,ready"));
 
+  auto const chat = here.cli({"actor", "add", "person", "chat", "--for-principal", "chat", "--acts-for", "local", "--local"});
+  INFO(chat.out_ << chat.err_);
+  REQUIRE(chat.code_ == 0);
+  CHECK(chat.out_.contains("added chat  person  principal chat  acts for local  grants -"));
+
   auto const self = here.cli({"actor", "grant", "alice", "begin", "--local"}, "alice");
   INFO(self.out_ << self.err_);
   CHECK(self.code_ == 2);

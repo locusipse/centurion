@@ -50,6 +50,13 @@ modes["steer"] = function()
   return wf.finish({ first = first, second = second })
 end
 
+-- Two questions: one with choices, one that takes free text.
+modes["ask"] = function()
+  local colour = wf.ask("colour", "Which colour?", { choices = { "red", "blue" } })
+  local why = wf.ask("why", "Why that one?")
+  return wf.finish({ colour = colour, why = why })
+end
+
 -- A gate inside a child run: the child bundle holds the gate, and the parent reads its decision.
 modes["child"] = function()
   workflow.children("phase-0.gate-group", {

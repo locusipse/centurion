@@ -35,6 +35,8 @@ constexpr std::size_t      request_key_max       = 128;
 constexpr std::size_t tree_depth_max = 256;
 // The interactions read per page.
 constexpr std::size_t page_size = 100;
+// The most runs of a tree one view lists.
+constexpr std::size_t tree_runs_max = 2000;
 
 /// A fresh identifier for a steering note.
 auto new_note_id() -> std::string {
@@ -314,14 +316,16 @@ public:
 
 /// What a gate answer settles.
 struct chosen {
-  std::string  interaction_;    ///< The interaction.
-  std::string  gate_;           ///< The gate's name; empty for a retry.
-  std::string  run_id_;         ///< The run that opened the gate.
-  std::string  root_;           ///< The root run the gate is recorded under.
-  std::string  key_;            ///< The gate's key.
-  std::int64_t opened_at_ms_{}; ///< When the gate was first recorded; 0 for a retry.
-  bool         resolved_{};     ///< The target was a run and resolved to this interaction.
-  bool         retry_{};        ///< The target is neither pending nor a run: only a replay of the request key can succeed.
+  std::string              interaction_;    ///< The interaction.
+  std::string              gate_;           ///< The gate's name; empty for a retry.
+  std::string              run_id_;         ///< The run that opened the gate.
+  std::string              root_;           ///< The root run the gate is recorded under.
+  std::string              key_;            ///< The gate's key.
+  std::int64_t             opened_at_ms_{}; ///< When the gate was first recorded; 0 for a retry.
+  bool                     resolved_{};     ///< The target was a run and resolved to this interaction.
+  bool                     retry_{}; ///< The target is neither pending nor a run: only a replay of the request key can succeed.
+  bool                     question_{}; ///< The gate is a question.
+  std::vector<std::string> choices_{};  ///< A question's choices; none takes free text.
 };
 
 auto chosen_from(pending_interaction const& item, store::stored_gate const& gate, bool resolved) -> chosen {
@@ -332,7 +336,11 @@ auto chosen_from(pending_interaction const& item, store::stored_gate const& gate
                 .key_          = gate.gate_key_,
                 .opened_at_ms_ = gate.opened_at_ms_,
                 .resolved_     = resolved,
-                .retry_        = false};
+                .retry_        = false,
+                .question_     = store::kind_of(gate.content_) == store::gate_kind::question,
+                .choices_      = store::kind_of(gate.content_) == store::gate_kind::question
+                                     ? std::vector<std::string>(gate.content_.answers_.begin() + 1, gate.content_.answers_.end())
+                                     : std::vector<std::string>{}};
 }
 
 auto valid_gate_name(std::string_view name) -> bool {
@@ -429,9 +437,27 @@ auto answer_json(std::string_view decision, std::string_view interaction_id, std
   return json::writer{}.value(std::string_view{text}).finish().value_or("\"\"");
 }
 
+/// What the engine holds for a question's answer: the ids of the stored record, and the digest of the text so that the same
+/// request key with another answer is refused. The text stays in the store.
+auto question_json(std::string_view answer, std::string_view interaction_id, std::string_view answer_id) -> std::string {
+  auto inner = json::writer{};
+  inner.begin_object()
+      .key("decision")
+      .value(store::question_marker)
+      .key("interaction_id")
+      .value(interaction_id)
+      .key("answer_id")
+      .value(answer_id)
+      .key("sha256")
+      .value(std::string_view{engine::crypto::sha256_hex(answer)})
+      .end_object();
+  auto text = inner.finish().value_or("{}");
+  return json::writer{}.value(std::string_view{text}).finish().value_or("\"\"");
+}
+
 auto gate_answer(store::database& target, write_caller const& who, run_engine& on, std::string_view args_json)
     -> std::expected<std::string, wire::failure> {
-  static constexpr auto allowed = std::array<std::string_view, 4>{"target", "gate", "decision", "reason"};
+  static constexpr auto allowed = std::array<std::string_view, 5>{"target", "gate", "decision", "answer", "reason"};
   auto                  args    = args_of(args_json, allowed);
   if (!args) {
     return std::unexpected(std::move(args.error()));
@@ -444,14 +470,28 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
   if (!target_run) {
     return std::unexpected(target_run.error());
   }
-  auto const decision = required_text(*args, "decision");
+  auto const decision = text_arg(*args, "decision");
   if (!decision) {
     return std::unexpected(decision.error());
   }
+  auto const answer = text_arg(*args, "answer");
+  if (!answer) {
+    return std::unexpected(answer.error());
+  }
+  if (!*decision && !*answer) {
+    return refusal(wire::status::invalid, "decision or answer is required");
+  }
+  if (*decision && *answer) {
+    return refusal(wire::status::invalid, "send decision for an approval gate or answer for a question gate, not both",
+                   "wrong_kind");
+  }
+  if (*answer && ((*answer)->empty() || (*answer)->size() > store::max_reason_bytes)) {
+    return refusal(wire::status::invalid, std::format("an answer is 1 to {} bytes", store::max_reason_bytes));
+  }
   // Revise is a batch's answer, reached only through centurion.spec.send under comment.
-  if (*decision != "approve" && *decision != "reject") {
+  if (*decision && **decision != "approve" && **decision != "reject") {
     return refusal(wire::status::invalid,
-                   std::format("decision {:?} is not approve or reject", std::string_view{*decision}.substr(0, 32)), "decision");
+                   std::format("decision {:?} is not approve or reject", std::string_view{**decision}.substr(0, 32)), "decision");
   }
   auto const name = text_arg(*args, "gate");
   if (!name) {
@@ -487,10 +527,44 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
       return store_refusal(found.error());
     }
     earlier = std::move(*found);
+    // Not this request's retry: say how the asking ended, so that an old answer is told apart from a wrong one.
+    if (!earlier) {
+      if (auto const ended = on.closed(picked->interaction_)) {
+        return *ended == "answered"
+                   ? refusal(wire::status::conflict, std::format("interaction {} was already answered", picked->interaction_),
+                             "already_answered")
+                   : refusal(wire::status::conflict,
+                             std::format("interaction {} closed unanswered: its run ended", picked->interaction_), "run_ended");
+      }
+    }
+  }
+  auto const question =
+      picked->retry_ ? (earlier ? earlier->action_ == "question.answer" : answer->has_value()) : picked->question_;
+  // Authority is never delegated: an actor that acts for a person settles no approval. A workflow does so only under the
+  // grant a person gave its bundle, checked below.
+  // A target that names no pending gate and no earlier answer of the caller's is left to the engine to refuse.
+  auto const gated = !picked->retry_ || earlier.has_value();
+  if (gated && !question && caller->acts_for_) {
+    note_grant("gate.answer");
+    return refusal(wire::status::invalid,
+                   std::format("{} may answer question gates only: an approval is never delegated", caller->name_),
+                   "approval_needs_person");
+  }
+  if (question ? decision->has_value() : answer->has_value()) {
+    return refusal(wire::status::invalid,
+                   question ? "this is a question gate: send answer" : "this is an approval gate: send decision", "wrong_kind");
+  }
+  if (question && !picked->retry_) {
+    if (!picked->choices_.empty() && !std::ranges::contains(picked->choices_, **answer)) {
+      return refusal(wire::status::invalid, "the answer is not one of the gate's choices", "not_a_choice");
+    }
+    if (picked->choices_.empty() && *reason) {
+      return refusal(wire::status::invalid, "a free-text answer takes no reason");
+    }
   }
   // Approving a gate that shows a publication takes the action `publish`; rejecting one takes the gate's usual action.
   auto publishing = false;
-  if (!picked->retry_ && *decision == "approve" && picked->gate_ != "spec") {
+  if (!picked->retry_ && !question && **decision == "approve" && picked->gate_ != "spec") {
     auto shown = store::get_gate_publication(target, picked->root_, picked->run_id_, picked->key_);
     if (!shown) {
       return store_refusal(shown.error());
@@ -498,30 +572,48 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     publishing = shown->has_value();
   }
   auto const grant = picked->retry_ ? (earlier ? earlier->action_ : std::string{})
-                                    : std::string{publishing                ? "publish"
+                                    : std::string{question                  ? "question.answer"
+                                                  : publishing              ? "publish"
                                                   : picked->gate_ == "spec" ? "begin"
                                                                             : "gate.answer"};
   note_run(picked->run_id_, picked->root_.empty() && earlier ? earlier->run_id_ : picked->root_);
   note_grant(grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
-  if (grant.empty() ? !caller->holds("begin") && !caller->holds("gate.answer") : !caller->holds(grant)) {
+  if (grant.empty() ? !caller->holds("begin") && !caller->holds("gate.answer") && !caller->holds("question.answer")
+                    : !caller->holds(grant)) {
     return not_granted(*caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
   }
 
-  auto root       = std::string{};
-  auto record_key = std::string{};
+  // What the record holds: an approval's decision and reason; a question's chosen word, or `answer` and the text.
+  auto const free_text  = question && picked->choices_.empty();
+  auto const recorded   = !question ? **decision : free_text || picked->retry_ ? std::string{store::question_marker} : **answer;
+  auto const words      = free_text ? **answer : reason->value_or("");
+  auto       root       = std::string{};
+  auto       record_key = std::string{};
   if (!picked->retry_) {
-    root               = picked->root_;
-    record_key         = store::gate_answer_record_key(picked->run_id_, picked->key_, answer_id);
+    root       = picked->root_;
+    record_key = store::gate_answer_record_key(picked->run_id_, picked->key_, answer_id);
+    // A request key answers one gate. With an earlier answer to another under it, nothing is written: a second record of
+    // the key would leave a retry of the first one's answer unable to tell which is its own.
+    auto const used = earlier_request(target, who, *caller, "gate_answer", *key);
+    if (!used) {
+      return store_refusal(used.error());
+    }
+    if (*used && ((*used)->run_id_ != root || (*used)->record_key_ != record_key)) {
+      return refusal(wire::status::conflict, std::format("request key {} was already used with another answer", *key),
+                     "record_conflict");
+    }
     auto const by      = who.principal_;
-    auto       written = store::put_gate_answer(
-        target, picked->root_, picked->run_id_, picked->key_,
-        store::gate_answer{.answer_id_      = answer_id,
-                           .interaction_id_ = picked->interaction_,
-                           .decision_       = *decision,
-                           .reason_         = reason->value_or(""),
-                           .by_principal_   = by},
-        store::action_attempt{
-            .actor_id_ = caller->actor_id_, .action_ = grant, .principal_ = recorded_principal(who), .request_key_ = *key});
+    auto       written = store::put_gate_answer(target, picked->root_, picked->run_id_, picked->key_,
+                                                store::gate_answer{.answer_id_      = answer_id,
+                                                                   .interaction_id_ = picked->interaction_,
+                                                                   .decision_       = recorded,
+                                                                   .reason_         = words,
+                                                                   .by_principal_   = by},
+                                                store::action_attempt{.actor_id_    = caller->actor_id_,
+                                                                      .action_      = grant,
+                                                                      .principal_   = recorded_principal(who),
+                                                                      .request_key_ = *key,
+                                                                      .source_      = who.source_});
     if (!written) {
       if (written.error().code() == store::error_code::record_conflict) {
         return refusal(wire::status::conflict, std::format("request key {} was already used with another answer", *key),
@@ -534,13 +626,27 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     record_key = earlier->record_key_;
   }
 
-  auto done = on.answer(picked->interaction_, answer_json(*decision, picked->interaction_, answer_id), *key);
+  // A delegated actor answers in the person's request ledger, so its key there is its own answer's id.
+  auto const ledger_key = caller->acts_for_ ? answer_id : *key;
+  auto       done       = on.answer(picked->interaction_,
+                                    question ? question_json(**answer, picked->interaction_, answer_id)
+                                             : answer_json(**decision, picked->interaction_, answer_id),
+                                    ledger_key);
   if (!done) {
     auto failure = std::move(done.error());
     if (!root.empty()) {
       if (auto settled = settle(target, root, "gate_answer", record_key, failure); !settled) {
         return std::unexpected(std::move(settled.error()));
       }
+    }
+    if (failure.code_ == wire::status::conflict && failure.details_json_ == "{}") {
+      // The engine's request ledger refuses a key another operation used, while the gate still waits.
+      auto const ended      = on.closed(picked->interaction_);
+      auto const reused     = earlier.has_value() || (!ended && failure.message_.contains("request key"));
+      failure.details_json_ = reused                          ? R"({"reason":"record_conflict"})"
+                              : ended && *ended == "answered" ? R"({"reason":"already_answered"})"
+                              : ended                         ? R"({"reason":"run_ended"})"
+                                                              : "{}";
     }
     if (picked->retry_) {
       failure.message_ = std::format("interaction {} was already answered or is not pending, and request key {} has no earlier "
@@ -578,7 +684,9 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
   out.begin_object().key("id").value(field(result->root(), "id")).key("run_id").value(field(result->root(), "run_id"));
   out.key("gate");
   picked->gate_.empty() ? out.null() : out.value(std::string_view{picked->gate_});
-  out.key("answer_id").value(std::string_view{answer_id}).key("decision").value(std::string_view{*decision});
+  out.key("kind").value(question ? "question" : "approval");
+  out.key("answer_id").value(std::string_view{answer_id});
+  out.key("decision").value(question ? store::question_marker : std::string_view{**decision});
   out.key("outcome").value(replayed ? "replayed" : "answered").key("resolved").value(picked->resolved_);
   out.key("released").value(flag(result->root(), "released"));
   write_actor(out, *caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
@@ -637,8 +745,11 @@ auto steer(store::database& target, write_caller const& who, run_engine& on, std
       target, *root,
       store::steering_note{
           .note_id_ = new_note_id(), .target_run_id_ = *run, .by_principal_ = by, .request_key_ = *key, .note_ = *note},
-      store::action_attempt{
-          .actor_id_ = caller->actor_id_, .action_ = "steer", .principal_ = recorded_principal(who), .request_key_ = *key});
+      store::action_attempt{.actor_id_    = caller->actor_id_,
+                            .action_      = "steer",
+                            .principal_   = recorded_principal(who),
+                            .request_key_ = *key,
+                            .source_      = who.source_});
   if (!written) {
     if (written.error().code() == store::error_code::record_conflict) {
       return refusal(wire::status::conflict, std::format("request key {} was already used with another note", *key),
@@ -1050,15 +1161,17 @@ auto spec_send(store::database& target, write_caller const& who, run_engine& on,
   // The batch, its revise attempt and the action record in one transaction, then the answer as the caller with ids only.
   auto const answer_id = engine::crypto::sha256_hex(std::format("{}\n{}", seed_of(who), *key));
   auto const by        = who.principal_;
-  auto       written   = store::put_spec_send(
-      target, *root, gate.run_id_, *batch,
-      store::gate_answer{.answer_id_      = answer_id,
-                         .interaction_id_ = gate.interaction_,
-                         .decision_       = std::string{revise_decision},
-                         .reason_         = {},
-                         .by_principal_   = by},
-      store::action_attempt{
-          .actor_id_ = caller->actor_id_, .action_ = "comment", .principal_ = recorded_principal(who), .request_key_ = *key});
+  auto       written   = store::put_spec_send(target, *root, gate.run_id_, *batch,
+                                              store::gate_answer{.answer_id_      = answer_id,
+                                                                 .interaction_id_ = gate.interaction_,
+                                                                 .decision_       = std::string{revise_decision},
+                                                                 .reason_         = {},
+                                                                 .by_principal_   = by},
+                                              store::action_attempt{.actor_id_    = caller->actor_id_,
+                                                                    .action_      = "comment",
+                                                                    .principal_   = recorded_principal(who),
+                                                                    .request_key_ = *key,
+                                                                    .source_      = who.source_});
   if (!written) {
     switch (written.error().code()) {
     case store::error_code::record_conflict:
@@ -1160,11 +1273,13 @@ auto spec_ready(store::database& target, write_caller const& who, run_engine& on
     return store_refusal(earlier.error());
   }
   auto const signalled = *earlier ? (*earlier)->state_ != store::action_state::recorded : current;
-  auto       written   = store::put_spec_ready(
-      target, *root, verdict,
-      store::action_attempt{
-          .actor_id_ = caller->actor_id_, .action_ = "ready", .principal_ = recorded_principal(who), .request_key_ = *key},
-      signalled ? store::action_state::pending : store::action_state::recorded);
+  auto       written   = store::put_spec_ready(target, *root, verdict,
+                                               store::action_attempt{.actor_id_    = caller->actor_id_,
+                                                                     .action_      = "ready",
+                                                                     .principal_   = recorded_principal(who),
+                                                                     .request_key_ = *key,
+                                                                     .source_      = who.source_},
+                                               signalled ? store::action_state::pending : store::action_state::recorded);
   if (!written) {
     if (written.error().code() == store::error_code::record_conflict) {
       return refusal(wire::status::conflict, std::format("request key {} was already used with another verdict", *key),
@@ -1254,6 +1369,141 @@ auto pending_in(engine::store::interaction_repository const& interactions, std::
   }
 }
 
+/// The parent of a run @p principal owns, empty for a root; none when it does not exist or is another's.
+auto parent_in(engine::store::workflow_repository const& workflows, std::string_view principal, std::string_view run_id)
+    -> std::expected<std::optional<std::string>, wire::failure> {
+  auto read = workflows.run(run_id);
+  if (!read) {
+    return refusal(wire::status::internal, std::string{read.error().message()});
+  }
+  if (!*read) {
+    return std::optional<std::string>{};
+  }
+  auto owners = workflows.run_principals(run_id);
+  if (!owners) {
+    return refusal(wire::status::internal, std::string{owners.error().message()});
+  }
+  // A run the caller does not own is absent, as the engine treats it everywhere.
+  if (!std::ranges::contains(*owners, principal)) {
+    return std::optional<std::string>{};
+  }
+  return std::optional{(**read).parent_run_id_.value_or("")};
+}
+
+/// How an interaction of a run @p principal owns ended.
+auto closed_in(engine::store::interaction_repository const& interactions, engine::store::workflow_repository const& workflows,
+               std::string_view principal, std::string_view interaction_id) -> std::optional<std::string> {
+  auto found = interactions.get(interaction_id);
+  if (!found || !*found) {
+    return std::nullopt;
+  }
+  auto const owners = workflows.run_principals((**found).run_id_);
+  if (!owners || !std::ranges::contains(*owners, principal)) {
+    return std::nullopt;
+  }
+  switch ((**found).status_) {
+  case engine::store::interaction_status::answered:
+    return "answered";
+  case engine::store::interaction_status::cancelled:
+    return "cancelled";
+  case engine::store::interaction_status::expired:
+    return "expired";
+  case engine::store::interaction_status::pending:
+    break;
+  }
+  return std::nullopt;
+}
+
+/// `interaction.answer` as @p principal, with `centuriond`'s results and codes.
+auto answer_in(engine::store::interaction_repository& interactions, std::string_view principal, std::string event_id,
+               std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+    -> std::expected<std::string, wire::failure> {
+  auto const id     = std::string{interaction_id};
+  auto const digest = engine::crypto::sha256_hex(answer_json);
+  auto       reply  = interactions.answer(engine::store::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = id,
+      .response_json_         = std::string{answer_json},
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = std::move(event_id),
+      .correlation_id_        = id,
+      .answered_at_           = engine::runtime::utc_now(),
+      .request_ = engine::store::request_identity{.scope_ = std::string{principal},
+                                                  .key_   = std::string{request_key},
+                                                  .operation_digest_ =
+                                                      engine::crypto::sha256_hex(std::format("answer\n{}\n\n{}", id, digest))},
+  });
+  if (!reply) {
+    auto const& cause   = reply.error();
+    auto        message = std::string{cause.message()};
+    switch (cause.code()) {
+    case engine::store::error_code::not_found:
+      return refusal(wire::status::not_found, std::move(message));
+    case engine::store::error_code::conflict:
+    case engine::store::error_code::invalid_state:
+    case engine::store::error_code::already_exists:
+      return refusal(wire::status::conflict, std::move(message));
+    case engine::store::error_code::invalid_data:
+      return refusal(wire::status::invalid, std::move(message));
+    default:
+      return refusal(wire::status::internal, std::move(message));
+    }
+  }
+  auto out = json::writer{};
+  out.begin_object().key("id").value(reply->value_.id_).key("run_id").value(reply->value_.run_id_);
+  out.key("outcome").value(reply->achieved_state_ ? "achieved" : "answered");
+  out.key("replayed").value(reply->replayed_).key("released").value(reply->released_).end_object();
+  return finished(out);
+}
+
+/// The engine database on a connection of its own, as a person a delegated actor acts for. It reads and answers; it sends
+/// no signal, since a delegated actor holds no grant that sends one.
+class delegated_engine final : public run_engine {
+  std::unique_ptr<engine::store::database> _database;
+  std::string                              _principal;
+
+public:
+  delegated_engine(std::unique_ptr<engine::store::database> database, std::string principal)
+      : _database(std::move(database)), _principal(std::move(principal)) {
+  }
+
+  auto pending() -> std::expected<std::vector<pending_interaction>, wire::failure> override {
+    auto const interactions = engine::store::interaction_repository{*_database};
+    return pending_in(interactions, _principal);
+  }
+
+  auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, wire::failure> override {
+    return parent_in(engine::store::workflow_repository{*_database}, _principal, run_id);
+  }
+
+  auto closed(std::string_view interaction_id) -> std::optional<std::string> override {
+    auto const interactions = engine::store::interaction_repository{*_database};
+    return closed_in(interactions, engine::store::workflow_repository{*_database}, _principal, interaction_id);
+  }
+
+  auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
+      -> std::expected<std::string, wire::failure> override {
+    static engine::crypto::uuid_v7_source events;
+    auto                                  interactions = engine::store::interaction_repository{*_database};
+    return answer_in(interactions, _principal, events(), interaction_id, answer_json, request_key);
+  }
+
+  auto signal(std::string_view /*run_id*/, std::string_view /*name*/, std::string_view /*payload_json*/,
+              std::string_view /*request_key*/) -> std::expected<std::string, wire::failure> override {
+    return refusal(wire::status::unsupported, "a delegated actor sends no signal");
+  }
+};
+
+/// The engine database as a consumer operation reads it, or null when it cannot be opened.
+auto open_engine_database(std::filesystem::path const& database) -> std::unique_ptr<engine::store::database> {
+  auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
+  if (!opened) {
+    return nullptr;
+  }
+  return std::make_unique<engine::store::database>(std::move(*opened));
+}
+
 /// The engine as a consumer operation's caller reaches it: the context's ownership check, answer and
 /// signal, and the caller's pending interactions read on a connection of the call's own.
 class context_engine final : public run_engine {
@@ -1285,6 +1535,20 @@ public:
     return std::optional{run->parent_run_id_.value_or("")};
   }
 
+  auto acting_for(std::string_view principal) -> std::unique_ptr<run_engine> override {
+    auto opened = open_engine_database(_database);
+    return opened ? std::make_unique<delegated_engine>(std::move(opened), std::string{principal}) : nullptr;
+  }
+
+  auto closed(std::string_view interaction_id) -> std::optional<std::string> override {
+    auto opened = open_engine_database(_database);
+    if (!opened) {
+      return std::nullopt;
+    }
+    auto const interactions = engine::store::interaction_repository{*opened};
+    return closed_in(interactions, engine::store::workflow_repository{*opened}, _context.principal(), interaction_id);
+  }
+
   auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
       -> std::expected<std::string, wire::failure> override {
     return _context.answer_interaction(interaction_id, answer_json, request_key);
@@ -1310,63 +1574,20 @@ public:
   }
 
   auto parent(std::string_view run_id) -> std::expected<std::optional<std::string>, wire::failure> override {
-    auto read = _host.workflows().run(run_id);
-    if (!read) {
-      return refusal(wire::status::internal, std::string{read.error().message()});
-    }
-    if (!*read) {
-      return std::optional<std::string>{};
-    }
-    auto owners = _host.workflows().run_principals(run_id);
-    if (!owners) {
-      return refusal(wire::status::internal, std::string{owners.error().message()});
-    }
-    // A run the caller does not own is absent, as the engine treats it everywhere.
-    if (!std::ranges::contains(*owners, _principal)) {
-      return std::optional<std::string>{};
-    }
-    return std::optional{(**read).parent_run_id_.value_or("")};
+    return parent_in(_host.workflows(), _principal, run_id);
+  }
+
+  auto closed(std::string_view interaction_id) -> std::optional<std::string> override {
+    return closed_in(_host.interactions(), _host.workflows(), _principal, interaction_id);
+  }
+
+  auto acting_for(std::string_view principal) -> std::unique_ptr<run_engine> override {
+    return std::make_unique<runtime_engine>(_host, std::string{principal});
   }
 
   auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
       -> std::expected<std::string, wire::failure> override {
-    auto const id     = std::string{interaction_id};
-    auto const digest = engine::crypto::sha256_hex(answer_json);
-    auto       reply  = _host.interactions().answer(engine::store::interaction_answer_request{
-        .lineage_ref_           = std::nullopt,
-        .interaction_id_        = id,
-        .response_json_         = std::string{answer_json},
-        .response_sha256_       = digest,
-        .expected_run_sequence_ = std::nullopt,
-        .event_id_              = _host.new_identifier(),
-        .correlation_id_        = id,
-        .answered_at_           = engine::runtime::utc_now(),
-        .request_ = engine::store::request_identity{.scope_ = _principal,
-                                                    .key_   = std::string{request_key},
-                                                    .operation_digest_ =
-                                                        engine::crypto::sha256_hex(std::format("answer\n{}\n\n{}", id, digest))},
-    });
-    if (!reply) {
-      auto const& cause   = reply.error();
-      auto        message = std::string{cause.message()};
-      switch (cause.code()) {
-      case engine::store::error_code::not_found:
-        return refusal(wire::status::not_found, std::move(message));
-      case engine::store::error_code::conflict:
-      case engine::store::error_code::invalid_state:
-      case engine::store::error_code::already_exists:
-        return refusal(wire::status::conflict, std::move(message));
-      case engine::store::error_code::invalid_data:
-        return refusal(wire::status::invalid, std::move(message));
-      default:
-        return refusal(wire::status::internal, std::move(message));
-      }
-    }
-    auto out = json::writer{};
-    out.begin_object().key("id").value(reply->value_.id_).key("run_id").value(reply->value_.run_id_);
-    out.key("outcome").value(reply->achieved_state_ ? "achieved" : "answered");
-    out.key("replayed").value(reply->replayed_).key("released").value(reply->released_).end_object();
-    return finished(out);
+    return answer_in(_host.interactions(), _principal, _host.new_identifier(), interaction_id, answer_json, request_key);
   }
 
   auto signal(std::string_view run_id, std::string_view name, std::string_view payload_json, std::string_view request_key)
@@ -1411,6 +1632,293 @@ public:
   }
 };
 
+// ---------------------------------------------------------------------------
+// A run read by its id: `centurion.run.get`.
+
+auto status_name(engine::store::run_status status) -> std::string_view {
+  using enum engine::store::run_status;
+  switch (status) {
+  case pending:
+    return "pending";
+  case runnable:
+    return "runnable";
+  case running:
+    return "running";
+  case waiting_activity:
+    return "waiting_activity";
+  case waiting_retry:
+    return "waiting_retry";
+  case waiting_user:
+    return "waiting_user";
+  case paused:
+    return "paused";
+  case suspended:
+    return "suspended";
+  case completed:
+    return "completed";
+  case failed:
+    return "failed";
+  case cancelled:
+    return "cancelled";
+  case nondeterministic:
+    return "nondeterministic";
+  case waiting_children:
+    return "waiting_children";
+  case waiting_timer:
+    return "waiting_timer";
+  case waiting_signal:
+    return "waiting_signal";
+  }
+  return "unknown";
+}
+
+auto ended(engine::store::run_status status) -> bool {
+  using enum engine::store::run_status;
+  return status == completed || status == failed || status == cancelled || status == nondeterministic;
+}
+
+/// Writes a stored JSON text as the value it is, or null.
+auto write_document(json::writer& out, std::optional<std::string> const& text) -> void {
+  if (text) {
+    if (auto document = json::document::parse(*text)) {
+      out.value(document->root());
+      return;
+    }
+  }
+  out.null();
+}
+
+/// A run of the tree and its events.
+struct viewed_run {
+  engine::store::workflow_run                run_;
+  std::vector<engine::store::workflow_event> events_;
+};
+
+/// @p root and every child run of it a child group started, breadth first. A run's status and cursor are read before its
+/// gates, so that a follower from the cursor sees every change the reply may have missed.
+auto tree_of(engine::store::workflow_repository const& workflows, engine::store::workflow_run root)
+    -> std::expected<std::vector<viewed_run>, wire::failure> {
+  auto found = std::vector<viewed_run>{};
+  found.push_back({.run_ = std::move(root), .events_ = {}});
+  for (auto next = std::size_t{0}; next < found.size() && found.size() <= tree_runs_max; ++next) {
+    auto events = workflows.events(found[next].run_.id_);
+    if (!events) {
+      return refusal(wire::status::internal, std::string{events.error().message()});
+    }
+    found[next].events_ = std::move(*events);
+    auto children       = std::vector<std::string>{};
+    for (auto const& event : found[next].events_) {
+      if (event.event_type_ != "children.requested" || !event.command_key_) {
+        continue;
+      }
+      auto items = workflows.child_items(found[next].run_.id_, *event.command_key_);
+      if (!items) {
+        return refusal(wire::status::internal, std::string{items.error().message()});
+      }
+      for (auto const& item : *items) {
+        if (item.child_run_id_) {
+          children.push_back(*item.child_run_id_);
+        }
+      }
+    }
+    for (auto const& child : children) {
+      auto read = workflows.run(child);
+      if (!read) {
+        return refusal(wire::status::internal, std::string{read.error().message()});
+      }
+      if (*read) {
+        found.push_back({.run_ = std::move(**read), .events_ = {}});
+      }
+    }
+  }
+  return found;
+}
+
+/// The grant answering @p gate takes, or none when @p who may not answer it.
+auto may_answer(std::optional<store::actor> const& who, store::stored_gate const& gate, bool publishes) -> bool {
+  if (!who) {
+    return false;
+  }
+  if (store::kind_of(gate.content_) == store::gate_kind::question) {
+    return who->holds("question.answer");
+  }
+  auto const* grant = publishes ? "publish" : gate.content_.name_ == "spec" ? "begin" : "gate.answer";
+  return !who->acts_for_ && who->holds(grant);
+}
+
+auto write_pending_gate(json::writer& out, pending_interaction const& item, store::stored_gate const& gate, bool publishes,
+                        std::optional<store::actor> const& who) -> void {
+  auto const question = store::kind_of(gate.content_) == store::gate_kind::question;
+  out.begin_object().key("interaction_id").value(std::string_view{item.id_});
+  out.key("run_id").value(std::string_view{item.run_id_});
+  out.key("key").value(std::string_view{gate.gate_key_});
+  out.key("name").value(std::string_view{gate.content_.name_});
+  out.key("kind").value(question ? "question" : "approval");
+  out.key("prompt").value(std::string_view{gate.content_.summary_});
+  out.key("send").value(question ? "answer" : "decision");
+  out.key("choices").begin_array();
+  if (question) {
+    for (auto const& choice : gate.content_.answers_ | std::views::drop(1)) {
+      out.value(std::string_view{choice});
+    }
+  } else {
+    for (auto const& decision : gate.content_.answers_) {
+      if (decision != revise_decision) {
+        out.value(std::string_view{decision});
+      }
+    }
+  }
+  out.end_array();
+  out.key("publishes").value(publishes);
+  out.key("may_answer").value(may_answer(who, gate, publishes));
+  out.key("opened_at_ms").value(gate.opened_at_ms_);
+  out.end_object();
+}
+
+auto view_run(std::filesystem::path const& database, std::string_view principal, std::string_view args_json)
+    -> std::expected<std::string, wire::failure> {
+  static constexpr auto allowed = std::array<std::string_view, 1>{"run_id"};
+  auto                  args    = args_of(args_json, allowed);
+  if (!args) {
+    return std::unexpected(std::move(args.error()));
+  }
+  auto const run_id = required_text(*args, "run_id");
+  if (!run_id) {
+    return std::unexpected(run_id.error());
+  }
+  note_run(*run_id, {});
+
+  // The store may not exist yet: then there is no actor, no gate and no turn to report.
+  auto recorded = std::optional<store::database>{};
+  if (auto opened = open_call_store(database, true)) {
+    recorded.emplace(std::move(*opened));
+  }
+  auto who = std::optional<store::actor>{};
+  if (recorded) {
+    auto found = store::actor_for_principal(*recorded, principal);
+    if (!found) {
+      return store_refusal(found.error());
+    }
+    who = std::move(*found);
+  }
+  if (who) {
+    note_actor(*who);
+  }
+  auto const reach = who && who->acts_for_ ? *who->acts_for_ : std::string{principal};
+
+  auto opened = open_engine_database(database);
+  if (!opened) {
+    return refusal(wire::status::unavailable, "the engine database cannot be read");
+  }
+  auto const workflows    = engine::store::workflow_repository{*opened};
+  auto const interactions = engine::store::interaction_repository{*opened};
+  auto       parent       = parent_in(workflows, reach, *run_id);
+  if (!parent) {
+    return std::unexpected(std::move(parent.error()));
+  }
+  if (!*parent) {
+    return refusal(wire::status::not_found, std::format("workflow run {} not found", *run_id));
+  }
+  auto read = workflows.run(*run_id);
+  if (!read || !*read) {
+    return refusal(wire::status::internal, "the run could not be read");
+  }
+  auto tree = tree_of(workflows, std::move(**read));
+  if (!tree) {
+    return std::unexpected(std::move(tree.error()));
+  }
+  auto const& run  = tree->front().run_;
+  auto const  root = run.root_run_id_.empty() ? run.id_ : run.root_run_id_;
+  note_run(*run_id, root);
+
+  auto pending = pending_in(interactions, reach);
+  if (!pending) {
+    return std::unexpected(std::move(pending.error()));
+  }
+  auto gates = std::vector<store::stored_gate>{};
+  auto turns = std::vector<store::turn_progress_row>{};
+  if (recorded) {
+    auto listed = store::list_gates(*recorded, root);
+    if (!listed) {
+      return store_refusal(listed.error());
+    }
+    gates     = std::move(*listed);
+    auto rows = store::turn_progress(*recorded, root);
+    if (!rows) {
+      return store_refusal(rows.error());
+    }
+    turns = std::move(*rows);
+  }
+  auto const in_view = [&](std::string_view id) {
+    return std::ranges::any_of(*tree, [&](viewed_run const& each) { return each.run_.id_ == id; });
+  };
+
+  auto out = json::writer{};
+  out.begin_object().key("format").value("centurion.run.v1");
+  out.key("run_id").value(std::string_view{run.id_});
+  out.key("root_run_id").value(std::string_view{root});
+  out.key("parent_run_id");
+  run.parent_run_id_ ? out.value(std::string_view{*run.parent_run_id_}) : out.null();
+  out.key("status").value(status_name(run.status_));
+  out.key("ended").value(ended(run.status_));
+  out.key("last_event_sequence").value(run.last_event_sequence_);
+  // The step: the key of the latest event that names one.
+  out.key("step");
+  auto const& events = tree->front().events_;
+  auto const  latest =
+      std::ranges::find_if(events | std::views::reverse, [](auto const& event) { return event.command_key_.has_value(); });
+  if (latest == (events | std::views::reverse).end()) {
+    out.null();
+  } else {
+    out.begin_object().key("key").value(std::string_view{*latest->command_key_});
+    out.key("event").value(std::string_view{latest->event_type_}).end_object();
+  }
+  out.key("turns").begin_array();
+  for (auto const& turn : turns) {
+    if (!in_view(turn.caller_run_id_)) {
+      continue;
+    }
+    out.begin_object().key("run_id").value(std::string_view{turn.caller_run_id_});
+    out.key("vendor").value(std::string_view{turn.vendor_});
+    out.key("model").value(std::string_view{turn.model_});
+    out.key("output_tokens").value(turn.output_tokens_);
+    out.key("started_at_ms").value(turn.started_at_ms_);
+    out.key("last_event_at_ms").value(turn.last_event_at_ms_).end_object();
+  }
+  out.end_array();
+  out.key("result");
+  write_document(out, ended(run.status_) ? run.result_json_ : std::nullopt);
+  out.key("error");
+  write_document(out, ended(run.status_) ? run.error_json_ : std::nullopt);
+  out.key("runs").begin_array();
+  for (auto const& each : *tree) {
+    out.begin_object().key("run_id").value(std::string_view{each.run_.id_});
+    out.key("parent_run_id");
+    each.run_.parent_run_id_ ? out.value(std::string_view{*each.run_.parent_run_id_}) : out.null();
+    out.key("status").value(status_name(each.run_.status_));
+    out.key("last_event_sequence").value(each.run_.last_event_sequence_).end_object();
+  }
+  out.end_array();
+  out.key("gates").begin_array();
+  for (auto const& item : *pending) {
+    if (item.type_ != "question" || !in_view(item.run_id_)) {
+      continue;
+    }
+    for (auto const& gate : gates) {
+      if (gate.gate_run_id_ != item.run_id_ || std::format("{}{}", gate_reference_prefix, gate.gate_key_) != item.prompt_) {
+        continue;
+      }
+      auto shown = store::get_gate_publication(*recorded, gate.run_id_, gate.gate_run_id_, gate.gate_key_);
+      if (!shown) {
+        return store_refusal(shown.error());
+      }
+      write_pending_gate(out, item, gate, shown->has_value(), who);
+    }
+  }
+  out.end_array().end_object();
+  return finished(out);
+}
+
 } // namespace
 
 auto in_process_engine(engine::runtime::runtime& host, std::string principal) -> std::unique_ptr<run_engine> {
@@ -1427,18 +1935,30 @@ auto write_operation(store::database& target, write_caller const& who, run_engin
                      std::string_view args_json) -> std::expected<std::string, engine::wire::failure> {
   // Observed here too, so the CLI's `--local` and a reviewer workflow's calls log as `centuriond`'s do.
   return observed_call(operation, args_json, [&]() -> std::expected<std::string, engine::wire::failure> {
-    auto result = [&]() -> std::expected<std::string, engine::wire::failure> {
+    // A delegated actor reaches the runs of the person it acts for; its own grants still decide what it may do there.
+    auto delegated = std::unique_ptr<run_engine>{};
+    if (!who.bundle_) {
+      auto const actor = store::actor_for_principal(target, who.principal_);
+      if (actor && *actor && (*actor)->acts_for_) {
+        delegated = on.acting_for(*(*actor)->acts_for_);
+        if (!delegated) {
+          return refusal(wire::status::unavailable, "the runs of the person acted for cannot be reached");
+        }
+      }
+    }
+    auto& reach  = delegated ? *delegated : on;
+    auto  result = [&]() -> std::expected<std::string, engine::wire::failure> {
       if (operation == gate_answer_operation) {
-        return gate_answer(target, who, on, args_json);
+        return gate_answer(target, who, reach, args_json);
       }
       if (operation == steer_operation) {
-        return steer(target, who, on, args_json);
+        return steer(target, who, reach, args_json);
       }
       if (operation == spec_send_operation) {
-        return spec_send(target, who, on, args_json);
+        return spec_send(target, who, reach, args_json);
       }
       if (operation == spec_ready_operation) {
-        return spec_ready(target, who, on, args_json);
+        return spec_ready(target, who, reach, args_json);
       }
       return refusal(wire::status::unsupported, std::format("no write operation {:?}", operation.substr(0, 64)));
     }();
@@ -1447,6 +1967,15 @@ auto write_operation(store::database& target, write_caller const& who, run_engin
     }
     return result;
   });
+}
+
+auto run_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
+  return {engine::transport::consumer_operation{
+      .name_    = std::string{run_get_operation},
+      .kind_    = engine::transport::operation_kind::read,
+      .handler_ = [database](engine::transport::operation_context const& context, std::string_view args_json)
+          -> std::expected<std::string, wire::failure> { return view_run(database, context.principal(), args_json); },
+      .stream_ = {}}};
 }
 
 auto write_operations(std::filesystem::path const& database) -> std::vector<engine::transport::consumer_operation> {
@@ -1461,8 +1990,10 @@ auto write_operations(std::filesystem::path const& database) -> std::vector<engi
           if (!opened) {
             return std::unexpected(std::move(opened.error()));
           }
-          auto on = context_engine{context, database};
-          return write_operation(*opened, context.principal(), on, name, args_json);
+          auto       on = context_engine{context, database};
+          auto const who =
+              write_caller{.principal_ = std::string{context.principal()}, .bundle_ = std::nullopt, .source_ = "daemon"};
+          return write_operation(*opened, who, on, name, args_json);
         },
         .stream_ = {}});
   }

@@ -307,6 +307,21 @@ TEST_CASE("the reply schema offers an answer or the listed tools, in the strict 
   CHECK(agent.system_->ends_with(turn::turn_note));
 }
 
+TEST_CASE("a turn tells the model what each listed tool does and that it asks for one in its reply", "[turn]") {
+  auto const call =
+      valid(request("claude", user("What colour?"), std::format(R"(,"system":"Be brief.","tools":[{}])", read_tool)));
+  auto const system = turn::agent_input(call).system_.value_or("");
+  // The reply schema carries a tool's name and input only: its description reaches the model here or nowhere.
+  CHECK(system.starts_with("Be brief.\n\n"));
+  CHECK(system.contains(std::format("- read_file: {}", call.tools_.front().description_)));
+  // A listed tool is not one of the vendor's: a model that calls it by name runs nothing and reads nothing.
+  CHECK(system.contains("not functions you can call"));
+  CHECK(system.ends_with(turn::turn_note));
+  // A turn with no tool is told nothing about tools it does not have.
+  auto const plain = turn::agent_input(valid(request("claude", user("hi"))));
+  CHECK_FALSE(plain.system_->contains("not functions you can call"));
+}
+
 TEST_CASE("a Claude turn runs with no tool in an empty directory and returns content blocks", "[turn]") {
   auto const f = fixture{};
   SECTION("a text answer") {

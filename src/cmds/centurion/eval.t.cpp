@@ -964,9 +964,8 @@ return {
 }
 
 // The three evals that ship with the repository pass replayed, with no login, no key and no model
-// CLI. Each is copied to a scratch tree as it is checked in, with its recordings (the turn eval's from a live run on the real
-// models, the examples' from the fake claude and codex); only the read-and-answer fixture needs a `.git` made, as its header
-// says.
+// CLI. Each is copied to a scratch tree as it is checked in, with its recordings from a live run on the real models; only
+// the read-and-answer fixture needs a `.git` made, as its header says.
 TEST_CASE("the shipped evals pass replayed with no login, no key and no model", "[eval][shipped]") {
   auto const tree = space{};
   auto const copy = [&](fs::path const& from, std::string_view to) {
@@ -994,7 +993,7 @@ TEST_CASE("the shipped evals pass replayed with no login, no key and no model", 
   };
   constexpr auto evals =
       std::array{shipped{"lua", "lua/turn", 6, 6}, shipped{"examples/read-and-answer", "examples/read-and-answer/main", 2, 4},
-                 shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 8}};
+                 shipped{"examples/diff-summary", "examples/diff-summary/main", 3, 6}};
   for (auto const& each : evals) {
     SECTION(std::string{each.name_}) {
       auto const result = tree.eval({"--out", "out", std::string{each.package_}});

@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 83 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 86 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 79 without them), 24 subcommands of the root, nine
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 82 without them), 25 subcommands of the root, nine
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -30,8 +30,8 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_positionals_   = 4,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
-                                                     .max_children_      = 24,
-                                                     .max_nodes_         = 83};
+                                                     .max_children_      = 25,
+                                                     .max_nodes_         = 87};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -246,6 +246,20 @@ consteval auto eval() -> subtree {
                                                           .completion_    = declare::file_completion()}))});
 }
 
+consteval auto workflow() -> subtree {
+  return group(
+      "workflow", "the workflows of the folders config.toml lists",
+      declare::cmd({.name_    = "list",
+                    .summary_ = "list the workflows by prefixed name, with their folders and problems (--json for JSON)"}),
+      declare::cmd({.name_        = "install",
+                    .summary_     = "install workflows under their prefixed names; with no name, every one that can run",
+                    .positionals_ = declare::positionals(declare::pos({.name_          = "name",
+                                                                       .description_   = "prefix/name, or prefix/name@version",
+                                                                       .value_         = etcli::value_kind::text,
+                                                                       .required_      = false,
+                                                                       .maximum_count_ = 64}))}));
+}
+
 consteval auto gate() -> subtree {
   return group(
       "gate", "list and answer the gates a run waits at",
@@ -257,6 +271,9 @@ consteval auto gate() -> subtree {
           word("target", "interaction identifier, or a run"),
           text("--gate", "with a run: the gate's name, to pick one of several"),
           text("--note", "an optional note, sent as the reason"), key(), local()),
+      two("answer", "answer a question gate with one of its choices, or with text when it has none",
+          word("target", "interaction identifier, or a run"), word("answer", "a choice, or the answer's text"),
+          text("--gate", "with a run: the gate's name, to pick one of several"), key(), local()),
       one("reject", "reject a gate with a reason, addressed as approve is", word("target", "interaction identifier, or a run"),
           text("--gate", "with a run: the gate's name, to pick one of several"),
           text("--reason", "why the gate is rejected (required)"), key(), local()));
@@ -268,22 +285,24 @@ consteval auto steer() -> subtree {
 }
 
 consteval auto actor() -> subtree {
-  return group("actor", "manage the actors who act on runs and their action grants",
-               leaf("list", "list every actor, what it maps from and its grants (--json for JSON)", local()),
-               two("add", "add a person mapped from a principal, or a workflow mapped from a bundle",
-                   declare::pos({.name_        = "kind",
-                                 .description_ = "person or workflow",
-                                 .value_       = etcli::value_kind::choice,
-                                 .completion_  = declare::choice_completion("person", "workflow")}),
-                   word("name", "the actor's name: a-z, 0-9, '.', '_', '-'"),
-                   text("--for-principal", "the principal a person maps from (--principal is the caller's)"),
-                   text("--bundle", "the bundle name a workflow maps from"), key(), local()),
-               two("grant", "grant an actor actions (needs manage)", word("name", "the actor's name"),
-                   word("actions", "comma-separated: comment, ready, begin, gate.answer, steer, manage"),
-                   text("--kind", "person or workflow, when a person and a workflow share the name"), key(), local()),
-               two("revoke", "revoke actions from an actor (needs manage)", word("name", "the actor's name"),
-                   word("actions", "comma-separated: comment, ready, begin, gate.answer, steer, manage"),
-                   text("--kind", "person or workflow, when a person and a workflow share the name"), key(), local()));
+  return group(
+      "actor", "manage the actors who act on runs and their action grants",
+      leaf("list", "list every actor, what it maps from and its grants (--json for JSON)", local()),
+      two("add", "add a person mapped from a principal, or a workflow mapped from a bundle",
+          declare::pos({.name_        = "kind",
+                        .description_ = "person or workflow",
+                        .value_       = etcli::value_kind::choice,
+                        .completion_  = declare::choice_completion("person", "workflow")}),
+          word("name", "the actor's name: a-z, 0-9, '.', '_', '-'"),
+          text("--for-principal", "the principal a person maps from (--principal is the caller's)"),
+          text("--bundle", "the bundle name a workflow maps from"),
+          text("--acts-for", "delegate a person: the principal whose runs it reaches, to answer questions only"), key(), local()),
+      two("grant", "grant an actor actions (needs manage)", word("name", "the actor's name"),
+          word("actions", "comma-separated: comment, ready, begin, gate.answer, question.answer, steer, manage, publish"),
+          text("--kind", "person or workflow, when a person and a workflow share the name"), key(), local()),
+      two("revoke", "revoke actions from an actor (needs manage)", word("name", "the actor's name"),
+          word("actions", "comma-separated: comment, ready, begin, gate.answer, question.answer, steer, manage, publish"),
+          text("--kind", "person or workflow, when a person and a workflow share the name"), key(), local()));
 }
 
 consteval auto annotate() -> subtree {
@@ -362,7 +381,7 @@ export inline constexpr auto tree = declare::cmd(
                                    "refused by name",
                                    detail::word("run", "the root run's identifier"),
                                    detail::path("--out", "write the file here (default: standard output)"))),
-         detail::gate(), detail::steer(), detail::actor(),
+         detail::workflow(), detail::gate(), detail::steer(), detail::actor(),
          detail::group("plan", "read the plans Centurion has recorded",
                        detail::one("show", "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
                                    detail::word("run", "the root run's identifier"),

@@ -46,6 +46,7 @@ command delivery install
 command delivery start
 command eval
 command gate
+command gate answer
 command gate approve
 command gate list
 command gate reject
@@ -99,6 +100,7 @@ option (global) --daemon-wait
 option (global) --database env CENTURION_DATABASE
 option (global) --json
 option (global) --principal
+option actor add --acts-for
 option actor add --bundle
 option actor add --for-principal
 option actor add --key
@@ -161,6 +163,9 @@ option eval --out
 option eval --run
 option eval --update
 option eval --verbose
+option gate answer --gate
+option gate answer --key
+option gate answer --local
 option gate approve --gate
 option gate approve --key
 option gate approve --local
@@ -255,6 +260,8 @@ positional colours preflight <submission>
 positional definition modules <definition>
 positional delivery start <bundle>
 positional eval <package>
+positional gate answer <answer>
+positional gate answer <target>
 positional gate approve <target>
 positional gate list <run>
 positional gate reject <target>
@@ -288,3 +295,7 @@ positional terminal attach <target>
 positional terminal list <target>
 positional turn progress <root>
 positional workspace history <root>
+command workflow
+command workflow list
+command workflow install
+positional workflow install <name>
