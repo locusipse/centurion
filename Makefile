@@ -41,15 +41,25 @@ test: build
 # comparison check's and the author-workflow evals' model-free layer are required here:
 # CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a failure. They run only in this target, never in
 # `make test`, so it runs against the asan binary only with `make test-all PRESET=asan`. None calls a model.
-test-all: test fmt-check doc-lint sql-lint
-	scripts/test-codex-guest-login.sh
-	python3 scripts/test-attempt-output.py
-	CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1 \
-	  python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py
-	CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1 \
-	  python3 plugins/centurion/skills/author-workflow/translate/test_compare.py
-	CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1 \
-	  python3 -m unittest discover -s evals/author_workflow -t . -p 'test_*.py'
+# Every step runs even when one before it fails, quick checks first, and the
+# steps that failed are listed at the end. Only a failed build stops it.
+test-all: build
+	@failed=""; \
+	step() { name=$$1; shift; echo "== $$name"; "$$@" || failed="$$failed $$name"; }; \
+	step fmt-check $(MAKE) --no-print-directory fmt-check; \
+	step doc-lint $(MAKE) --no-print-directory doc-lint; \
+	step sql-lint $(MAKE) --no-print-directory sql-lint; \
+	step unit ctest --preset $(PRESET) -L unit; \
+	step docs ctest --preset $(PRESET) -L docs; \
+	step discovery scripts/check-test-discovery.sh $(PRESET); \
+	step codex-guest-login scripts/test-codex-guest-login.sh; \
+	step attempt-output python3 scripts/test-attempt-output.py; \
+	export CENTURION_BIN=$(CURDIR)/$(BUILD_DIR)/bin/centurion CENTURION_REQUIRE_RUN=1; \
+	step js2lua python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py; \
+	step compare python3 plugins/centurion/skills/author-workflow/translate/test_compare.py; \
+	step author-workflow-evals python3 -m unittest discover -s evals/author_workflow -t . -p 'test_*.py'; \
+	if [ -n "$$failed" ]; then echo "test-all: failed:$$failed" >&2; exit 1; fi; \
+	echo "test-all: every step passed"
 
 fmt: $(BUILD_DIR)/build.ninja
 	cmake --build --preset $(PRESET) --target format

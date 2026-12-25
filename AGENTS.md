@@ -475,7 +475,7 @@ design documents are answered in the issue.
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # unit and docs tests (the engine-boundary check), discovery, format check, doc lint, SQL lint, the translator's and the author-workflow evals' run tests
+make test-all                 # format check, doc lint, SQL lint, unit and docs tests (the engine-boundary check), discovery, the translator's and the author-workflow evals' run tests; runs every step and lists the ones that failed
 make test PRESET=asan
 make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```
