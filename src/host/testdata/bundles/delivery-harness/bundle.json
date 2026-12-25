@@ -34,7 +34,7 @@
       "limits": {
         "worktree": {"root_run": true, "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"},
         "programs": ["/REPLACE/WITH/ABSOLUTE/PATH/TO/git", "/bin/sh"],
-        "env": {"pass": ["PATH", "HOME"]},
+        "env": {"pass": ["PATH"]},
         "max_deadline_ms": 60000,
         "max_output_bytes": 65536
       }

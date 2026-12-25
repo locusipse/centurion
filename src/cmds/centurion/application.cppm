@@ -178,6 +178,8 @@ struct eval_arguments {
   std::optional<std::uint64_t>    concurrency_; ///< `--concurrency`.
   std::optional<std::string_view> run_;         ///< `--run`.
   std::optional<std::string_view> out_;         ///< `--out`.
+  bool                            verbose_{};   ///< `--verbose`.
+  std::optional<std::string_view> new_;         ///< `--new`: the bundle's directory.
   std::vector<std::string_view>   packages_;    ///< The packages.
 };
 
@@ -609,11 +611,15 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
 /// Runs the evals beside the code (`eval`; `--json` is `centurion.eval.v1`): each `<name>_eval.lua` found
 /// under the packages, in a runtime, database and store of its own in `--out` (never the database a daemon serves), against
 /// recorded model replies, or live with `--live`. The report is also written to `--out`. A repeated `--model` is an option of its
-/// own, and the packages are the command's variadic positional.
+/// own, and the packages are the command's variadic positional. The text report has one line for each case and a line for
+/// each check or score that did not go as expected; `--verbose` adds every check and the run ids. `--new DIR` runs nothing:
+/// it writes an eval file beside the bundle in `DIR`, with an example case and an example check that fails until replaced, and
+/// refuses to overwrite a file or a folder with no bundle.
 /// @param invocation The principal, `--json` and the output streams; its database is not used.
-/// @param args `packages`, `--live`, `--update`, `--model`, `--max-usd`, `--concurrency`, `--run` and `--out`.
-/// @return 0 when every case passes, 1 when any fails, errors or is skipped, 2 for a usage error or an eval that does not
-///         load.
+/// @param args `packages`, `--live`, `--update`, `--model`, `--max-usd`, `--concurrency`, `--run`, `--out`, `--verbose` and
+///        `--new`.
+/// @return 0 when every case passes (or the template is written), 1 when any fails, errors or is skipped, 2 for a usage
+///         error or an eval that does not load.
 auto eval(engine::commands::context& invocation, eval_arguments const& args) -> engine::commands::exit_code;
 
 /// Shows the pull request a delivery run recorded in Centurion's store (`pr show`; `--json` is

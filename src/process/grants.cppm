@@ -55,6 +55,12 @@ export struct exec_limits {
 /// @return `true` when valid.
 export [[nodiscard]] auto valid_env_name(std::string_view name) -> bool;
 
+/// Whether @p name is set by `process.exec` itself for every call, so that no grant may pass, allow or keep it secret:
+/// `HOME`, which is the run's own directory, and `GIT_CONFIG_NOSYSTEM`, which keeps git from reading the host's configuration.
+/// @param name The variable's name.
+/// @return `true` when it is the run's own.
+export [[nodiscard]] auto is_run_owned_name(std::string_view name) -> bool;
+
 /// Whether @p name is a vendor credential: `ANTHROPIC_*`, `CLAUDE_*`, `OPENAI_*` or `CODEX_*`, in any case.
 /// @param name The variable's name.
 /// @return `true` when it matches.

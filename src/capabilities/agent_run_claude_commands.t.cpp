@@ -251,7 +251,7 @@ TEST_CASE("a Claude call's commands may not read another run's worktrees", "[hos
   auto const where = fixture::scope();
   auto const other = uuid();
   auto const own   = where.root_run_id_;
-  for (auto const& name : {other, other + ".calls", own + ".calls"}) {
+  for (auto const& name : {other, other + ".calls", other + ".home", own + ".calls", own + ".home"}) {
     REQUIRE(std::filesystem::create_directories(f.worktrees_ / name / "act"));
   }
   {
@@ -267,10 +267,36 @@ TEST_CASE("a Claude call's commands may not read another run's worktrees", "[hos
   CHECK(denied(f.worktrees_ / other));
   CHECK(denied(f.worktrees_ / (other + ".calls")));
   CHECK(denied(f.worktrees_ / (other + ".lock")));
+  CHECK(denied(f.worktrees_ / (other + ".home")));
   CHECK(denied(f.worktrees_.parent_path() / "states"));
   // Its own run's are its own.
   CHECK_FALSE(denied(f.worktrees_ / own));
   CHECK_FALSE(denied(f.worktrees_ / (own + ".calls")));
+  CHECK_FALSE(denied(f.worktrees_ / (own + ".home")));
+}
+
+// The `HOME` of a run's `process.exec` commands is made with the run's worktree, so a call that starts later lists it and
+// denies it, whenever the run's first command is run.
+TEST_CASE("a run's home exists with its worktree, so a later call of another run is denied it", "[host][agent][commands]") {
+  auto const f     = fixture{};
+  auto const first = fixture::scope();
+  REQUIRE(f.run(first, f.call("stream-commands")).outcome_ == outcome::completed);
+  auto const home = f.worktrees_ / (first.root_run_id_ + ".home");
+  REQUIRE(std::filesystem::is_directory(home));
+  CHECK(std::filesystem::is_empty(home));
+  auto info = std::filesystem::status(home);
+  CHECK((info.permissions() & std::filesystem::perms::mask) == std::filesystem::perms::owner_all);
+
+  auto const second = fixture::scope();
+  REQUIRE(f.run(second, f.call("stream-commands")).outcome_ == outcome::completed);
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 2);
+  auto const args     = with_prefix(calls.back(), "arg=");
+  auto const settings = *std::next(std::ranges::find(args, "--settings"));
+  auto const denied   = [&](std::filesystem::path const& path) { return settings.contains("\"" + path.string() + "\""); };
+  CHECK(denied(home));
+  CHECK(denied(f.worktrees_ / first.root_run_id_));
+  CHECK_FALSE(denied(f.worktrees_ / (second.root_run_id_ + ".home")));
 }
 
 TEST_CASE("a Claude call with commands may write its own directory inside the sandbox", "[host][agent][commands]") {

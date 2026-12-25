@@ -51,11 +51,12 @@ export inline constexpr auto claude_runner_flags = std::to_array<std::string_vie
      "--no-session-persistence", "--max-budget-usd", "--tools", "--allowedTools", "--settings", "--append-system-prompt",
      "--json-schema"});
 /// The lowest Codex CLI version whose flags the Codex runner uses: a floor, not a pin.
-export inline constexpr std::string_view minimum_codex_version = "0.179.0";
+export inline constexpr std::string_view minimum_codex_version = "0.180.0";
 /// The Codex features on by default that every Codex call turns off by name with `--disable`, in argv order.
 /// Apps and plugins, browser and computer use, image generation, hooks, sub-agents, the shared
-/// background server, and (from 0.179.0, hence the floor) memory imported from other agents.
-export inline constexpr auto codex_disabled_features = std::array<std::string_view, 15>{"apps",
+/// background server, memory imported from other agents, and (from 0.180.0, hence the floor) remote feature gates, which load
+/// gates from a remote service and log events.
+export inline constexpr auto codex_disabled_features = std::array<std::string_view, 16>{"apps",
                                                                                         "plugins",
                                                                                         "remote_plugin",
                                                                                         "plugin_sharing",
@@ -69,7 +70,8 @@ export inline constexpr auto codex_disabled_features = std::array<std::string_vi
                                                                                         "hooks",
                                                                                         "multi_agent",
                                                                                         "daemon_auto_start",
-                                                                                        "external_agent_memory_import"};
+                                                                                        "external_agent_memory_import",
+                                                                                        "statsig_gates"};
 
 // Bounds of the contract, also stated in the schemas.
 /// Prompt bytes, at most.

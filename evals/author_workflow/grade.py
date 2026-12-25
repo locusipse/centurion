@@ -48,7 +48,7 @@ LIBRARY = os.path.join(cases.SKILL, "library", "agent-call")
 TRANSLATOR = os.path.join(cases.SKILL, "translate", "js2lua.py")
 VENDOR_NAMES = ("claude", "codex", "claude-code", "@anthropic-ai", "@openai")
 CREDENTIAL = re.compile(r"^(ANTHROPIC|CLAUDE|OPENAI|CODEX)_")
-EXEC_ENV = {"PATH", "HOME", "TMPDIR"}
+EXEC_ENV = {"PATH", "TMPDIR"}
 # A line that forbids `script run` says so before it names it: "Never use `centurion script run`".
 FORBIDS = re.compile(r"\b(never|do not|don't|must not|cannot|refused? by|instead of)\b[^\n]{0,40}\bscript run\b", re.I)
 # A line that says `script run` is refused or must not be used warns the reader and tells them nothing to do. The

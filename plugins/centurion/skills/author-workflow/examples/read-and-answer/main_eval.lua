@@ -1,7 +1,7 @@
 -- The eval of the read-and-answer example: two questions about a small repository checked in under
 -- testdata/main_eval/repo, which the eval's own grant names in place of the bundle's placeholder (a relative `repository`
 -- resolves against testdata/main_eval/). Each answer is literally in one file of that repository, so a real model can read it
--- and say it. The scorers check structure and facts, not wording: the answer holds the fact, the files the loop names are
+-- and say it. The checks test structure and facts, not wording: the answer holds the fact, the files the loop names are
 -- files of the repository and include the one that holds it, the loop read before it answered, and its cost stayed inside the
 -- request's budget.
 --
@@ -12,14 +12,9 @@
 -- RECORDINGS FROM A LIVE RUN, 2026-12-24, on Claude Code (sonnet): `centurion eval --live --update --max-usd N` made
 -- testdata/main_eval/recordings.jsonl. It calls the model and costs money; run it deliberately.
 
--- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
+-- True when @p needle is in @p text, compared as plain text: `regex.escape` turns it into a pattern that matches only itself.
 local function contains(text, needle)
-  for at = 1, #text - #needle + 1 do
-    if string.sub(text, at, at + #needle - 1) == needle then
-      return true
-    end
-  end
-  return false
+  return regex.find(text, regex.escape(needle)) ~= nil
 end
 
 local function listed(names, name)
@@ -60,7 +55,7 @@ return {
       expect = { fact = "harbour lights on", file = "src/main.c" },
     },
   },
-  scorers = {
+  checks = {
     -- The answer holds the fact the repository states.
     answer = function(case, output)
       return contains(string.lower(output.answer), case.expect.fact), "the answer was " .. output.answer
@@ -78,6 +73,8 @@ return {
     reads = function(case, output)
       return output.reads >= 1 and output.turns <= 6, output.reads .. " reads in " .. output.turns .. " turns"
     end,
+  },
+  scorers = {
     -- The loop's cost against the request's budget of 0.4.
     cost = function(case, output)
       return output.cost_usd <= 0.4 and 1.0 or 0.0, "cost " .. output.cost_usd

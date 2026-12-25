@@ -844,28 +844,28 @@ export [[nodiscard]] auto resume_notes(database& source, std::string_view root_r
 
 /// The most cases of one eval: the engine's ceiling on the children of one run tree.
 export inline constexpr std::size_t max_eval_cases = 64;
-/// The most scorers one case records.
+/// The most checks and scorers together that one case records.
 export inline constexpr std::size_t max_eval_scores = 32;
-/// The most bytes of a scorer's note, and of a case's.
+/// The most bytes of a check's or scorer's note, and of a case's.
 export inline constexpr std::size_t max_eval_note_bytes = 512;
 
-/// One scorer's outcome for a case: a pass (`kind` `pass`, with `passed_`) or a score (`kind` `score`,
+/// One check's or scorer's outcome for a case: a pass (`kind` `pass`, with `passed_`) or a score (`kind` `score`,
 /// with `score_` from 0 to 1 and, when the eval names one, its `threshold_`).
 export struct eval_score {
-  std::string                name_;        ///< The scorer's name, 1 to 64 bytes.
+  std::string                name_;        ///< The check's or scorer's name, 1 to 64 bytes.
   std::string                kind_;        ///< `pass` or `score`.
   std::optional<bool>        passed_{};    ///< A pass's outcome.
   std::optional<double>      score_{};     ///< A score, 0 to 1.
   std::optional<double>      threshold_{}; ///< The threshold a score had to meet, 0 to 1.
-  bool                       met_{false};  ///< Whether the scorer held: the pass, or the score against its threshold.
-  std::optional<std::string> note_{};      ///< What the scorer said, at most `max_eval_note_bytes`.
+  bool                       met_{false};  ///< Whether it held: the check, or the score against its threshold.
+  std::optional<std::string> note_{};      ///< What the check or scorer said, at most `max_eval_note_bytes`.
 };
 
 /// One case of an eval run, as the eval workflow records it.
 export struct eval_case {
   std::string                name_;    ///< The case's name, 1 to 128 bytes.
   std::string                verdict_; ///< `pass`, `fail`, `error` or `skipped`.
-  std::vector<eval_score>    scores_;  ///< One outcome for each scorer that ran, at most `max_eval_scores`.
+  std::vector<eval_score>    scores_;  ///< One outcome for each check and scorer that ran, at most `max_eval_scores`.
   std::optional<std::string> note_{};  ///< Why the case is `error` or `skipped`, at most `max_eval_note_bytes`.
   /// The identifier of the case's own run, a child of the root run, 1 to 128 bytes; none for a case whose run never started.
   std::optional<std::string> case_run_id_{};

@@ -4,23 +4,53 @@ An eval checks a loop against cases, in Lua, beside the code it checks.
 A run of `centurion eval` is a workflow of its own: one root run for each eval
 file and one child run for each case.
 
+## Start from a template
+
+```sh
+centurion eval --new ./agents/summarise
+```
+
+writes `main_eval.lua` beside the bundle in that folder (named after the
+bundle's entry file) and runs nothing. The file has the sections GRANTS, CASES
+and CHECKS. Its example case holds every input field the bundle's contract
+requires, with a value of the declared type to replace, and its example check
+fails with a message that tells you to replace it. `--new` refuses a folder with
+no bundle and never overwrites a file.
+
 ## The files
 
 Put `<name>_eval.lua` next to the bundle's `<name>.lua` entry (a bundle whose
-entry is `main.lua` has `main_eval.lua`). The file returns a table:
+entry is `main.lua` has `main_eval.lua`). The file returns a table, here one
+check to a block:
 
 ```lua
-return {
-  cases = {
-    { name = "two", input = { n = 2 }, expect = 4 },
-    { name = "three", input = { n = 3 }, expect = 6 },
-  },
-  scorers = {
-    exact = function(case, output) return output.doubled == case.expect, "wanted " .. case.expect end,
-    cheap = function(case, output) return 1.0 end,
-  },
-  thresholds = { cheap = 0.8 },
+-- Eval: the doubling bundle.
+local eval = { checks = {}, scorers = {} }
+
+-- GRANTS: the bundle's, unless named here.
+
+-- CASES
+eval.cases = {
+  { name = "two", input = { n = 2 }, expect = 4 },
+  { name = "three", input = { n = 3 }, expect = 6 },
 }
+
+-- CHECKS
+
+-- The output is the double of the input.
+function eval.checks.exact(case, output)
+  return output.doubled == case.expect, "wanted " .. case.expect
+end
+
+-- SCORERS
+
+-- How close the output is to the expected one, from 0 to 1.
+function eval.scorers.near(case, output)
+  return math.min(output.doubled, case.expect) / math.max(output.doubled, case.expect)
+end
+eval.thresholds = { near = 0.8 }
+
+return eval
 ```
 
 - `target` is optional. Without it the eval tests the bundle beside it, whose
@@ -31,18 +61,29 @@ return {
   An eval that names `target.bundle` is refused as invalid input.
 - A case has a `name` (unique, letters, digits, `_`, `.` and `-`), an `input`
   object that the target's input contract must accept, and any other fields the
-  scorers want. At most 64 cases. `cases_from = { "cases/one.json" }` reads
+  checks and scorers want. At most 64 cases. `cases_from = { "cases/one.json" }` reads
   one JSON object for each file under `testdata/<name>_eval/`; the name defaults
   to the file's stem, and each file's SHA-256 is in the report.
-- A scorer gets the case and the target's output (the completed result decoded
-  as JSON). It returns a boolean (a pass) or a number from 0 to 1 (a score), and
-  optionally a note of at most 512 bytes. A case passes when every boolean holds
-  and every score meets its threshold; a score with no threshold is recorded
-  and holds. A scorer that raises, or a case whose run does not complete, is an
-  `error`.
-- A scorer may judge with a model: call `wf.model` from
+- `checks` and `scorers` are tables of functions by name; an eval has at least
+  one of the two, at most 32 of both together, and a name is used once across
+  them. Each function gets the case and the target's output (the completed
+  result decoded as JSON) and returns its result and, optionally, a note of at
+  most 512 bytes.
+- A check passes or fails: it returns `true` or `false`. A scorer gives a score:
+  it returns a number from 0 to 1, and is where a model judges. A case passes
+  when every check holds and every score meets its threshold; a score with no
+  threshold is recorded and holds. `thresholds` name scorers only. A check that
+  returns a number is refused with a message that says scores belong in
+  `scorers`, and a scorer that returns a boolean with one that says pass or fail
+  belongs in `checks`; the case is an `error`, as is a function that raises and
+  a case whose run does not complete.
+- A check or a scorer may judge with a model: call `wf.model` from
   `require("centurion.workflow")`. The judge turn is a turn of the eval's own
   run, recorded and replayed like the target's, and counted in its metrics.
+- The sandbox has the `regex` table (RE2: `regex.find`, `regex.match`,
+  `regex.gmatch`, `regex.gsub` and `regex.escape`, each taking the subject and
+  then the pattern) for what `string.find` would do in plain Lua, which the
+  sandbox does not have.
 - `grants` default to the target bundle's. Relative `repository` limits resolve
   against `testdata/<name>_eval/`. `concurrency` (default 4, up to 64) is
   how many cases run at once; `--concurrency` overrides it.
@@ -56,8 +97,8 @@ model CLIs out of reach.
 - [`lua/turn_eval.lua`](../../lua/turn_eval.lua) evaluates the model call
   itself: `target = { activity = "centurion.turn@1" }`, with its own `grants`,
   three Claude Code cases and three Codex cases (text, a choice from an enum,
-  a tool request), and scorers on the turn's outcome, stop reason, shape,
-  answer and metering. Use it as the model of an eval
+  a tool request), and checks on the turn's outcome, stop reason, shape and
+  answer and a scorer on its metering. Use it as the model of an eval
   of a host-owned activity.
 - [`read-and-answer/main_eval.lua`](../../plugins/centurion/skills/author-workflow/examples/read-and-answer/main_eval.lua)
   evaluates a tool loop over a small repository checked in under its testdata
@@ -71,7 +112,7 @@ model CLIs out of reach.
 The recordings come from observed live runs: the turn eval's on Claude Code and
 Codex (2026-12-15, all six cases passed), and the two examples' on
 2026-12-24, `read-and-answer` on Claude Code and `diff-summary` on Claude Code
-and Codex. The scorers check structure (a choice the schema allows, a
+and Codex. The checks test structure (a choice the schema allows, a
 well-formed tool call, files that exist) and facts present in the input, never
 wording. What a live run does not show on demand (an empty reply, a vendor that
 runs a shell of its own, a summary sent back) is in the C++ tests, with the
@@ -102,10 +143,30 @@ runtime, engine database and store of its own in `--out` (default
 verdict, scores, notes and the run id of the case's own run (none for a case
 that was skipped); the report's run ids are the rows'. Exit 0 when every case
 passed, 1 when a case failed, errored or was skipped, 2 for a usage error or an
-eval that does not load. The text report prints, for each file, its cases and
-then its model calls (real and replayed), cost, p50 and p95 latency and tokens
-(input, output, cache read and cache write; `-` where the vendor reported
-none); `--json` has the same figures under `metrics`.
+eval that does not load.
+
+The text report prints, for each file, a header line (its name and the mode),
+one line for each case (a mark, the name and how many of its checks and scores
+held, such as `5/5`) and, under a case that failed, one line for each check or
+score that did not hold, with its note. It never prints the note of a check that
+held. Then it prints `N passed, M failed`, the time and the cost. When the file
+made a model call it adds the calls (real and replayed), p50 and p95 latency and
+tokens (input, output, cache read and cache write; `-` where the vendor reported
+none).
+
+```text
+brief/main                                    replay
+
+  ✓ one-record                                   5/5
+  ✗ first-batch                                  4/5
+      ✗ one_each   3 briefs for 4 records
+
+  1 passed, 1 failed   1.7s   $0.00
+```
+
+`--verbose` adds every check and score of every case, the run ids and the path
+of `report.json`. `--json` has all of it, and the same figures under `metrics`,
+whatever `--verbose` says.
 
 ## Record and spend
 

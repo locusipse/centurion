@@ -1,13 +1,13 @@
 /// @file
 /// @brief `centurion eval`: runs the evals beside the code against recorded model replies, or live.
 ///
-/// An eval is a file `<stem>_eval.lua` that returns a table (`target`, `cases` or `cases_from`, `scorers`, and optionally
-/// `thresholds`, `grants` and `concurrency`). For each file the command opens a runtime, a database and a store of their own in
-/// the output directory, never the database a daemon serves: in replay, the substitute `turn.call` answers from the file's
-/// `recordings.jsonl`; with `--live`, the real one does. It loads the file once to read what it declares, installs the eval
-/// workflow (`lua/eval.lua`) as a bundle generated from that file, starts one root run, waits, and reads the verdicts back from
-/// the rows the workflow wrote to the eval's store. A model call, a case's input and a scorer's note are content: the report,
-/// which is for the person who ran the eval, carries them, and telemetry never does.
+/// An eval is a file `<stem>_eval.lua` that returns a table (`target`, `cases` or `cases_from`, `checks`, `scorers` or both, and
+/// optionally `thresholds`, `grants` and `concurrency`). For each file the command opens a runtime, a database and a store of
+/// their own in the output directory, never the database a daemon serves: in replay, the substitute `turn.call` answers from the
+/// file's `recordings.jsonl`; with `--live`, the real one does. It loads the file once to read what it declares, installs the
+/// eval workflow (`lua/eval.lua`) as a bundle generated from that file, starts one root run, waits, and reads the verdicts back
+/// from the rows the workflow wrote to the eval's store. A model call, a case's input and a check's or scorer's note are content:
+/// the report, which is for the person who ran the eval, carries them, and telemetry never does.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -108,6 +108,7 @@ struct options {
   std::map<std::string, std::string, std::less<>> models_;
   std::optional<double>                           max_usd_;
   std::optional<std::uint32_t>                    concurrency_;
+  bool                                            verbose_{};
   std::optional<std::string>                      run_text_;
   std::optional<std::regex>                       run_;
   fs::path                                        out_;
@@ -130,9 +131,10 @@ auto utc_stamp() -> std::string {
 }
 
 auto parse_options(eval_arguments const& args) -> std::expected<options, std::string> {
-  auto out    = options{};
-  out.live_   = args.live_;
-  out.update_ = args.update_;
+  auto out     = options{};
+  out.live_    = args.live_;
+  out.update_  = args.update_;
+  out.verbose_ = args.verbose_;
   // Each `--model` may still name several VENDOR=MODEL pairs, comma-separated, as it did when the command line joined the
   // repeated option with commas.
   for (auto const models : args.models_) {
@@ -276,7 +278,7 @@ auto eval_name_of(fs::path const& file) -> std::string {
 
 struct case_file_entry {
   std::string name_;
-  std::string object_json_; ///< The case as the workflow gets it and its scorers read it.
+  std::string object_json_; ///< The case as the workflow gets it and its checks and scorers read it.
 };
 
 struct prepared {
@@ -294,6 +296,7 @@ struct prepared {
   std::map<std::string, std::string, std::less<>> case_files_;
   std::string                                     target_json_; ///< `{"bundle": "name@N"}` or `{"activity": "type@N"}`.
   std::optional<fs::path>                         target_dir_;
+  std::vector<std::string>                        checks_;
   std::vector<std::string>                        scorers_;
   std::vector<std::string> grants_;       ///< Each grant as a JSON object, the eval's, store grants not included.
   std::vector<std::string> child_grants_; ///< The capabilities a case's run holds.
@@ -479,10 +482,16 @@ auto prepare(engine::runtime::runtime& loader, fs::path const& file, options con
   }
   std::ranges::sort(out.child_grants_);
 
-  // The scorers and concurrency.
-  for (auto const scorer : *root.at_key("scorers").and_then([](json::value v) { return v.get_array(); })) {
-    out.scorers_.push_back(scorer.get<std::string>().value_or(""));
-  }
+  // The checks, the scorers and concurrency.
+  auto const names_of = [&root](std::string_view key, std::vector<std::string>& into) {
+    if (auto const list = root.at_key(key).and_then([](json::value v) { return v.get_array(); })) {
+      for (auto const name : *list) {
+        into.push_back(name.get<std::string>().value_or(""));
+      }
+    }
+  };
+  names_of("checks", out.checks_);
+  names_of("scorers", out.scorers_);
   out.concurrency_ = static_cast<std::uint32_t>(
       root.at_key("concurrency").and_then([](json::value v) { return v.get<std::int64_t>(); }).value_or(4));
   if (chosen.concurrency_) {
@@ -632,6 +641,7 @@ struct file_result {
   std::optional<std::string>                      failure_;
   std::vector<case_result>                        cases_;
   std::int64_t                                    passed_{}, failed_{}, errors_{}, skipped_{};
+  std::int64_t                                    duration_ms_{}; ///< From the start of the run to the last verdict read.
   double                                          spent_usd_{};
   std::optional<double>                           ceiling_usd_;
   std::optional<double>                           estimate_usd_;
@@ -711,6 +721,10 @@ auto workflow_input(prepared const& each, options const& chosen, std::optional<d
   text += std::format(R"(,"concurrency":{},"target":{},"cases":[)", each.concurrency_, each.target_json_);
   for (std::size_t index = 0; index < each.cases_.size(); ++index) {
     text += (index == 0 ? "" : ",") + each.cases_[index].object_json_;
+  }
+  text += "],\"checks\":[";
+  for (std::size_t index = 0; index < each.checks_.size(); ++index) {
+    text += (index == 0 ? "" : ",") + quote(each.checks_[index]);
   }
   text += "],\"scorers\":[";
   for (std::size_t index = 0; index < each.scorers_.size(); ++index) {
@@ -818,7 +832,8 @@ auto read_results(file_result& result, prepared const& each, fs::path const& sto
 /// Runs one eval file in a runtime, database and store of its own.
 auto run_one(prepared const& each, options const& chosen, std::string_view principal, fs::path const& directory,
              std::optional<double> ceiling) -> file_result {
-  auto result               = file_result{};
+  auto const began          = std::chrono::steady_clock::now();
+  auto       result         = file_result{};
   result.name_              = each.name_;
   result.file_              = each.file_.string();
   result.directory_         = directory;
@@ -827,7 +842,11 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   result.eval_sha256_       = each.sha256_;
   result.case_files_        = each.case_files_;
   result.recordings_sha256_ = each.recordings_sha256_;
-  auto const fail           = [&](std::string message) {
+  auto const timed          = [&] {
+    result.duration_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+  };
+  auto const fail = [&](std::string message) {
+    timed();
     result.status_  = "not_started";
     result.failure_ = std::move(message);
     for (auto const& entry : each.cases_) {
@@ -912,6 +931,7 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
     }
   }
   read_results(result, each, store_file, store::identity_of(database));
+  timed();
 
   // --update: the live run's turns, from its effect log, become the recordings; only a run in which every case ran.
   if (chosen.update_ && result.status_ == "completed") {
@@ -948,17 +968,6 @@ struct report {
 
 auto overrun_of(double spent, std::optional<double> ceiling) -> double {
   return ceiling && spent > *ceiling ? spent - *ceiling : 0.0;
-}
-
-auto score_text(store::eval_score const& score) -> std::string {
-  if (score.kind_ == "pass") {
-    return std::format("{} {}", score.name_, score.passed_.value_or(false) ? "pass" : "fail");
-  }
-  auto text = std::format("{} {:.2f}", score.name_, score.score_.value_or(0.0));
-  if (score.threshold_) {
-    text += std::format(" ({} {:.2f})", score.met_ ? ">=" : "<", *score.threshold_);
-  }
-  return text;
 }
 
 void write_score(json::writer& out, store::eval_score const& score) {
@@ -1093,41 +1102,116 @@ auto report_json(report const& all, int code) -> std::string {
   return out.finish().value_or("{}");
 }
 
+/// The column the text report's right edge sits at.
+constexpr auto report_columns = std::size_t{52};
+
+/// The columns a text takes on a terminal: its code points. Names and notes go through `display` first, so only the report's
+/// own marks are wider than one byte.
+auto columns_of(std::string_view text) -> std::size_t {
+  return static_cast<std::size_t>(
+      std::ranges::count_if(text, [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U; }));
+}
+
+/// @p left and @p right on one line with @p right ending at the report's edge, and two spaces at least between them.
+auto across(std::string_view left, std::string_view right) -> std::string {
+  auto const used = columns_of(left) + columns_of(right);
+  return std::format("{}{}{}", left, std::string(used + 2 > report_columns ? 2 : report_columns - used, ' '), right);
+}
+
+/// How long an eval took, for a person: milliseconds under a second, then seconds with a tenth, then minutes.
+auto elapsed_text(std::int64_t milliseconds) -> std::string {
+  if (milliseconds < 1000) {
+    return std::format("{}ms", milliseconds);
+  }
+  if (milliseconds < 60'000) {
+    return std::format("{:.1f}s", static_cast<double>(milliseconds) / 1000.0);
+  }
+  return std::format("{}m{:02}s", milliseconds / 60'000, milliseconds / 1000 % 60);
+}
+
+/// What an eval cost, for a person: cents, or four decimals when it is under a cent but not nothing.
+auto cost_text(double amount) -> std::string {
+  return amount > 0 && amount < 0.005 ? std::format("${:.4f}", amount) : std::format("${:.2f}", amount);
+}
+
+/// The counts of a summary line: passed and failed always, errors and skipped when there are some.
+auto counts_text(std::int64_t passed, std::int64_t failed, std::int64_t errors, std::int64_t skipped) -> std::string {
+  auto text = std::format("{} passed, {} failed", passed, failed);
+  if (errors > 0) {
+    text += std::format(", {} error{}", errors, errors == 1 ? "" : "s");
+  }
+  if (skipped > 0) {
+    text += std::format(", {} skipped", skipped);
+  }
+  return text;
+}
+
+/// What one check or score says on its line under a case: a score's value against its threshold, and the note of one that did
+/// not hold. The note of a check that held is never shown.
+auto outcome_text(store::eval_score const& score) -> std::string {
+  auto text = std::string{};
+  if (score.kind_ == "score") {
+    text = std::format("{:.2f}", score.score_.value_or(0.0));
+    if (score.threshold_) {
+      text += std::format(" ({} {:.2f})", score.met_ ? ">=" : "<", *score.threshold_);
+    }
+  }
+  if (!score.met_) {
+    if (score.note_) {
+      text += (text.empty() ? "" : "  ") + display(*score.note_);
+    } else if (text.empty()) {
+      text = "did not hold";
+    }
+  }
+  return text;
+}
+
 void write_text(engine::commands::context& invocation, report const& all, int code) {
-  auto& out = invocation.out_;
+  auto&      out     = invocation.out_;
+  auto const verbose = all.chosen_.verbose_;
+  auto       first   = true;
   for (auto const& file : all.files_) {
-    out << std::format("eval {} ({})\n", display(file.name_), all.chosen_.live_ ? "live" : "replay");
-    if (!file.root_run_id_.empty()) {
+    out << (first ? "" : "\n");
+    first = false;
+    out << across(display(file.name_), all.chosen_.live_ ? "live" : "replay") << "\n";
+    if (verbose && !file.root_run_id_.empty()) {
       out << std::format("  run {}\n", display(file.root_run_id_));
     }
+    out << "\n";
     if (file.failure_) {
       out << std::format("  the eval's run ended {}: {}\n", display(file.status_), display(*file.failure_));
     }
     for (auto const& entry : file.cases_) {
-      auto verdict = entry.verdict_;
-      std::ranges::transform(verdict, verdict.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-      auto scores = std::string{};
-      for (auto const& score : entry.scores_) {
-        scores += (scores.empty() ? "" : ", ") + score_text(score);
-      }
-      out << std::format("  {:<7}{}{}{}\n", verdict, display(entry.name_), scores.empty() ? "" : "  " + display(scores),
-                         entry.run_id_ ? "  run " + display(*entry.run_id_) : "");
-      for (auto const& score : entry.scores_) {
-        if (score.note_) {
-          out << std::format("           {}: {}\n", display(score.name_), display(*score.note_));
-        }
+      auto const held  = std::ranges::count_if(entry.scores_, [](auto const& score) { return score.met_; });
+      auto const total = entry.scores_.size();
+      auto const shown =
+          entry.verdict_ == "error" || entry.verdict_ == "skipped" ? entry.verdict_ : std::format("{}/{}", held, total);
+      auto const left = std::format("  {} {}", entry.verdict_ == "pass" ? "✓" : "✗", display(entry.name_));
+      out << across(left, shown) << "\n";
+      if (verbose && entry.run_id_) {
+        out << std::format("      run {}\n", display(*entry.run_id_));
       }
       if (entry.note_) {
-        out << std::format("           {}\n", display(*entry.note_));
+        out << std::format("      {}\n", display(*entry.note_));
+      }
+      for (auto const& score : entry.scores_) {
+        if (score.met_ && !verbose) {
+          continue;
+        }
+        auto const detail = outcome_text(score);
+        out << std::format("      {} {}{}\n", score.met_ ? "✓" : "✗", display(score.name_), detail.empty() ? "" : "   " + detail);
       }
     }
-    out << std::format("  {} case{}: {} passed, {} failed, {} errors, {} skipped\n", file.cases_.size(),
-                       file.cases_.size() == 1 ? "" : "s", file.passed_, file.failed_, file.errors_, file.skipped_);
+    out << "\n  " << counts_text(file.passed_, file.failed_, file.errors_, file.skipped_)
+        << std::format("   {}   {}\n", elapsed_text(file.duration_ms_), cost_text(file.spent_usd_));
     auto const& total = file.metrics_.total_;
-    out << std::format("  model calls: {} real, {} replayed; cost {} ({} unpriced); latency p50 {} ms, p95 {} ms\n", total.calls_,
-                       total.replayed_calls_, dollars(file.spent_usd_), total.unpriced_calls_, total.latency_p50_ms_.value_or(0),
-                       total.latency_p95_ms_.value_or(0));
-    out << std::format("  tokens: {}\n", tokens_text(total));
+    if (total.calls_ + total.replayed_calls_ > 0) {
+      out << std::format("  model calls: {} real, {} replayed{}; latency p50 {} ms, p95 {} ms\n", total.calls_,
+                         total.replayed_calls_,
+                         total.unpriced_calls_ > 0 ? std::format(", {} unpriced", total.unpriced_calls_) : std::string{},
+                         total.latency_p50_ms_.value_or(0), total.latency_p95_ms_.value_or(0));
+      out << std::format("  tokens: {}\n", tokens_text(total));
+    }
     if (all.chosen_.live_) {
       out << std::format("  spent {} of {}{}\n", dollars(file.spent_usd_),
                          file.ceiling_usd_ ? dollars(*file.ceiling_usd_) : std::string{"no ceiling"},
@@ -1142,17 +1226,20 @@ void write_text(engine::commands::context& invocation, report const& all, int co
       out << std::format("  recordings: {}\n", display(*file.recordings_note_));
     }
   }
-  out << std::format("{} eval{}, {} case{}: {} passed, {} failed, {} errors, {} skipped\n", all.files_.size(),
-                     all.files_.size() == 1 ? "" : "s", all.cases_, all.cases_ == 1 ? "" : "s", all.passed_, all.failed_,
-                     all.errors_, all.skipped_);
-  if (all.chosen_.live_) {
+  if (all.files_.size() > 1) {
+    out << std::format("\n{} evals, {} case{}: {}   {}\n", all.files_.size(), all.cases_, all.cases_ == 1 ? "" : "s",
+                       counts_text(all.passed_, all.failed_, all.errors_, all.skipped_), cost_text(all.spent_usd_));
+  }
+  if (all.chosen_.live_ && all.files_.size() > 1) {
     out << std::format("spent {} of {}{}\n", dollars(all.spent_usd_),
                        all.chosen_.max_usd_ ? dollars(*all.chosen_.max_usd_) : std::string{"no ceiling"},
                        overrun_of(all.spent_usd_, all.chosen_.max_usd_) > 0
                            ? std::format("; overrun {}", dollars(overrun_of(all.spent_usd_, all.chosen_.max_usd_)))
                            : std::string{});
   }
-  out << std::format("report: {}\n", display((all.chosen_.out_ / "report.json").string()));
+  if (verbose) {
+    out << std::format("report: {}\n", display((all.chosen_.out_ / "report.json").string()));
+  }
   (void)code;
 }
 
@@ -1231,6 +1318,120 @@ void emit_telemetry(file_result const& file, bool live, std::chrono::system_cloc
   }
 }
 
+// ---------------------------------------------------------------------------
+// --new: an eval file to start from
+
+/// True when @p name can stand as a Lua field name without brackets: an identifier that is not a keyword.
+auto is_lua_identifier(std::string_view name) -> bool {
+  constexpr auto keywords = std::array<std::string_view, 22>{
+      "and", "break", "do",  "else", "elseif", "end",    "false",  "for",  "function", "goto",  "if",
+      "in",  "local", "nil", "not",  "or",     "repeat", "return", "then", "true",     "until", "while"};
+  return !name.empty() && !(name.front() >= '0' && name.front() <= '9') && std::ranges::all_of(name, [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+  }) && std::ranges::find(keywords, name) == keywords.end();
+}
+
+/// The fields of the example case's input, one line each: every field the bundle's input contract requires, with a value of its
+/// declared type to replace. Empty when the contract requires none.
+auto example_input(std::string_view contract_json) -> std::expected<std::string, std::string> {
+  auto const contract = json::document::parse(contract_json);
+  if (!contract) {
+    return std::unexpected("the bundle's input contract is not JSON");
+  }
+  auto fields = std::string{};
+  if (auto const required = contract->root().at_key("required").and_then([](json::value v) { return v.get_object(); })) {
+    for (auto const member : *required) {
+      auto const type = member.value_.get<std::string>().value_or("any");
+      // An empty Lua table is an array in JSON, so an object and an array say which they are.
+      auto const value = type == "number"    ? "0"
+                         : type == "boolean" ? "false"
+                         : type == "object"  ? "json.object({})"
+                         : type == "array"   ? "json.array({})"
+                         : type == "null"    ? "json.null"
+                                             : "\"example\"";
+      if (!std::ranges::all_of(member.key_, [](char c) { return c >= 32 && c <= 126 && c != '"' && c != '\\'; })) {
+        return std::unexpected(std::format("the input contract names the field {}, which this template cannot write",
+                                           display(std::string{member.key_})));
+      }
+      auto const key = is_lua_identifier(member.key_) ? std::string{member.key_} : std::format("[\"{}\"]", member.key_);
+      fields += std::format("{}{} = {}", fields.empty() ? "" : ", ", key, value);
+    }
+  }
+  return fields;
+}
+
+/// The message the template's example check fails with: it tells the author what to do.
+constexpr auto example_check_message = std::string_view{"replace this example check with one that tests the bundle's output"};
+
+/// The text of a new eval file for the bundle @p name whose input contract is @p contract_json.
+auto new_eval_text(std::string_view name, std::string_view contract_json) -> std::expected<std::string, std::string> {
+  auto input = example_input(contract_json);
+  if (!input) {
+    return std::unexpected(std::move(input.error()));
+  }
+  return std::format(R"lua(-- Eval: the {} bundle.
+local eval = {{ checks = {{}} }}
+
+-- GRANTS: the bundle's, unless named here.
+
+-- CASES
+-- A case is a name and the input the bundle requires; any other field is for the checks to read.
+eval.cases = {{
+  {{ name = "example", input = {} }},
+}}
+
+-- CHECKS
+
+-- Replace this example. A check returns true when the output is right, false when it is not, and a note that says what it
+-- found. Use `scorers` for a score from 0 to 1, such as a model's judgement.
+function eval.checks.replace_me(case, output)
+  return false, "{}"
+end
+
+return eval
+)lua",
+                     name, input->empty() ? "json.object({})" : std::format("{{ {} }}", *input), example_check_message);
+}
+
+/// `centurion eval --new DIR`: writes `<entry>_eval.lua` beside the bundle in @p directory, and nothing else.
+auto write_new_eval(engine::commands::context& invocation, eval_arguments const& args) -> exit_code {
+  auto const usage = [&](std::string_view message) {
+    invocation.err_ << "error: " << message << '\n';
+    return exit_code::usage;
+  };
+  if (args.live_ || args.update_ || !args.models_.empty() || args.max_usd_ || args.concurrency_ || args.run_ || args.out_ ||
+      args.verbose_ || !args.packages_.empty()) {
+    return usage("--new writes a file and runs nothing: it takes no other option and no package");
+  }
+  auto const directory = fs::path{*args.new_};
+  auto const manifest  = engine::runtime::read_bundle(directory);
+  if (!manifest) {
+    return usage(std::format("{} holds no bundle to write an eval for: {}", display(directory.string()),
+                             display(std::string{manifest.error().message()})));
+  }
+  auto const entry = fs::path{manifest->entry_};
+  if (entry.has_parent_path() || entry.extension() != ".lua") {
+    return usage(std::format("the bundle in {} runs {}: an eval sits beside the bundle and is named after an entry file of "
+                             "the form <name>.lua in the bundle's own folder",
+                             display(directory.string()), display(manifest->entry_)));
+  }
+  auto const file  = directory / (entry.stem().string() + std::string{eval_suffix});
+  auto       error = std::error_code{};
+  if (fs::exists(fs::symlink_status(file, error))) {
+    return usage(std::format("{} exists already: nothing was written", display(file.string())));
+  }
+  auto text = new_eval_text(manifest->name_, manifest->input_contract_json_);
+  if (!text) {
+    return usage(text.error());
+  }
+  if (auto written = write_text(file, *text); !written) {
+    return usage(written.error());
+  }
+  invocation.out_ << std::format("wrote {}\nreplace the example check, then run: centurion eval {}\n", display(file.string()),
+                                 display(directory.string()));
+  return exit_code::ok;
+}
+
 } // namespace
 
 auto eval(engine::commands::context& invocation, eval_arguments const& args) -> engine::commands::exit_code {
@@ -1238,6 +1439,9 @@ auto eval(engine::commands::context& invocation, eval_arguments const& args) -> 
     invocation.err_ << "error: " << message << '\n';
     return exit_code::usage;
   };
+  if (args.new_) {
+    return write_new_eval(invocation, args);
+  }
   auto parsed = parse_options(args);
   if (!parsed) {
     return usage(parsed.error());

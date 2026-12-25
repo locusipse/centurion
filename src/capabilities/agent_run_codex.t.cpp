@@ -262,13 +262,13 @@ auto profile_paths(fixture const& f, std::vector<std::string> const& lines) -> c
 } // namespace
 
 TEST_CASE("codex --version must name codex-cli at or above the floor", "[host][agent][codex]") {
-  CHECK(runner::codex_version_ok("codex-cli 0.179.0"));
-  CHECK(runner::codex_version_ok("codex-cli 0.179.0\n"));
-  CHECK(runner::codex_version_ok("codex-cli 0.180.2"));
+  CHECK(runner::codex_version_ok("codex-cli 0.180.0"));
+  CHECK(runner::codex_version_ok("codex-cli 0.180.0\n"));
+  CHECK(runner::codex_version_ok("codex-cli 0.181.2"));
   CHECK(runner::codex_version_ok("codex-cli 1.0.0"));
-  CHECK_FALSE(runner::codex_version_ok("codex-cli 0.178.9"));
-  CHECK_FALSE(runner::codex_version_ok("0.179.0"));
-  CHECK_FALSE(runner::codex_version_ok("claude 0.179.0"));
+  CHECK_FALSE(runner::codex_version_ok("codex-cli 0.179.9"));
+  CHECK_FALSE(runner::codex_version_ok("0.180.0"));
+  CHECK_FALSE(runner::codex_version_ok("claude 0.180.0"));
   CHECK_FALSE(runner::codex_version_ok(""));
 }
 
@@ -796,7 +796,7 @@ TEST_CASE("a missing codex or one below the floor never launches", "[host][agent
   }
   SECTION("codex_version") {
     auto f = fixture{};
-    f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.178.9");
+    f.settings_.environment_.emplace_back("FAKE_CODEX_VERSION", "0.179.9");
     auto const result = f.run(fixture::scope(uuid()), f.call("ok-text"));
     CHECK(result.outcome_ == outcome::launch_failure);
     CHECK(result.reason_ == contract::launch_reason::codex_version);
@@ -842,7 +842,10 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
   // skills are presented in context: command_sessions_world_state, defer_async_user_messaging, defer_goal_tools,
   // hide_model_catalog_in_context, model_catalog_in_context, model_catalog_lookup and omit_skill_descriptions. 0.179.0 adds two
   // that only shape the interactive terminal, which a call never opens: tui_extensions_statusline and tui_multi_backend.
-  constexpr auto harmless = std::to_array<std::string_view>({"api_key_cyber_access_programs",
+  // 0.180.0 adds incremental_exec_tools, which only changes how the exec tools are presented, and analytics_plan_history, a
+  // removed feature that --disable does not change.
+  constexpr auto harmless = std::to_array<std::string_view>({"analytics_plan_history",
+                                                             "api_key_cyber_access_programs",
                                                              "api_key_model_discovery",
                                                              "auth_elicitation",
                                                              "bedrock_setup_wizard",
@@ -874,6 +877,7 @@ TEST_CASE("the installed codex has the features and flags the runner relies on",
                                                              "in_app_local_automation",
                                                              "in_app_updates",
                                                              "in_app_voice",
+                                                             "incremental_exec_tools",
                                                              "incremental_tools",
                                                              "incremental_tools_legacy",
                                                              "incremental_tools_legacy_gcp",
@@ -1037,7 +1041,7 @@ struct real_sandbox {
 // The generated profile against the installed Codex's own sandbox. `codex sandbox` runs a command under the profile and
 // calls no model. A file inside the worktree and one in a read directory read; a file outside both does not; the worktree
 // writes and the read directory does not; and a local connection, which the same command makes freely outside the sandbox,
-// fails inside it. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
+// fails inside it. Skipped without Codex 0.180.0 or later, or where the sandbox cannot run at all.
 TEST_CASE("the installed codex holds the generated profile", "[host][agent][codex][codex-host]") {
   auto const found = installed_codex();
   if (!found) {
@@ -1172,7 +1176,7 @@ struct git_scenario {
 
 // The repository's git directory against the installed Codex's own sandbox, no model: under the profile of a writing
 // call, a command that writes the directory's hooks, its config, an object or a ref fails, so nothing the call plants can
-// run in the host's git or the owner's. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run at all.
+// run in the host's git or the owner's. Skipped without Codex 0.180.0 or later, or where the sandbox cannot run at all.
 TEST_CASE("a writing call under the installed codex cannot write the repository's git directory",
           "[host][agent][codex][codex-host]") {
   auto const found = installed_codex();
@@ -1248,7 +1252,7 @@ TEST_CASE("git, a compiler and make run in a writing call under the installed co
 
 // What a call may not reach, against the installed Codex's own sandbox, no model: under the profile of a writing call, the
 // worktree of another root run and every state store (its own run's included) are unreadable, as is any file outside
-// the profile, and a write outside it fails. Skipped without Codex 0.179.0 or later, or where the sandbox cannot run.
+// the profile, and a write outside it fails. Skipped without Codex 0.180.0 or later, or where the sandbox cannot run.
 TEST_CASE("a call under the installed codex reads no other run's worktree and no state store",
           "[host][agent][codex][codex-host]") {
   auto const found = installed_codex();

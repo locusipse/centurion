@@ -18,15 +18,15 @@ namespace centurion::cmd::centurion {
 
 /// Centurion's capacity profile, sized to the tree: 86 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 82 without them), 25 subcommands of the root, eight
-/// options of `script run`, `eval` and `colours run-reviewed`, the four positionals of `colours run-reviewed`, one alias, and
-/// four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 82 without them), 25 subcommands of the root, nine
+/// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
+/// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
 export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_text_          = 288,
                                                      .max_aliases_       = 1,
                                                      .max_candidates_    = 4,
-                                                     .max_options_       = 8,
+                                                     .max_options_       = 9,
                                                      .max_positionals_   = 4,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
@@ -234,7 +234,10 @@ consteval auto eval() -> subtree {
                                           .description_ = "cases run at once, 1 to 64 (default: the eval's, else 4)",
                                           .value_       = etcli::value_kind::unsigned_integer}),
                             text("--run", "only the evals whose name, or cases whose name:case, match this regular expression"),
-                            path("--out", "the output directory, new or empty (default: <home>/evals/<UTC time>)")),
+                            path("--out", "the output directory, new or empty (default: <home>/evals/<UTC time>)"),
+                            flag("--verbose", "also list every check and score of every case, the run ids and the report's path"),
+                            path("--new", "write an eval file beside the bundle in DIR, with an example case and a check to "
+                                          "replace; runs nothing")),
        .positionals_ = declare::positionals(declare::pos({.name_        = "package",
                                                           .description_ = "a directory, dir/... or an eval file (default ./...)",
                                                           .value_       = etcli::value_kind::text,

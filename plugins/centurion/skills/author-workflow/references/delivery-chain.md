@@ -251,7 +251,7 @@ answer` can settle a gate too, without a reason.
   reviewed Lua, not of the engine.
 - Every check runs with `remove_new_files`: an untracked file a check writes, such as a test cache, is removed
   before anything is committed or shown at a gate. A file the repository ignores is left alone.
-- Checks run code the agent wrote, on the host, as Centurion's user, with the network on and `HOME` passed. This is not a
+- Checks run code the agent wrote, on the host, as Centurion's user, with the network on and the run's own empty `HOME`, so the operator's keys, git configuration and logins are out of reach. This is not a
   sandbox, and "never pushes" holds for the workflow's own code only, and not at all for a chain installed with
   `--publish-url`, whose one push is the `git.publish` call after a person's approval under the action `publish`.
 - The branch and its commits land in the shared repository's refs through the worktree's git common directory. The work

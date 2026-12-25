@@ -1,8 +1,8 @@
 -- The eval of the model call, `centurion.turn@1`: a target that names the registered activity
 -- instead of a sibling file, because the turn's Lua is owned by the host. Each case is one turn's input, with Claude Code
--- cases and Codex cases, and the scorers read the turn's result: its outcome, stop reason, answer and the call's metrics.
+-- cases and Codex cases, and the checks read the turn's result: its outcome, stop reason, answer and the call's metrics.
 -- The cases are written for a real model: a plain question, a choice among values the schema lists, and a request to use a
--- tool. The scorers check structure (the choice is one the schema allows, the tool and its input are well formed) and a fact
+-- tool. The checks test structure (the choice is one the schema allows, the tool and its input are well formed) and a fact
 -- (the sky is blue), never exact wording. Replies that only a fake can produce on demand, such as an empty reply or a vendor
 -- that runs a shell of its own, are tested in the C++ suite (src/capabilities/turn.t.cpp, src/cmds/centurion/tool_loop.t.cpp), not here.
 --
@@ -21,7 +21,7 @@ local function user(text)
   return { { role = "user", content = { { type = "text", text = text } } } }
 end
 
--- The values the answer may take: a scorer checks the model's choice against this list, and the schema asks for it.
+-- The values the answer may take: a check tests the model's choice against this list, and the schema asks for it.
 local COLOURS = { "blue", "red", "green", "yellow", "grey" }
 local COLOUR = {
   type = "object",
@@ -115,7 +115,7 @@ return {
       expect = { kind = "tool", stop_reason = "tool_use", tool = "read_file", path = "README.md" },
     },
   },
-  scorers = {
+  checks = {
     -- Every case is a turn that completes; a failure to is a value the workflow would decide on.
     completed = function(case, output)
       return output.outcome == "completed", "the turn ended " .. tostring(output.outcome)
@@ -157,6 +157,8 @@ return {
       end
       return true
     end,
+  },
+  scorers = {
     -- One call is metered, by the vendor the case named; Codex reports tokens and no price, so its cost is
     -- an estimate from the list prices, nothing for a subscription, or null (recordings made before the
     -- estimate say `tokens_only`).

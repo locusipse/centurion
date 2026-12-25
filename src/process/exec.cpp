@@ -2,8 +2,10 @@
 /// @brief The `process.exec` capability.
 module;
 
+#include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 module centurion.process.exec;
@@ -189,6 +191,36 @@ auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<d
   return directory{moved};
 }
 
+/// The directory that is the root run's `HOME`: beside the run's worktree, named after the root run, made empty and private on
+/// the run's first call and kept for its later ones. It is never the daemon's own `HOME`.
+auto run_home(fs::path const& worktree) -> std::expected<fs::path, cap::capability_failure> {
+  auto const failed = [](std::string message) {
+    return std::unexpected(centurion::capability::failure("home_unavailable", std::move(message)));
+  };
+  auto const home  = worktree.parent_path() / (worktree.filename().string() + ".home");
+  auto       error = std::error_code{};
+  if (!fs::exists(home.parent_path(), error)) {
+    if (fs::create_directories(home.parent_path(), error); error) {
+      return failed(std::format("cannot make {}: {}", home.parent_path().string(), error.message()));
+    }
+    if (::chmod(home.parent_path().c_str(), 0700) != 0) {
+      return failed(std::format("cannot make {} private: {}", home.parent_path().string(), std::strerror(errno)));
+    }
+  }
+  if (::mkdir(home.c_str(), 0700) != 0 && errno != EEXIST) {
+    return failed(std::format("cannot make the run's home {}: {}", home.string(), std::strerror(errno)));
+  }
+  // A home that was there is checked: a directory of this user's own, not a link, and private.
+  struct stat info{};
+  if (::lstat(home.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != ::geteuid()) {
+    return failed(std::format("{} is not a directory of this user's own", home.string()));
+  }
+  if ((info.st_mode & 07777) != 0700 && ::chmod(home.c_str(), 0700) != 0) {
+    return failed(std::format("cannot make {} private: {}", home.string(), std::strerror(errno)));
+  }
+  return home;
+}
+
 auto write_stream(json::writer& writer, std::string_view key, sup::stream_text const& stream) -> void {
   writer.key(key)
       .begin_object()
@@ -307,11 +339,12 @@ class exec_runner {
       wanted = std::min(wanted, left);
     }
 
-    auto worktree = grant.worktree_;
+    // Where the root run's worktree is or would be; its `HOME` is beside it, whichever form the grant's worktree takes.
+    auto const found = _settings.worktree_for_root_run_ ? _settings.worktree_for_root_run_(context.root_run_id_) : std::nullopt;
+    auto       worktree = grant.worktree_;
     if (grant.worktree_per_root_run_) {
       // The root run's worktree is made by its first agent call, so it is resolved and checked on every call:
       // it must be a work tree of the granted repository.
-      auto const found = _settings.worktree_for_root_run_ ? _settings.worktree_for_root_run_(context.root_run_id_) : std::nullopt;
       if (!found) {
         return std::unexpected(centurion::capability::failure("worktree_missing", "the root run has no worktree yet"));
       }
@@ -326,6 +359,18 @@ class exec_runner {
     if (!cwd) {
       return std::unexpected(std::move(cwd.error()));
     }
+    // The run's own home and git's ignoring of the host's configuration: no grant sets either, so a command never reaches the
+    // operator's keys, git configuration, credential helpers or logins. The home is named after the root run in the place its
+    // worktree is, so a run whose worktree cannot be named has none and does not run.
+    if (!found) {
+      return std::unexpected(centurion::capability::failure("home_unavailable", "the root run has no directory for its home"));
+    }
+    auto home = run_home(*found);
+    if (!home) {
+      return std::unexpected(std::move(home.error()));
+    }
+    environment.push_back({.name_ = "HOME", .value_ = home->string()});
+    environment.push_back({.name_ = "GIT_CONFIG_NOSYSTEM", .value_ = "1"});
     auto const descriptor = cwd->get();
     return prepared{.request_ = sup::request{.executable_   = std::move(*executable),
                                              .argv_         = std::move(call->argv_),

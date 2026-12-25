@@ -15,11 +15,14 @@
 ///                              `child=PID`
 ///   --print-env                write NAME=VALUE for each variable, one per line
 ///   --print-cwd                write the working directory
+///   --write-home NAME TEXT     write TEXT to the file NAME in the directory $HOME names
+///   --read-home NAME           write the contents of the file NAME in $HOME to stdout, or nothing when it is not there
 ///   --print-signals            write the ignored signals and the blocked signals
 ///   --read-stdin               copy stdin to stdout until end of file
 ///   --exit-before-stdin        close stdin without reading it, wait 100 ms
 ///   --kill-self N              end the program with signal N
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -116,6 +119,19 @@ int main(int argc, char** argv) {
       auto path = std::string(4096U, '\0');
       if (::getcwd(path.data(), path.size()) != nullptr) {
         put(STDOUT_FILENO, std::string{path.c_str()} + "\n");
+      }
+    } else if (flag == "--write-home" || flag == "--read-home") {
+      const auto* home = std::getenv("HOME");
+      const auto  name = std::string{next(index)};
+      if (home == nullptr) {
+        put(STDERR_FILENO, "HOME is not set\n");
+        return 65;
+      }
+      const auto path = std::filesystem::path{home} / name;
+      if (flag == "--write-home") {
+        std::ofstream{path} << next(index);
+      } else if (std::ifstream file{path}; file) {
+        put(STDOUT_FILENO, std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}});
       }
     } else if (flag == "--print-signals") {
       print_signals();

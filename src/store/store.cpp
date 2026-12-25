@@ -5299,12 +5299,13 @@ auto validate(eval_case const& value) -> std::expected<void, error> {
     }
     met = met && score.met_;
   }
-  // The verdicts a scorer decides are checked here: a pass holds every scorer, a fail leaves one unmet.
+  // The verdicts the checks and scorers decide are checked here: a pass holds every check and meets every score's threshold,
+  // a fail leaves one unmet.
   if (value.verdict_ == "pass" && !met) {
-    return invalid("a case that passes holds every scorer");
+    return invalid("a case that passes holds every check and meets every score's threshold");
   }
   if (value.verdict_ == "fail" && met) {
-    return invalid("a case that fails leaves a scorer unmet");
+    return invalid("a case that fails leaves a check unheld or a score under its threshold");
   }
   if ((value.verdict_ == "skipped") && !value.scores_.empty()) {
     return invalid("a skipped case has no scores");
