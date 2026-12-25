@@ -317,6 +317,8 @@ auto tool_entries(cmd::session& host) {
                                   .concurrency_ = some(cmd::given<"--concurrency">(call), cmd::field<"--concurrency">(call)),
                                   .run_         = some(cmd::given<"--run">(call), cmd::field<"--run">(call)),
                                   .out_         = some(cmd::given<"--out">(call), cmd::field<"--out">(call)),
+                                  .verbose_     = cmd::field<"--verbose">(call),
+                                  .new_         = some(cmd::given<"--new">(call), cmd::field<"--new">(call)),
                                   .packages_    = all(cmd::field<"package">(call))};
           })),
       etcli::on<"terminal">(cmd::group(host, "terminal")),

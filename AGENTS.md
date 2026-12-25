@@ -50,7 +50,7 @@ gRPC.
 | How the product is tested and verified | The Build and verify section below; tests sit beside the code as `*.t.cpp`, and `make test-all` runs them |
 | How-to guides: authoring, evals, watching runs, commenting on a spec, Centurion's store, Codex exec, the agent activity, Explorer links, process output | [docs/guides/](docs/guides/) |
 | Why an agent call failed or was blocked: the run page, the refusal records, the span, the effect row, the stream | [docs/guides/why-did-an-agent-call-fail.md](docs/guides/why-did-an-agent-call-fail.md) |
-| Writing and running an eval: `_eval.lua`, cases, scorers, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from a live run for the turn eval and from the fakes for the two examples), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals) |
+| Writing and running an eval: `_eval.lua`, cases, checks, scorers, `--new`, recordings, the cost ceiling, the report | [docs/guides/write-an-eval.md](docs/guides/write-an-eval.md) (with the three evals that ship: `lua/turn_eval.lua` and the read-and-answer and diff-summary examples' `main_eval.lua`, whose recordings come from a live run for the turn eval and from the fakes for the two examples), [Lua reference: evals](plugins/centurion/skills/author-workflow/references/lua.md#evals) |
 | What changed in each release | [CHANGELOG.md](CHANGELOG.md) |
 | Documentation authoring | [docs/documentation-guide.md](docs/documentation-guide.md) |
 | The retired product's docs (historical, not authoritative) | [docs/legacy/](docs/legacy/README.md) and the tag `legacy/daemon-final` |
@@ -351,8 +351,8 @@ Register every new README or spec in this table or from a linked document.
   with the engine's `check_script`, installs a generated eval bundle and runs it
   on a runtime of its own made by `daemon::compose_eval`, in replay over
   `recordings.jsonl` or live, with the cost ceiling, the `centurion.eval.v1`
-  report and the telemetry; `--model` repeats and the packages are a variadic
-  positional), `recording export` (a run tree's
+  report, the text report (a line for each case; `--verbose` adds every check) and the telemetry; `--model` repeats and the
+  packages are a variadic positional; `--new DIR` writes an eval file beside the bundle in `DIR` and runs nothing), `recording export` (a run tree's
   finished `turn.call` rows from the engine's effect log, through the daemon or
   in this process, as a recordings file, for the root's owner),
   `open_store_writer` (a command's store open: it migrates only when no daemon

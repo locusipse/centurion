@@ -8,11 +8,15 @@
 -- the eval file itself, so the engine freezes the file with the run. The bundle's grants are the eval's: the target's, or the
 -- ones the eval file names, and `store.put` and `store.read` for the records below.
 --
--- An eval file returns a table with `target`, `cases` or `cases_from`, `scorers`, and optionally `thresholds`, `grants` and
--- `concurrency`. A scorer is a function of the case and the target's output; it returns a boolean (a pass) or a number from
--- 0 to 1 (a score), and optionally a note. A scorer may make a model turn through `wf.model` as a judge: that turn is a turn
--- of this run, recorded and replayed like the target's. A case passes when every pass holds and every score meets the
--- threshold its eval names for it (a score with no threshold is recorded and holds).
+-- An eval file returns a table with `target`, `cases` or `cases_from`, `checks`, `scorers` or both, and optionally
+-- `thresholds`, `grants` and `concurrency`. A check and a scorer are each a function of the case and the target's output that
+-- may return a note after its result. A check returns a boolean: true holds. A scorer returns a number from 0 to 1, a score,
+-- and where a model judges, it is a scorer. A check that returns a number is refused with a message that sends the author to
+-- `scorers`, and a scorer that returns a boolean with one that sends the author to `checks`. Either may make a model turn
+-- through `wf.model` as a judge: that turn is a turn of this run, recorded and replayed like the target's. A case passes when
+-- every check holds and every score meets the threshold its eval names for it (a score with no threshold is recorded and
+-- holds). `thresholds` name scorers only, and a name is used once across checks and scorers, since the record of a case holds
+-- one outcome for each name.
 --
 -- The workflow keeps no state outside one evaluation, and every key it uses is fixed by the case's place, so replay makes the
 -- same keys.
@@ -29,7 +33,8 @@ eval.STORE_READ_ACTIVITY = "centurion.store-read@1"
 eval.ACTIVITY_CASE_BUNDLE = "centurion-eval-activity"
 
 local MAX_CASES = 64
-local MAX_SCORERS = 32
+-- The most checks and scorers together: the store records at most this many outcomes for a case.
+local MAX_OUTCOMES = 32
 local MAX_NOTE_BYTES = 512
 local MAX_CONCURRENCY = 64
 local DEFAULT_CONCURRENCY = 4
@@ -39,6 +44,7 @@ local DECLARED = {
   target = true,
   cases = true,
   cases_from = true,
+  checks = true,
   scorers = true,
   thresholds = true,
   grants = true,
@@ -53,20 +59,9 @@ local function invalid(message)
   return fail("invalid_eval", message)
 end
 
--- True when @p name is 1 to @p limit bytes of letters, digits, `_`, `.` and `-`. The sandbox has no string patterns.
+-- True when @p name is 1 to @p limit bytes of letters, digits, `_`, `.` and `-`.
 local function plain_name(name, limit)
-  if type(name) ~= "string" or #name < 1 or #name > limit then
-    return false
-  end
-  for index = 1, #name do
-    local byte = string.byte(name, index)
-    local letter = (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90)
-    local digit = byte >= 48 and byte <= 57
-    if not (letter or digit or byte == 46 or byte == 95 or byte == 45) then
-      return false
-    end
-  end
-  return true
+  return type(name) == "string" and #name >= 1 and #name <= limit and regex.match(name, "^[A-Za-z0-9_.-]+$") ~= nil
 end
 
 -- A note the store takes: at most MAX_NOTE_BYTES of UTF-8, control characters but the line break and the tab replaced by
@@ -128,7 +123,7 @@ local function is_list(value)
 end
 
 -- The loader: reads the eval file, checks its shape and completes with what it declares as JSON. The functions stay in the
--- file; their names are the scorers' names, in order.
+-- file; the names of the checks and of the scorers, each in order, are what the workflow runs.
 function eval.describe()
   local declared = require("eval_file")
   if type(declared) ~= "table" then
@@ -195,17 +190,33 @@ function eval.describe()
     return invalid("an eval names cases or cases_from")
   end
 
+  local checks = declared.checks
   local scorers = declared.scorers
-  if type(scorers) ~= "table" or is_list(scorers) and #scorers > 0 then
-    return invalid("scorers must be a table of functions by name")
+  local check_names = {}
+  local scorer_names = {}
+  for _, kind in ipairs({ { "check", "checks", checks, check_names }, { "scorer", "scorers", scorers, scorer_names } }) do
+    local label, key, functions, into = kind[1], kind[2], kind[3], kind[4]
+    if functions ~= nil then
+      if type(functions) ~= "table" or is_list(functions) and #functions > 0 then
+        return invalid(key .. " must be a table of functions by name")
+      end
+      for _, name in ipairs(sorted_names(functions)) do
+        if not plain_name(name, 64) or type(functions[name]) ~= "function" then
+          return invalid(label .. " " .. tostring(name) .. " must be a function with a name of letters, digits, _ . -")
+        end
+        into[#into + 1] = name
+      end
+    end
   end
-  local names = sorted_names(scorers)
-  if #names < 1 or #names > MAX_SCORERS then
-    return invalid("an eval has 1 to " .. MAX_SCORERS .. " scorers")
+  if #check_names + #scorer_names < 1 then
+    return invalid("an eval has at least one check or scorer")
   end
-  for _, name in ipairs(names) do
-    if not plain_name(name, 64) or type(scorers[name]) ~= "function" then
-      return invalid("scorer " .. tostring(name) .. " must be a function with a name of letters, digits, _ . -")
+  if #check_names + #scorer_names > MAX_OUTCOMES then
+    return invalid("an eval has at most " .. MAX_OUTCOMES .. " checks and scorers together")
+  end
+  for _, name in ipairs(check_names) do
+    if scorers ~= nil and scorers[name] ~= nil then
+      return invalid(tostring(name) .. " is both a check and a scorer: a name is used once")
     end
   end
   local thresholds = declared.thresholds
@@ -214,7 +225,10 @@ function eval.describe()
       return invalid("thresholds must be a table of numbers by scorer")
     end
     for name, value in pairs(thresholds) do
-      if scorers[name] == nil then
+      if scorers == nil or scorers[name] == nil then
+        if checks ~= nil and checks[name] ~= nil then
+          return invalid("a threshold names the check " .. tostring(name) .. ": thresholds name scorers, and a check passes or fails")
+        end
         return invalid("a threshold names no scorer: " .. tostring(name))
       end
       if type(value) ~= "number" or value ~= value or value < 0 or value > 1 then
@@ -242,7 +256,8 @@ function eval.describe()
     target = target,
     cases = cases and json.array(cases) or nil,
     cases_from = cases_from and json.array(cases_from) or nil,
-    scorers = json.array(names),
+    checks = json.array(check_names),
+    scorers = json.array(scorer_names),
     thresholds = thresholds,
     grants = grants and json.array(grants) or nil,
     concurrency = concurrency or DEFAULT_CONCURRENCY,
@@ -292,39 +307,52 @@ local function code_of(body)
   return nil
 end
 
--- Runs the scorers on one case's output and returns its record: {name, verdict, scores, note}.
+-- Runs the checks and then the scorers on one case's output and returns its record: {name, verdict, scores, note}. A
+-- check that returns anything but a boolean, and a scorer that returns anything but a number from 0 to 1, ends the case as an
+-- error whose note names the other kind.
 local function judge(case, output, input, declared)
   local scores = {}
   local verdict = "pass"
+  local function stop(note)
+    return { name = case.name, verdict = "error", scores = json.array(scores), note = note }
+  end
+  for _, name in ipairs(input.checks) do
+    local ok, result, said = pcall(declared.checks[name], case, output)
+    if not ok then
+      return stop(clean("check " .. name .. " raised: " .. tostring(result)) or ("check " .. name .. " raised an error"))
+    end
+    if type(result) == "number" then
+      return stop("check " .. name .. " returned a number: scores belong in `scorers`; a check returns true or false")
+    elseif type(result) ~= "boolean" then
+      return stop("check " .. name .. " returned neither true nor false")
+    end
+    scores[#scores + 1] = { name = name, kind = "pass", passed = result, met = result, note = clean(said) }
+    if not result then
+      verdict = "fail"
+    end
+  end
   for _, name in ipairs(input.scorers) do
     local ok, result, said = pcall(declared.scorers[name], case, output)
     if not ok then
-      return { name = case.name, verdict = "error", scores = json.array(scores),
-        note = clean("scorer " .. name .. " raised: " .. tostring(result)) or ("scorer " .. name .. " raised an error") }
+      return stop(clean("scorer " .. name .. " raised: " .. tostring(result)) or ("scorer " .. name .. " raised an error"))
     end
-    local note = clean(said)
     if type(result) == "boolean" then
-      scores[#scores + 1] = { name = name, kind = "pass", passed = result, met = result, note = note }
-      if not result then
-        verdict = "fail"
-      end
-    elseif type(result) == "number" and result == result and result >= 0 and result <= 1 then
-      local threshold = declared.thresholds and declared.thresholds[name] or nil
-      local met = threshold == nil or result >= threshold
-      scores[#scores + 1] = { name = name, kind = "score", score = result, threshold = threshold, met = met, note = note }
-      if not met then
-        verdict = "fail"
-      end
-    else
-      return { name = case.name, verdict = "error", scores = json.array(scores),
-        note = "scorer " .. name .. " returned neither a boolean nor a number from 0 to 1" }
+      return stop("scorer " .. name .. " returned a boolean: pass or fail belongs in `checks`; a scorer returns a number from 0 to 1")
+    elseif type(result) ~= "number" or result ~= result or result < 0 or result > 1 then
+      return stop("scorer " .. name .. " must return a number from 0 to 1")
+    end
+    local threshold = declared.thresholds and declared.thresholds[name] or nil
+    local met = threshold == nil or result >= threshold
+    scores[#scores + 1] = { name = name, kind = "score", score = result, threshold = threshold, met = met, note = clean(said) }
+    if not met then
+      verdict = "fail"
     end
   end
   return { name = case.name, verdict = verdict, scores = json.array(scores) }
 end
 
 -- The eval workflow. Its input is what `centurion eval` builds (see src/cmds/centurion/eval.cpp): the mode, the model
--- overrides, the ceiling, the target's reference, the cases to run, the scorers' names, the child grants and the hashes.
+-- overrides, the ceiling, the target's reference, the cases to run, the checks' and scorers' names, the child grants and the hashes.
 function eval.run()
   local input = json.decode(workflow.input())
   local declared = require("eval_file")

@@ -1,6 +1,6 @@
 -- The eval of the diff-summary example: three small diffs, checked in as cases under testdata/main_eval/cases/
 -- (`input.diff` is the unified diff; `files` lists what it changes; `mentions` lists facts of the diff, each a group of
--- alternative words, one of which a summary of that change would hold). The scorers check what needs no model,
+-- alternative words, one of which a summary of that change would hold). The checks test what needs no model,
 -- and what a real model would also satisfy: every changed file is covered, no file is
 -- invented, the summary states the facts of the change, it stays short, and the workflow revised the summary when, and only
 -- when, Codex found something missed. None of them compares wording.
@@ -19,14 +19,9 @@
 -- README.md and Codex did not report it missed, so the workflow did not revise. The recordings stay the fakes' until the
 -- owner decides what that case should show (the maintainers track it).
 
--- True when @p needle is in @p text. The sandbox has no string patterns, so this compares slices.
+-- True when @p needle is in @p text, compared as plain text: `regex.escape` turns it into a pattern that matches only itself.
 local function contains(text, needle)
-  for at = 1, #text - #needle + 1 do
-    if string.sub(text, at, at + #needle - 1) == needle then
-      return true
-    end
-  end
-  return false
+  return regex.find(text, regex.escape(needle)) ~= nil
 end
 
 -- The last path component: a summary may name `tides.txt` for `docs/tides.txt`.
@@ -52,7 +47,7 @@ end
 
 return {
   cases_from = { "cases/sine-model.json", "cases/three-files.json", "cases/one-file.json" },
-  scorers = {
+  checks = {
     -- Every file the diff changes is in the summary's file list and named in its text.
     covers = function(case, output)
       local text = string.lower(output.summary)

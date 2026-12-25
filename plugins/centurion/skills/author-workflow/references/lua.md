@@ -1024,26 +1024,39 @@ local result = wf.tool_loop({
 
 An eval is `<name>_eval.lua` beside the bundle it checks, run by `centurion eval`
 ([guide](../../../../../docs/guides/write-an-eval.md)). The file returns
-`{target?, cases | cases_from, scorers, thresholds?, grants?, concurrency?}` and
-runs in the sandbox with `require("centurion.workflow")` and
+`{target?, cases | cases_from, checks?, scorers?, thresholds?, grants?, concurrency?}`
+(at least one of `checks` and `scorers`) and runs in the sandbox with `require("centurion.workflow")` and
 `require("centurion.eval")` available; any other key is refused. `target`, when
 present, is `{activity = "type@N"}`; `target.bundle` is refused.
 
 - A case is `{name, input, ...}`; `input` must satisfy the target's input
   contract. At most 64 cases. `cases_from` lists JSON files under
   `testdata/<name>_eval/`.
-- A scorer is `function(case, output) return pass_or_score, note end`: a boolean
-  or a number from 0 to 1, and an optional note (at most 512 bytes). It may
-  call `wf.model` as a judge; that turn is recorded and replayed like the
-  target's, so a judge needs the same grant (`turn.call`) as the target.
-- The sandbox has no string patterns and no `string.find`, so a scorer compares
-  with `==`, `#` and `string.sub`.
+- A check is `function(case, output) return ok, note end`: `true` or `false`
+  and an optional note (at most 512 bytes), kept in `checks` by name. A scorer is
+  `function(case, output) return score, note end`: a number from 0 to 1 and an
+  optional note, kept in `scorers`; `thresholds` name scorers. A name is used once
+  across both, and an eval has at most 32 of the two together. A check that
+  returns a number, or a scorer that returns a boolean, is refused with a message
+  that names the other. Either may call `wf.model` as a judge; that turn is
+  recorded and replayed like the target's, so a judge needs the same grant
+  (`turn.call`) as the target. Where a model judges, write a scorer.
+- The sandbox has no `string.find`, `string.match`, `string.gmatch` or
+  `string.gsub`, but it has `regex`, over RE2: `regex.find(subject, pattern, init?)`,
+  `regex.match`, `regex.gmatch`, `regex.gsub` and `regex.escape`, so a check
+  finds words with `regex.find(text, "\\bteal\\b")` and looks for plain text
+  with `regex.find(text, regex.escape(needle))`.
+- `centurion eval --new DIR` writes `<entry>_eval.lua` beside the bundle in
+  `DIR`, with an example case that has the input fields the bundle requires and
+  an example check that fails until you replace it. The text report prints one
+  line for each case and details for what failed; `--verbose` lists every check
+  and the run ids.
 - The eval holds the grants, not the target: a child run holds its parent's
   grants narrowed. `grants` in the file replace the target bundle's; a
   relative `repository` limit resolves against `testdata/<name>_eval/`.
-- Scorers run in the eval's own run, after the case's child run completes, with
-  fixed keys, so replay of the eval makes the same calls.
-- The output a scorer gets is what the target completed with. A bundle that
+- Checks and then scorers run in the eval's own run, after the case's child run
+  completes, with fixed keys, so replay of the eval makes the same calls.
+- The output a check or scorer gets is what the target completed with. A bundle that
   ends in `wf.finish` completes with `{result, logs, phase}`; one that ends in
   `workflow.complete(json.encode(value))` completes with `value`, which is the
   easier shape to score.
@@ -1051,7 +1064,7 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
   activity target with its own grants, Claude Code and Codex cases),
   [read-and-answer](../examples/read-and-answer/main_eval.lua) (a loop over a
   fixture repository, which needs `git init` in its testdata folder) and
-  [diff-summary](../examples/diff-summary/main_eval.lua) (`cases_from`, scorers
+  [diff-summary](../examples/diff-summary/main_eval.lua) (`cases_from`, checks
   that read a two-vendor loop). The turn eval's recordings are from a live run;
   the examples' come from the fake `claude` and `codex`; see [the guide](../../../../../docs/guides/write-an-eval.md#the-evals-that-ship).
 
