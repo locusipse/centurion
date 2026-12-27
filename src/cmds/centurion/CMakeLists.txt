@@ -53,7 +53,6 @@ if(TARGET centurion_tests)
     CENTURION_FAKE_GH="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-gh"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
     CENTURION_LUA="${PROJECT_SOURCE_DIR}/lua"
-    CENTURION_PLUGIN="${PROJECT_SOURCE_DIR}/plugins/centurion"
     CENTURION_AGENT_CALL="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/library/agent-call"
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
     CENTURION_WORKFLOW_VENDORS="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-vendors"

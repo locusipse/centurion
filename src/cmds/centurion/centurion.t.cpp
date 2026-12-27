@@ -4856,6 +4856,8 @@ TEST_CASE("a workflow that requires centurion.delivery fails at its first evalua
 
 // An installed bundle holds the source of every module it was installed with, so removing a module from the program does not
 // reach the bundles already in a database, nor their runs. The older program is stood in for by a runtime that ships one.
+// This shows that the engine keeps a definition's modules, not that a bundle an earlier release installed still runs: its
+// grants may be refused.
 TEST_CASE("an installed bundle and its waiting run keep the copy of a module they were installed with",
           "[centurion][agent][library]") {
   auto       bench   = agent_bench{};

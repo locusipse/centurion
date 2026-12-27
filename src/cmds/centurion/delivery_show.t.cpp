@@ -570,6 +570,8 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
   }
 }
 
+// It shows that each command prints rows written through the store's present functions. It does not show that rows an
+// earlier release wrote read the same.
 TEST_CASE("a store that holds every record of a long run opens, and each command that reads it prints them",
           "[plan][pr][review][request][annotate][cli]") {
   auto const space = bench{};
