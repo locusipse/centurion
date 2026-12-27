@@ -205,7 +205,7 @@ reverse: `type_change`), when a changed path is longer than 100 bytes or needs
 quoting (`path_not_listable`) or when more than 64 paths changed (`too_many_paths`),
 so that a gate can name every committed path; a person makes such a
 commit. An optional `base` (the snapshot's `base_commit`) counts the paths since that
-commit, as the build does, so a run of commits stays within one gate's list; with it a commit that would
+commit, so a run of commits stays within one gate's list; with it a commit that would
 remove, or return to its base content, a path an earlier commit since the base changed is refused
 (`path_dropped`), because no gate would name that path. The commit call is `once`: if
 its outcome is unclear after a crash the activity parks and a person decides.
@@ -444,6 +444,7 @@ moved to version 2.
 | `wf.changes(label)` | Reads what the agents changed in the run's worktree. Returns a snapshot, or `nil, reply` (see [The workspace snapshot](#the-workspace-snapshot)). |
 | `wf.spec_version(path, answered)` | Records one spec file of the worktree as a version in Centurion's store, named by its git blob id. Returns the version, or `nil, reply` (see [Spec versions and comments](#spec-versions-and-comments)). |
 | `wf.spec_batch(batch_id)` | Reads the stored comment batch a person's `revise` answer names. Returns the batch, or `nil, reply`. |
+| `wf.validate_batch(batch, version, gate_key)` | Checks a stored batch against its shape, its version and its gate. Returns the batch, or `nil, code, message` (see [Spec versions and comments](#spec-versions-and-comments)). |
 
 Read a `parallel` result with `for i = 1, results.n`: a nil slot ends `ipairs`
 and `#` early.
@@ -834,6 +835,7 @@ end
 - **Sequential only.** Both calls are refused inside a `parallel` thunk
   (`spec_in_thunk`).
 - **A person sends comments with `centurion annotate`**:
+  the conductor of a spec is the run that records its versions and asks its gate.
   `show RUN [--conductor ID]` prints the latest spec version, read from Centurion's
   store without migrating it (no daemon, no effect capture; `no_version` when none
   is recorded); `history RUN [--json]` prints everything the store holds of the run's

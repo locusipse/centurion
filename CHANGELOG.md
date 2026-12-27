@@ -9,9 +9,12 @@ What changed in each tagged release of this repository, newest first.
   the chain. A bundle that requires `centurion.delivery` and is installed from now on still installs, and its runs fail
   with `lua_runtime_error`, `Lua workflow evaluation failed`, which does not name the module.
   `delivery.validate_batch` is now `wf.validate_batch` in `centurion.workflow`, with the same behaviour; the module's other
-  functions are gone. A database keeps each installed bundle with the module sources it was installed with, so a chain
-  installed by an earlier release, both a new run of it and one that is waiting, still evaluates with that copy of the module;
-  Centurion no longer ships, tests or fixes it. `centurion delivery start` and its 24-hour budget, `centurion.commit@1`, the root-run
+  functions are gone. A database keeps each installed bundle with the module sources it was installed with.
+  **A chain installed by v0.3.0 or earlier no longer runs. Finish or cancel its waiting runs before the update.** Its
+  grants pass `HOME` to commands, which `process.exec` now refuses (see the `HOME` entry below): a new run is refused with
+  `process.exec: HOME is the run's own; remove it from env.pass`, and a waiting run goes on until it next runs a command.
+  One waiting at its plan gate pays for one more agent call when approved and then fails with `invalid_grant`.
+  `centurion delivery start` and its 24-hour budget, `centurion.commit@1`, the root-run
   worktree grant, `git.publish` and `centurion.publish@1`, comments on a document, every table and record of Centurion's
   store, and `plan show`, `request show`, `review show` and `pr show` stay.
 - A model turn with tools on Claude Code or Codex now lists each tool with its description in the system text and says
@@ -55,7 +58,7 @@ What changed in each tagged release of this repository, newest first.
   configuration, credential helper and `gh` login are out of its reach, and it cannot push or open a pull request around
   `git.publish`'s gate. A grant that names `HOME` or `GIT_CONFIG_NOSYSTEM` in `env.pass`, `env.allow` or `env.secret` is
   refused (`HOME is the run's own; remove it from env.pass`), so a bundle installed with `HOME` in `env.pass` fails its
-  check until the name is removed; the shipped `build` and `conductor` delivery bundles no longer list it. A call whose run
+  check until the name is removed. A call whose run
   has no directory for its home fails with `home_unavailable`. An agent call's sandbox denies another run's `.home` as it
   denies its worktree. The network is still open, and other variables in `env.pass`, such as `SSH_AUTH_SOCK`, are still the
   grant author's choice.

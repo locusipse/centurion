@@ -103,8 +103,8 @@ wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
 local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain
--- A ready verdict on a spec version: `centurion.spec.ready` records it in Centurion's store and signals the
--- conductor with `{verdict_id, blob}`, which wf.ready() drains.
+-- A ready verdict on a spec version: `centurion.spec.ready` records it in Centurion's store and signals the run that
+-- records the versions (its conductor) with `{verdict_id, blob}`, which wf.ready() drains.
 local READY_SIGNAL = "spec.ready"
 wf.READY_SIGNAL = READY_SIGNAL
 local READY_VERDICTS_PER_DRAIN = 32
