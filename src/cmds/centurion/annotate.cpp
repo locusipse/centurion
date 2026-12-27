@@ -132,7 +132,7 @@ auto utf8_valid(std::string_view text) -> bool {
   return true;
 }
 
-// The lines of @p text, split as the workflow library splits a spec (delivery.spec_lines): on line feeds, a final line
+// The lines of @p text, split as the workflow library splits a spec: on line feeds, a final line
 // without one counts, and a text that ends in a line feed has no empty last line.
 auto split_lines(std::string_view text) -> std::vector<std::string_view> {
   auto lines = std::vector<std::string_view>{};

@@ -1,5 +1,5 @@
 /// @file
-/// @brief `centurion delivery start`: a bundle run with the delivery chain's budget.
+/// @brief `centurion delivery start`: a bundle run with the budget of a run that waits for a person.
 ///
 /// The command is `run start` with one difference: the run's budget is the delivery profile, set per start. In-process the
 /// profile goes in `bundle_start::budget_`; through a daemon it goes in the `budget` argument of `run.start_bundle`. No
@@ -31,8 +31,8 @@ namespace handlers = engine::commands::handlers;
 
 constexpr auto mebibyte = std::uint64_t{1} << 20U;
 
-// The profile of one delivery run: a run that waits at gates for a day, and the attempts, bytes and
-// effect log that a plan of steps with fix rounds needs. Every value is inside the engine's bounds (docs/cli.md).
+// The profile: a run that waits at gates for a day, and the attempts, bytes and
+// effect log that many steps with fix rounds need. Every value is inside the engine's bounds (docs/cli.md).
 constexpr auto delivery_deadline    = std::chrono::hours{24};
 constexpr auto delivery_attempts    = std::uint64_t{4096};
 constexpr auto delivery_bytes       = 16 * mebibyte;
@@ -232,7 +232,7 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
     return handlers::fail(invocation, run.error());
   }
   if (args.wait_) {
-    // A delivery run stops at its first gate: `--wait` returns there, and the run is continued by `serve`.
+    // Such a run stops at its first gate: `--wait` returns there, and the run is continued by `serve`.
     return handlers::drive(*host, invocation, run->id_, handlers::wait_timeout(args.timeout_seconds_));
   }
   handlers::print_run(invocation, *run);

@@ -30,7 +30,7 @@ Status (2026-12-18):
   - `centurion.check@1` and `centurion.commit@1` over the `process.exec` and
     `clock` capabilities (no replay substitute, no resource ceilings, no
     contained execution);
-  - the delivery chain's bundles and Centurion's store activities.
+  - Centurion's store activities.
 - Built and tested offline: model-call metrics (`centurion run metrics`),
   replay from recordings (`centurion recording export`) and Lua evals
   (`centurion eval`). Paste and run: the translator installs and runs a
@@ -91,7 +91,7 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Workflow folders](docs/guides/workflow-folders.md) | Listing folders of workflows and starting one by its prefixed name |
 | [The run contract](docs/run-contract.md) | What another program relies on to start, read, follow and answer a run over the daemon's socket |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
-| [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a delivery run's spec gate |
+| [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a run's spec gate |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
 | [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, checks, scorers, a starting template, recordings, replayed and live runs |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications (a maintainers' record: it needs an unpublished guest image) |

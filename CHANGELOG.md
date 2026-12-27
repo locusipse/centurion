@@ -4,6 +4,16 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Breaking:** the delivery chain is removed: its conductor and six stage bundles, `centurion delivery install` and its
+  options (the command is now unknown, exit 2), the Lua module `centurion.delivery` and the authoring skill's reference for
+  the chain. A bundle that requires `centurion.delivery` and is installed from now on still installs, and its runs fail
+  with `lua_runtime_error`, `Lua workflow evaluation failed`, which does not name the module.
+  `delivery.validate_batch` is now `wf.validate_batch` in `centurion.workflow`, with the same behaviour; the module's other
+  functions are gone. A database keeps each installed bundle with the module sources it was installed with, so a chain
+  installed by an earlier release, both a new run of it and one that is waiting, still evaluates with that copy of the module;
+  Centurion no longer ships, tests or fixes it. `centurion delivery start` and its 24-hour budget, `centurion.commit@1`, the root-run
+  worktree grant, `git.publish` and `centurion.publish@1`, comments on a document, every table and record of Centurion's
+  store, and `plan show`, `request show`, `review show` and `pr show` stay.
 - A model turn with tools on Claude Code or Codex now lists each tool with its description in the system text and says
   it is asked for in the reply. The description never reached the model before, and the read-and-answer example could
   call `read_file` as a tool of its own, read nothing and not answer.

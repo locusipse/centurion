@@ -27,8 +27,8 @@
 -- A spec under review: wf.spec_version records a spec file of the root run's worktree as a version, named by its
 -- git blob id, through the `centurion.store-document@1` activity, which writes the version (and the answers that produced it) to
 -- Centurion's own store; wf.gate(name, summary, { revise = true }) lets a person answer `revise` and name a batch of comments;
--- wf.spec_batch reads that batch from the same store. The store is the record: the engine carries the call and its result
--- only as a by-product.
+-- wf.spec_batch reads that batch from the same store and wf.validate_batch checks it against the version and the gate. The
+-- store is the record: the engine carries the call and its result only as a by-product.
 --
 -- A gate (wf.gate) is recorded in Centurion's store, then asked as one engine `question` interaction whose prompt is a
 -- fixed reference, `centurion gate <key>`; a person answers it and the run waits in `waiting_user`, holding no worker and no
@@ -102,7 +102,7 @@ local STEER_SIGNAL = "centurion.steer"
 wf.STEER_SIGNAL = STEER_SIGNAL
 local STEER_NOTES_PER_DRAIN = 32
 local STEER_NOTE_ID_MAX_BYTES = 128 -- the store's bound on a note's identifier
-local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain (delivery.STEER_ATTEMPTS reserves them)
+local STEER_READ_ATTEMPTS = 2 -- attempts of the one store read of a drain
 -- A ready verdict on a spec version: `centurion.spec.ready` records it in Centurion's store and signals the
 -- conductor with `{verdict_id, blob}`, which wf.ready() drains.
 local READY_SIGNAL = "spec.ready"
@@ -840,8 +840,8 @@ end
 -- under the key of the first signal plus `.notes` (none when no id arrived). A signal that carries no id (a raw text payload), a
 -- repeated id, and an id the store does not have for this run (another run's note, or no note) are logged and skipped. A note
 -- sent after the call returned waits for the next call, and so does the 33rd signal. `by_claimed` is the principal `centurion
--- steer` recorded: a copy, not an authority. The conductor (the root run) calls this between stages and passes the notes to
--- its children as input; a child does not drain.
+-- steer` recorded: a copy, not an authority. The root run calls this between its steps and passes the notes to its
+-- children as input; a child does not drain.
 -- The read takes up to two attempts and needs `store.read` for `steering_note` in the bundle's manifest and a bundle installed
 -- from a file; a store that cannot be read ends the run `store_unavailable` or `store_mismatch`.
 -- Sequential only: refused inside a parallel thunk. Takes no argument.
@@ -927,12 +927,12 @@ end
 
 -- The ready verdicts sent to this run since the last call, oldest first: a list of {verdict_id, blob}. A
 -- person or a reviewer workflow marks a spec version ready with `centurion.spec.ready`, which records the verdict in Centurion's
--- store and, for the conductor's current version, signals the conductor `spec.ready` with the verdict's id and the version's
--- blob. The run waits at the spec gate, an interaction, so the signal waits in the inbox: ready is a verdict, not an answer, and
+-- store and, for the current version, signals the run that records the versions (its conductor) `spec.ready` with the
+-- verdict's id and the version's blob. The run waits at the spec gate, an interaction, so the signal waits in the inbox: ready is a verdict, not an answer, and
 -- the gate still waits for approve or reject. The drain reads the inbox with a receive that does not wait, under the keys
 -- phase-N.ready-M, until it is empty or 32 signals were read; a payload that is not a verdict is logged and skipped. It reads no
 -- store row. The caller compares each blob with its current version: a verdict on another version is history and changes
--- nothing. The conductor drains before it asks the spec gate, so a version marked ready is asked again without `revise`.
+-- nothing. A conductor drains before it asks the spec gate, so a version marked ready is asked again without `revise`.
 -- Sequential only: refused inside a parallel thunk. Takes no argument.
 function wf.ready(...)
   if collecting then
@@ -1202,7 +1202,7 @@ end
 -- Reads the comment batch a person sent when they answered a gate `revise`: the batch the
 -- `centurion.store-document@1` activity holds in Centurion's store for this run's root and this run (the conductor), under the id the
 -- answer names, under the key phase-N.document-M. It is one activity call. The store checks that the batch hashes to its id, so
--- what comes back is the batch as `centurion annotate send` stored it, unvalidated: delivery.validate_batch reads it against the
+-- what comes back is the batch as `centurion annotate send` stored it, unvalidated: wf.validate_batch reads it against the
 -- current version and the gate. It returns the batch, or `nil, reply` with `reply.error` = "batch_missing" (the store holds no
 -- such batch for this run, or its rows no longer match their canonical form) or "store_unavailable". All of its text is untrusted.
 -- Sequential only: refused inside a parallel thunk.
@@ -1675,6 +1675,324 @@ function wf.tool_loop(request, opts)
     messages[#messages + 1] = { role = "user", content = json.array(results) }
   end
   return finish("turn_limit")
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- A batch of a person's comments on a document: the check of what wf.spec_batch read against the version it was written
+-- on and the gate it answers. Pure: no call to the world, and it never raises for bad data.
+---------------------------------------------------------------------------------------------------------------------
+
+local function absent(value)
+  return value == nil or value == json.null
+end
+
+-- A sequence: a table whose keys are exactly 1..n (the empty table counts).
+local function is_list(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  local count = 0
+  for key in pairs(value) do
+    if math.type(key) ~= "integer" then
+      return false
+    end
+    count = count + 1
+  end
+  for index = 1, count do
+    if value[index] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+-- A table with string keys only (the empty table counts).
+local function is_object(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  for key in pairs(value) do
+    if type(key) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+-- The smallest key of @p value that @p allowed (a set) does not name, or nil.
+local function unknown_key(value, allowed)
+  local extra = {}
+  for key in pairs(value) do
+    if type(key) ~= "string" or not allowed[key] then
+      extra[#extra + 1] = tostring(key)
+    end
+  end
+  if #extra == 0 then
+    return nil
+  end
+  table.sort(extra)
+  return extra[1]
+end
+
+local function set_of(names)
+  local set = {}
+  for _, name in ipairs(names) do
+    set[name] = true
+  end
+  return set
+end
+
+-- Why @p value is not valid text of @p min to @p max bytes, or nil. Text is UTF-8 without control characters; a
+-- multiline text may hold line feeds and tabs.
+local function text_problem(value, min, max, multiline)
+  if type(value) ~= "string" then
+    return "must be a string"
+  end
+  if #value < min or #value > max then
+    return "must be " .. min .. " to " .. max .. " bytes"
+  end
+  if utf8.len(value) == nil then
+    return "must be UTF-8"
+  end
+  if multiline then
+    if regex.find(value, [=[[\x00-\x08\x0b-\x1f\x7f]]=]) then
+      return "must not hold a control character"
+    end
+  elseif regex.find(value, [=[[\x00-\x1f\x7f]]=]) then
+    return "must be one line without control characters"
+  end
+  if min > 0 and regex.find(value, [[\S]]) == nil then
+    return "must not be blank"
+  end
+  return nil
+end
+
+-- Why @p path is not a relative path inside a repository, or nil: no leading slash, no backslash, no empty, `.` or `..`
+-- segment and no `.git` segment, in any case.
+local function path_problem(path, max)
+  local problem = text_problem(path, 1, max or 256, false)
+  if problem then
+    return problem
+  end
+  if string.byte(path, 1) == 47 then
+    return "must be relative to the repository"
+  end
+  if regex.find(path, [[\\]]) then
+    return "must not hold a backslash"
+  end
+  local start = 1
+  while start <= #path + 1 do
+    local stop = start
+    while stop <= #path and string.byte(path, stop) ~= 47 do
+      stop = stop + 1
+    end
+    local segment = string.sub(path, start, stop - 1)
+    if segment == "" then
+      return "must not hold an empty segment"
+    end
+    if segment == "." or segment == ".." then
+      return "must not hold a . or .. segment"
+    end
+    if string.lower(segment) == ".git" then
+      return "must not name .git"
+    end
+    start = stop + 1
+  end
+  return nil
+end
+
+local function integer_problem(value, min, max)
+  if math.type(value) ~= "integer" or value < min or value > max then
+    return "must be an integer from " .. min .. " to " .. max
+  end
+  return nil
+end
+
+-- The lines of @p text as a list, split on line feeds: a final line without one counts, and a text that ends in a line feed
+-- has no empty last line. The empty text has none. One RE2 pass, linear in the text.
+local function spec_lines(text)
+  local lines = {}
+  for terminated, rest in regex.gmatch(text, [=[([^\n]*)\n|([^\n]+)]=]) do
+    lines[#lines + 1] = terminated or rest
+  end
+  return lines
+end
+
+local MAX_COMMENTS = 64
+
+local MAX_BATCH_BYTES = 61440
+
+local MAX_COMMENT_BYTES = 2048
+
+local MAX_QUOTE_BYTES = 2048
+
+local MAX_REPLACEMENT_BYTES = 4096
+
+local BATCH_VERSION = 1
+
+local BATCH_KEYS = set_of({
+  "version", "batch_id", "gate_run_id", "gate_key", "spec_path", "blob", "actor_kind", "by_claimed", "comments",
+})
+
+local COMMENT_KEYS = set_of({ "id", "kind", "lines", "quote", "requirement_id", "text", "replacement" })
+
+local LINES_KEYS = set_of({ "start", "end" })
+
+local COMMENT_KINDS = set_of({ "delete", "insert", "replace", "remark" })
+
+local ACTOR_KINDS = set_of({ "person", "workflow" })
+
+local function invalid_batch(message)
+  return nil, "invalid_batch", message
+end
+
+local function stale_batch(message)
+  return nil, "stale_version", message
+end
+
+-- Validates the shape of one comment, and the replacement rules by kind. Returns nil, or a message.
+local function comment_problem(comment, seen)
+  if not is_object(comment) then
+    return "must be an object"
+  end
+  local extra = unknown_key(comment, COMMENT_KEYS)
+  if extra then
+    return "unknown key " .. extra
+  end
+  if type(comment.id) ~= "string" or regex.find(comment.id, [[^[a-z0-9._-]{1,32}$]]) == nil then
+    return "id must be 1 to 32 characters of a-z, 0-9, '.', '_' and '-'"
+  end
+  if seen[comment.id] then
+    return "id " .. comment.id .. " is used twice"
+  end
+  seen[comment.id] = true
+  if type(comment.kind) ~= "string" or not COMMENT_KINDS[comment.kind] then
+    return "kind must be delete, insert, replace or remark"
+  end
+  local lines = comment.lines
+  if not is_object(lines) or unknown_key(lines, LINES_KEYS) or integer_problem(lines.start, 1, 10000000)
+    or integer_problem(lines["end"], 1, 10000000) or lines.start > lines["end"] then
+    return "lines must be {start, end} with 1 <= start <= end"
+  end
+  if type(comment.quote) ~= "string" or #comment.quote > MAX_QUOTE_BYTES or utf8.len(comment.quote) == nil then
+    return "quote must be UTF-8 of at most " .. MAX_QUOTE_BYTES .. " bytes"
+  end
+  if not absent(comment.requirement_id) and (type(comment.requirement_id) ~= "string"
+    or regex.find(comment.requirement_id, [[^[A-Za-z0-9._-]{1,64}$]]) == nil) then
+    return "requirement_id must be 1 to 64 characters of letters, digits, '.', '_' and '-'"
+  end
+  local problem
+  if comment.kind == "delete" and comment.text == "" then
+    problem = nil
+  else
+    problem = text_problem(comment.text, 1, MAX_COMMENT_BYTES, true)
+  end
+  if problem then
+    return "text " .. problem
+  end
+  if comment.kind == "insert" or comment.kind == "replace" then
+    problem = text_problem(comment.replacement, 1, MAX_REPLACEMENT_BYTES, true)
+    if problem then
+      return "replacement " .. problem .. " (required for " .. comment.kind .. ")"
+    end
+  elseif not absent(comment.replacement) then
+    return "replacement is refused for " .. comment.kind
+  end
+  return nil
+end
+
+-- Validates a comment batch against the version it was written on and the gate it answers. It returns the
+-- batch when every rule holds, and otherwise `nil, code, message`:
+--   `invalid_batch`  the shape is wrong: a key it does not know, a kind, an id, a text or a size out of bounds, a replacement
+--                    where it is required or refused, more than 64 comments or more than 60 KiB encoded;
+--   `stale_version`  the shape is right but the batch is not about this version and round: another blob or spec path, another
+--                    gate, a range past the version's last line, or a quote that is not the text of its lines.
+-- It does not check the batch id: the id is a digest, and the store recomputes it and returns only a batch that hashes to it (wf.spec_batch).
+-- @param batch The decoded batch.
+-- @param version The recorded version, as wf.spec_version returns it: {path, blob, lines, text}.
+-- @param gate_key The key of the gate whose `revise` answer named the batch (`answer.key`, which wf.gate returns). The batch's
+--        `gate_run_id` is not compared here: wf.spec_batch reads only a batch whose gate the calling run opened.
+function wf.validate_batch(batch, version, gate_key)
+  if not is_object(batch) then
+    return invalid_batch("batch must be an object")
+  end
+  local extra = unknown_key(batch, BATCH_KEYS)
+  if extra then
+    return invalid_batch("batch: unknown key " .. extra)
+  end
+  if batch.version ~= BATCH_VERSION or math.type(batch.version) ~= "integer" then
+    return invalid_batch("batch: version must be 1")
+  end
+  if type(batch.batch_id) ~= "string" or regex.find(batch.batch_id, [[^[0-9a-f]{64}$]]) == nil then
+    return invalid_batch("batch: batch_id must be 64 lowercase hex digits")
+  end
+  local problem = text_problem(batch.gate_run_id, 1, 128, false)
+  if problem then
+    return invalid_batch("batch: gate_run_id " .. problem)
+  end
+  problem = text_problem(batch.gate_key, 1, 64, false)
+  if problem then
+    return invalid_batch("batch: gate_key " .. problem)
+  end
+  problem = path_problem(batch.spec_path, 256)
+  if problem then
+    return invalid_batch("batch: spec_path " .. problem)
+  end
+  if type(batch.blob) ~= "string" or regex.find(batch.blob, [[^(?:[0-9a-f]{40}|[0-9a-f]{64})$]]) == nil then
+    return invalid_batch("batch: blob must be a git object id")
+  end
+  if type(batch.actor_kind) ~= "string" or not ACTOR_KINDS[batch.actor_kind] then
+    return invalid_batch("batch: actor_kind must be person or workflow")
+  end
+  problem = text_problem(batch.by_claimed, 1, 128, false)
+  if problem then
+    return invalid_batch("batch: by_claimed " .. problem)
+  end
+  if not is_list(batch.comments) or #batch.comments < 1 or #batch.comments > MAX_COMMENTS then
+    return invalid_batch("batch: comments must be a list of 1 to " .. MAX_COMMENTS .. " comments")
+  end
+  if #json.encode(batch) > MAX_BATCH_BYTES then
+    return invalid_batch("batch: more than " .. MAX_BATCH_BYTES .. " bytes encoded")
+  end
+  local seen = {}
+  for index, comment in ipairs(batch.comments) do
+    problem = comment_problem(comment, seen)
+    if problem then
+      return invalid_batch("comments[" .. index .. "] " .. problem)
+    end
+  end
+
+  -- The shape is right: now read it against the version and the round.
+  if not is_object(version) or type(version.blob) ~= "string" or type(version.path) ~= "string" or type(version.text) ~= "string"
+    or math.type(version.lines) ~= "integer" then
+    return stale_batch("there is no version to read the batch against")
+  end
+  if batch.blob ~= version.blob or batch.spec_path ~= version.path then
+    return stale_batch("the batch is on another version of the spec")
+  end
+  if type(gate_key) ~= "string" or batch.gate_key ~= gate_key then
+    return stale_batch("the batch answers another gate")
+  end
+  local lines = spec_lines(version.text)
+  for index, comment in ipairs(batch.comments) do
+    local first = comment.lines.start
+    local last = comment.lines["end"]
+    if last > #lines or last > version.lines then
+      return stale_batch("comments[" .. index .. "] names lines past the end of the version")
+    end
+    -- A range longer than a quote may be is refused, not cut: add up its bytes line by line and stop at the bound.
+    local size = last - first
+    for line = first, last do
+      size = size + #lines[line]
+      if size > MAX_QUOTE_BYTES then
+        return invalid_batch("comments[" .. index .. "] names more than " .. MAX_QUOTE_BYTES .. " bytes of lines")
+      end
+    end
+    if comment.quote ~= table.concat(lines, "\n", first, last) then
+      return stale_batch("comments[" .. index .. "] quotes text that is not on those lines")
+    end
+  end
+  return batch
 end
 
 return wf

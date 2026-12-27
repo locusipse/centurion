@@ -42,7 +42,6 @@ command db status
 command definition
 command definition modules
 command delivery
-command delivery install
 command delivery start
 command eval
 command gate
@@ -137,14 +136,6 @@ option colours preflight --sha256
 [session] option colours run-reviewed --profile
 [session] option colours run-reviewed --sha256
 option definition modules --source
-option delivery install --base
-option delivery install --branch-prefix
-option delivery install --check
-option delivery install --from
-option delivery install --gh
-option delivery install --git
-option delivery install --publish-url
-option delivery install --repository
 option delivery start --effects
 option delivery start --input
 option delivery start --key

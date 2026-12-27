@@ -24,10 +24,6 @@ claude plugin marketplace add ~/.centurion/share/centurion   # or "$PWD" in a ch
 claude plugin install centurion@centurion
 ```
 
-To install the delivery chain's bundles for a repository, run
-`centurion delivery install --repository PATH`
-([the bundles' guide](../../plugins/centurion/delivery/README.md#install-it)).
-
 Use [local runtime checks](../../plugins/centurion/skills/author-workflow/references/validation.md)
 before handing a bundle to its submitter.
 

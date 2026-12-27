@@ -270,7 +270,7 @@ keeps the rules above and adds these:
   bundle from a file, not as a script.
 - **Sequential only.** Neither call runs inside a `parallel` thunk
   (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
-  steering is drained by the conductor, the root run, between stages.
+  steering is drained by the root run, between stages.
 - **Run it to the gate.** With the fake `claude`, `run start ... --wait --local`
   returns with the run `waiting_user`. List the gates with
   `centurion --json gate list RUN`, answer one with `centurion gate approve ID`
@@ -421,8 +421,7 @@ Rules for the author and the reviewer:
   `centurion.commit@1`, which fixes the arguments (no fetch, push or remote), runs
   with hooks and the file-system monitor off and commits once. The engine does
   not stop a workflow from calling `git` through `centurion.check@1`; a reviewer
-  rejects one that does, and a delivery conductor refuses `git` in the argv it
-  runs. `git add -A` runs the repository's own filter drivers, so
+  rejects one that does. `git add -A` runs the repository's own filter drivers, so
   grant it only in a repository whose `.gitattributes` and config are trusted.
 - **Never grant claude, codex or a credential variable.** Agents run through
   `session.run`, which a manifest does not grant (see above). The vendor

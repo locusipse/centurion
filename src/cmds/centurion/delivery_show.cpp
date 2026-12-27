@@ -3,8 +3,8 @@
 /// Centurion's store.
 ///
 /// Both commands read the store alone. They do not open the engine's database, contact a daemon or read a run's history, so they
-/// behave the same whether `centurion serve` runs or not. A root run can have more than one writer (more than one conductor
-/// under it); without `--writer` the commands refuse to choose and list the writers.
+/// behave the same whether `centurion serve` runs or not. A root run can have more than one writer
+/// run under it; without `--writer` the commands refuse to choose and list the writers.
 module centurion.cmd.centurion.application;
 
 import std;
@@ -73,7 +73,7 @@ auto storage_failed(engine::commands::context& invocation, store::error const& f
 // error.
 auto ambiguous(engine::commands::context& invocation, std::string_view run, std::string_view what,
                std::vector<std::string> const& writers) -> exit_code {
-  invocation.err_ << std::format("error: run {} has {} from more than one conductor run ({}); choose one with --writer\n",
+  invocation.err_ << std::format("error: run {} has {} from more than one writer run ({}); choose one with --writer\n",
                                  display(run), what, joined(writers));
   return exit_code::usage;
 }

@@ -75,7 +75,6 @@ auto bool_at(std::string const& text, std::string_view pointer) -> bool {
 // The test bundle: the agent call makes the worktree, version 1 of NOTES.md is recorded, and the mode picks the gate.
 constexpr std::string_view main_lua = R"lua(
 local wf = require("centurion.workflow")
-local delivery = require("centurion.delivery")
 local input = json.decode(workflow.input())
 wf.agent("ok-text", { max_budget_usd = 0.5, deadline_ms = 60000 })
 local version = wf.spec_version("NOTES.md")
@@ -99,7 +98,7 @@ local function take(named)
   if batch == nil then
     return nil, problem
   end
-  local valid, code, message = delivery.validate_batch(batch, version, named.key)
+  local valid, code, message = wf.validate_batch(batch, version, named.key)
   if valid ~= nil then
     local answers = {}
     for index, comment in ipairs(batch.comments) do

@@ -4,9 +4,7 @@ A run can end in a draft pull request on GitHub, after a person approved the
 exact text that will be sent. This guide shows the two Lua activities, what the
 person sees, what the host checks, and how to try it before the first live run.
 The reference for the calls is in the
-[Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1);
-the delivery chain's option is in the
-[delivery chain reference](../../plugins/centurion/skills/author-workflow/references/delivery-chain.md#publish-the-pull-request).
+[Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1).
 
 ## What happens
 

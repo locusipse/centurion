@@ -1,6 +1,6 @@
 # Centurion's store
 
-Centurion keeps what it records about its runs (a delivery run's plan, gates and
+Centurion keeps what it records about its runs (a run's plan, gates and
 records, each finished model call, an eval's cases and summary) in a SQLite file of its own,
 beside the engine's database: `$CENTURION_STORE` when that is set, otherwise
 `<database stem>-store.db` (`centurion-store.db` for the default `<home>/data/centurion.db`, where the home is
@@ -26,7 +26,7 @@ The `centurion.store-document@1` activity, over `store.document`, records each s
 version (and the answers to a comment batch) in the same store and reads the
 batches `centurion annotate send` wrote there.
 `centurion pr show RUN [--writer W] [--json]`, `centurion review show RUN [--writer W]
-[--round N] [--json]` and `centurion request show RUN [--writer W] [--json]` print what a delivery run
+[--round N] [--json]` and `centurion request show RUN [--writer W] [--json]` print what a run
 recorded (the pull request text, each round's review with its findings and its decision, and the
 request that started the run with its limits; `centurion.pull_request.v1`,
 `centurion.review.v1` and `centurion.delivery_request.v1`) from the store alone.

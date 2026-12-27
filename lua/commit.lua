@@ -26,9 +26,8 @@ local MESSAGE_MAX = 16 * 1024
 local STEP_KEY_MAX = 160
 local BRANCH_MAX = 128
 local LOG_LIMIT = "1000"
--- What a gate names: the conductor's gates list every changed path by name, at most LISTED_PATHS paths
--- of at most LISTED_PATH_BYTES bytes each (delivery.LISTED_PATHS and delivery.LISTED_PATH_BYTES: the same numbers, held
--- together by a test). More, or a longer path, cannot be shown whole, so it is not staged.
+-- What a gate names: a gate that lists a branch's changed paths by name can show at most LISTED_PATHS paths
+-- of at most LISTED_PATH_BYTES bytes each. More, or a longer path, cannot be shown whole, so it is not staged.
 local LISTED_PATHS = 64
 local LISTED_PATH_BYTES = 100
 

@@ -7,7 +7,6 @@ The plugin for Claude Code and Codex that comes with Centurion. It holds:
 | Skill | `skills/author-workflow/` | Writes a Centurion Lua workflow and its bundle from an approved spec, with its [references](skills/author-workflow/references/), [examples](skills/author-workflow/examples/) and the `agent-call` library bundles |
 | Agent | `agents/workflow-author.md` | The role that authors one bundle from a spec (Claude Code) |
 | Translator | `skills/author-workflow/translate/js2lua.py` | Turns a Claude Code workflow script into a bundle; Python, standard library only |
-| Delivery chain | `delivery/` | The conductor and six stage bundles, installed by `centurion delivery install` ([guide](delivery/README.md)) |
 | Manifests | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | One for each host |
 
 ## Where it is
@@ -60,4 +59,4 @@ python3 ~/.centurion/share/centurion/plugins/centurion/skills/author-workflow/tr
 
 With `--run` in place of `--out`, it also installs the translation and runs it with `centurion delivery start`'s
 budget, under a run cost ceiling. The [translation reference](skills/author-workflow/references/translation.md) has
-its options and what it cannot translate. To install the delivery chain for a repository, run `centurion delivery install --repository PATH`.
+its options and what it cannot translate.
