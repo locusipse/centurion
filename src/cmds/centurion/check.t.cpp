@@ -341,7 +341,7 @@ auto compose(engine::async::executor& executor, fs::path const& database,
 }
 
 /// A repository, the fake claude, and the composition the binary builds.
-class delivery_space {
+class worktree_space {
   fs::path                       _root;
   engine::async::thread_executor _executor;
   engine::async::thread_executor _client_executor;
@@ -349,7 +349,7 @@ class delivery_space {
   composition                    _client;
 
 public:
-  delivery_space() {
+  worktree_space() {
     auto pattern = (fs::temp_directory_path() / "centurion-root-check-XXXXXX").string();
     REQUIRE(::mkdtemp(pattern.data()) != nullptr);
     _root = fs::canonical(pattern);
@@ -361,9 +361,9 @@ public:
     _main   = compose(_executor, _root / "centurion.db", settings());
     _client = compose(_client_executor, _root / "centurion.db", settings());
   }
-  delivery_space(delivery_space const&)                    = delete;
-  auto operator=(delivery_space const&) -> delivery_space& = delete;
-  ~delivery_space() {
+  worktree_space(worktree_space const&)                    = delete;
+  auto operator=(worktree_space const&) -> worktree_space& = delete;
+  ~worktree_space() {
     auto error = std::error_code{};
     fs::remove_all(_root, error);
   }
@@ -453,7 +453,7 @@ return workflow.complete(json.encode({ check = check("after-agent") }))
 
 TEST_CASE("a check granted the root run's worktree runs in the worktree the agent made", "[check][worktree]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  auto const space = delivery_space{};
+  auto const space = worktree_space{};
   space.install_bundle();
   auto const ran = space.start("local", "one");
   INFO(ran.out_ << ran.err_);
@@ -470,9 +470,51 @@ TEST_CASE("a check granted the root run's worktree runs in the worktree the agen
 #endif
 }
 
+TEST_CASE("a check that removes new files leaves out of the worktree what its command wrote, and keeps an ignored file",
+          "[check]") {
+  auto const space = bench{};
+  auto       git   = std::string{};
+  {
+    auto const* path  = std::getenv("PATH");
+    auto        parts = std::istringstream{path != nullptr ? path : ""};
+    for (auto part = std::string{}; git.empty() && std::getline(parts, part, ':');) {
+      if (!part.empty() && fs::exists(fs::path{part} / "git")) {
+        git = (fs::path{part} / "git").string();
+      }
+    }
+  }
+  REQUIRE_FALSE(git.empty());
+  REQUIRE(std::system(("git init -q -b main '" + space.worktree().string() + "'").c_str()) == 0);
+  write(space.worktree() / ".git" / "info" / "exclude", "ignored.log\n");
+  write(space.worktree() / "kept.txt", "already there\n");
+  auto const script = space.root() / "clean.lua";
+  write(script, R"lua(
+return workflow.complete(workflow.activity("check", "centurion.check@1", json.encode({ name = "writes",
+  argv = { "/bin/sh", "-c", "mkdir -p cache && echo one > cache/one.out && echo two > two.out && echo three > ignored.log" },
+  remove_new_files = true })))
+)lua");
+  auto const bundle = space.root() / "clean";
+  write(bundle / "main.lua", read(script));
+  write(bundle / "bundle.json", space.manifest("check-clean", space.grant({"/bin/sh", git})));
+  auto const installed = space.cli({"bundle", "install", bundle.string()});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+  auto const ran = space.cli(
+      {"--json", "run", "start", "check-clean", "--input", R"({"fixture":"none"})", "--wait", "--timeout", "30", "--local"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(string_at(result, "/result/removed/0") == "cache/one.out");
+  CHECK(string_at(result, "/result/removed/1") == "two.out");
+  CHECK_FALSE(fs::exists(space.worktree() / "cache" / "one.out"));
+  CHECK_FALSE(fs::exists(space.worktree() / "two.out"));
+  CHECK(fs::exists(space.worktree() / "kept.txt"));
+  CHECK(fs::exists(space.worktree() / "ignored.log"));
+}
+
 TEST_CASE("a check before the first agent call has no worktree and fails without retrying", "[check][worktree]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  auto const space = delivery_space{};
+  auto const space = worktree_space{};
   space.install_bundle();
   auto const ran = space.start("early", "early");
   INFO(ran.out_ << ran.err_);
@@ -484,7 +526,7 @@ TEST_CASE("a check before the first agent call has no worktree and fails without
 TEST_CASE("the same check passes when a runtime opened as serve opens it continues the run after a gate",
           "[check][worktree][serve]") {
 #ifdef CENTURION_IMPULSOR_SESSION
-  auto const space = delivery_space{};
+  auto const space = worktree_space{};
   space.install_bundle();
   auto const parked = space.start("gate", "gate");
   INFO(parked.out_ << parked.err_);

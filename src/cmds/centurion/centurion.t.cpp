@@ -4603,3 +4603,46 @@ TEST_CASE("the tree declares the command surface centurion had before the move t
   // The capacity profile is sized to the tree with the session commands (four more nodes than the tree without them).
   CHECK(tree.size() == app::capacities.max_nodes_ - (session ? 0U : 4U));
 }
+
+// The authoring plugin's hold-for-review example: an edit, a gate that names what changed, and the steering note read after it.
+// It is started with `delivery start`, whose budget covers the wait at the gate.
+TEST_CASE("the hold-for-review example holds at its gate and finishes with the changes and the steering note",
+          "[centurion][agent][example][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench       = agent_bench{};
+  auto const source      = std::filesystem::path{CENTURION_EXAMPLES} / "hold-for-review";
+  auto const destination = bench.bundles_ / "hold-for-review";
+  std::filesystem::create_directories(destination);
+  std::filesystem::copy_file(source / "main.lua", destination / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(destination / "bundle.json", manifest);
+  bench.install();
+
+  auto const ran     = bench.cli({"--json", "delivery", "start", "example-hold-for-review", "--input", R"({"task":"edit-files"})",
+                                  "--wait", "--timeout", "60", "--local", "--key", "example-1"});
+  auto const waiting = parsed(ran);
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run  = text_field(waiting, "/id");
+  auto const gate = only_spec_gate(bench, run);
+  CHECK(gate.content_.name_ == "review");
+  CHECK(gate.content_.summary_.contains("The agent changed 3 file(s):"));
+  CHECK(gate.content_.summary_.contains("M NOTES.md"));
+  CHECK(gate.content_.summary_.contains("? NEW.txt"));
+  static_cast<void>(send_steering(bench, run, "keep it small", "s-1"));
+  REQUIRE(bench.cli({"gate", "approve", run, "--gate", "review"}).code_ == 0);
+  auto const finished = settle(bench, run);
+  auto const doc      = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/files/1") == "M NOTES.md");
+  CHECK(text_field(doc, "/result/result/notes/0") == "keep it small");
+  CHECK(doc.root().at_pointer("/result/result/cost_usd")->get<double>().value() > 0);
+#endif
+}

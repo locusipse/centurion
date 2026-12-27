@@ -569,3 +569,75 @@ TEST_CASE("pr show and review show read an older store as it is, and refuse a ne
     CHECK(space.cli({"pr", "show", "run-1"}).code_ == 1);
   }
 }
+
+TEST_CASE("a store that holds every record of a long run opens, and each command that reads it prints them",
+          "[plan][pr][review][request][annotate][cli]") {
+  auto const space = bench{};
+  {
+    auto opened = store::open_writer(space.store_path(), store::identity_of(space.engine_database()));
+    REQUIRE(opened.has_value());
+    auto const plan = store::plan{.summary_ = "Add two files.",
+                                  .steps_   = {store::plan_step{.id_             = "one",
+                                                                .title_          = "Add the first file",
+                                                                .commit_message_ = "feat: the first file",
+                                                                .paths_          = {"one.txt"},
+                                                                .checks_         = {},
+                                                                .instructions_   = "Write it."}}};
+    REQUIRE(store::put_plan(*opened, "run-1", "run-1", 1, plan).has_value());
+
+    // A spec version, a batch of comments on it at the gate that took them, and the version that answers the batch.
+    auto const text    = std::string{"# Spec\nThe sky is teal.\n"};
+    auto const version = [&](std::string const& body, char digit) {
+      return store::spec_version_record{.path_       = "docs/spec.md",
+                                        .blob_       = std::string(40, digit),
+                                        .bytes_      = static_cast<std::int64_t>(body.size()),
+                                        .line_count_ = store::count_lines(body),
+                                        .text_       = body};
+    };
+    REQUIRE(store::put_spec_version(*opened, "run-1", "run-1", 1, version(text, 'a'), std::nullopt).has_value());
+    auto batch = store::spec_batch{.batch_id_    = {},
+                                   .gate_run_id_ = "run-1",
+                                   .gate_key_    = "phase-0.gate-1",
+                                   .spec_path_   = "docs/spec.md",
+                                   .blob_        = std::string(40, 'a'),
+                                   .actor_kind_  = "person",
+                                   .by_claimed_  = "alice",
+                                   .comments_    = {}};
+    batch.comments_.push_back(store::spec_comment{.id_             = "c1",
+                                                  .kind_           = "remark",
+                                                  .first_line_     = 2,
+                                                  .last_line_      = 2,
+                                                  .quote_          = "The sky is teal.",
+                                                  .requirement_id_ = std::nullopt,
+                                                  .text_           = "Why teal?",
+                                                  .replacement_    = std::nullopt});
+    batch.batch_id_ = store::batch_id(batch);
+    REQUIRE(
+        store::put_gate(*opened, "run-1", "run-1", "phase-0.gate-1",
+                        store::gate{.name_ = "spec", .summary_ = "Review the spec", .answers_ = {"approve", "reject", "revise"}})
+            .has_value());
+    REQUIRE(store::put_spec_batch(*opened, "run-1", "run-1", batch).has_value());
+    auto const answered = store::spec_answered{
+        .batch_id_ = batch.batch_id_, .answers_ = {{.comment_id_ = "c1", .verdict_ = "answered", .text_ = "It is the colour."}}};
+    REQUIRE(store::put_spec_version(*opened, "run-1", "run-1", 2, version(text + "More.\n", 'b'), answered).has_value());
+  }
+  record_request(space, "run-1", "run-1");
+  record(space, "run-1", "run-1");
+
+  auto const shown = [&](std::vector<std::string> words) {
+    auto const ran = space.cli(std::move(words));
+    INFO(ran.err_);
+    REQUIRE(ran.code_ == 0);
+    return ran.out_;
+  };
+  CHECK(shown({"plan", "show", "run-1"}).contains("1. one  Add the first file"));
+  CHECK(shown({"request", "show", "run-1"}).contains("Add two files.\nKeep them small."));
+  auto const reviews = shown({"review", "show", "run-1"});
+  CHECK(reviews.contains("[blocking build correctness one.txt:12] The file is wrong"));
+  CHECK(reviews.contains("Decision: rework_build"));
+  CHECK(shown({"pr", "show", "run-1"}).contains("Title: Add two files"));
+  auto const history = shown({"annotate", "history", "run-1"});
+  CHECK(history.contains("Why teal?"));
+  CHECK(history.contains("It is the colour."));
+  CHECK_FALSE(fs::exists(space.engine_database()));
+}
