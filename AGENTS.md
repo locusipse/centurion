@@ -41,12 +41,11 @@ gRPC.
 | Loading the installed plugin into Claude Code and Codex, where it is in an install and a checkout, what the translator needs | [Plugin README](plugins/centurion/README.md) |
 | Evals of the author-workflow skill and the workflow-author agent: cases, graders, the model-free layer, the live runner | [evals/author_workflow/README.md](evals/author_workflow/README.md) |
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py) |
-| Installing and starting the delivery chain: `delivery install` and its placeholders, `delivery start`, gates, bounds, security model | [Delivery chain reference](plugins/centurion/skills/author-workflow/references/delivery-chain.md), [bundles](plugins/centurion/delivery/README.md) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
-| Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action, `delivery install --publish-url` | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1), [delivery chain: publish the pull request](plugins/centurion/skills/author-workflow/references/delivery-chain.md#publish-the-pull-request) |
+| Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1) |
 | Taking the work an isolated call kept into the shared worktree (`wf.take`, `workspace.take`, `centurion.take@1`): the merge, its refusals, its resume | [Agent activity guide: Take kept work](docs/guides/agent-activity.md), [Lua reference: version 3](plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call) |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Centurion's store guide](docs/guides/centurions-store.md) |
-| The delivery conductor's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md), [bundles](plugins/centurion/delivery/README.md) |
+| A run's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
 | Recorded architecture decisions | The maintainers keep the ADRs privately; the ADR rule below says when a change needs one, and [docs/documentation-guide.md](docs/documentation-guide.md) where each kind of document goes |
 | How the product is tested and verified | The Build and verify section below; tests sit beside the code as `*.t.cpp`, and `make test-all` runs them |
@@ -98,22 +97,20 @@ Register every new README or spec in this table or from a linked document.
   which registers them, `centurion.check@1` and `centurion.commit@1`.
 - `lua/`: the flat Lua library folder: `check.lua` is
   `centurion.check@1` and `commit.lua` is `centurion.commit@1`, both embedded
-  in the `process` library at build time. `workflow.lua` and `delivery.lua` are
-  the `centurion.workflow` and `centurion.delivery` modules, and `eval.lua` is
+  in the `process` library at build time. `workflow.lua` is
+  the `centurion.workflow` module, and `eval.lua` is
   `centurion.eval` (the loader and the workflow `centurion eval` installs), embedded in the `host` library. `turn_eval.lua`
   is not a module: it is the eval of `centurion.turn@1`, run by `centurion eval
   ./lua`, with its recordings in `lua/testdata/turn_eval/` (from an observed
   live run on Claude Code and Codex, 2026-12-15).
-- `plugins/centurion/delivery/`: the delivery chain's conductor and stage
-  bundles (spec, plan, build, review, decide, and revise for spec comments) and their install guide.
 - `src/store/`: `centurion.store`, Centurion's own SQLite file: its location, its migration series under
   `_centurion_migrations`, its identity (the engine database it belongs to), the
-  plan, gate, steering, workspace-snapshot and delivery records, the spec
+  plan, gate, steering, workspace-snapshot, request, pull request, review and decision records, the spec
   record (versions, comment batches, comments and answers, keyed by root run
   and conductor run), the actors and their action grants
   (migration
   `0009_actors_and_grants` creates the person `owner` for principal `local`
-  with every grant and the delivery conductor's workflow actor with none),
+  with every grant and the workflow actor `centurion-delivery-conductor` with none),
   the action records that name who acted on a run under which grant (including `publish`, which only a person holds and which
   approving a gate that shows a publication takes, migration `0019_publications`, with the publications, their gate link and
   results) and
@@ -263,7 +260,7 @@ Register every new README or spec in this table or from a linked document.
   the person it acts for), `centurion.steer`, `centurion.spec.send` (one
   batch and its `revise`, refused `version_ready` on a version marked ready)
   and `centurion.spec.ready` (a ready verdict, and the signal `spec.ready` to
-  the conductor for its current version; it never answers the spec gate):
+  the run that recorded its current version; it never answers the spec gate):
   actor and grant check, the store row and its action record in one
   transaction, then the answer or the signal as the caller with ids only, over
   a `run_engine` that is the operation's context in `centuriond` and the
@@ -344,11 +341,8 @@ Register every new README or spec in this table or from a linked document.
   `annotate` (spec comments; every reader reads the store without
   migrating, `history --json` is `centurion.spec.v1`; `send` calls
   `centurion.spec.send`, and with `--local` the same handler in-process), `delivery start` (the
-  delivery budget), `delivery install` (`delivery_install.cpp`: fills the
-  placeholders of the seven delivery bundles and installs them with
-  `centurion-agent-call@2` through the engine's `install_bundles`, from the plugin
-  beside the executable or `--from`; `--check` repeats), `plan show` (reads the store alone),
-  `pr show`, `review show` and `request show` (the delivery records), `workspace history` (the recorded snapshots), `turn
+  delivery budget), `plan show` (reads the store alone),
+  `pr show`, `review show` and `request show` (the pull request, review and request records), `workspace history` (the recorded snapshots), `turn
   progress` (the progress rows of a root run's running model turns, of
   every vendor, `centurion.turn_progress.v2`, which Explorer's live view
   polls),
@@ -396,16 +390,14 @@ design documents are answered in the issue.
   with no AI in it could not use belongs here, not in the engine. A feature
   Centurion needs from the engine lands there first, then the pin moves here in
   its own change. Application data (plans, gates and their answers, steering
-  notes, snapshots, delivery records) lives in Centurion's own store: the engine
+  notes, snapshots, request and review records) lives in Centurion's own store: the engine
   carries ids and opaque payloads, and readers read the store.
   `scripts/check-boundary.py` fails when the store or its migrations name
   `ATTACH`, the engine's migrator or an engine table, when a registration the
   engine sees (an activity, capability, signal or interaction prompt in
   `host.cpp`, the capability files of `src/capabilities`, `src/host` and `src/daemon` or `lua/workflow.lua`, or an activity-key
-  template in `lua/*.lua`) or a key or child group name in the delivery bundles
-  (`plugins/centurion/delivery`, `lua/delivery.lua`) contains one of those
-  words, or when `src/cmds` parses `[gate ` or reads a signal payload. Two
-  bundle names, one signal name, `spec.ready`, and one capability name, `spec.review`, contain one of those
+  template in `lua/*.lua`) contains one of those
+  words, or when `src/cmds` parses `[gate ` or reads a signal payload. One signal name, `spec.ready`, and one capability name, `spec.review`, contain one of those
   words; the check accepts exactly these names as listed exceptions. It runs
   in `make test` as `centurion.docs.boundary`, with a self-test that plants each
   violation. A rejected gate's reason is the person's text and stays in the

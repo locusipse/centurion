@@ -75,8 +75,8 @@ and `store.read` (`gate_answer`, `steering_note`) and is installed from a file:
 the gate is recorded in Centurion's store. A gate has no expiry and any answer that is not an approval
 rejects, so handle `approved == false`. The run deadline is absolute: a gate
 held past it ends the run at the next agent call, so state the
-`run_deadline_ms` the workflow needs in the handoff. The conductor (the root
-run) drains steering between stages and passes the notes to its children. A person
+`run_deadline_ms` the workflow needs in the handoff. The root
+run drains steering between stages and passes the notes to its children. A person
 answers with `centurion gate approve|reject` and steers with `centurion steer`.
 Use `wf.ask` when the run needs information and not permission: a delegated actor may answer it, so never treat
 its answer as an approval.

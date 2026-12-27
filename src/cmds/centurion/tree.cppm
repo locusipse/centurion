@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 25,
-                                                     .max_nodes_         = 87};
+                                                     .max_nodes_         = 86};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -330,20 +330,7 @@ consteval auto annotate() -> subtree {
 
 consteval auto delivery() -> subtree {
   return group(
-      "delivery", "install and start the delivery chain",
-      leaf("install",
-           "install the delivery chain's seven stage bundles and centurion-agent-call@2 for one repository, with their "
-           "placeholders filled in",
-           path("--repository", "the repository the chain works in (required; its real path, with a .git)"),
-           text("--git", "the git program (default: git on PATH)"),
-           texts("--check", "a program a check may run, repeatable (default: /bin/sh and /usr/bin/make); a path without a comma"),
-           path("--from", "a plugin directory such as plugins/centurion (default: ../share/centurion/plugins/centurion from this "
-                          "program's real path)"),
-           text("--publish-url", "let the chain push its branch and open a draft pull request after a person approves the pr "
-                                 "gate: the GitHub address of the repository's remote, such as git@github.com:owner/name.git"),
-           text("--base", "the branch the pull request targets (required with --publish-url)"),
-           text("--branch-prefix", "the prefix every published branch starts with (default: centurion/)"),
-           text("--gh", "the gh program the pull request is opened with (default: gh on PATH)")),
+      "delivery", "start a run that waits for a person",
       one("start", "start a run of an installed bundle with the delivery budget (24 h, 4096 attempts)",
           word("bundle", "name (published version) or name@version"),
           declare::opt(
@@ -397,24 +384,24 @@ export inline constexpr auto tree = declare::cmd(
                                    "show the model turns of a run tree that are running now, with their text, tool uses and "
                                    "usage so far, from Centurion's store (--json for centurion.turn_progress.v2)",
                                    detail::word("root", "the root run's identifier"))),
-         detail::group("pr", "read the pull request a delivery run recorded",
+         detail::group("pr", "read the pull request text recorded for a run",
                        detail::one("show",
-                                   "show the recorded pull request text of a delivery run from Centurion's store (--json for "
+                                   "show the recorded pull request text of a run from Centurion's store (--json for "
                                    "centurion.pull_request.v1)",
                                    detail::word("run", "the root run's identifier"),
-                                   detail::text("--writer", "the conductor run that wrote it, when the root has more than one"))),
-         detail::group("request", "read what a delivery run was asked to do",
+                                   detail::text("--writer", "the run that wrote it, when the root has more than one"))),
+         detail::group("request", "read the recorded request of a run",
                        detail::one("show",
-                                   "show the recorded request of a delivery run (task, specification path, branch, limits) from "
+                                   "show the recorded request of a run (task, specification path, branch, limits) from "
                                    "Centurion's store (--json for centurion.delivery_request.v1)",
                                    detail::word("run", "the root run's identifier"),
-                                   detail::text("--writer", "the conductor run that wrote it, when the root has more than one"))),
-         detail::group("review", "read the reviews and decisions a delivery run recorded",
+                                   detail::text("--writer", "the run that wrote it, when the root has more than one"))),
+         detail::group("review", "read the recorded reviews and decisions of a run",
                        detail::one("show",
-                                   "show the recorded reviews, findings and decisions of a delivery run from Centurion's store "
+                                   "show the recorded reviews, findings and decisions of a run from Centurion's store "
                                    "(--json for centurion.review.v1)",
                                    detail::word("run", "the root run's identifier"),
-                                   detail::text("--writer", "the conductor run that wrote them, when the root has more than one"),
+                                   detail::text("--writer", "the run that wrote them, when the root has more than one"),
                                    detail::number("--round", "only this round (default: every round)"))),
          detail::annotate(),
          detail::group(

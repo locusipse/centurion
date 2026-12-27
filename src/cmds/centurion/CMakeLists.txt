@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm tree.cppm
-  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_install.cpp delivery_show.cpp delivery_start.cpp eval.cpp gates.cpp plan.cpp recording_export.cpp run_metrics.cpp store_access.cpp terminal.cpp turn_progress.cpp watch.cpp workflows.cpp workspace.cpp
+  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp eval.cpp gates.cpp plan.cpp recording_export.cpp run_metrics.cpp store_access.cpp terminal.cpp turn_progress.cpp watch.cpp workflows.cpp workspace.cpp
   DEPS
     centurion::capabilities
     centurion::config
@@ -53,8 +53,6 @@ if(TARGET centurion_tests)
     CENTURION_FAKE_GH="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-gh"
     CENTURION_EXAMPLES="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/examples"
     CENTURION_LUA="${PROJECT_SOURCE_DIR}/lua"
-    CENTURION_PLUGIN="${PROJECT_SOURCE_DIR}/plugins/centurion"
-    CENTURION_DELIVERY_BUNDLES="${PROJECT_SOURCE_DIR}/plugins/centurion/delivery"
     CENTURION_AGENT_CALL="${PROJECT_SOURCE_DIR}/plugins/centurion/skills/author-workflow/library/agent-call"
     CENTURION_WORKFLOW_LIBRARY="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-library"
     CENTURION_WORKFLOW_VENDORS="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-vendors"

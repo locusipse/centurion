@@ -48,7 +48,7 @@ and Centurion builds on them after its pin moves.
 | l | The example loop: Claude summarises a diff, Codex lists what the summary missed, Claude revises once; with its eval, case diffs and recordings | the examples folder | Built as the [diff-summary example](../plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua); its recordings come from the fakes until its live finding is settled |
 
 The agent activity (`centurion.agent@1`, headless Claude Code on any prompt in
-a run's worktree) is the first piece of the delivery chain, not piece a of
+a run's worktree) is not piece a of
 the table above. It runs through its own
 `agent.run` capability beside `session.run`, and is described in the
 [agent activity guide](guides/agent-activity.md). Its live smoke is not run yet.

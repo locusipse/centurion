@@ -22,11 +22,11 @@ export inline constexpr std::size_t max_value_bytes = 262'144;
 /// The kinds of record the store keeps. Each later kind needs its own ADR and its own table. Who may write a kind is fixed:
 /// a workflow through `store.put`, the CLI directly, or a capability alone.
 export enum class record_kind : std::uint8_t {
-  plan,               ///< A delivery run's plan revision, keyed by its revision number. Written by a workflow.
+  plan,               ///< A run's plan revision, keyed by its revision number. Written by a workflow.
   gate,               ///< A gate a workflow opens, keyed by the gate key. Written by a workflow.
   gate_settlement,    ///< The outcome of a gate, keyed by the gate key. Written by a workflow.
-  delivery_request,   ///< What a person asked a delivery run to do, keyed `request`. Written by a workflow.
-  pull_request,       ///< The pull request text a delivery run presents, keyed `pr`. Written by a workflow.
+  delivery_request,   ///< What a person asked a run to do, keyed `request`. Written by a workflow.
+  pull_request,       ///< The pull request text a run presents, keyed `pr`. Written by a workflow.
   review,             ///< A delivery round's review and its findings, keyed by the round. Written by a workflow.
   decision,           ///< A delivery round's decision, keyed by the round. Written by a workflow.
   gate_answer,        ///< An attempt to answer a gate. Written by the CLI; a workflow reads it with `store.read`.

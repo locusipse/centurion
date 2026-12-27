@@ -35,19 +35,12 @@ namespace {
 // The name the workflow library is required by.
 constexpr auto workflow_module = std::string_view{"centurion.workflow"};
 
-// The name the delivery chain's module is required by.
-constexpr auto delivery_module = std::string_view{"centurion.delivery"};
-
 // The name the eval workflow is required by.
 constexpr auto eval_module = std::string_view{"centurion.eval"};
 
 // The eval workflow's source, generated from lua/eval.lua.
 extern "C" char const          centurion_host_eval_lua[];
 extern "C" unsigned long const centurion_host_eval_lua_size;
-
-// The delivery module's source, generated from lua/delivery.lua.
-extern "C" char const          centurion_host_delivery_lua[];
-extern "C" unsigned long const centurion_host_delivery_lua_size;
 
 // The workflow library's source, generated from lua/workflow.lua.
 extern "C" char const          centurion_host_workflow_lua[];
@@ -378,8 +371,6 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
       .lua_modules_ = {
           engine::runtime::lua_module{.name_   = std::string{workflow_module},
                                       .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
-          engine::runtime::lua_module{.name_   = std::string{delivery_module},
-                                      .source_ = std::string(centurion_host_delivery_lua, centurion_host_delivery_lua_size)},
           engine::runtime::lua_module{.name_   = std::string{eval_module},
                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`

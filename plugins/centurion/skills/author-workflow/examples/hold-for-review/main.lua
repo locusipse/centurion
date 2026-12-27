@@ -1,5 +1,5 @@
 -- Hold for review: an agent edits the run's worktree, the person sees what changed and answers a gate, and the run reads the
--- notes sent to it with `centurion steer` before it finishes. The shape of one stage of the delivery chain, on its own.
+-- notes sent to it with `centurion steer` before it finishes.
 -- Input: {"task": "..."}. Host surface: lua-5.5-v11. Needs the agent.run and workspace.changes grants in bundle.json, with
 -- their repository replaced, and store.put (gate, gate_settlement) and store.read (gate_answer, steering_note) for wf.gate. A run that waits at a gate needs a budget that covers the wait: start it with
 -- `centurion delivery start` (24 hours), not `run start` (30 minutes, absolute from the start).

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "name": "centurion-delivery-decide",
+  "name": "workflow-batch",
   "version": 1,
   "entry": "main.lua",
   "lua_version": "5.5",
@@ -8,7 +8,9 @@
   "input_contract": {
     "schema_version": 1,
     "additional_properties": true,
-    "required": {}
+    "required": {
+      "cases": "array"
+    }
   },
   "authorized_principals": [
     "local"

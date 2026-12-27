@@ -144,7 +144,7 @@ export struct plan_step {
   std::string              instructions_;   ///< 1 to 4000 bytes.
 };
 
-/// A plan: what a delivery run is to build, in order.
+/// A plan: what a run is to build, in order.
 export struct plan {
   std::string            summary_; ///< 1 to 2000 bytes.
   std::vector<plan_step> steps_;   ///< 1 to 12 steps.
@@ -977,7 +977,7 @@ export inline constexpr std::size_t max_acceptance_checks = 8;
 export inline constexpr std::size_t max_decision_steps = 64;
 /// The most bytes of a decision's canonical serialization.
 export inline constexpr std::size_t max_decision_bytes = 98304;
-/// The most rounds a delivery run has.
+/// The most rounds a delivery request names.
 export inline constexpr std::int64_t max_round = 99;
 
 /// The most bytes of a delivery request's prompt.
@@ -991,7 +991,7 @@ export inline constexpr std::int64_t max_request_budget_micro_usd = 100'000'000;
 /// The most micro-USD a delivery request's per-call ceiling names (20 USD).
 export inline constexpr std::int64_t max_request_call_micro_usd = 20'000'000;
 
-/// What a person asked a delivery run to do, and the limits it was started with.
+/// What a person asked a run to do, and the limits it was started with.
 export struct delivery_request {
   std::string              prompt_;                ///< The task, 1 to 40960 bytes of UTF-8, with newlines and tabs allowed.
   std::string              spec_path_;             ///< Where the specification is written, 1 to 256 bytes.
@@ -1016,7 +1016,7 @@ export struct stored_delivery_request {
   delivery_request content_;        ///< The request.
 };
 
-/// The pull request text a delivery run presents at its last gate.
+/// The pull request text a run presents at its last gate.
 export struct pull_request {
   std::string                verdict_; ///< `done` or `escalated`.
   std::string                reason_;  ///< At most 2048 bytes of UTF-8, empty allowed.

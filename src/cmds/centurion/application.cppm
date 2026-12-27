@@ -139,18 +139,6 @@ struct delivery_start_arguments {
   std::optional<std::string_view> resume_;            ///< `--resume`.
 };
 
-/// `delivery install`.
-struct delivery_install_arguments {
-  std::optional<std::string_view> repository_;    ///< `--repository`.
-  std::optional<std::string_view> git_;           ///< `--git`.
-  std::vector<std::string_view>   checks_;        ///< Each `--check`.
-  std::optional<std::string_view> from_;          ///< `--from`.
-  std::optional<std::string_view> publish_url_;   ///< `--publish-url`.
-  std::optional<std::string_view> base_;          ///< `--base`.
-  std::optional<std::string_view> branch_prefix_; ///< `--branch-prefix`.
-  std::optional<std::string_view> gh_;            ///< `--gh`.
-};
-
 /// `plan show`.
 struct plan_show_arguments {
   std::string_view             run_;      ///< The root run.
@@ -456,7 +444,7 @@ auto annotate_history(engine::commands::context& invocation, run_argument const&
 /// @return The exit code.
 auto spec_ready(engine::commands::context& invocation, spec_ready_arguments const& args) -> engine::commands::exit_code;
 
-/// The run budget of a delivery run: a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
+/// The run budget `delivery start` gives a run: a 24-hour deadline, 4096 attempts, 16 MiB of input, result and
 /// evidence, a 256 MiB effect log and 4 live attempts. Only `delivery start` applies it; no runtime default changes.
 /// @return The budget, every value set.
 export [[nodiscard]] auto delivery_budget() -> engine::runtime::run_budget;
@@ -500,34 +488,6 @@ auto load_named_workflow(engine::commands::context& invocation, std::string_view
 ///        the start's principal and request key before the run starts.
 /// @return The exit code, as `run start` gives it; 2 for a model that is not granted or a malformed `--model`.
 auto delivery_start(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code;
-
-/// What `centurion delivery install` writes into the delivery bundles' manifests.
-export struct delivery_placeholders {
-  std::string              repository_;     ///< The repository's real path: `/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH`.
-  std::string              git_;            ///< The absolute path of `git`: `/REPLACE/WITH/ABSOLUTE/PATH/TO/git`.
-  std::vector<std::string> check_programs_; ///< Absolute paths: the one entry `"/REPLACE/WITH/ABSOLUTE/PATH/TO/CHECK_PROGRAM"`.
-};
-
-/// Fills the three placeholders of a delivery bundle's `bundle.json`. A value is escaped as the inside of a JSON string, and
-/// the check programs replace their quoted placeholder with one JSON string each.
-/// @param text A manifest's text.
-/// @param fill The values.
-/// @return The manifest with every occurrence replaced.
-export [[nodiscard]] auto fill_delivery_placeholders(std::string_view text, delivery_placeholders const& fill) -> std::string;
-
-/// The plugin an install carries: `../share/centurion/plugins/centurion` from the real path of this executable.
-/// @return The directory, or none when the executable's own path is unknown. It may not exist.
-export [[nodiscard]] auto plugin_beside_executable() -> std::optional<std::filesystem::path>;
-
-/// Installs the delivery chain's seven stage bundles and `centurion-agent-call@2` into the database, with the placeholders
-/// filled in (`delivery install`), through the engine call `bundle install` makes. It never starts a run.
-/// @param invocation The database, principal and output streams.
-/// @param args `--repository`, and `--git`, `--check` (comma-separated programs; the command line joins a repeated option),
-///        `--from`.
-/// @return 0, a usage code for a missing or unusable option, or the engine's code for an install that failed, such as a
-///         conflict with an installed bundle of another repository.
-auto delivery_install(engine::commands::context& invocation, delivery_install_arguments const& args)
-    -> engine::commands::exit_code;
 
 /// Shows a plan revision recorded in Centurion's store (`plan show`). It reads the store alone: no
 /// daemon, no engine database.
@@ -622,25 +582,25 @@ void write_model_call_totals(engine::json::writer& out, store::model_call_totals
 ///         error or an eval that does not load.
 auto eval(engine::commands::context& invocation, eval_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows the pull request a delivery run recorded in Centurion's store (`pr show`; `--json` is
+/// Shows the pull request text recorded for a run in Centurion's store (`pr show`; `--json` is
 /// `centurion.pull_request.v1`). It reads the store alone: no daemon, no engine database. When the root run has pull
-/// requests from more than one conductor run and `--writer` names none, it lists the writers and fails.
+/// requests from more than one writer run and `--writer` names none, it lists the writers and fails.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
-/// @param args The root run, and `--writer` (the conductor run that wrote it).
+/// @param args The root run, and `--writer` (the run that wrote it).
 /// @return 0 when found, 1 when none is recorded or no store is configured, 2 for several writers, a bad option or a store
 ///         written by a newer Centurion.
 auto pr_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows what a delivery run was asked to do and its limits, as its conductor recorded them first (`request show`; `--json`
+/// Shows the recorded request of a run and its limits (`request show`; `--json`
 /// is `centurion.delivery_request.v1`). It reads the store alone, and shows the request of a run that ended
 /// before it had any other record.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
-/// @param args The root run, and `--writer` (the conductor run that wrote it).
+/// @param args The root run, and `--writer` (the run that wrote it).
 /// @return 0 when found, 1 when none is recorded or no store is configured, 2 for several writers, a bad option or a store
 ///         written by a newer Centurion.
 auto request_show(engine::commands::context& invocation, writer_arguments const& args) -> engine::commands::exit_code;
 
-/// Shows the reviews and decisions a delivery run recorded, by round (`review show`; `--json` is
+/// Shows the recorded reviews and decisions of a run, by round (`review show`; `--json` is
 /// `centurion.review.v1`, each round with its review, its findings and its decision). It reads the store alone.
 /// @param invocation The database (which locates the store), `--json` and the output streams.
 /// @param args The root run, `--writer` and `--round`.

@@ -297,19 +297,6 @@ auto tool_entries(cmd::session& host) {
           cmd::handle(host, &workflow_install,
                       [](auto const& call) { return workflow_install_arguments{.names_ = all(cmd::field<"name">(call))}; })),
       etcli::on<"delivery">(cmd::group(host, "delivery")),
-      etcli::on<"delivery install">(
-          cmd::handle(host, &delivery_install,
-                      [](auto const& call) {
-                        return delivery_install_arguments{
-                            .repository_    = some(cmd::given<"--repository">(call), cmd::field<"--repository">(call)),
-                            .git_           = some(cmd::given<"--git">(call), cmd::field<"--git">(call)),
-                            .checks_        = all(cmd::field<"--check">(call)),
-                            .from_          = some(cmd::given<"--from">(call), cmd::field<"--from">(call)),
-                            .publish_url_   = some(cmd::given<"--publish-url">(call), cmd::field<"--publish-url">(call)),
-                            .base_          = some(cmd::given<"--base">(call), cmd::field<"--base">(call)),
-                            .branch_prefix_ = some(cmd::given<"--branch-prefix">(call), cmd::field<"--branch-prefix">(call)),
-                            .gh_            = some(cmd::given<"--gh">(call), cmd::field<"--gh">(call))};
-                      })),
       etcli::on<"delivery start">(cmd::handle(
           host, &delivery_start,
           [](auto const& call) {
@@ -400,19 +387,18 @@ auto tool_entries(cmd::session& host) {
                                                                                  .count_guest_ = std::nullopt,
                                                                                  .green_guest_ = std::nullopt};
                                                   })),
-      etcli::on<"colours codex-interactive">(cmd::handle(host, &colours_client<host::colours_live::client::codex_interactive>,
-                                                         [](auto const& call) {
-                                                           return colours_run_arguments{
-                                                               .socket_         = cmd::field<"socket">(call),
-                                                               .guest_          = cmd::field<"guest">(call),
-                                                               .evidence_       = cmd::field<"evidence">(call),
-                                                               .live_terminals_ = cmd::field<"--live-terminals">(call),
-                                                               .all_tasks_      = cmd::field<"--all-tasks">(call),
-                                                               .count_guest_ = some(cmd::given<"--parallel-count-guest">(call),
-                                                                                    cmd::field<"--parallel-count-guest">(call)),
-                                                               .green_guest_ = some(cmd::given<"--parallel-green-guest">(call),
-                                                                                    cmd::field<"--parallel-green-guest">(call))};
-                                                         })),
+      etcli::on<"colours codex-interactive">(cmd::handle(
+          host, &colours_client<host::colours_live::client::codex_interactive>,
+          [](auto const& call) {
+            return colours_run_arguments{
+                .socket_         = cmd::field<"socket">(call),
+                .guest_          = cmd::field<"guest">(call),
+                .evidence_       = cmd::field<"evidence">(call),
+                .live_terminals_ = cmd::field<"--live-terminals">(call),
+                .all_tasks_      = cmd::field<"--all-tasks">(call),
+                .count_guest_    = some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
+                .green_guest_    = some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call))};
+          })),
 #endif
   };
 }

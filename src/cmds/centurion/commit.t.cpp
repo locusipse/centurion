@@ -14,6 +14,7 @@ import centurion.engine.async;
 import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.host;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.call_processes;
@@ -25,6 +26,7 @@ namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace json   = centurion::engine::json;
+namespace st     = centurion::engine::store;
 
 auto quote(std::string_view text) -> std::string {
   auto result = std::string{"\""};
@@ -217,6 +219,11 @@ for index, step in ipairs(input.steps) do
   elseif step.op == "sh" then
     results[index] = json.decode(workflow.activity(key, "centurion.check@1",
       json.encode({ name = key, argv = { "/bin/sh", "-c", step.script } })))
+  elseif step.op == "ask" then
+    workflow.interact(key, json.encode({ version = 1, type = "question", prompt = "Go on?" }))
+    results[index] = "asked"
+  elseif step.op == "child" then
+    results[index] = json.decode(workflow.child(key, "commit-child", json.encode(step.request)))
   else
     results[index] = json.decode(workflow.activity(key, "centurion.commit@1", json.encode(step.request)))
   end
@@ -226,6 +233,46 @@ return workflow.complete(json.encode({ results = results }))
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);
     REQUIRE(installed.code_ == 0);
+    install_child_bundle();
+  }
+
+  /// The child of a `child` step: it commits its input, under a grant for the root run's worktree.
+  void install_child_bundle() const {
+    auto const bundle = _root / "child";
+    write(bundle / "bundle.json",
+          std::format(R"({{"schema_version":1,"name":"commit-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                      R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
+                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
+                      R"("programs":[{}],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+                      quote(repository().string()), quote(_git)));
+    write(bundle / "main.lua",
+          "return workflow.complete(workflow.activity(\"commit\", \"centurion.commit@1\", workflow.input()))\n");
+    auto const installed = cli({"bundle", "install", bundle.string()});
+    INFO(installed.out_ << installed.err_);
+    REQUIRE(installed.code_ == 0);
+  }
+
+  /// Runs the run on with a runtime opened from the application's base options, as `serve` does, until it ends.
+  [[nodiscard]] auto serve_until_ended(std::string const& run) const -> outcome {
+    {
+      auto host = engine::runtime::runtime::open(_options);
+      REQUIRE(host.has_value());
+      REQUIRE(host->recover().has_value());
+      REQUIRE(host->start().has_value());
+      // The command line needs a registry of its own while this one is open, so the run is read from the runtime.
+      for (auto tries = 0; tries < 300; ++tries) {
+        auto const read = host->workflows().run(run);
+        REQUIRE(read.has_value());
+        REQUIRE(read->has_value());
+        if (auto const status = (**read).status_; status == st::run_status::completed || status == st::run_status::failed) {
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{100});
+      }
+      static_cast<void>(host->stop());
+    }
+    return cli({"--json", "run", "show", run});
   }
 
   [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
@@ -271,6 +318,15 @@ auto commit_step(std::string_view step_key, std::string_view message, std::strin
     request += std::format(R"(,"base":{})", quote(base));
   }
   return R"({"op":"commit","request":)" + request + "}}";
+}
+
+auto ask_step() -> std::string {
+  return R"({"op":"ask"})";
+}
+
+// The request of @p commit, a `commit_step`, made by a child run.
+auto in_child(std::string commit) -> std::string {
+  return commit.replace(commit.find(R"("commit")"), std::string_view{R"("commit")"}.size(), R"("child")");
 }
 
 auto changes_step() -> std::string {
@@ -320,6 +376,36 @@ TEST_CASE("the first commit creates the branch and carries the step trailer and 
   CHECK(space.git("ls-tree --name-only -r refs/heads/feat/one").find("build.log") == std::string::npos);
   // The main branch did not move.
   CHECK(space.git("rev-list --count main") == "1");
+#endif
+}
+
+TEST_CASE("a child run commits in the root run's worktree when a runtime opened as serve opens it continues the run",
+          "[commit][serve]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space  = commit_space{};
+  auto const parked = space.start(
+      steps_of({agent_step(), ask_step(), in_child(commit_step("run-1/step-one", "feat: add the file\n", "feat/child"))}),
+      "child");
+  INFO(parked.out_ << parked.err_);
+  auto const waiting = parse(parked.out_);
+  REQUIRE(string_at(waiting, "/status") == "waiting_user");
+  auto const run    = string_at(waiting, "/id");
+  auto const listed = space.cli({"--json", "interaction", "list"});
+  INFO(listed.out_ << listed.err_);
+  auto const at = listed.out_.find(R"("id":")");
+  REQUIRE(at != std::string::npos);
+  auto const id       = listed.out_.substr(at + 6, listed.out_.find('"', at + 6) - at - 6);
+  auto const answered = space.cli({"interaction", "answer", id, "yes", "--key", "a-1"});
+  INFO(answered.out_ << answered.err_);
+  REQUIRE(answered.code_ == 0);
+
+  auto const shown = space.serve_until_ended(run);
+  INFO(shown.out_ << shown.err_);
+  auto const done = parse(shown.out_);
+  REQUIRE(string_at(done, "/status") == "completed");
+  CHECK(string_at(done, "/result/results/2/branch") == "feat/child");
+  CHECK(space.git("rev-parse refs/heads/feat/child") == string_at(done, "/result/results/2/commit"));
+  CHECK(space.git("show refs/heads/feat/child:NEW.txt") == "a new file");
 #endif
 }
 

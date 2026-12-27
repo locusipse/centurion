@@ -111,7 +111,7 @@ Checklist for agent calls in a bundle:
   a file (a script run cannot gate). It is sequential only, allowed in
   child runs, has no expiry, and needs a run deadline that covers the human
   wait (the default 30 minutes is absolute). `wf.steering()` returns the notes
-  sent to the run, read from the store; the conductor, the root run, drains it between stages. A
+  sent to the run, read from the store; the root run drains it between stages. A
   person answers with `centurion gate approve|reject` and steers with
   `centurion steer`; you and any skill that watches a run never do.
   Details and checks:
@@ -126,16 +126,10 @@ Checklist for agent calls in a bundle:
   sequential only, and its text is untrusted.
   [Lua reference](references/lua.md#the-workspace-snapshot),
   [validation](references/validation.md#check-a-bundle-that-calls-wfchanges).
-- `require("centurion.delivery")` holds the delivery chain's plan, findings and
-  verdict schemas, their fail-closed validators and `decide`, and the spec revision
-  loop's data layer; the six stage bundles that use it (spec, plan, build, review,
-  decide, revise) are in
-  [`$PLUGIN/delivery/`](../../delivery/README.md), with their install
-  guide (`centurion delivery install --repository PATH` installs them). [Lua reference](references/lua.md#the-delivery-chains-module-and-stage-bundles).
-- The conductor that runs the stages, with its gates, bounds and security model, is
-  described in the [delivery chain reference](references/delivery-chain.md). Start it only
-  with `centurion delivery start`. The [hold-for-review example](examples/hold-for-review/main.lua)
-  uses `wf.changes`, `wf.gate` and `wf.steering` on their own.
+- The [hold-for-review example](examples/hold-for-review/main.lua)
+  uses `wf.changes`, `wf.gate` and `wf.steering` together. Start a run that waits
+  for a person with `centurion delivery start`
+  ([Lua reference](references/lua.md#start-a-long-run-with-centurion-delivery-start)).
 
 Read [bundle and runtime checks](references/validation.md) for the local
 commands, versioning rules, and live admission boundary. Return the paths

@@ -6,10 +6,10 @@ if(CENTURION_IMPULSOR_SESSION)
   set(_centurion_host_session_sources colours_live.cpp)
 endif()
 
-# The workflow library (lua/workflow.lua) and the delivery chain's module (lua/delivery.lua) are
-# embedded in generated sources; the host registers them as `centurion.workflow` and `centurion.delivery` on every runtime it
-# opens. They are written as arrays of bytes, not as string literals: a literal over 65536 characters is not portable C++ and
-# fails under -Woverlength-strings, and these modules grow. The array ends in a zero byte, so the size is `sizeof - 1`.
+# The workflow library (lua/workflow.lua) is embedded in a generated source; the host registers it as
+# `centurion.workflow` on every runtime it opens. It is written as an array of bytes, not as a string literal: a literal
+# over 65536 characters is not portable C++ and fails under -Woverlength-strings, and the module grows. The array ends in
+# a zero byte, so the size is `sizeof - 1`.
 function(centurion_embed_lua source symbol output)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
   file(READ "${source}" _hex HEX)
@@ -21,15 +21,13 @@ endfunction()
 
 set(_centurion_workflow_cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/workflow.lua" centurion_host_workflow_lua "${_centurion_workflow_cpp}")
-set(_centurion_delivery_cpp "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp")
-centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/delivery.lua" centurion_host_delivery_lua "${_centurion_delivery_cpp}")
 # The eval workflow (lua/eval.lua) is `centurion.eval`: `centurion eval` installs a bundle that requires it.
 set(_centurion_eval_cpp "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/eval.lua" centurion_host_eval_lua "${_centurion_eval_cpp}")
 
 # The embedded Lua sources are one raw string each. A module that passes the 64 KiB a conforming compiler must accept (the
-# delivery module does) is still a plain string literal to clang, so the pedantic length warning is off for these two files.
-set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_delivery_cpp}" "${_centurion_eval_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
+# workflow library does) is still a plain string literal to clang, so the pedantic length warning is off for these two files.
+set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_eval_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
 
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
 # options a Centurion process opens the engine with. The capabilities it registers are `centurion.capabilities`.
@@ -38,7 +36,7 @@ centurion_add_module(host
   DOMAIN host
   INTERFACES workflow_folders.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES workflow_folders.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/delivery_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
+  SOURCES workflow_folders.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion::capabilities

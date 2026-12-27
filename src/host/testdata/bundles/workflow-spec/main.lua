@@ -4,7 +4,6 @@
 -- Input: {"mode": "...", ...}.
 
 local wf = require("centurion.workflow")
-local delivery = require("centurion.delivery")
 local input = json.decode(workflow.input())
 
 local LIMITS = { max_budget_usd = 0.5, deadline_ms = 60000 }
@@ -66,7 +65,7 @@ modes["revise"] = function()
   local batch, problem = wf.spec_batch(answer.batch)
   local valid, code, message
   if batch ~= nil then
-    valid, code, message = delivery.validate_batch(batch, version, answer.key)
+    valid, code, message = wf.validate_batch(batch, version, answer.key)
   end
   local again = wf.spec_batch(answer.batch)
   return wf.finish({

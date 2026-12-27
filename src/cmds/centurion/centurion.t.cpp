@@ -4099,7 +4099,7 @@ TEST_CASE("the database main resolves before parsing is the one the parser gives
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Spec versions, the revise gate answer and the stored comment batch: wf.spec_version, wf.gate
-// with `revise`, wf.spec_batch and delivery.validate_batch, with the fake claude. The record is Centurion's store, which the
+// with `revise`, wf.spec_batch and wf.validate_batch, with the fake claude. The record is Centurion's store, which the
 // tests read back through `centurion.store`. The file read is tested in src/capabilities/spec_annotations.t.cpp and the
 // capability's writes in src/capabilities/spec_capability.t.cpp.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4602,4 +4602,289 @@ TEST_CASE("the tree declares the command surface centurion had before the move t
   }
   // The capacity profile is sized to the tree with the session commands (four more nodes than the tree without them).
   CHECK(tree.size() == app::capacities.max_nodes_ - (session ? 0U : 4U));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// wf.validate_batch, as a table of cases.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+auto lua_quote(std::string_view text) -> std::string {
+  auto result = std::string{"\""};
+  for (auto const c : text) {
+    if (c == '"' || c == '\\') {
+      result += '\\';
+      result += c;
+    } else if (c == '\n') {
+      result += "\\n";
+    } else {
+      result += c;
+    }
+  }
+  return result + '"';
+}
+
+/// A spec version as wf.spec_version returns it, for the batch cases: four lines, the second blank.
+constexpr auto spec_version_json = std::string_view{
+    R"({"path":"docs/spec.md","blob":"0123456789012345678901234567890123456789","revision":1,"bytes":50,"lines":4,)"
+    R"("text":"# Spec\n\nThe colour of the sky is teal.\nSecond line.\n"})"};
+
+constexpr auto first_blob  = std::string_view{"0123456789012345678901234567890123456789"};
+constexpr auto line_three  = std::string_view{"The colour of the sky is teal."};
+constexpr auto batch_id_64 = std::string_view{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"};
+
+/// One comment of a batch.
+auto comment_json(std::string_view id = "c1", std::string_view kind = "remark", int first = 3, int last = 3,
+                  std::string_view quote = line_three, std::string_view text = "Is it teal?", std::string_view extra = "")
+    -> std::string {
+  return std::format(R"({{"id":"{}","kind":"{}","lines":{{"start":{},"end":{}}},"quote":"{}","text":"{}"{}}})", id, kind, first,
+                     last, quote, text, extra);
+}
+
+/// A batch of the given comments, with the version's blob and path and the gate `phase-0.gate-1` of the run `conductor-1`, unless
+/// a member is replaced.
+auto batch_json(std::string const& comments, std::string_view extra = "", std::string_view blob = first_blob,
+                std::string_view path = "docs/spec.md", std::string_view gate_key = "phase-0.gate-1") -> std::string {
+  return std::format(R"({{"version":1,"batch_id":"{}","gate_run_id":"conductor-1","gate_key":"{}","spec_path":"{}","blob":"{}",)"
+                     R"("actor_kind":"person","by_claimed":"mn","comments":[{}]{}}})",
+                     batch_id_64, gate_key, path, blob, comments, extra);
+}
+
+/// A case of validate_batch: the batch, the version, the key of the gate whose answer named it.
+auto batch_case(std::string const& batch, std::string_view version = spec_version_json, std::string_view gate = "phase-0.gate-1")
+    -> std::string {
+  return std::format(R"({{"a":{},"b":{},"c":{}}})", batch, version, lua_quote(std::string{gate}));
+}
+
+auto install_batch_test(agent_bench const& bench) -> void {
+  auto const source = std::filesystem::path{CENTURION_TEST_BUNDLES} / "workflow-batch";
+  std::filesystem::create_directories(bench.bundles_ / "workflow-batch");
+  for (auto const* name : {"bundle.json", "main.lua"}) {
+    std::filesystem::copy_file(source / name, bench.bundles_ / "workflow-batch" / name);
+  }
+  bench.install();
+}
+
+} // namespace
+
+TEST_CASE("validate_batch reads a comment batch against its shape, its version and its round", "[centurion][library][spec]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto const space = agent_bench{};
+  install_batch_test(space);
+  auto const many = [](int count, std::string_view text) {
+    auto list = std::string{};
+    for (auto index = 0; index < count; ++index) {
+      list += (index == 0 ? "" : ",") + comment_json(std::format("c{}", index), "remark", 3, 3, line_three, text);
+    }
+    return list;
+  };
+  auto const long_lines = std::string_view{
+      R"({"path":"docs/spec.md","blob":"0123456789012345678901234567890123456789","revision":1,"bytes":3002,"lines":3,"text":")"};
+  auto const wide_version = std::string{long_lines} + std::string(1000, 'a') + "\\n" + std::string(1000, 'b') + "\\n" +
+                            std::string(1000, 'c') + R"("})";
+  auto const cases        = std::vector<std::string>{
+      /* 0 */ batch_case(batch_json(comment_json())),
+      /* 1 */
+      batch_case(
+          batch_json(comment_json("c1", "replace", 3, 3, line_three, "Say blue.", R"(,"replacement":"The sky is blue.")"))),
+      /* 2 */ batch_case(batch_json(comment_json("c1", "delete", 3, 3, line_three, ""))),
+      /* 3 */
+      batch_case(batch_json(comment_json("c1", "insert", 4, 4, "Second line.", "After it.", R"(,"replacement":"Third line.")"))),
+      /* 4 */ batch_case(batch_json(comment_json("c1", "insert", 3, 3, line_three, "No text to add."))),
+      /* 5 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, "Why?", R"(,"replacement":"x")"))),
+      /* 6 */ batch_case(batch_json(comment_json("c1", "delete", 3, 3, line_three, "Gone.", R"(,"replacement":"x")"))),
+      /* 7 */ batch_case(batch_json(comment_json("c1", "replace", 3, 3, line_three, "Say blue.", R"(,"replacement":"")"))),
+      /* 8 */ batch_case(batch_json(comment_json("c1", "praise"))),
+      /* 9 */ batch_case(batch_json(comment_json("c1", "remark", 4, 3, line_three))),
+      /* 10 */ batch_case(batch_json(comment_json("c1", "remark", 5, 5, "past the end"))),
+      /* 11 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, "The colour of the sky is blue."))),
+      /* 12 */ batch_case(batch_json(comment_json(), "", "9999999999999999999999999999999999999999")),
+      /* 13 */ batch_case(batch_json(comment_json(), "", first_blob, "docs/other.md")),
+      /* 14 */ batch_case(batch_json(comment_json(), "", first_blob, "docs/spec.md", "phase-0.gate-2")),
+      /* 15 */ batch_case(batch_json(comment_json()), spec_version_json, ""),
+      /* 16 */ batch_case(batch_json(comment_json("c1") + "," + comment_json("c1", "remark", 4, 4, "Second line."))),
+      /* 17 */ batch_case(batch_json(many(65, "x"))),
+      /* 18 */ batch_case(batch_json(comment_json("C1"))),
+      /* 19 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, std::string(2049, 'a')))),
+      /* 20 */
+      batch_case(batch_json(comment_json("c1", "replace", 3, 3, line_three, "Long.",
+                                         std::format(R"(,"replacement":"{}")", std::string(4097, 'a'))))),
+      /* 21 */ batch_case(batch_json(many(64, std::string(1000, 'a')))),
+      /* 22 */ batch_case(batch_json(comment_json(), R"(,"unknown":1)")),
+      /* 23 */
+      batch_case(std::string{batch_json(comment_json())}.replace(batch_json(comment_json()).find(R"("version":1)"), 11,
+                                                                 R"("version":2)")),
+      /* 24 */
+      batch_case(std::string{batch_json(comment_json())}.replace(batch_json(comment_json()).find(batch_id_64), 64, "not-a-sha")),
+      /* 25 */ batch_case(std::string{batch_json(comment_json())}.replace(batch_json(comment_json()).find("person"), 6, "robot")),
+      /* 26 */ batch_case(batch_json("")),
+      /* 27 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, "Which?", R"(,"requirement_id":"R12")"))),
+      /* 28 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, "Which?", R"(,"requirement_id":"R 12")"))),
+      /* 29 */ batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, "Bell\\u0007."))),
+      /* 30 */ batch_case(batch_json(comment_json("c1", "remark", 3, 4, std::string{line_three} + "\\nSecond line."))),
+      /* 31 */
+      batch_case(batch_json(comment_json("c1", "remark", 1, 4,
+                                         "# Spec\\n\\"
+                                         "nThe colour of the sky is teal.\\nSecond line."))),
+      /* 32 */ batch_case(batch_json(comment_json("c1", "remark", 2, 2, ""))),
+      /* 33 */ batch_case(batch_json(comment_json("c1", "remark", 1, 3, "aaa")), wide_version),
+      /* 34 */ batch_case(batch_json(comment_json()), "{}"),
+      /* 35 */
+      batch_case(batch_json(comment_json("c1", "remark", 3, 3, line_three, "Null requirement.", R"(,"requirement_id":null)"))),
+      /* 36 */ batch_case(batch_json(many(64, std::string(700, 'a')))),
+  };
+  auto joined = std::string{"["};
+  for (auto index = std::size_t{0}; index < cases.size(); ++index) {
+    joined += (index == 0 ? "" : ",") + cases[index];
+  }
+  joined += "]";
+  auto const ran = space.start("workflow-batch", R"({"cases":)" + joined + "}");
+  auto const doc = parsed(ran);
+  REQUIRE(ran.code_ == 0);
+  auto const accepted = [&](int index) {
+    return doc.root().at_pointer(std::format("/result/results/{}/value", index)).has_value();
+  };
+  auto const code    = [&](int index) { return text_field(doc, std::format("/result/results/{}/message", index)); };
+  auto const message = [&](int index) { return text_field(doc, std::format("/result/results/{}/detail", index)); };
+
+  for (auto const index : {0, 1, 2, 3, 27, 30, 31, 32, 35, 36}) {
+    CAPTURE(index);
+    CHECK(accepted(index));
+  }
+  for (auto const index : {4, 5, 6, 7, 8, 9, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 33}) {
+    CAPTURE(index, message(index));
+    CHECK_FALSE(accepted(index));
+    CHECK(code(index) == "invalid_batch");
+  }
+  for (auto const index : {10, 11, 12, 13, 14, 15, 34}) {
+    CAPTURE(index, message(index));
+    CHECK_FALSE(accepted(index));
+    CHECK(code(index) == "stale_version");
+  }
+  // 64 comments of 700 bytes fill most of the 60 KiB and still pass within the sandbox's instruction budget.
+  CHECK(message(4).contains("replacement"));
+  CHECK(message(5).contains("replacement is refused for remark"));
+  CHECK(message(16).contains("used twice"));
+  CHECK(message(17).contains("1 to 64 comments"));
+  CHECK(message(21).contains("bytes encoded"));
+  CHECK(message(33).contains("more than 2048 bytes of lines"));
+  CHECK(message(14).contains("another gate"));
+  CHECK(message(12).contains("another version"));
+#endif
+}
+
+// The authoring plugin's hold-for-review example: an edit, a gate that names what changed, and the steering note read after it.
+// It is started with `delivery start`, whose budget covers the wait at the gate.
+TEST_CASE("the hold-for-review example holds at its gate and finishes with the changes and the steering note",
+          "[centurion][agent][example][library][gate]") {
+#ifdef CENTURION_IMPULSOR_SESSION
+  auto       bench       = agent_bench{};
+  auto const source      = std::filesystem::path{CENTURION_EXAMPLES} / "hold-for-review";
+  auto const destination = bench.bundles_ / "hold-for-review";
+  std::filesystem::create_directories(destination);
+  std::filesystem::copy_file(source / "main.lua", destination / "main.lua");
+  auto manifest = std::string{};
+  {
+    auto in = std::ifstream{source / "bundle.json", std::ios::binary};
+    manifest.assign(std::istreambuf_iterator<char>{in}, {});
+  }
+  constexpr auto placeholder = std::string_view{"/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"};
+  for (auto at = manifest.find(placeholder); at != std::string::npos; at = manifest.find(placeholder)) {
+    manifest.replace(at, placeholder.size(), bench.repository_.string());
+  }
+  write_file(destination / "bundle.json", manifest);
+  bench.install();
+
+  auto const ran     = bench.cli({"--json", "delivery", "start", "example-hold-for-review", "--input", R"({"task":"edit-files"})",
+                                  "--wait", "--timeout", "60", "--local", "--key", "example-1"});
+  auto const waiting = parsed(ran);
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run  = text_field(waiting, "/id");
+  auto const gate = only_spec_gate(bench, run);
+  CHECK(gate.content_.name_ == "review");
+  CHECK(gate.content_.summary_.contains("The agent changed 3 file(s):"));
+  CHECK(gate.content_.summary_.contains("M NOTES.md"));
+  CHECK(gate.content_.summary_.contains("? NEW.txt"));
+  static_cast<void>(send_steering(bench, run, "keep it small", "s-1"));
+  REQUIRE(bench.cli({"gate", "approve", run, "--gate", "review"}).code_ == 0);
+  auto const finished = settle(bench, run);
+  auto const doc      = parsed(finished);
+  REQUIRE(text_field(doc, "/status") == "completed");
+  CHECK(text_field(doc, "/result/result/files/1") == "M NOTES.md");
+  CHECK(text_field(doc, "/result/result/notes/0") == "keep it small");
+  CHECK(doc.root().at_pointer("/result/result/cost_usd")->get<double>().value() > 0);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A module that Centurion no longer ships: `centurion.delivery`, and the command that installed bundles needing it.
+// ---------------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// A bundle that requires the module, waits for a person and then calls it.
+constexpr std::string_view needs_module = R"lua(
+local delivery = require("centurion.delivery")
+workflow.interact("ask", json.encode({ version = 1, type = "question", prompt = "Go on?" }))
+return workflow.complete(json.encode({ answer = delivery.answer() }))
+)lua";
+
+auto write_needs_module(agent_bench const& bench) -> void {
+  write_file(bench.bundles_ / "needs-module" / "bundle.json",
+             R"({"schema_version":1,"name":"needs-module","version":1,"entry":"main.lua","lua_version":"5.5",)"
+             R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+             R"("required":{}},"authorized_principals":["local"]})");
+  write_file(bench.bundles_ / "needs-module" / "main.lua", needs_module);
+}
+
+} // namespace
+
+// The engine records the same words for every error a script raises: the message does not say which module was missing.
+TEST_CASE("a workflow that requires centurion.delivery fails at its first evaluation", "[centurion][agent][library]") {
+  auto bench = agent_bench{};
+  write_needs_module(bench);
+  bench.install();
+  auto const ran = bench.start("needs-module", "{}");
+  INFO(ran.out_ << ran.err_);
+  auto const doc = parsed(ran);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(text_field(doc, "/error/code") == "lua_runtime_error");
+  CHECK(text_field(doc, "/error/message") == "Lua workflow evaluation failed");
+  CHECK(pending_questions(bench).empty());
+}
+
+// An installed bundle holds the source of every module it was installed with, so removing a module from the program does not
+// reach the bundles already in a database, nor their runs. The older program is stood in for by a runtime that ships one.
+// This shows that the engine keeps a definition's modules, not that a bundle an earlier release installed still runs: its
+// grants may be refused.
+TEST_CASE("an installed bundle and its waiting run keep the copy of a module they were installed with",
+          "[centurion][agent][library]") {
+  auto       bench   = agent_bench{};
+  auto const current = bench.base_.lua_modules_;
+  bench.base_.lua_modules_.push_back(engine::runtime::lua_module{
+      .name_ = "centurion.delivery", .source_ = "return { answer = function() return \"from the old module\" end }"});
+  write_needs_module(bench);
+  bench.install();
+  auto const waiting = parsed(bench.start("needs-module", "{}"));
+  REQUIRE(text_field(waiting, "/status") == "waiting_user");
+  auto const run = text_field(waiting, "/id");
+
+  bench.base_.lua_modules_ = current;
+  REQUIRE(answer_question(bench, pending_questions(bench).front().id_, "yes").code_ == 0);
+  auto const finished = parsed(settle(bench, run));
+  CHECK(text_field(finished, "/status") == "completed");
+  CHECK(text_field(finished, "/result/answer") == "from the old module");
+
+  // A new run of the bundle that is already installed takes the same copy.
+  CHECK(text_field(parsed(bench.start("needs-module", "{}")), "/status") == "waiting_user");
+}
+
+TEST_CASE("delivery install is an unknown command", "[centurion]") {
+  auto       bench = agent_bench{};
+  auto const ran   = bench.cli({"delivery", "install"});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 2);
+  CHECK(ran.err_.contains("error:"));
+  CHECK(ran.err_.contains("install"));
 }
