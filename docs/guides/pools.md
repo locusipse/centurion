@@ -63,9 +63,11 @@ centurion pool run --pool gpu --slots 2 -- ./train.sh
 `pool run` waits for the slots, saying on stderr that it waits and behind whom,
 then runs the command line with the caller's standard streams, environment and
 directory. It writes nothing to stdout. It passes `SIGINT`, `SIGTERM`,
-`SIGHUP`, `SIGQUIT`, `SIGUSR1` and `SIGUSR2` on to the command, except those a
-terminal has already sent to it, and gives the slots back however the command
-ends. Ctrl-C while it waits leaves the line. It starts a daemon when none
+`SIGHUP`, `SIGQUIT`, `SIGUSR1` and `SIGUSR2` on to the command, and gives the
+slots back however the command ends. While `pool run` is in a terminal's
+foreground it does not pass `SIGINT`, `SIGQUIT` or `SIGHUP` on, because the
+terminal sends them to the command itself; one sent to `pool run` alone with
+`kill` is then lost, so send `SIGTERM`. Ctrl-C while it waits leaves the line. It starts a daemon when none
 serves the database.
 
 The exit status is the command's, or `128` plus the number of the signal that
@@ -75,8 +77,9 @@ mean the command could not be executed or was not found. Wrong options exit
 `2`.
 
 If the daemon goes away while the command runs, the command goes on to its end
-and `pool run` prints a warning at once: its slot is no longer counted, so
-other work of the pool may run beside it.
+and `pool run` prints a warning at once. A stopping daemon still counts the slot
+until its lease ends, up to 30 seconds; after that other work of the pool may run
+beside the command.
 
 ## A holder's own commands do not wait
 
@@ -88,10 +91,17 @@ ever if it asked for the same slot again. It doesn't: the holder names a
 at once on the holder's slots, also when it asks for more than the holder has
 (it says so). Commands run side by side under one holder share its slots.
 
-A lease counts only while its holder keeps it. A process that outlives the step
-that started it, or a copy of its environment used later, waits its turn like
-any other. A copy used while the holder still holds the slots counts as inside
-it.
+A lease taken inside another names it, so the slots of every holder above are
+found (up to 32), each only while it is kept. A lease counts only while its
+holder keeps it. A process that outlives the step that started it, or a copy of
+its environment used later, waits its turn like any other. A copy used while the
+holder still holds the slots counts as inside it.
+
+Where `<database>.leases/` cannot be written, as in a sandbox that reaches only
+the daemon's socket, the lease is in `centurion-pool-leases-<uid>/` under
+`$TMPDIR` (else `/tmp`), a directory only its user can use. Where neither can be
+written the command runs all the same, without a lease: a `pool run` of the same
+pool inside it then waits for its own holder and never ends.
 
 A step also gets `CENTURION_POOL_DATABASE`, the database of the daemon that
 runs it, because its `HOME` is its own directory. `pool` commands use it when
@@ -112,12 +122,20 @@ centurion pool list --json
 
 Each pool with its capacity, who holds its slots and who waits, and since when.
 A step is named by its run and activity, and a `pool run` by its command line,
-shortened, with what looks like a secret replaced by `…`. Don't put secrets on
-a command line all the same. `run watch` says when a step of the run waits for
+shortened. When anything on the command line looks like a secret or could
+announce one, only the program's name is shown, followed by `…`. No such check
+catches everything: don't put secrets on a command line. `run watch` says when a step of the run waits for
 a slot.
 
 ## Limits
 
+- **Do not wrap a command that waits for a run in `pool run`** when steps of the
+  run use the same pool, such as `pool run -- centurion run start NAME --wait`.
+  The step waits for the slot the wrapper holds, and waiting does not count
+  towards the run's time limits, so neither ends. A run does not borrow the
+  slot of the command that started it. `run start`, `script run` and
+  `delivery start` with `--wait` warn when they see this; `run watch` and other
+  programs do not.
 - `pool run` killed with `SIGKILL` gives its slots back while the command it
   started may still run.
 - While a command runs work in its own process (`--daemon never`, or a start

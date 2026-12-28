@@ -35,7 +35,8 @@ auto sweep(fs::path const& directory) -> void {
     if (descriptor < 0) {
       continue;
     }
-    if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
+    // Shared, so that a reader of a dead lease is not led to think it kept while it is being removed.
+    if (::flock(descriptor, LOCK_SH | LOCK_NB) == 0) {
       static_cast<void>(::unlink(entry->path().c_str()));
     }
     ::close(descriptor);
@@ -52,60 +53,144 @@ auto lower(std::string_view text) -> std::string {
   return out;
 }
 
-// Whether a name, of a variable, a flag or a header, says its value is a secret.
-auto secret_name(std::string_view name) -> bool {
-  auto const text = lower(name);
-  return std::ranges::any_of(std::array<std::string_view, 12>{"token", "secret", "passw", "passwd", "apikey", "api_key",
-                                                              "api-key", "access_key", "access-key", "private", "credential",
-                                                              "authorization"},
-                             [&](std::string_view part) { return text.contains(part); }) ||
-         text.ends_with("_key") || text.ends_with("-key");
+auto alphanumeric(char c) -> bool {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-// Whether a word is a key or token by its own shape.
-auto secret_word(std::string_view word) -> bool {
-  return std::ranges::any_of(std::array<std::string_view, 12>{"ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "sk-",
-                                                              "xoxb-", "xoxp-", "AKIA", "AIza", "eyJ"},
-                             [&](std::string_view prefix) {
-                               auto const at = word.find(prefix);
-                               return at != std::string_view::npos && word.size() - at >= prefix.size() + 8 &&
-                                      (at == 0 || std::string_view{"'\"=:,("}.contains(word[at - 1]));
-                             });
-}
-
-// One word with what looks secret replaced. @p hide_next is set when the word after it is the secret.
-auto redacted(std::string_view word, bool& hide_next) -> std::string {
-  auto const hidden = std::exchange(hide_next, false);
-  if (hidden) {
-    // `Authorization: Bearer x`: the scheme is followed by the secret.
-    auto const scheme = lower(word);
-    hide_next         = scheme.ends_with("bearer") || scheme.ends_with("basic");
-    return std::string{ellipsis};
-  }
-  if (secret_word(word)) {
-    return std::string{ellipsis};
-  }
-  if (auto const scheme = word.find("://"); scheme != std::string_view::npos) {
-    auto const host = word.find_first_of("/?#", scheme + 3);
-    auto const at   = word.substr(0, host).rfind('@');
-    if (at != std::string_view::npos && at > scheme) {
-      return std::format("{}{}{}", word.substr(0, scheme + 3), ellipsis, word.substr(at));
+// Whether a word holds a key or token recognisable by its own shape.
+auto token_in(std::string_view word) -> bool {
+  for (auto const prefix :
+       {"ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "sk-", "xoxb-", "xoxp-", "AKIA", "AIza", "eyJ"}) {
+    for (auto at = word.find(prefix); at != std::string_view::npos; at = word.find(prefix, at + 1)) {
+      if (word.size() - at >= std::string_view{prefix}.size() + 8 && (at == 0 || !alphanumeric(word[at - 1]))) {
+        return true;
+      }
     }
   }
-  if (auto const equals = word.find('='); equals != std::string_view::npos && secret_name(word.substr(0, equals))) {
-    return std::format("{}={}", word.substr(0, equals), ellipsis);
+  // A long run of characters with letters and digits is taken for one too.
+  auto length = std::size_t{0};
+  auto digits = false;
+  auto other  = false;
+  for (auto const c : word) {
+    if (alphanumeric(c) || c == '+' || c == '_' || c == '=' || c == '-') {
+      ++length;
+      digits = digits || (c >= '0' && c <= '9');
+      other  = other || !(c >= '0' && c <= '9');
+      if (length >= 32 && digits && other) {
+        return true;
+      }
+    } else {
+      length = 0;
+      digits = false;
+      other  = false;
+    }
   }
-  if (word.ends_with(':') && secret_name(word)) {
-    hide_next = true;
-    return std::string{word};
+  return false;
+}
+
+// Whether an argument holds a secret, or names one that it or a later argument may hold.
+auto suspicious(std::string_view word) -> bool {
+  auto const text = lower(word);
+  for (auto const* part : {"token", "secret", "pass", "pwd", "auth", "apikey", "api_key", "api-key", "access_key", "access-key",
+                           "_key", "-key", "key=", "credential", "bearer", "cookie"}) {
+    if (text.contains(part)) {
+      return true;
+    }
   }
-  if (auto const colon = word.find(':'); colon != std::string_view::npos && secret_name(word.substr(0, colon))) {
-    return std::format("{}:{}", word.substr(0, colon), ellipsis);
+  // A user and password in an address.
+  if (auto const scheme = word.find("://"); scheme != std::string_view::npos) {
+    auto const end = word.find_first_of("/?# ", scheme + 3);
+    if (word.substr(0, end).find('@', scheme + 3) != std::string_view::npos) {
+      return true;
+    }
   }
-  if (lower(word) == "bearer" || (word.starts_with('-') && !word.contains('=') && secret_name(word))) {
-    hide_next = true;
+  return token_in(word);
+}
+
+// Whether `-u` or `--user` is given a password with the user's name, in the argument or the one after it.
+auto gives_user_password(std::span<std::string const> words) -> bool {
+  for (auto index = std::size_t{1}; index < words.size(); ++index) {
+    auto const word = std::string_view{words[index]};
+    if (word == "-u" || word == "--user") {
+      if (index + 1 < words.size() && words[index + 1].contains(':')) {
+        return true;
+      }
+    } else if ((word.starts_with("-u") || word.starts_with("--user=")) && word.contains(':')) {
+      return true;
+    }
   }
-  return std::string{word};
+  return false;
+}
+
+// @p text with control characters as spaces and each byte that is not part of a UTF-8 character as `?`.
+auto printable(std::string_view text) -> std::string {
+  auto out   = std::string{};
+  auto index = std::size_t{0};
+  while (index < text.size()) {
+    auto const lead  = static_cast<unsigned char>(text[index]);
+    auto const size  = lead < 0x80U                     ? 1U
+                       : lead >= 0xC2U && lead <= 0xDFU ? 2U
+                       : lead >= 0xE0U && lead <= 0xEFU ? 3U
+                       : lead >= 0xF0U && lead <= 0xF4U ? 4U
+                                                        : 0U;
+    auto       whole = size != 0 && index + size <= text.size();
+    for (auto next = std::size_t{1}; whole && next < size; ++next) {
+      whole = (static_cast<unsigned char>(text[index + next]) & 0xC0U) == 0x80U;
+    }
+    if (whole && size > 1) {
+      // No overlong form, no surrogate and nothing past U+10FFFF.
+      auto const second = static_cast<unsigned char>(text[index + 1]);
+      whole = !(lead == 0xE0U && second < 0xA0U) && !(lead == 0xEDU && second > 0x9FU) && !(lead == 0xF0U && second < 0x90U) &&
+              !(lead == 0xF4U && second > 0x8FU);
+    }
+    if (!whole) {
+      out += '?';
+      ++index;
+      continue;
+    }
+    if (size == 1) {
+      out += lead < 0x20U || lead == 0x7FU ? ' ' : text[index];
+    } else {
+      out += text.substr(index, size);
+    }
+    index += size;
+  }
+  return out;
+}
+
+// Whether @p directory is a directory of this user's that no other can read or write, and not a link to one; made when
+// it is absent.
+auto private_directory(std::filesystem::path const& directory) -> bool {
+  if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST) {
+    return false;
+  }
+  struct stat info{};
+  return ::lstat(directory.c_str(), &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == ::geteuid() &&
+         (info.st_mode & 077) == 0;
+}
+
+// Writes and locks a new lease file in @p directory; its descriptor and path.
+auto write_in(std::filesystem::path const& directory, std::string_view text)
+    -> std::expected<std::pair<int, std::filesystem::path>, std::string> {
+  sweep(directory);
+  auto       random = std::random_device{};
+  auto const name   = std::format("{:08x}{:08x}{:08x}", random(), random(), random());
+  // Written and locked under another name first, so that no sweep sees it before it is kept.
+  auto const writing    = directory / (name + ".new");
+  auto const kept       = directory / (name + std::string{suffix});
+  auto const descriptor = ::open(writing.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (descriptor < 0) {
+    return std::unexpected(std::string{std::strerror(errno)});
+  }
+  if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0 ||
+      ::write(descriptor, text.data(), text.size()) != static_cast<::ssize_t>(text.size()) ||
+      std::rename(writing.c_str(), kept.c_str()) != 0) {
+    auto why = std::string{std::strerror(errno)};
+    static_cast<void>(::unlink(writing.c_str()));
+    ::close(descriptor);
+    return std::unexpected(std::move(why));
+  }
+  return std::pair{descriptor, kept};
 }
 
 } // namespace
@@ -133,35 +218,32 @@ auto lease::path() const noexcept -> std::filesystem::path const& {
 }
 
 auto lease::make(record const& what) -> std::expected<lease, std::string> {
-  auto const directory = fs::path{what.database_ + ".leases"};
-  auto const failed    = [&](std::string_view why) {
-    return std::unexpected(std::format("cannot write a pool lease in {}: {}", directory.string(), why));
-  };
-  if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST) {
-    return failed(std::strerror(errno));
-  }
-  sweep(directory);
   auto text = std::format("database {}\n", what.database_);
   for (auto const& each : what.holdings_) {
     text += std::format("pool {} {}\n", each.pool_, each.slots_);
   }
-  auto       random = std::random_device{};
-  auto const name   = std::format("{:08x}{:08x}{:08x}", random(), random(), random());
-  // Written and locked under another name first, so that no sweep sees it before it is kept.
-  auto const writing    = directory / (name + ".new");
-  auto const kept       = directory / (name + std::string{suffix});
-  auto const descriptor = ::open(writing.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (descriptor < 0) {
-    return failed(std::strerror(errno));
+  if (!what.parent_.empty()) {
+    text += std::format("parent {}\n", what.parent_);
   }
-  auto made = lease{descriptor, writing};
-  if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0 ||
-      ::write(descriptor, text.data(), text.size()) != static_cast<::ssize_t>(text.size()) ||
-      std::rename(writing.c_str(), kept.c_str()) != 0) {
-    return failed(std::strerror(errno));
+  auto const beside = fs::path{what.database_ + ".leases"};
+  auto       made   = std::expected<std::pair<int, fs::path>, std::string>{std::unexpect, "not a directory"};
+  if (::mkdir(beside.c_str(), 0700) == 0 || errno == EEXIST) {
+    made = write_in(beside, text);
   }
-  made._path = kept;
-  return made;
+  if (!made) {
+    auto const* named = std::getenv("TMPDIR");
+    auto const  temporary =
+        fs::path{named != nullptr && named[0] == '/' ? named : "/tmp"} / std::format("centurion-pool-leases-{}", ::geteuid());
+    auto instead = private_directory(temporary)
+                       ? write_in(temporary, text)
+                       : std::expected<std::pair<int, fs::path>, std::string>{std::unexpect, "not a private directory"};
+    if (!instead) {
+      return std::unexpected(std::format("cannot write a pool lease in {} ({}) or {} ({})", beside.string(), made.error(),
+                                         temporary.string(), instead.error()));
+    }
+    made = std::move(instead);
+  }
+  return lease{made->first, std::move(made->second)};
 }
 
 auto read(std::filesystem::path const& path) -> std::optional<record> {
@@ -176,8 +258,8 @@ auto read(std::filesystem::path const& path) -> std::optional<record> {
   auto        text = std::string(max_lease_bytes, '\0');
   auto        size = ::ssize_t{-1};
   // A lock that can be taken means nobody keeps the file.
-  if (::fstat(descriptor, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == ::geteuid() &&
-      ::flock(descriptor, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK) {
+  if (::fstat(descriptor, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == ::geteuid() && info.st_nlink == 1 &&
+      (info.st_mode & 022) == 0 && ::flock(descriptor, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK) {
     size = ::read(descriptor, text.data(), text.size());
   }
   ::close(descriptor);
@@ -190,6 +272,8 @@ auto read(std::filesystem::path const& path) -> std::optional<record> {
     auto const line = std::string_view{part};
     if (line.starts_with("database ")) {
       out.database_ = line.substr(9);
+    } else if (line.starts_with("parent ")) {
+      out.parent_ = line.substr(7);
     } else if (line.starts_with("pool ")) {
       auto const rest  = line.substr(5);
       auto const space = rest.find(' ');
@@ -207,30 +291,43 @@ auto read(std::filesystem::path const& path) -> std::optional<record> {
   return out;
 }
 
-auto label_of(std::span<std::string const> words) -> std::string {
-  auto joined = std::string{};
-  for (auto const& word : words) {
-    if (!joined.empty()) {
-      joined += ' ';
-    }
-    for (auto const c : word) {
-      joined += static_cast<unsigned char>(c) < 0x20U || c == 0x7F ? ' ' : c;
-    }
-  }
-  // Read word by word, so that what a shell's `-c` string holds is looked at too.
-  auto out       = std::string{};
-  auto hide_next = false;
-  for (auto const part : std::views::split(std::string_view{joined}, ' ')) {
-    auto const word = std::string_view{part};
-    if (word.empty()) {
-      continue;
-    }
-    if (!out.empty()) {
-      out += ' ';
-    }
-    out += redacted(word, hide_next);
-    if (out.size() > max_label_bytes) {
+auto holdings(fs::path const& path, std::function<bool(std::string_view)> const& of_database) -> std::vector<holding> {
+  auto out  = std::vector<holding>{};
+  auto seen = std::vector<std::string>{};
+  auto next = path.string();
+  while (!next.empty() && seen.size() < max_depth && !std::ranges::contains(seen, next)) {
+    seen.push_back(next);
+    auto const found = read(next);
+    if (!found) {
       break;
+    }
+    if (of_database(found->database_)) {
+      out.insert(out.end(), found->holdings_.begin(), found->holdings_.end());
+    }
+    next = found->parent_;
+  }
+  return out;
+}
+
+auto label_of(std::span<std::string const> words) -> std::string {
+  if (words.empty()) {
+    return {};
+  }
+  auto out = std::string{};
+  if (std::ranges::any_of(words, [](std::string const& word) { return suspicious(word); }) || gives_user_password(words)) {
+    // Which part is the secret cannot be told for every form a command line has: the program's name alone is shown.
+    auto const program = fs::path{words.front()}.filename().string();
+    out                = token_in(program) || program.contains('=') ? std::string{ellipsis} : printable(program);
+    if (words.size() > 1 && out != ellipsis) {
+      out += ' ';
+      out += ellipsis;
+    }
+  } else {
+    for (auto const& word : words) {
+      if (!out.empty()) {
+        out += ' ';
+      }
+      out += printable(word);
     }
   }
   if (out.size() > max_label_bytes) {

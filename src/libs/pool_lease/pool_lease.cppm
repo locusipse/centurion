@@ -6,7 +6,11 @@
 /// such a pool reads the file and uses the holder's slots instead of waiting for them, which it would do for ever. The
 /// lock is what makes the name safe to pass on: the file of a holder that ended, or was killed, is not locked, so a
 /// process that outlived it, or a copy of its environment kept for later, waits its turn like any other. A copy of the
-/// environment used while the holder still holds the slots counts as inside it.
+/// environment used while the holder still holds the slots counts as inside it. A lease taken inside another names it,
+/// so that the slots of every holder above are still found.
+///
+/// A lease lies in `<database>.leases/`, or, where that cannot be written, as in a sandbox, in a directory of the
+/// user's own under `$TMPDIR` (else `/tmp`).
 export module centurion.pool_lease;
 
 import std;
@@ -33,7 +37,11 @@ export struct holding {
 export struct record {
   std::string          database_; ///< The engine database, absolute, whose pools the slots are of.
   std::vector<holding> holdings_; ///< What is held.
+  std::string          parent_{}; ///< The lease this one was taken under; empty for none.
 };
+
+/// The most leases followed from one to the ones it was taken under.
+export inline constexpr std::size_t max_depth = 32;
 
 /// A lease this process keeps: the file is locked until the object goes, and is then removed. Move-only.
 export class lease {
@@ -52,8 +60,8 @@ public:
   /// Removes the file and drops the lock.
   ~lease();
 
-  /// Writes a lease file for @p what in `<database>.leases/`, and removes the files there that no holder keeps.
-  /// @param what The database and the slots.
+  /// Writes a lease file for @p what, and removes the files beside it that no holder keeps.
+  /// @param what The database, the slots and the lease it is taken under.
   /// @return The lease, or why it could not be written.
   [[nodiscard]] static auto make(record const& what) -> std::expected<lease, std::string>;
 
@@ -67,8 +75,16 @@ public:
 
 /// Reads a lease file that a live holder keeps.
 /// @param path The file.
-/// @return What it says; none when there is no such file, no process keeps it locked or it is not a lease.
+/// @return What it says; none when there is no such file, no process keeps it locked, it is not this user's alone to
+///         write or it is not a lease.
 export [[nodiscard]] auto read(std::filesystem::path const& path) -> std::optional<record>;
+
+/// The slots held by the lease at @p path and by those it was taken under, as far as each is still kept.
+/// @param path The nearest lease.
+/// @param of_database Whether a lease's database is the one asked about.
+/// @return The holdings of that database, the nearest holder's first.
+export [[nodiscard]] auto holdings(std::filesystem::path const& path, std::function<bool(std::string_view)> const& of_database)
+    -> std::vector<holding>;
 
 /// What a step of a run is given: the variables to add to its commands, and the lease that lives as long as the call.
 export struct step {
@@ -76,15 +92,16 @@ export struct step {
   std::shared_ptr<lease>                           lease_;       ///< None for a step that holds no slot.
 };
 
-/// Gives a step what it needs, by the id of its activity. A capability that runs commands calls it for each call.
-export using provider = std::function<std::expected<step, std::string>(std::string_view activity_id)>;
+/// Gives a step what it needs, by the id of its activity. A capability that runs commands calls it for each call. It
+/// never stops the call: what cannot be found out or written is left out.
+export using provider = std::function<step(std::string_view activity_id)>;
 
 /// The most bytes of a label.
 export inline constexpr std::size_t max_label_bytes = 160;
 
 /// The label of a command that holds or waits for slots outside a run, which `pool list` shows to whoever reads it: its
-/// words joined, without control characters, with what looks like a secret replaced by `…`, and cut to
-/// `max_label_bytes`.
+/// words joined, with control characters and bytes that are not UTF-8 replaced, and cut to `max_label_bytes`. When
+/// anything in it looks like a secret or could announce one, only the program's name is kept, followed by `…`.
 /// @param words The command line. Nothing in it is expanded.
 /// @return The label.
 export [[nodiscard]] auto label_of(std::span<std::string const> words) -> std::string;

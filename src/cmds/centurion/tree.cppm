@@ -350,7 +350,7 @@ consteval auto delivery() -> subtree {
 consteval auto pool_run() -> subtree {
   return leaf("run",
               "run a command line with slots of a pool: pool run [options] -- <command line>. It waits for its turn, and "
-              "starts a daemon when none serves",
+              "starts a daemon when none serves. Don't wrap a command that waits for a run whose steps use the pool",
               text("--pool", "the pool (default: heavy)"), number("--slots", "how many of its slots", "1"));
 }
 

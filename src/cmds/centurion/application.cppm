@@ -193,6 +193,11 @@ struct pool_run_arguments {
   int*                            status_{}; ///< Where the command leaves the status the process ends with.
 };
 
+/// Warns, before a command waits for a run, that it holds slots of pools on the run's database: a step of the run that
+/// uses such a pool waits for them, and they are not given back before the run ends.
+/// @param invocation The context.
+auto warn_waiting_in_holder(engine::commands::context& invocation) -> void;
+
 /// `terminal list`.
 struct terminal_list_arguments {
   std::optional<std::string_view> target_; ///< The socket or the directory of evidence.

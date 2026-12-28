@@ -414,6 +414,9 @@ template <typename Arguments> struct holding_work {
 
   static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
     namespace handlers = engine::commands::handlers;
+    if (arguments.wait_) {
+      warn_waiting_in_holder(invocation);
+    }
     if (handlers::through_daemon(invocation, arguments.local_)) {
       return command_(invocation, arguments);
     }

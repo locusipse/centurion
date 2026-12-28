@@ -187,11 +187,7 @@ public:
     // The slots of the host's pools the step holds, for the commands the call runs; the lease ends with the call.
     auto pools = pool_lease::step{};
     if (_settings.pools_) {
-      auto found = _settings.pools_(context.activity_id_);
-      if (!found) {
-        co_return centurion::capability::refuse("agent_input_refused", found.error());
-      }
-      pools              = std::move(*found);
+      pools              = _settings.pools_(context.activity_id_);
       where.environment_ = pools.environment_;
     }
     auto const began = std::chrono::steady_clock::now();

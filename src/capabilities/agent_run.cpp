@@ -1347,7 +1347,9 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
   auto paths = codex_profile_paths(*codex, *tmpdir, tree->git_dir_);
   for (auto const& [name, value] : where.environment_) {
     if (name == pool_lease::lease_variable) {
-      paths.pool_leases_ = std::filesystem::path{value}.parent_path();
+      // The profile names real paths.
+      auto const directory = std::filesystem::path{value}.parent_path();
+      paths.pool_leases_   = real(directory).value_or(directory);
     }
   }
 

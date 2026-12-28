@@ -560,26 +560,28 @@ auto step_database(std::span<char const* const> argv) -> std::optional<std::stri
 }
 
 // Gives each call of a step the variables its commands need to take part in the pools of @p database: its name, and, for
-// a step that holds slots, a lease of them.
+// a step that holds slots, a lease of them. A call is never failed for them: one whose lease cannot be had goes on
+// without, with a warning in the daemon's log.
 auto pool_provider(std::filesystem::path const& database) -> pool_lease::provider {
   if (database == ":memory:") {
     return {};
   }
-  return [path = std::filesystem::absolute(database).lexically_normal()](
-             std::string_view activity_id) -> std::expected<pool_lease::step, std::string> {
-    auto const failed = [](std::string_view why) {
-      return std::unexpected(std::format("cannot read the pools this step holds: {}", why));
+  return [path = std::filesystem::absolute(database).lexically_normal()](std::string_view activity_id) -> pool_lease::step {
+    auto out           = pool_lease::step{};
+    out.environment_   = {{std::string{pool_lease::database_variable}, path.string()}};
+    auto const without = [](std::string_view why) {
+      daemon_log.warn("a step has no pool lease", {engine::log::field::local("reason", why)});
     };
-    auto out         = pool_lease::step{};
-    out.environment_ = {{std::string{pool_lease::database_variable}, path.string()}};
-    auto opened      = engine::store::database::open({.path_ = path, .create_ = false});
+    auto opened = engine::store::database::open({.path_ = path, .create_ = false});
     if (!opened) {
-      return failed(opened.error().message());
+      without(opened.error().message());
+      return out;
     }
     auto const now   = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
     auto       pools = engine::store::pool_repository{*opened}.list(now);
     if (!pools) {
-      return failed(pools.error().message());
+      without(pools.error().message());
+      return out;
     }
     auto what = pool_lease::record{.database_ = path.string(), .holdings_ = {}};
     for (auto const& pool : *pools) {
@@ -596,7 +598,8 @@ auto pool_provider(std::filesystem::path const& database) -> pool_lease::provide
     if (!what.holdings_.empty()) {
       auto made = pool_lease::lease::make(what);
       if (!made) {
-        return std::unexpected(std::move(made.error()));
+        without(made.error());
+        return out;
       }
       out.environment_.emplace_back(std::string{pool_lease::lease_variable}, made->path().string());
       out.lease_ = std::make_shared<pool_lease::lease>(std::move(*made));

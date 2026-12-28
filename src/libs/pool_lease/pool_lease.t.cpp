@@ -1,6 +1,9 @@
 // What a lease lets its holder's commands do, and what a label hides.
 #include <catch2/catch_test_macros.hpp>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 import std;
@@ -64,15 +67,84 @@ TEST_CASE("a lease is read only while its holder keeps it", "[pool-lease]") {
   }
 }
 
-TEST_CASE("a label shows the command line without what looks secret", "[pool-lease][label]") {
+TEST_CASE("the leases a lease was taken under are followed while each is kept", "[pool-lease]") {
+  auto const dir      = temporary{};
+  auto const database = (dir.path() / "c.db").string();
+  auto const ours     = [&](std::string_view named) { return named == database; };
+  auto       outer    = pool_lease::lease::make({.database_ = database, .holdings_ = {{"heavy", 1}}});
+  REQUIRE(outer.has_value());
+  auto middle =
+      pool_lease::lease::make({.database_ = database + "-other", .holdings_ = {{"heavy", 9}}, .parent_ = outer->path().string()});
+  REQUIRE(middle.has_value());
+  auto inner = pool_lease::lease::make({.database_ = database, .holdings_ = {{"gpu", 1}}, .parent_ = middle->path().string()});
+  REQUIRE(inner.has_value());
+  CHECK(pool_lease::holdings(inner->path(), ours) == std::vector<pool_lease::holding>{{"gpu", 1}, {"heavy", 1}});
+  outer->end();
+  CHECK(pool_lease::holdings(inner->path(), ours) == std::vector<pool_lease::holding>{{"gpu", 1}});
+
+  // A lease that names itself ends the walk.
+  auto const loop       = dir.path() / "c.db.leases" / "loop.lease";
+  auto const text       = std::format("database {}\npool heavy 1\nparent {}\n", database, loop.string());
+  auto const descriptor = ::open(loop.c_str(), O_WRONLY | O_CREAT, 0600);
+  REQUIRE(descriptor >= 0);
+  REQUIRE(::write(descriptor, text.data(), text.size()) == static_cast<::ssize_t>(text.size()));
+  REQUIRE(::flock(descriptor, LOCK_EX) == 0);
+  CHECK(pool_lease::holdings(loop, ours).size() == 1);
+  // Another user could have written this one.
+  REQUIRE(::fchmod(descriptor, 0666) == 0);
+  CHECK(pool_lease::holdings(loop, ours).empty());
+  ::close(descriptor);
+}
+
+TEST_CASE("where the database's directory cannot be written, the lease is in a private temporary one", "[pool-lease]") {
+  auto const dir      = temporary{};
+  auto const database = (dir.path() / "c.db").string();
+  // A file in the directory's place, as a sandbox that denies the write.
+  {
+    std::ofstream{database + ".leases"} << "";
+  }
+  auto const  other    = temporary{};
+  auto const* previous = std::getenv("TMPDIR");
+  auto const  restore  = previous == nullptr ? std::optional<std::string>{} : std::optional<std::string>{previous};
+  ::setenv("TMPDIR", other.path().c_str(), 1);
+  auto const what = pool_lease::record{.database_ = database, .holdings_ = {{"heavy", 1}}};
+  auto const own  = other.path() / std::format("centurion-pool-leases-{}", ::geteuid());
+  {
+    auto const held = pool_lease::lease::make(what);
+    REQUIRE(held.has_value());
+    CHECK(held->path().parent_path() == own);
+    CHECK(pool_lease::read(held->path()).has_value());
+    CHECK((fs::status(own).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+  }
+  // One that others can write, or a link, is not used.
+  fs::permissions(own, fs::perms::all);
+  CHECK_FALSE(pool_lease::lease::make(what).has_value());
+  fs::remove_all(own);
+  fs::create_directory_symlink(dir.path(), own);
+  CHECK_FALSE(pool_lease::lease::make(what).has_value());
+  restore ? ::setenv("TMPDIR", restore->c_str(), 1) : ::unsetenv("TMPDIR");
+}
+
+TEST_CASE("a label shows a command line only when nothing in it looks secret", "[pool-lease][label]") {
   CHECK(label({"make", "test-all"}) == "make test-all");
   CHECK(label({"make", "-C", "$HOME/x", "line\nbreak"}) == "make -C $HOME/x line break");
-  CHECK(label({"env", "GITHUB_TOKEN=abc123", "make"}) == "env GITHUB_TOKEN=… make");
-  CHECK(label({"deploy", "--api-key", "abc", "--password=xyz"}) == "deploy --api-key … --password=…");
-  CHECK(label({"curl", "-H", "Authorization: Bearer abc.def", "https://me:pw@host/x"}) ==
-        "curl -H Authorization: … … https://…@host/x");
-  CHECK(label({"sh", "-c", "API_SECRET=1 ./build ghp_0123456789abcdef"}) == "sh -c API_SECRET=… ./build …");
-  CHECK(label({"ask-build", "task-runner"}) == "ask-build task-runner");
+  CHECK(label({"docker", "run", "-u", "1000", "image"}) == "docker run -u 1000 image");
+  CHECK(label({"printf", "a\xff\xc3"
+                         "b \xc3\xa9"}) == "printf a??b \xc3\xa9");
+  CHECK(label({"/usr/bin/deploy", "--password", "my secret phrase"}) == "deploy …");
+  CHECK(label({"curl", "-H", "Authorization: token 0123456789abcdef", "https://host/x"}) == "curl …");
+  CHECK(label({"curl", "-H", "Authorization:Bearer zzz111"}) == "curl …");
+  CHECK(label({"sh", "-c", "export TOKEN=\"aa bb\""}) == "sh …");
+  CHECK(label({"login", "--pass", "hunter2"}) == "login …");
+  CHECK(label({"curl", "-u", "bob:pw1"}) == "curl …");
+  CHECK(label({"curl", "-ubob:pw1"}) == "curl …");
+  CHECK(label({"env", "AUTH=abcd", "make"}) == "env …");
+  CHECK(label({"env", "GITHUB_TOKEN=abc123", "make"}) == "env …");
+  CHECK(label({"deploy", "--api-key", "abc"}) == "deploy …");
+  CHECK(label({"git", "clone", "https://me:pw@host/x"}) == "git …");
+  CHECK(label({"sh", "-c", "./build ghp_0123456789abcdef"}) == "sh …");
+  CHECK(label({"run", "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg=="}) == "run …");
+  CHECK(label({"mysql-password-reset"}) == "mysql-password-reset");
   auto const long_one = label({std::string(400, 'a')});
   CHECK(long_one.size() <= pool_lease::max_label_bytes);
   CHECK(long_one.ends_with("…"));

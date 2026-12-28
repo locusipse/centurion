@@ -180,15 +180,16 @@ public:
     return made;
   }
 
-  // Installs a bundle of its own name and script, with no grant.
-  [[nodiscard]] auto install_script(std::string const& name, std::string_view script) const -> std::pair<int, std::string> {
+  // Installs a bundle of its own name and script, with no grant unless @p grants names them.
+  [[nodiscard]] auto install_script(std::string const& name, std::string_view script, std::string_view grants = "") const
+      -> std::pair<int, std::string> {
     auto const bundle = _root / name;
     fs::create_directories(bundle);
     spill(bundle / "bundle.json", std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua",
 "lua_version":"5.5","engine_version":"lua-5.5-v12","pools":{{"heavy":1}},
 "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
-"authorized_principals":["local"],"grants":[]}})",
-                                              name));
+"authorized_principals":["local"],"grants":[{}]}})",
+                                              name, grants));
     spill(bundle / "main.lua", script);
     return cli({"bundle", "install", bundle.string()});
   }
@@ -249,6 +250,37 @@ return workflow.complete(json.encode({ output = result.stdout.text .. result.std
     auto       found = std::smatch{};
     auto const id    = std::regex{"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"};
     REQUIRE(std::regex_search(text, found, id));
+    return found.str();
+  }
+
+  // Makes the work directory a git repository, as the agent's and the read capability's grants need.
+  auto make_repository() const -> void {
+    auto const command = std::format("cd '{}' && git init -q -b main && git add -A && git -c user.name=t "
+                                     "-c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init",
+                                     work().string());
+    REQUIRE(std::system(command.c_str()) == 0);
+  }
+
+  // A `claude` that is the shared fake, logging its calls to the returned file.
+  [[nodiscard]] auto fake_claude() const -> std::pair<fs::path, fs::path> {
+    auto const script = _root / "claude";
+    auto const log    = _root / "claude.log";
+    spill(script, std::format("#!/bin/sh\nFAKE_CLAUDE_LOG='{}' exec '{}' \"$@\"\n", log.string(), CENTURION_FAKE_CLAUDE));
+    fs::permissions(script, fs::perms::owner_all);
+    return {script, log};
+  }
+
+  [[nodiscard]] auto root() const -> fs::path const& {
+    return _root;
+  }
+
+  // The id in a `run start --json` answer.
+  [[nodiscard]] auto started(std::string const& workflow, std::string const& input = "{}") const -> std::string {
+    auto const [code, text] = cli({"--json", "run", "start", workflow, "--input", input});
+    INFO(text);
+    REQUIRE(code == 0);
+    auto found = std::smatch{};
+    REQUIRE(std::regex_search(text, found, std::regex{"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}));
     return found.str();
   }
 
@@ -437,3 +469,141 @@ TEST_CASE("a workflow installed from a workflow folder keeps its manifest's pool
   INFO(shown);
   CHECK(shown.contains("\"completed\""));
 }
+
+TEST_CASE("a pool run inside a pool run of another pool still uses the slots its outer holder has", "[pool][e2e]") {
+  auto const at = home{};
+  spill(at.root() / "h" / "config.toml", "[pools]\ngpu = 1\n");
+  auto const out = at.spawn({"pool", "run", "--", CENTURION_BIN, "pool", "run", "--pool", "gpu", "--", CENTURION_BIN, "pool",
+                             "run", "--", "echo", "inner"});
+  CHECK(finish(out.child_) == 0);
+  CHECK(slurp(out.out_) == "inner\n");
+
+  at.install();
+  auto const run = at.start(
+      "a", true,
+      {CENTURION_BIN, "pool", "run", "--pool", "gpu", "--", CENTURION_BIN, "pool", "run", "--", "echo", "from-the-step"});
+  auto const shown = at.ended(run);
+  INFO(shown);
+  CHECK(shown.contains("\"completed\""));
+  CHECK(shown.contains("from-the-step"));
+}
+
+TEST_CASE("pool run runs its command where the lease cannot be written beside the database", "[pool][e2e]") {
+  auto const at = home{};
+  // A file in the directory's place, as a sandbox that denies the write.
+  spill(at.database().string() + ".leases", "");
+  fs::create_directory(at.root() / "tmp");
+  {
+    auto const temporary = variable{"TMPDIR", (at.root() / "tmp").string()};
+    auto const nested    = at.spawn({"pool", "run", "--", CENTURION_BIN, "pool", "run", "--", "echo", "inner"});
+    CHECK(finish(nested.child_) == 0);
+    CHECK(slurp(nested.out_) == "inner\n");
+
+    at.install();
+    auto const run   = at.start("a", true, {CENTURION_BIN, "pool", "run", "--", "echo", "from-the-step"});
+    auto const shown = at.ended(run);
+    INFO(shown);
+    CHECK(shown.contains("from-the-step"));
+  }
+  // With nowhere at all, the command still runs.
+  auto const nowhere = variable{"TMPDIR", at.database().string() + ".leases"};
+  auto const ran     = at.spawn({"pool", "run", "--", "echo", "ran"});
+  CHECK(finish(ran.child_) == 0);
+  CHECK(slurp(ran.out_) == "ran\n");
+  CHECK(slurp(ran.err_).contains("warning: cannot write a pool lease"));
+}
+
+TEST_CASE("waiting for a run from inside a holder of a pool warns at once", "[pool][e2e]") {
+  auto const at = home{};
+  at.install();
+  auto const ran = at.spawn({"pool", "run", "--", CENTURION_BIN, "run", "start", "pooled", "--input",
+                             R"({"tag":"a","heavy":false,"argv":["true"]})", "--wait", "--timeout", "60"});
+  CHECK(finish(ran.child_) == 0);
+  CHECK(slurp(ran.err_).contains("warning: this waits for a run while holding pool heavy"));
+  auto const outside = at.spawn(
+      {"run", "start", "pooled", "--input", R"({"tag":"b","heavy":false,"argv":["true"]})", "--wait", "--timeout", "60"});
+  CHECK(finish(outside.child_) == 0);
+  CHECK_FALSE(slurp(outside.err_).contains("warning: this waits"));
+}
+
+TEST_CASE("wf.model and wf.tool_loop take `uses`", "[pool][e2e]") {
+  auto const at     = home{};
+  auto const script = [](std::string_view call) {
+    return std::format(R"(local wf = require("centurion.workflow")
+local request = {{ vendor = "claude", model = "haiku", effort = "low", deadline_ms = 60000, max_budget_usd = 0.1,
+  uses = {{ heavy = 1 }}, messages = {{ {{ role = "user", content = {{ {{ type = "text", text = "hello" }} }} }} }} }}
+{}
+return workflow.complete(json.encode({{}}))
+)",
+                       call);
+  };
+  REQUIRE(at.install_script("models", script("wf.model(request)")).first == 0);
+  REQUIRE(at.install_script("loops", script("wf.tool_loop(request)")).first == 0);
+  auto const holder = at.spawn({"pool", "run", "--", "sh", at.work().string() + "/hold.sh", at.work().string() + "/a.go"});
+  CHECK(eventually([&] { return at.cli({"pool", "list"}).second.contains("1 of 1"); }));
+  auto const first  = at.started("models");
+  auto const second = at.started("loops");
+  for (auto const& run : {first, second}) {
+    CHECK(eventually([&] { return at.cli({"pool", "list", "--json"}).second.contains(run); }));
+  }
+  at.release("a");
+  CHECK(finish(holder.child_) == 0);
+  // They hold no grant, so they fail once they run.
+  CHECK(at.ended(first).contains("\"failed\""));
+  CHECK(at.ended(second).contains("\"failed\""));
+}
+
+#ifdef CENTURION_IMPULSOR_SESSION
+
+TEST_CASE("an agent call is given its step's lease, and a tool of wf.tool takes its `uses`", "[pool][e2e]") {
+  auto const at = home{};
+  spill(at.work() / "README.md", "Teal is the colour.\n");
+  at.make_repository();
+  auto const [claude, log] = at.fake_claude();
+  auto const program       = variable{"CENTURION_CLAUDE", claude.string()};
+  auto const worktrees     = variable{"CENTURION_WORKTREES", (at.root() / "worktrees").string()};
+  auto const repository    = std::format(R"("{}")", at.work().string());
+
+  REQUIRE(
+      at.install_script(
+            "agent", R"(local wf = require("centurion.workflow")
+local answer, reply = wf.agent("ok-text", { model = "haiku", effort = "low", max_budget_usd = 0.5, deadline_ms = 60000,
+  uses = { heavy = 1 } })
+return workflow.complete(json.encode({ outcome = reply.outcome }))
+)",
+            std::format(R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
+                        R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}})",
+                        repository))
+          .first == 0);
+  auto const agent = at.ended(at.started("agent"));
+  INFO(agent);
+  CHECK(agent.contains("\"completed\""));
+  auto const logged = slurp(log);
+  CHECK(logged.contains("CENTURION_POOL_LEASE=" + at.database().string() + ".leases/"));
+  CHECK(logged.contains("CENTURION_POOL_DATABASE=" + at.database().string()));
+
+  REQUIRE(at.install_script(
+                "tooled", R"(local wf = require("centurion.workflow")
+local read = wf.tool({ name = "read_file", description = "reads a file", activity = "centurion.read_file@1",
+  input_schema = wf.tools.read_file.input_schema, uses = { heavy = 1 } })
+wf.tool_loop({ vendor = "claude", model = "sonnet", effort = "low", deadline_ms = 60000, max_budget_usd = 0.4,
+  messages = { { role = "user", content = { { type = "text", text = "Read it. @turn:turn-read" } } } },
+  tools = { read } }, { max_turns = 1 })
+return workflow.complete(json.encode({}))
+)",
+                std::format(R"({{"capability":"turn.call","limits":{{"vendors":["claude"],"models":{{"claude":["sonnet"]}},)"
+                            R"("efforts":{{"claude":["low"]}},"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
+                            R"({{"capability":"workspace.read","limits":{{"repository":{}}}}})",
+                            repository))
+              .first == 0);
+  auto const holder = at.spawn({"pool", "run", "--", "sh", at.work().string() + "/hold.sh", at.work().string() + "/a.go"});
+  CHECK(eventually([&] { return at.cli({"pool", "list"}).second.contains("1 of 1"); }));
+  // The turn states nothing and runs; the tool the model asks for waits for its slot.
+  auto const run = at.started("tooled");
+  CHECK(eventually([&] { return at.cli({"pool", "list", "--json"}).second.contains(run); }));
+  at.release("a");
+  CHECK(finish(holder.child_) == 0);
+  static_cast<void>(at.ended(run));
+}
+
+#endif

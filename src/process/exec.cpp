@@ -377,13 +377,10 @@ class exec_runner {
     auto lease = std::shared_ptr<pool_lease::lease>{};
     if (_settings.pools_) {
       auto step = _settings.pools_(context.activity_id_);
-      if (!step) {
-        return std::unexpected(centurion::capability::failure("pool_unavailable", std::move(step.error())));
-      }
-      for (auto& [name, value] : step->environment_) {
+      for (auto& [name, value] : step.environment_) {
         environment.push_back({.name_ = std::move(name), .value_ = std::move(value)});
       }
-      lease = std::move(step->lease_);
+      lease = std::move(step.lease_);
     }
     auto const descriptor = cwd->get();
     return prepared{.request_ = sup::request{.executable_   = std::move(*executable),

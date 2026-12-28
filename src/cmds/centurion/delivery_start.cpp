@@ -172,6 +172,9 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   if (auto refused = handlers::refuse_local(invocation, args.local_)) {
     return *refused;
   }
+  if (args.wait_) {
+    warn_waiting_in_holder(invocation);
+  }
   // Before the choices are checked, which reads the installed bundle's grants.
   if (auto refused = load_named_workflow(invocation, args.bundle_)) {
     return *refused;

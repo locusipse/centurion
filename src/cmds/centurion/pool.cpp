@@ -96,18 +96,19 @@ auto same_database(fs::path const& left, fs::path const& right) -> bool {
   return !error && one == two;
 }
 
-// The slots of @p pool the process's starter holds, by a lease that is still kept and is of this database.
-auto inherited(fs::path const& database, std::string_view pool) -> std::optional<std::uint32_t> {
+// The lease this process's starter names, if any.
+auto named_lease() -> std::string {
   auto const* named = std::getenv(std::string{pool_lease::lease_variable}.c_str());
-  if (named == nullptr || *named == '\0') {
-    return std::nullopt;
+  return named == nullptr ? std::string{} : std::string{named};
+}
+
+// What the holders above this process hold of @p database's pools, by the leases that are still kept.
+auto inherited(fs::path const& database) -> std::vector<pool_lease::holding> {
+  auto const named = named_lease();
+  if (named.empty()) {
+    return {};
   }
-  auto const found = pool_lease::read(named);
-  if (!found || !same_database(found->database_, database)) {
-    return std::nullopt;
-  }
-  auto const held = std::ranges::find(found->holdings_, pool, &pool_lease::holding::pool_);
-  return held == found->holdings_.end() ? std::nullopt : std::optional{held->slots_};
+  return pool_lease::holdings(named, [&](std::string_view of) { return same_database(of, database); });
 }
 
 // Runs the command line with this process's environment, @p lease named in it, and waits for it, calling @p between now
@@ -214,6 +215,11 @@ auto reach_daemon(engine::commands::context& invocation, bool in_step) -> std::e
     return std::unexpected(std::format("no daemon serves {}{}: {}", database.string(),
                                        join ? ", and this command starts none" : "", found.error().message()));
   }
+  if (!std::ranges::contains(found->welcome().ops_, std::string{"pool.acquire"})) {
+    return std::unexpected(std::format("the daemon that serves {} is older than this command and has no pools: stop it with "
+                                       "`centurion serve stop`",
+                                       database.string()));
+  }
   return std::move(*found);
 }
 
@@ -318,6 +324,24 @@ auto take(engine::commands::context& invocation, bool in_step, std::string_view 
 
 } // namespace
 
+/// Warns that a command that waits for a run holds slots of pools.
+/// @param invocation The context.
+auto warn_waiting_in_holder(engine::commands::context& invocation) -> void {
+  auto       error    = std::error_code{};
+  auto const database = fs::absolute(invocation.options_.database_.path_, error).lexically_normal();
+  auto       pools    = std::vector<std::string>{};
+  for (auto const& held : inherited(database)) {
+    if (!std::ranges::contains(pools, held.pool_)) {
+      pools.push_back(held.pool_);
+    }
+  }
+  for (auto const& pool : pools) {
+    say(invocation, std::format("warning: this waits for a run while holding pool {}; a step of the run that uses the pool "
+                                "waits for that slot, and neither ends",
+                                pool));
+  }
+}
+
 /// Runs `pool run`. The status the process ends with is left in `args.status_`.
 /// @param invocation The context.
 /// @param args The command's values.
@@ -343,10 +367,11 @@ auto pool_run(engine::commands::context& invocation, pool_run_arguments const& a
   auto const  in_step  = step != nullptr && same_database(step, database);
 
   // Inside a holder of the pool's slots, asking again would wait for them for ever.
-  if (auto const held = inherited(database, pool)) {
-    if (*held < count) {
-      say(invocation,
-          std::format("this runs with the {} of pool {} that its starter holds, not the {} asked for", *held, pool, count));
+  auto const above = inherited(database);
+  if (auto const held = std::ranges::find(above, pool, &pool_lease::holding::pool_); held != above.end()) {
+    if (held->slots_ < count) {
+      say(invocation, std::format("this runs with the {} of pool {} that its starter holds, not the {} asked for", held->slots_,
+                                  pool, count));
     }
     *args.status_ = run_command(invocation, *args.command_, std::nullopt, [] {});
     return exit_code::ok;
@@ -358,16 +383,21 @@ auto pool_run(engine::commands::context& invocation, pool_run_arguments const& a
     *args.status_ = status_no_slot;
     return exit_code::ok;
   }
-  auto lease =
-      pool_lease::lease::make({.database_ = database.string(), .holdings_ = {{.pool_ = std::string{pool}, .slots_ = count}}});
-  if (!lease) {
-    say(invocation, std::format("{}; the command was not run", lease.error()));
-    *args.status_ = status_no_slot;
-    return exit_code::ok;
+  auto const parent  = named_lease();
+  auto       lease   = pool_lease::lease::make({.database_ = database.string(),
+                                                .holdings_ = {{.pool_ = std::string{pool}, .slots_ = count}},
+                                                .parent_   = pool_lease::read(parent) ? parent : std::string{}});
+  auto       written = std::optional<fs::path>{};
+  if (lease) {
+    written = lease->path();
+  } else {
+    // The lease only spares a `pool run` inside the command from waiting for these slots: the command runs without it.
+    say(invocation,
+        std::format("warning: {}; a pool run of pool {} inside this command would wait for ever", lease.error(), pool));
   }
   auto held     = true;
   auto asked    = std::chrono::steady_clock::now();
-  *args.status_ = run_command(invocation, *args.command_, lease->path(), [&] {
+  *args.status_ = run_command(invocation, *args.command_, written, [&] {
     if (!held || std::chrono::steady_clock::now() - asked < held_poll) {
       return;
     }
@@ -376,7 +406,9 @@ auto pool_run(engine::commands::context& invocation, pool_run_arguments const& a
     // A daemon that is slow to answer still holds the request.
     if ((!answer && answer.error().code() != client::error_code::timeout) || (answer && !answer->contains("\"held\""))) {
       held = false;
-      lease->end();
+      if (lease) {
+        lease->end();
+      }
       say(invocation,
           std::format("warning: the slot of pool {} is lost ({}); the command goes on, and other work of the pool "
                       "may run beside it",
