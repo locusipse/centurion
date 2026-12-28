@@ -21,6 +21,7 @@ namespace centurion::cmd::centurion {
 
 /// @cond implementation
 auto terminal_list(engine::commands::context& invocation, terminal_list_arguments const& args) -> engine::commands::exit_code;
+auto pool_run(engine::commands::context& invocation, pool_run_arguments const& args) -> engine::commands::exit_code;
 auto terminal_attach(engine::commands::context& invocation, terminal_attach_arguments const& args) -> engine::commands::exit_code;
 auto colours_inspect(engine::commands::context& invocation, colours_inspect_arguments const& args) -> engine::commands::exit_code;
 auto colours_preflight(engine::commands::context& invocation, colours_preflight_arguments const& args)
@@ -403,21 +404,26 @@ auto tool_entries(cmd::session& host) {
   };
 }
 
-// The engine's in-process starts that wait (`run start --wait` and `script run --wait`) run the database's work here
-// until their run settles: each holds the work lock first, as `delivery start --wait` does, so it runs no other process's
-// calls and no other process runs, then stops, its calls. The engine's command is called unchanged once the lock is held.
+// The engine's starts that run in this process set the machine's pools on the database, as a daemon does, so that a
+// bundle that names one can start. Those that wait (`run start --wait` and `script run --wait`) run the database's work
+// here until their run settles: each holds the work lock first, as `delivery start --wait` does, so it runs no other
+// process's calls and no other process runs, then stops, its calls. The engine's command is called unchanged.
 template <typename Arguments> struct holding_work {
   static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
   static inline std::string_view holder_{};
 
   static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
     namespace handlers = engine::commands::handlers;
-    if (!arguments.wait_ || handlers::through_daemon(invocation, arguments.local_)) {
+    if (handlers::through_daemon(invocation, arguments.local_)) {
       return command_(invocation, arguments);
     }
     // A daemon that serves the database refuses --local with its own message, before the lock is tried.
     if (auto refused = handlers::refuse_local(invocation, arguments.local_)) {
       return *refused;
+    }
+    invocation.options_.pools_ = daemon::configured_pools();
+    if (!arguments.wait_) {
+      return command_(invocation, arguments);
     }
     auto const work = daemon::work_lock::take(invocation.options_.database_.path_, holder_);
     if (!work) {
@@ -516,6 +522,41 @@ auto names_daemon(std::span<char const* const> argv) -> bool {
   return false;
 }
 
+// Takes the command line of `pool run` off @p words: what follows `--` is run as it is, and the tree never sees it.
+auto cut_command(std::vector<char const*>& words) -> std::vector<std::string> {
+  auto index = std::size_t{1};
+  while (index < words.size()) {
+    auto const word = std::string_view{words[index]};
+    if (word == "--database" || word == "--principal" || word == "--daemon" || word == "--daemon-wait") {
+      index += 2;
+    } else if (word.starts_with("--") && word != "--") {
+      ++index;
+    } else {
+      break;
+    }
+  }
+  if (index + 1 >= words.size() || std::string_view{words[index]} != "pool" || std::string_view{words[index + 1]} != "run") {
+    return {};
+  }
+  auto const dashes = std::ranges::find(words.begin() + static_cast<std::ptrdiff_t>(index), words.end(), std::string_view{"--"},
+                                        [](char const* word) { return std::string_view{word}; });
+  if (dashes == words.end()) {
+    return {};
+  }
+  auto command = std::vector<std::string>(dashes + 1, words.end());
+  words.erase(dashes, words.end());
+  return command;
+}
+
+auto pool_run_entry(cmd::session& host, std::vector<std::string> const& command, int& status) {
+  return std::tuple{etcli::on<"pool run">(cmd::handle(host, &pool_run, [&command, &status](auto const& call) {
+    return pool_run_arguments{.pool_    = some(cmd::given<"--pool">(call), cmd::field<"--pool">(call)),
+                              .slots_   = cmd::field<"--slots">(call),
+                              .command_ = &command,
+                              .status_  = &status};
+  }))};
+}
+
 } // namespace
 
 application::application(engine::runtime::runtime_options base, engine::commands::daemon_mode mode)
@@ -533,12 +574,16 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   if (_mode != cmd::daemon_mode::automatic && !words.empty() && !names_daemon(argv)) {
     words.insert(words.begin() + 1, {"--daemon", cmd::daemon_mode_name(_mode).data()});
   }
-  auto const table =
-      cmd::handlers_of<tree>(etcli::on<"">(cmd::group(host)), cmd::db_entries(host), cmd::bundle_entries(host),
-                             hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
-                             load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
-                             daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
-  return etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
+  auto const command = cut_command(words);
+  auto       status  = -1; // the status of `pool run`'s command line, which is not one of the commands' exit codes
+  auto const table   = cmd::handlers_of<tree>(
+      cmd::pool_entries(host), pool_run_entry(host, command, status), etcli::on<"">(cmd::group(host)), cmd::db_entries(host),
+      cmd::bundle_entries(host), hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
+      load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
+      daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
+  auto const code =
+      etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
+  return status >= 0 ? status : code;
 }
 
 auto make_application(engine::runtime::runtime_options const& base, engine::commands::daemon_mode mode)

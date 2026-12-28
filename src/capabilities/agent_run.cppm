@@ -11,6 +11,7 @@ import centurion.capabilities.agent_contract;
 import centurion.capabilities.call_processes;
 import centurion.capabilities.codex_cost;
 import centurion.capabilities.session_stdout;
+import centurion.pool_lease;
 
 namespace centurion::capabilities::agent_run {
 
@@ -23,6 +24,9 @@ export struct scope {
   std::chrono::steady_clock::time_point deadline_{std::chrono::steady_clock::time_point::max()}; ///< The attempt deadline.
   std::stop_token                       stop_{};                                                 ///< Cancels the call.
   std::function<void()> launching_{}; ///< Called once, right before the agent's process starts; never for a call refused earlier.
+  /// Variables of this call alone, added to the vendor program's: what the step holds of the host's pools. Kept apart
+  /// from the settings' variables, which name what is asked of an installation once.
+  std::vector<std::pair<std::string, std::string>> environment_{};
 };
 
 /// Host-owned settings. An empty path means "resolve from the environment".
@@ -54,6 +58,9 @@ export struct options {
   /// Called by a take after it has recorded the root's worktree and merged, and before it sets the worktree: a test changes the
   /// worktree here, as a call that shares it would. Absent in production.
   std::function<void()> before_take_restore_{};
+  /// What a call's commands get to take part in the host's pools (`pool_lease::step`), by its activity. The capability
+  /// asks it, not the runner. None adds nothing.
+  pool_lease::provider pools_{};
 };
 
 /// A refusal before anything ran. It is an activity failure, not a result.

@@ -904,6 +904,39 @@ TEST_CASE("a config.toml that cannot be used fails with its path and line", "[da
   }
 }
 
+TEST_CASE("[pools] names each pool's capacity, and heavy has one slot unless it says otherwise", "[daemon][home][pool]") {
+  auto const home     = test_home{};
+  auto const path     = (home.path() / "config.toml").string();
+  auto const capacity = [](std::string_view name) {
+    auto const loaded = daemon::load_settings();
+    REQUIRE(loaded.has_value());
+    for (auto const& pool : loaded->pools_) {
+      if (pool.name_ == name) {
+        return std::optional{pool.capacity_};
+      }
+    }
+    return std::optional<std::uint32_t>{};
+  };
+  CHECK(capacity("heavy") == 1);
+  home.write_config("[pools]\ngpu = 2\n");
+  CHECK(capacity("heavy") == 1);
+  CHECK(capacity("gpu") == 2);
+  home.write_config("[pools]\nheavy = 3\n");
+  CHECK(capacity("heavy") == 3);
+
+  for (auto const* wrong : {"heavy = 0", "heavy = -1", "heavy = 1000001", "heavy = \"2\"", "heavy = true"}) {
+    home.write_config(std::format("[pools]\n{}\n", wrong));
+    auto const failed = daemon::load_settings();
+    INFO(wrong);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error() == path + ":2: [pools] heavy is a capacity from 1 to 1000000");
+  }
+  home.write_config("[pools]\nHeavy = 1\n");
+  auto const named = daemon::load_settings();
+  REQUIRE_FALSE(named.has_value());
+  CHECK(named.error().starts_with(path + ":2: [pools] Heavy is not a pool's name"));
+}
+
 TEST_CASE("[anthropic] names the API's address, for tests only a loopback one, and a CA bundle", "[daemon][home][anthropic]") {
   auto const home = test_home{};
   auto const path = (home.path() / "config.toml").string();

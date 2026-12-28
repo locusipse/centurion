@@ -34,6 +34,7 @@ gRPC.
 | Workflow engine: replay, runs, activities, extensions, bundles, Lua host surface | [centurion-engine](https://github.com/locusipse/centurion-engine) (`docs/cli.md`, `docs/use-cases.md`, `src/examples/`) |
 | Another program driving a run over the socket: `centurion.run.get`, following, answering gates, delegated actors, error codes | [docs/run-contract.md](docs/run-contract.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
+| Pools of slots: `[pools]`, `uses`, `centurion pool run` and `pool list`, leases | [docs/guides/pools.md](docs/guides/pools.md), then `src/libs/pool_lease/` |
 | Workflow folders: the setting, `workflows.json`, prefixed names, `centurion workflow list` and `install` | [docs/guides/workflow-folders.md](docs/guides/workflow-folders.md) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md) |
@@ -67,6 +68,12 @@ Register every new README or spec in this table or from a linked document.
   else fails naming file and line, and unknown tables and keys are ignored.
   The test runner gives every unit test its own `CENTURION_HOME` under the build
   directory, so no test writes the real home.
+- `src/libs/pool_lease/`: `centurion.pool_lease`, what a holder of pool slots
+  gives the commands it runs: a lease file beside the database, kept locked
+  while the slots are held and named in `CENTURION_POOL_LEASE`, so that a
+  `pool run` inside it does not wait for its own slot; and the label, secrets
+  replaced, of a holder outside a run. It imports nothing but the standard
+  library.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline, and its test
   fixture tool.

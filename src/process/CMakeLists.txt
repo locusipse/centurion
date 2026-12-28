@@ -21,6 +21,7 @@ centurion_add_module(process
           "${CMAKE_CURRENT_BINARY_DIR}/commit_lua.cpp"
   DEPS
     centurion::capability
+    centurion::pool_lease
     centurion::supervisor
     centurion_engine::async
     centurion_engine::capability

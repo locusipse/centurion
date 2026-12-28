@@ -30,12 +30,8 @@ command bundle list
 command bundle publish
 command bundle retire
 command colours
-[session] command colours claude-print
-[session] command colours codex-exec
-[session] command colours codex-interactive
 command colours inspect
 command colours preflight
-[session] command colours run-reviewed
 command db
 command db migrate
 command db status
@@ -94,6 +90,43 @@ command turn progress
 command version
 command workspace
 command workspace history
+command workflow
+command workflow list
+command workflow install
+command pool
+command pool list
+command pool run
+[session] command colours claude-print
+[session] command colours codex-exec
+[session] command colours codex-interactive
+[session] command colours run-reviewed
+[session] option colours claude-print --live-terminals
+[session] option colours codex-exec --all-tasks
+[session] option colours codex-exec --live-terminals
+[session] option colours codex-interactive --all-tasks
+[session] option colours codex-interactive --live-terminals
+[session] option colours codex-interactive --parallel-count-guest
+[session] option colours codex-interactive --parallel-green-guest
+[session] option colours run-reviewed --approved-cost-cents
+[session] option colours run-reviewed --estimated-cost-cents
+[session] option colours run-reviewed --live-terminals
+[session] option colours run-reviewed --parallel-count-guest
+[session] option colours run-reviewed --parallel-green-guest
+[session] option colours run-reviewed --profile
+[session] option colours run-reviewed --sha256
+[session] positional colours claude-print <evidence>
+[session] positional colours claude-print <guest>
+[session] positional colours claude-print <socket>
+[session] positional colours codex-exec <evidence>
+[session] positional colours codex-exec <guest>
+[session] positional colours codex-exec <socket>
+[session] positional colours codex-interactive <evidence>
+[session] positional colours codex-interactive <guest>
+[session] positional colours codex-interactive <socket>
+[session] positional colours run-reviewed <evidence>
+[session] positional colours run-reviewed <guest>
+[session] positional colours run-reviewed <socket>
+[session] positional colours run-reviewed <submission>
 option (global) --daemon
 option (global) --daemon-wait
 option (global) --database env CENTURION_DATABASE
@@ -119,22 +152,8 @@ option annotate add --text
 option annotate add --with
 option annotate send --local
 option annotate show --conductor
-[session] option colours claude-print --live-terminals
-[session] option colours codex-exec --all-tasks
-[session] option colours codex-exec --live-terminals
-[session] option colours codex-interactive --all-tasks
-[session] option colours codex-interactive --live-terminals
-[session] option colours codex-interactive --parallel-count-guest
-[session] option colours codex-interactive --parallel-green-guest
 option colours preflight --profile
 option colours preflight --sha256
-[session] option colours run-reviewed --approved-cost-cents
-[session] option colours run-reviewed --estimated-cost-cents
-[session] option colours run-reviewed --live-terminals
-[session] option colours run-reviewed --parallel-count-guest
-[session] option colours run-reviewed --parallel-green-guest
-[session] option colours run-reviewed --profile
-[session] option colours run-reviewed --sha256
 option definition modules --source
 option delivery start --effects
 option delivery start --input
@@ -150,7 +169,6 @@ option eval --max-usd
 option eval --model
 option eval --new
 option eval --out
-[retired] option eval --packages
 option eval --run
 option eval --update
 option eval --verbose
@@ -171,6 +189,8 @@ option interaction answer --lineage
 option interaction list --lineage
 option interaction list --status
 option plan show --revision
+option pool run --pool
+option pool run --slots
 option pr show --writer
 option recording export --out
 option request show --writer
@@ -216,6 +236,7 @@ option spec ready --local
 option steer --key
 option steer --local
 option workspace history --run
+[retired] option eval --packages
 positional actor add <kind>
 positional actor add <name>
 positional actor grant <actions>
@@ -232,22 +253,9 @@ positional annotate show <run>
 positional bundle install <path>
 positional bundle publish <bundle>
 positional bundle retire <bundle>
-[session] positional colours claude-print <evidence>
-[session] positional colours claude-print <guest>
-[session] positional colours claude-print <socket>
-[session] positional colours codex-exec <evidence>
-[session] positional colours codex-exec <guest>
-[session] positional colours codex-exec <socket>
-[session] positional colours codex-interactive <evidence>
-[session] positional colours codex-interactive <guest>
-[session] positional colours codex-interactive <socket>
 positional colours inspect <evidence>
 positional colours preflight <evidence>
 positional colours preflight <submission>
-[session] positional colours run-reviewed <evidence>
-[session] positional colours run-reviewed <guest>
-[session] positional colours run-reviewed <socket>
-[session] positional colours run-reviewed <submission>
 positional definition modules <definition>
 positional delivery start <bundle>
 positional eval <package>
@@ -286,7 +294,4 @@ positional terminal attach <target>
 positional terminal list <target>
 positional turn progress <root>
 positional workspace history <root>
-command workflow
-command workflow list
-command workflow install
 positional workflow install <name>

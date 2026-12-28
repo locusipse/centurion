@@ -22,6 +22,7 @@ import centurion.capabilities.agent_contract;
 import centurion.capabilities.call_processes;
 import centurion.capabilities.codex_cost;
 import centurion.capabilities.git_sandbox;
+import centurion.pool_lease;
 import centurion.capabilities.state_store;
 #ifdef CENTURION_IMPULSOR_SESSION
 import centurion.engine.crypto;
@@ -180,6 +181,12 @@ auto base_environment() -> environment {
   out.emplace_back("LANG", variable("LANG").value_or("en_US.UTF-8"));
   out.emplace_back("PATH", std::string{fixed_path});
   return out;
+}
+
+// @p base with a call's own variables after it.
+auto with_variables(environment base, environment const& more) -> environment {
+  base.insert(base.end(), more.begin(), more.end());
+  return base;
 }
 
 auto git_environment() -> environment {
@@ -1337,7 +1344,12 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
     }
     return early(std::get<reason>(tree.error()));
   }
-  auto const paths = codex_profile_paths(*codex, *tmpdir, tree->git_dir_);
+  auto paths = codex_profile_paths(*codex, *tmpdir, tree->git_dir_);
+  for (auto const& [name, value] : where.environment_) {
+    if (name == pool_lease::lease_variable) {
+      paths.pool_leases_ = std::filesystem::path{value}.parent_path();
+    }
+  }
 
   auto out       = agent_contract::result{};
   out.contract_  = 2;
@@ -1360,7 +1372,7 @@ auto launch_codex(scope const& where, agent_contract::input const& call, agent_c
       .recording_ = cast,
       // The profile names real paths, so the worktree is named by its own.
       .argv_         = agent_contract::codex_argv(codex->string(), call, real(tree->path_).value_or(tree->path_), schema, paths),
-      .environment_  = env,
+      .environment_  = with_variables(env, where.environment_),
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
       .stdout_limit_ = agent_contract::max_stream_bytes,
@@ -1514,7 +1526,7 @@ auto launch(scope const& where, agent_contract::input const& call, agent_contrac
           claude->string(), call,
           scratch ? agent_contract::claude_sandbox_paths{scratch->path(), claude_deny_write(settings, tree->path_), denied_reads}
                   : agent_contract::claude_sandbox_paths{}),
-      .environment_  = env,
+      .environment_  = with_variables(env, where.environment_),
       .deadline_     = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds{call.deadline_ms_}, where.deadline_),
       .stop_         = where.stop_,
       .stdout_limit_ = stream ? agent_contract::max_stream_bytes : agent_contract::max_stdout_bytes,

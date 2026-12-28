@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 86 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 89 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 82 without them), 25 subcommands of the root, nine
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 85 without them), 26 subcommands of the root, nine
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -30,8 +30,8 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_positionals_   = 4,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
-                                                     .max_children_      = 25,
-                                                     .max_nodes_         = 86};
+                                                     .max_children_      = 26,
+                                                     .max_nodes_         = 89};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -346,6 +346,14 @@ consteval auto delivery() -> subtree {
                            "edited or failed, from that run's recorded results")));
 }
 
+// `pool run`, placed in the engine's `pool` group.
+consteval auto pool_run() -> subtree {
+  return leaf("run",
+              "run a command line with slots of a pool: pool run [options] -- <command line>. It waits for its turn, and "
+              "starts a daemon when none serves",
+              text("--pool", "the pool (default: heavy)"), number("--slots", "how many of its slots", "1"));
+}
+
 } // namespace detail
 /// @endcond
 
@@ -359,8 +367,8 @@ export inline constexpr auto tree = declare::cmd(
          engine::commands::db_family<capacities>(), engine::commands::bundle_family<capacities>(),
          engine::commands::script_family<capacities>(), engine::commands::definition_family<capacities>(),
          engine::commands::run_family<capacities>(detail::run_watch(), detail::run_metrics()),
-         engine::commands::interaction_family<capacities>(), daemon::serve_family<capacities>(), detail::terminal(),
-         detail::colours(), detail::eval(),
+         engine::commands::interaction_family<capacities>(), daemon::serve_family<capacities>(),
+         engine::commands::pool_family<capacities>(detail::pool_run()), detail::terminal(), detail::colours(), detail::eval(),
          detail::group("recording", "export a run's model turns as recordings for replay",
                        detail::one("export",
                                    "write a run tree's model turns from its effect log as a recordings file, one "

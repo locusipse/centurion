@@ -1220,6 +1220,7 @@ auto codex_filesystem_profile(bool writes, std::filesystem::path const& worktree
   // Never writable: a command that planted a hook or a config filter there would have the host's and the owner's git run it.
   add(paths.git_dir_.string(), access::read);
   add(paths.install_dir_.string(), access::read);
+  add(paths.pool_leases_.string(), access::read);
   for (auto const directory : codex_tool_directories) {
     add(directory, access::read);
   }

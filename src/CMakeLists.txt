@@ -8,6 +8,8 @@ add_subdirectory(libs/supervisor)
 add_subdirectory(libs/capability)
 
 add_subdirectory(libs/process_identity)
+# Slots of a pool passed on to the commands their holder runs.
+add_subdirectory(libs/pool_lease)
 
 # The host composes the capabilities; no capability imports the host.
 centurion_allow_domain_dependency(host capabilities)

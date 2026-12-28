@@ -6,6 +6,9 @@
 /// a thread of its own for each call, so that nothing blocks the Lua home thread. It is not a sandbox: a granted command is
 /// trusted with the host.
 ///
+/// A host with pools adds `CENTURION_POOL_DATABASE` and, for a step that holds slots, `CENTURION_POOL_LEASE`, which no
+/// grant may set either.
+///
 /// The two variables are `HOME`, the root run's own directory beside its worktree (made empty with mode 0700 on the run's
 /// first call, kept for its later ones), and `GIT_CONFIG_NOSYSTEM=1`. A grant names neither, so a command never reaches
 /// the operator's keys, git configuration, credential helpers or logins through them.
@@ -13,6 +16,7 @@ export module centurion.process.exec;
 
 import std;
 import centurion.capability;
+import centurion.pool_lease;
 
 namespace centurion::process::exec {
 
@@ -26,6 +30,9 @@ export struct options {
   /// (`worktree_missing`) until the run's first agent call makes it, and a path that is not a work tree of the granted
   /// repository is `worktree_mismatch`.
   std::function<std::optional<std::filesystem::path>(std::string_view)> worktree_for_root_run_{};
+  /// What a step's command gets to take part in the host's pools: the database's name and, when the step holds slots, a
+  /// lease of them that lives as long as the call. None adds nothing.
+  pool_lease::provider pools_{};
 };
 
 /// Builds the capability, with default `once` and implementation `real`. Only an installed bundle may call it: a call from a

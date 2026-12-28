@@ -3,6 +3,7 @@
 module centurion.capabilities.agent_capability;
 
 import std;
+import centurion.pool_lease;
 import centurion.capability;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -176,13 +177,23 @@ public:
       }
     }
 
-    auto       where = agent_run::scope{.root_run_id_ = context.root_run_id_,
-                                        .run_id_      = context.run_id_,
-                                        .activity_id_ = context.activity_id_,
-                                        .origin_      = "file",
-                                        .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
-                                        .stop_        = context.cancellation_,
-                                        .launching_   = [&context] { telemetry::launching(context); }};
+    auto where = agent_run::scope{.root_run_id_ = context.root_run_id_,
+                                  .run_id_      = context.run_id_,
+                                  .activity_id_ = context.activity_id_,
+                                  .origin_      = "file",
+                                  .deadline_    = context.deadline_.value_or(std::chrono::steady_clock::time_point::max()),
+                                  .stop_        = context.cancellation_,
+                                  .launching_   = [&context] { telemetry::launching(context); }};
+    // The slots of the host's pools the step holds, for the commands the call runs; the lease ends with the call.
+    auto pools = pool_lease::step{};
+    if (_settings.pools_) {
+      auto found = _settings.pools_(context.activity_id_);
+      if (!found) {
+        co_return centurion::capability::refuse("agent_input_refused", found.error());
+      }
+      pools              = std::move(*found);
+      where.environment_ = pools.environment_;
+    }
     auto const began = std::chrono::steady_clock::now();
     co_await async::resume_on(workers.get());
     auto ran = agent_run::run(where, *call_input, granted, _settings);

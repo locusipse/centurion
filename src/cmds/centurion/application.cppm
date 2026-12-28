@@ -184,6 +184,15 @@ struct review_show_arguments {
   std::optional<std::uint64_t>    round_;  ///< `--round`.
 };
 
+/// `pool run`.
+struct pool_run_arguments {
+  std::optional<std::string_view> pool_;    ///< `--pool`.
+  std::uint64_t                   slots_{}; ///< `--slots`.
+  /// The words after `--`, which the tree never sees: a command line has any number of them, and options of its own.
+  std::vector<std::string> const* command_{};
+  int*                            status_{}; ///< Where the command leaves the status the process ends with.
+};
+
 /// `terminal list`.
 struct terminal_list_arguments {
   std::optional<std::string_view> target_; ///< The socket or the directory of evidence.
