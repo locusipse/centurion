@@ -14,6 +14,10 @@ What changed in each tagged release of this repository, newest first.
 - The `centurion` program is smaller. Its symbol names held the whole command
   tree, help text included, once for every function that used it; with
   etcli-cpp v0.3.0 they only name the tree. Commands behave as before.
+- On macOS, `cmake --install` puts LLVM's licence in `share/centurion/licenses/llvm/`, for the LLVM runtime a release
+  ships beside the programs.
+- `cmake --install` puts the notice of RE2's `util/rune.cc` in `share/centurion/licenses/re2/NOTICE`; RE2's licence
+  file does not hold it.
 - **Breaking:** the delivery chain is removed: its conductor and six stage bundles, `centurion delivery install` and its
   options (the command is now unknown, exit 2), the Lua module `centurion.delivery` and the authoring skill's reference for
   the chain. A bundle that requires `centurion.delivery` and is installed from now on still installs, and its runs fail

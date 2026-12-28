@@ -23,8 +23,9 @@ function(centurion_install_notice package)
   endforeach()
 endfunction()
 
-# centurion_install_header_notice(<package> <header> <regex>): Lua and SQLite carry their notice in a source header,
-# not a file of its own; the matching comment block is written to NOTICE in the build tree and installed.
+# centurion_install_header_notice(<package> <header> <regex>): Lua, SQLite and one file of RE2 carry a
+# notice in a source header, not in a file of its own; the matching comment
+# block is written to NOTICE in the build tree and installed.
 function(centurion_install_header_notice package header regex)
   set(source_dir "${CPM_PACKAGE_${package}_SOURCE_DIR}")
   if(NOT EXISTS "${source_dir}/${header}")
@@ -56,4 +57,15 @@ centurion_install_notice(quill LICENSE)
 centurion_install_notice(re2 LICENSE)
 centurion_install_notice(uuidv7 LICENSE)
 centurion_install_header_notice(lua src/lua.h "Copyright \\(C\\) [0-9-]+ Lua\\.org, PUC-Rio\\..*OTHER DEALINGS IN THE SOFTWARE\\.")
+centurion_install_header_notice(re2 util/rune.cc "The authors of this software are Rob Pike.*PARTICULAR PURPOSE\\.")
 centurion_install_header_notice(sqlite sqlite3.h "The author disclaims copyright[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*give\\.")
+
+# On macOS the release archive ships this LLVM's libc++, libc++abi and libunwind beside the programs, so it carries
+# LLVM's licence. Elsewhere they are linked statically, which LLVM's exception covers.
+if(APPLE)
+  if(NOT EXISTS "${CENTURION_LLVM_ROOT}/LICENSE.TXT")
+    message(FATAL_ERROR "Licence notice missing for LLVM: ${CENTURION_LLVM_ROOT}/LICENSE.TXT")
+  endif()
+  install(FILES "${CENTURION_LLVM_ROOT}/LICENSE.TXT" DESTINATION "${_centurion_licenses}/llvm"
+          COMPONENT third-party-licenses)
+endif()
