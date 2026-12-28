@@ -57,3 +57,13 @@ centurion_install_notice(re2 LICENSE)
 centurion_install_notice(uuidv7 LICENSE)
 centurion_install_header_notice(lua src/lua.h "Copyright \\(C\\) [0-9-]+ Lua\\.org, PUC-Rio\\..*OTHER DEALINGS IN THE SOFTWARE\\.")
 centurion_install_header_notice(sqlite sqlite3.h "The author disclaims copyright[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*give\\.")
+
+# On macOS the release archive ships this LLVM's libc++, libc++abi and libunwind beside the programs, so it carries
+# LLVM's licence. Elsewhere they are linked statically, which LLVM's exception covers.
+if(APPLE)
+  if(NOT EXISTS "${CENTURION_LLVM_ROOT}/LICENSE.TXT")
+    message(FATAL_ERROR "Licence notice missing for LLVM: ${CENTURION_LLVM_ROOT}/LICENSE.TXT")
+  endif()
+  install(FILES "${CENTURION_LLVM_ROOT}/LICENSE.TXT" DESTINATION "${_centurion_licenses}/llvm"
+          COMPONENT third-party-licenses)
+endif()
