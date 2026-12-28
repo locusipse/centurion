@@ -3,9 +3,9 @@
 Impulsor is pinned as a first-party, library-only source submodule at
 `extern/impulsor`.
 
-**Pinned:** `bb13e5f723132b8803b4045342c8d4763048bcbc`, the Impulsor commit
-that merged [the libghostty-vt version string](https://github.com/locusipse/impulsor/pull/84),
-so a build from a tagged checkout no longer fails.
+**Pinned:** `c77add59ef90e88aabf404c532dea02f8f656666`, the Impulsor commit
+that merged [the licences of Zig and of LLVM's runtime](https://github.com/locusipse/impulsor/pull/92),
+so its `terminal-licenses` component holds Zig's licence.
 
 From the Centurion checkout, initialize both direct dependencies and apply
 Impulsor's vendored-file attributes:
@@ -20,7 +20,7 @@ Impulsor's library-only build after Centurion configures its own engine.
 The nested engine and Impulsor CLI are outside the build graph. Impulsor's
 terminal backend uses Zig `0.17.1`, which must be on `PATH`. The enabled
 build uses Centurion's existing LLVM toolchain and sanitizer preset.
-[Impulsor toolchain](https://github.com/locusipse/impulsor/blob/bb13e5f723132b8803b4045342c8d4763048bcbc/docs/toolchain.md)
+[Impulsor toolchain](https://github.com/locusipse/impulsor/blob/c77add59ef90e88aabf404c532dea02f8f656666/docs/toolchain.md)
 
 For a build of the generic Centurion CLI without this dependency, configure
 with `cmake --preset debug -DCENTURION_IMPULSOR_SESSION=OFF`. Unsupported
