@@ -172,6 +172,9 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   if (auto refused = handlers::refuse_local(invocation, args.local_)) {
     return *refused;
   }
+  if (args.wait_) {
+    warn_waiting_in_holder(invocation);
+  }
   // Before the choices are checked, which reads the installed bundle's grants.
   if (auto refused = load_named_workflow(invocation, args.bundle_)) {
     return *refused;
@@ -207,6 +210,7 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
       return *through;
     }
   }
+  invocation.options_.pools_ = daemon::configured_pools();
   // A start that waits runs the database's work in this process until its run settles, so it holds the work lock first,
   // before the run exists, and past the runtime's end, which stops what it claimed.
   auto work = std::optional<daemon::work_lock>{};

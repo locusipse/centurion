@@ -56,7 +56,8 @@ export struct exec_limits {
 export [[nodiscard]] auto valid_env_name(std::string_view name) -> bool;
 
 /// Whether @p name is set by `process.exec` itself for every call, so that no grant may pass, allow or keep it secret:
-/// `HOME`, which is the run's own directory, and `GIT_CONFIG_NOSYSTEM`, which keeps git from reading the host's configuration.
+/// `HOME`, which is the run's own directory, `GIT_CONFIG_NOSYSTEM`, which keeps git from reading the host's configuration,
+/// and `CENTURION_POOL_LEASE` and `CENTURION_POOL_DATABASE`, which say what the step holds of the host's pools.
 /// @param name The variable's name.
 /// @return `true` when it is the run's own.
 export [[nodiscard]] auto is_run_owned_name(std::string_view name) -> bool;

@@ -240,11 +240,12 @@ auto view(peer& caller, std::string_view run) -> std::string {
   return caller.ok(daemon::run_get_operation, std::format(R"({{"run_id":"{}"}})", run));
 }
 
-/// Waits for the run to show the gate @p name.
+/// Waits for the run to show the gate @p name and to wait for its answer. The reply is not one transaction: the run is
+/// read before its gates, so one reply may show the gate beside the status the run had before it asked.
 auto wait_for_gate(peer& caller, std::string_view run, std::string_view name) -> std::string {
   for (auto tries = 0; tries < 1500; ++tries) {
     auto seen = view(caller, run);
-    if (seen.contains(std::format(R"("name":"{}")", name))) {
+    if (seen.contains(std::format(R"("name":"{}")", name)) && string_at(seen, "/status") == "waiting_user") {
       return seen;
     }
     std::this_thread::sleep_for(20ms);

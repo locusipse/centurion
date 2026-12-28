@@ -388,7 +388,7 @@ TEST_CASE("HOME and GIT_CONFIG_NOSYSTEM are the run's own and are refused in all
   auto const dir = tree{};
   auto const wt  = dir.directory("wt");
   auto const bin = dir.file("bin/make").string();
-  for (auto const* name : {"HOME", "GIT_CONFIG_NOSYSTEM"}) {
+  for (auto const* name : {"HOME", "GIT_CONFIG_NOSYSTEM", "CENTURION_POOL_LEASE", "CENTURION_POOL_DATABASE"}) {
     INFO(name);
     CHECK(grants::is_run_owned_name(name));
     auto const message = std::format("{} is the run's own; remove it from env.", name);

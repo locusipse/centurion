@@ -23,6 +23,8 @@ import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.log;
 import centurion.engine.runtime;
+import centurion.engine.store;
+import centurion.pool_lease;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
@@ -60,6 +62,9 @@ constexpr auto retire_flush_deadline = std::chrono::seconds{2};
 
 // The global options that take a value, as `engine::commands::add_globals` declares them.
 constexpr auto valued_globals = std::array<std::string_view, 4>{"--database", "--principal", "--daemon", "--daemon-wait"};
+
+/// The pool every database has, with capacity 1 unless `config.toml` says otherwise.
+constexpr auto heavy_pool = std::string_view{"heavy"};
 
 // Ends a command that failed: the stderr line is left for the session's failure hook, which writes it and gives @p code.
 auto failed(engine::commands::context& invocation, std::string_view message, exit_code code = exit_code::failure) -> exit_code {
@@ -213,7 +218,11 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
     auto const conflict = lock.error().code() == engine::transport::error_code::conflict;
     return failed(invocation, std::format("{}{}", conflict ? "conflict: " : "", lock.error().message()));
   }
-  auto host = engine::runtime::runtime::open(invocation.options_);
+  // The pools are set here and by a command that runs work in this process: a changed capacity takes effect at the next
+  // daemon's start.
+  auto serving   = invocation.options_;
+  serving.pools_ = configured_pools();
+  auto host      = engine::runtime::runtime::open(serving);
   if (!host) {
     return failed(invocation, host.error().message());
   }
@@ -492,6 +501,23 @@ auto load_settings() -> std::expected<settings, std::string> {
     }
     loaded.codex_.prices_.insert_or_assign(model, std::move(rates));
   }
+  // `[pools]`: how much of each kind of work the machine carries at once.
+  for (auto const& name : document->keys("pools")) {
+    auto const* found = document->find("pools", name);
+    if (!engine::store::valid_pool_name(name)) {
+      return std::unexpected(std::format("{}:{}: [pools] {} is not a pool's name: 1 to 64 characters of a-z, 0-9, '_' and '-'",
+                                         path.string(), found->line_, name));
+    }
+    if (found->kind_ != config::value_kind::integer || found->integer_ < 1 ||
+        found->integer_ > static_cast<std::int64_t>(engine::store::max_pool_slots)) {
+      return std::unexpected(std::format("{}:{}: [pools] {} is a capacity from 1 to {}", path.string(), found->line_, name,
+                                         engine::store::max_pool_slots));
+    }
+    loaded.pools_.push_back({.name_ = name, .capacity_ = static_cast<std::uint32_t>(found->integer_)});
+  }
+  if (!std::ranges::contains(loaded.pools_, heavy_pool, &engine::store::pool_definition::name_)) {
+    loaded.pools_.push_back({.name_ = std::string{heavy_pool}, .capacity_ = 1});
+  }
   return loaded;
 }
 
@@ -506,10 +532,87 @@ auto settings_or_standard() -> settings {
   return settings{.home_       = home,
                   .database_   = (home / "data" / "centurion.db").string(),
                   .configured_ = false,
-                  .idle_exit_  = on_demand_idle_exit};
+                  .idle_exit_  = on_demand_idle_exit,
+                  .pools_      = {{.name_ = std::string{heavy_pool}, .capacity_ = 1}}};
+}
+
+// The database a `pool` command inside a run's step uses, when nothing else names one: the step's environment is
+// closed, so its `HOME` holds no `config.toml` and no database of the daemon that runs it.
+auto step_database(std::span<char const* const> argv) -> std::optional<std::string> {
+  auto const set = [](char const* name) {
+    auto const* value = std::getenv(name);
+    return value != nullptr && *value != '\0';
+  };
+  auto index = std::size_t{1};
+  while (index < argv.size()) {
+    auto const valued = global_option(argv[index]);
+    if (!valued) {
+      break;
+    }
+    index += *valued ? 2 : 1;
+  }
+  auto const* named = std::getenv(std::string{pool_lease::database_variable}.c_str());
+  if (index >= argv.size() || std::string_view{argv[index]} != "pool" || named == nullptr || *named == '\0' ||
+      set("CENTURION_DATABASE") || set("CENTURION_HOME")) {
+    return std::nullopt;
+  }
+  return std::string{named};
+}
+
+// Gives each call of a step the variables its commands need to take part in the pools of @p database: its name, and, for
+// a step that holds slots, a lease of them. A call is never failed for them: one whose lease cannot be had goes on
+// without, with a warning in the daemon's log.
+auto pool_provider(std::filesystem::path const& database) -> pool_lease::provider {
+  if (database == ":memory:") {
+    return {};
+  }
+  return [path = std::filesystem::absolute(database).lexically_normal()](std::string_view activity_id) -> pool_lease::step {
+    auto out           = pool_lease::step{};
+    out.environment_   = {{std::string{pool_lease::database_variable}, path.string()}};
+    auto const without = [](std::string_view why) {
+      daemon_log.warn("a step has no pool lease", {engine::log::field::local("reason", why)});
+    };
+    auto opened = engine::store::database::open({.path_ = path, .create_ = false});
+    if (!opened) {
+      without(opened.error().message());
+      return out;
+    }
+    auto const now   = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    auto       pools = engine::store::pool_repository{*opened}.list(now);
+    if (!pools) {
+      without(pools.error().message());
+      return out;
+    }
+    auto what = pool_lease::record{.database_ = path.string(), .holdings_ = {}};
+    for (auto const& pool : *pools) {
+      auto slots = std::uint32_t{0};
+      for (auto const& holder : pool.holders_) {
+        if (holder.activity_id_ == activity_id) {
+          slots += holder.slots_;
+        }
+      }
+      if (slots != 0) {
+        what.holdings_.push_back({.pool_ = pool.name_, .slots_ = slots});
+      }
+    }
+    if (!what.holdings_.empty()) {
+      auto made = pool_lease::lease::make(what);
+      if (!made) {
+        without(made.error());
+        return out;
+      }
+      out.environment_.emplace_back(std::string{pool_lease::lease_variable}, made->path().string());
+      out.lease_ = std::make_shared<pool_lease::lease>(std::move(*made));
+    }
+    return out;
+  };
 }
 
 } // namespace
+
+auto configured_pools() -> std::vector<engine::store::pool_definition> {
+  return settings_or_standard().pools_;
+}
 
 auto global_defaults() -> process_defaults {
   auto const* named   = std::getenv(std::string{program_variable}.c_str());
@@ -560,6 +663,9 @@ auto choose_database(std::span<char const* const> argv) -> database_choice {
   if (chosen) {
     return {std::move(*chosen), database_source::flag};
   }
+  if (auto step = step_database(argv)) {
+    return {std::move(*step), database_source::step};
+  }
   auto        defaults    = global_defaults();
   auto const* environment = std::getenv(defaults.database_variable_.c_str());
   if (environment != nullptr && *environment != '\0') {
@@ -574,10 +680,11 @@ auto resolve_database(std::span<char const* const> argv) -> std::string {
 }
 
 auto select_database(std::span<char const* const> argv) -> std::expected<std::string, std::string> {
-  if (auto loaded = load_settings(); !loaded) {
+  auto choice = choose_database(argv);
+  if (auto loaded = load_settings(); !loaded && choice.source_ != database_source::step) {
+    // A sandbox around a step's command may not let it read the home, which it does not need.
     return std::unexpected(std::move(loaded.error()));
   }
-  auto choice = choose_database(argv);
   if (choice.source_ == database_source::config || choice.source_ == database_source::standard) {
     auto status = std::error_code{};
     std::filesystem::create_directories(std::filesystem::path{choice.path_}.parent_path(), status);
@@ -626,6 +733,8 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
   // name one directory. The store's file is derived from @p database.
   auto agent        = capabilities::agent_run::options{};
   agent.codex_cost_ = settings_or_standard().codex_;
+  auto const pools  = pool_provider(database);
+  agent.pools_      = pools;
   if (eval == nullptr) {
     composed.options_ = host::runtime_options(database, composed.extensions_, agent, {}, anthropic_settings());
     // The models a start chose, and the run it resumes from, apply to every call of a run's tree.
@@ -669,10 +778,14 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     }
   }
   // `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
-  if (auto installed =
-          process::install(*composed.extensions_, composed.options_, {.worktree_for_root_run_ = host::worktree_resolver(agent)});
+  if (auto installed = process::install(*composed.extensions_, composed.options_,
+                                        {.worktree_for_root_run_ = host::worktree_resolver(agent), .pools_ = pools});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
+  }
+  // An eval's database is its own, so nothing else sets its pools. `centuriond`'s are set where its work is run.
+  if (eval != nullptr) {
+    composed.options_.pools_ = configured_pools();
   }
   // `centurion.review@1` over `spec.review`, which acts through the runtime `serve` binds.
   if (auto added = add_review(*composed.extensions_, composed.options_); !added) {

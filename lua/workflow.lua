@@ -140,6 +140,12 @@ local METADATA_OPTIONS = {
   phase = true,
 }
 
+-- The option that says what a call takes of the host's pools: an option of the activity call, never of its input. It needs
+-- `lua-5.5-v12`: on an older surface the run fails `invalid_argument`, "unknown option uses".
+local CALL_OPTIONS = {
+  uses = true,
+}
+
 -- Options the library reads itself and never sends: `on_refusal` is "fail" (the default) or "return".
 local LIBRARY_OPTIONS = {
   on_refusal = true,
@@ -200,10 +206,10 @@ local function check_options(opts)
     if UNSUPPORTED_OPTIONS[key] then
       refuse("unsupported_option", "agent option " .. tostring(key) .. " is not supported by the workflow library")
     end
-    if not AGENT_OPTIONS[key] and not METADATA_OPTIONS[key] and not LIBRARY_OPTIONS[key] then
+    if not AGENT_OPTIONS[key] and not METADATA_OPTIONS[key] and not LIBRARY_OPTIONS[key] and not CALL_OPTIONS[key] then
       refuse("invalid_options", "agent option " .. tostring(key) ..
         " is not one of vendor, model, effort, tools, system, schema, max_budget_usd, deadline_ms, commands, isolation, " ..
-        "label, phase, on_refusal")
+        "label, phase, on_refusal, uses")
     end
   end
   for key in pairs(METADATA_OPTIONS) do
@@ -275,10 +281,12 @@ local function request_for(prompt, opts)
 end
 
 -- One attempt per call: the engine's retry policy stays at a single attempt, and the attempt ends with the deadline.
-local function call_options(request)
+-- @p uses is what the call takes of the host's pools, or nil.
+local function call_options(request, uses)
   return {
     attempt_timeout_ms = request.deadline_ms + ATTEMPT_MARGIN_MS,
     retry = { max_attempts = 1 },
+    uses = uses,
   }
 end
 
@@ -348,9 +356,9 @@ end
 -- Makes one centurion.agent@2 call under @p key. It returns the answer (the structured object when the request had a
 -- schema, the text otherwise) and the reply when the outcome is `completed`, and nil and the reply for any other outcome. An activity
 -- that failed ends the run. The key must be unique in the run.
-local function call_agent(key, request, on_refusal)
+local function call_agent(key, request, on_refusal, uses)
   local activity = request.isolation and wf.AGENT_ACTIVITY_V3 or wf.AGENT_ACTIVITY
-  local body, error_json = workflow.try_activity(key, activity, json.encode(request), call_options(request))
+  local body, error_json = workflow.try_activity(key, activity, json.encode(request), call_options(request, uses))
   if body == nil then
     local cause = decode_cause(error_json)
     end_run(failure_code(cause), "agent call " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
@@ -435,7 +443,9 @@ end
 -- An activity that failed, as a call outside the grant does (`agent_input_refused`), ends the run. Not allowed inside a
 -- parallel thunk, which only describes its call.
 -- @param opts vendor ("claude", the default, or "codex"), model, effort, tools, system, schema, max_budget_usd (Claude
--- only), deadline_ms, commands (true to run commands under the grant); label and phase are logged, not sent.
+-- only), deadline_ms, commands (true to run commands under the grant); label and phase are logged, not sent. `uses`,
+-- such as `{ heavy = 1 }`, says what the call takes of the host's pools while it runs (the bundle's manifest states it in
+-- `pools`, and it needs `lua-5.5-v12`).
 function wf.agent(prompt, opts)
   if collecting then
     refuse("agent_in_thunk", "agent() cannot run inside a parallel thunk: return the prompt and options instead")
@@ -444,7 +454,7 @@ function wf.agent(prompt, opts)
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".agent-" .. sequence
   log_metadata(key, checked)
-  return call_agent(key, request, checked.on_refusal)
+  return call_agent(key, request, checked.on_refusal, checked.uses)
 end
 
 -- True when @p name is 1 to 64 bytes of [a-z0-9._-]. The sandbox has no string patterns, so it reads the bytes.
@@ -1334,6 +1344,10 @@ function wf.parallel(thunks, opts)
       error(prompt, 0)
     end
     local request, options_checked = request_for(prompt, options)
+    if options_checked.uses ~= nil then
+      collecting = false
+      refuse("unsupported_option", "agent option uses is not supported on a parallel item: make the call with wf.agent")
+    end
     isolated = isolated or request.isolation ~= nil
     -- The child reads on_refusal from its input and takes it out before the call: the activity never sees it.
     if options_checked.on_refusal == "return" then
@@ -1454,7 +1468,8 @@ local loops = 0
 -- A tool definition: `name` ([a-z][a-z0-9_]*), `description`, `input_schema` (a JSON schema object; for a Codex turn in
 -- the strict subset: every object lists all its properties in `required` and sets additionalProperties to false) and
 -- `activity`, the `<namespace>.<name>@<version>` that runs it with the tool's input. A member of the input that is
--- JSON null is dropped before the activity runs, so an optional member can be written as nullable.
+-- JSON null is dropped before the activity runs, so an optional member can be written as nullable. `uses`, optional, is
+-- what each run of the tool takes of the host's pools, as wf.agent's.
 function wf.tool(definition)
   if type(definition) ~= "table" or type(definition.name) ~= "string" or regex.find(definition.name, [[^[a-z][a-z0-9_]{0,63}$]]) == nil then
     refuse("invalid_tool", "a tool needs a name of [a-z][a-z0-9_]*")
@@ -1473,6 +1488,7 @@ function wf.tool(definition)
     description = definition.description,
     input_schema = definition.input_schema,
     activity = definition.activity,
+    uses = definition.uses,
   }
 end
 
@@ -1500,11 +1516,8 @@ wf.tools = {
 
 -- One model turn under @p key: the turn's reply, decoded. An activity that failed, as a turn outside the grant does
 -- (`turn_input_refused`), ends the run.
-local function call_turn(key, request)
-  local body, error_json = workflow.try_activity(key, wf.TURN_ACTIVITY, json.encode(request), {
-    attempt_timeout_ms = request.deadline_ms + ATTEMPT_MARGIN_MS,
-    retry = { max_attempts = 1 },
-  })
+local function call_turn(key, request, uses)
+  local body, error_json = workflow.try_activity(key, wf.TURN_ACTIVITY, json.encode(request), call_options(request, uses))
   if body == nil then
     local cause = decode_cause(error_json)
     end_run(failure_code(cause), "model turn " .. key .. " failed: " .. tostring(cause.message), { key = key, cause = cause })
@@ -1547,15 +1560,15 @@ local function check_turn_request(request, name)
 end
 
 -- One model turn. @p request: vendor, model, effort, system, messages, tools (definitions from wf.tool or
--- wf.tools), response_schema, max_budget_usd (required for Claude, optional for anthropic, refused for Codex) and
--- deadline_ms. Returns the reply: `outcome`, `content`,
+-- wf.tools), response_schema, max_budget_usd (required for Claude, optional for anthropic, refused for Codex),
+-- deadline_ms and, as wf.agent's, uses. Returns the reply: `outcome`, `content`,
 -- `stop_reason`, `structured` (the answer when a response_schema was given) and `model_calls` (usage, cost, latency).
 -- An outcome that is not `completed` is a value; an activity failure ends the run.
 function wf.model(request)
   check_turn_request(request, "model")
   sequence = sequence + 1
   local key = "phase-" .. phase_index .. ".turn-" .. sequence
-  return call_turn(key, turn_request(request, request.messages, request.tools, request.max_budget_usd))
+  return call_turn(key, turn_request(request, request.messages, request.tools, request.max_budget_usd), request.uses)
 end
 
 -- Drops the members of a tool's input that are JSON null.
@@ -1626,7 +1639,7 @@ function wf.tool_loop(request, opts)
       return finish("budget_exceeded")
     end
     local key = prefix .. ".turn-" .. turn
-    local reply = call_turn(key, turn_request(request, json.array(messages), tools, budget))
+    local reply = call_turn(key, turn_request(request, json.array(messages), tools, budget), request.uses)
     for _, each in ipairs(reply.model_calls or {}) do
       model_calls[#model_calls + 1] = each
       if budget ~= nil and type(each.cost_usd) == "number" then
@@ -1655,6 +1668,7 @@ function wf.tool_loop(request, opts)
         else
           local body, error_json = workflow.try_activity(call_key, definition.activity, json.encode(without_nulls(block.input)), {
             retry = { max_attempts = 1 },
+            uses = definition.uses,
           })
           if body == nil then
             local cause = decode_cause(error_json)

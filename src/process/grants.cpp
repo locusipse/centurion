@@ -7,6 +7,7 @@ module;
 module centurion.process.grants;
 
 import std;
+import centurion.pool_lease;
 import centurion.engine.json;
 import centurion.engine.store;
 
@@ -221,7 +222,8 @@ auto valid_env_name(std::string_view name) -> bool {
 }
 
 auto is_run_owned_name(std::string_view name) -> bool {
-  return name == "HOME" || name == "GIT_CONFIG_NOSYSTEM";
+  return name == "HOME" || name == "GIT_CONFIG_NOSYSTEM" || name == pool_lease::lease_variable ||
+         name == pool_lease::database_variable;
 }
 
 auto is_credential_name(std::string_view name) -> bool {

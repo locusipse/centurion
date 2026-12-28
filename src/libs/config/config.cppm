@@ -52,6 +52,11 @@ public:
   /// @return Whether it is.
   [[nodiscard]] auto declared(std::string_view table) const -> bool;
 
+  /// The keys of a table, in order.
+  /// @param table The table's name.
+  /// @return The keys; none when the table is absent.
+  [[nodiscard]] auto keys(std::string_view table) const -> std::vector<std::string>;
+
   /// The names of the tables written as `[parent."name"]`, in order.
   /// @param parent The table's bare name.
   /// @return The decoded names.

@@ -105,6 +105,20 @@ The choices are written to the store under the start's key before the run
 starts, so a start repeated with the same key and the same options is the same
 start, and the same key with other options is refused.
 
+## Limit heavy steps with pools
+
+A step that uses much of the machine states it in the options of its activity
+call, and waits for a free slot before it starts:
+`workflow.activity(key, "centurion.check@1", input, { uses = { heavy = 1 } })`.
+`wf.agent`, `wf.model`, `wf.tool_loop` and `wf.tool` take the same `uses`; a
+`wf.parallel` item does not. The bundle's manifest states the most its runs use,
+`"pools": {"heavy": 1}`, with `engine_version` `lua-5.5-v12` or later; on an
+older surface the call fails with `unknown option uses`. The step's own commands
+do not wait for its slot again. Do not wrap a command that waits for such a run
+in `centurion pool run` of the same pool: the step may wait for that slot for
+ever. See
+[the pools guide](https://github.com/locusipse/centurion/blob/main/docs/guides/pools.md).
+
 ## Run a build or test with `centurion.check@1`
 
 `centurion.check@1` runs one granted command in the run's worktree and says whether it passed.

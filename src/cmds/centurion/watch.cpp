@@ -85,7 +85,37 @@ auto root_of(engine::client::connection& daemon, std::string run) -> std::string
   return run;
 }
 
-auto summary(value root, std::string const& status, std::vector<store::stored_gate> const& gates) -> std::string {
+// The pools a step of @p run waits for a slot of, as the daemon has them; none from a daemon that does not say.
+auto waits_of(engine::client::connection& daemon, std::string_view run) -> std::vector<std::string> {
+  auto out   = std::vector<std::string>{};
+  auto reply = daemon.call("pool.list", "{}");
+  if (!reply) {
+    return out;
+  }
+  auto document = engine::json::document::parse(*reply);
+  if (!document) {
+    return out;
+  }
+  auto pools = document->at_key("pools").and_then([](value v) { return v.get_array(); });
+  if (!pools) {
+    return out;
+  }
+  for (auto const pool : *pools) {
+    if (auto waiters = pool.at_key("waiters").and_then([](value v) { return v.get_array(); })) {
+      for (auto const waiter : *waiters) {
+        auto const slot = waiter.at_key("waits_for_slot").and_then([](value v) { return v.get<bool>(); });
+        if (field(waiter, "run_id") == run && slot && *slot) {
+          out.push_back(field(pool, "name"));
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+auto summary(value root, std::string const& status, std::vector<store::stored_gate> const& gates,
+             std::vector<std::string> const& waits) -> std::string {
   auto out = std::ostringstream{};
   out << "Status   " << display(status) << '\n';
   if (auto pending = root.at_key("interactions").and_then([](value v) { return v.get_array(); })) {
@@ -110,6 +140,9 @@ auto summary(value root, std::string const& status, std::vector<store::stored_ga
       auto served = group.at_key("served").and_then([](value v) { return v.get<bool>(); });
       out << (served && !*served ? "Waiting for a worker" : "Pending activity") << "   " << display(field(group, "type")) << '\n';
     }
+  }
+  for (auto const& pool : waits) {
+    out << "Waiting for a slot of pool " << display(pool) << '\n';
   }
   auto outcome = root.at_pointer(status == "completed" ? "/run/result" : "/run/error");
   if (outcome && outcome->type() != engine::json::value_type::null) {
@@ -206,7 +239,7 @@ auto watch(engine::commands::context& invocation, run_argument const& args) -> e
       }
     }
     auto gates    = waiting ? recorded_gates(invocation, root_run) : std::vector<store::stored_gate>{};
-    auto overview = summary(doc->root(), *status, gates);
+    auto overview = summary(doc->root(), *status, gates, finished ? std::vector<std::string>{} : waits_of(*daemon, id));
     if (overview != previous || cursor != initial_cursor) {
       if (screen) {
         invocation.out_ << "\x1b[H\x1b[2J";

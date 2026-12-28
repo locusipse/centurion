@@ -184,6 +184,20 @@ struct review_show_arguments {
   std::optional<std::uint64_t>    round_;  ///< `--round`.
 };
 
+/// `pool run`.
+struct pool_run_arguments {
+  std::optional<std::string_view> pool_;    ///< `--pool`.
+  std::uint64_t                   slots_{}; ///< `--slots`.
+  /// The words after `--`, which the tree never sees: a command line has any number of them, and options of its own.
+  std::vector<std::string> const* command_{};
+  int*                            status_{}; ///< Where the command leaves the status the process ends with.
+};
+
+/// Warns, before a command waits for a run, that it holds slots of pools on the run's database: a step of the run that
+/// uses such a pool waits for them, and they are not given back before the run ends.
+/// @param invocation The context.
+auto warn_waiting_in_holder(engine::commands::context& invocation) -> void;
+
 /// `terminal list`.
 struct terminal_list_arguments {
   std::optional<std::string_view> target_; ///< The socket or the directory of evidence.
