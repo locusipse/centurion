@@ -17,6 +17,7 @@ import centurion.engine.capability;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.store;
+import centurion.pool_lease;
 import centurion.process.grants;
 import centurion.supervisor;
 
@@ -282,6 +283,8 @@ class exec_runner {
   struct prepared {
     sup::request request_;
     directory    cwd_; // `request_.cwd_` borrows it
+    /// Kept until the command ended: the slots it names are the step's only that long.
+    std::shared_ptr<pool_lease::lease> lease_;
   };
 
   [[nodiscard]] auto prepare(cap::capability_context const& context, json::value input, grants::exec_limits const& grant) const
@@ -371,6 +374,14 @@ class exec_runner {
     }
     environment.push_back({.name_ = "HOME", .value_ = home->string()});
     environment.push_back({.name_ = "GIT_CONFIG_NOSYSTEM", .value_ = "1"});
+    auto lease = std::shared_ptr<pool_lease::lease>{};
+    if (_settings.pools_) {
+      auto step = _settings.pools_(context.activity_id_);
+      for (auto& [name, value] : step.environment_) {
+        environment.push_back({.name_ = std::move(name), .value_ = std::move(value)});
+      }
+      lease = std::move(step.lease_);
+    }
     auto const descriptor = cwd->get();
     return prepared{.request_ = sup::request{.executable_   = std::move(*executable),
                                              .argv_         = std::move(call->argv_),
@@ -382,7 +393,8 @@ class exec_runner {
                                              .output_limit_ = grant.max_output_bytes_,
                                              .stop_         = context.cancellation_,
                                              .secrets_      = std::move(secrets)},
-                    .cwd_     = std::move(*cwd)};
+                    .cwd_     = std::move(*cwd),
+                    .lease_   = std::move(lease)};
   }
 
 public:

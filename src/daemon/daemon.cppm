@@ -14,6 +14,7 @@ import centurion.engine.async;
 import centurion.engine.commands;
 import centurion.engine.extension;
 import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.capabilities.codex_cost;
@@ -46,6 +47,9 @@ export struct settings {
   std::optional<std::string> anthropic_base_url_{};  ///< `[anthropic] base_url`: the API's own, or a loopback `http://` server.
   std::optional<std::string> anthropic_ca_bundle_{}; ///< `[anthropic] ca_bundle`, against the home: a CA bundle file.
   capabilities::codex_cost::settings codex_{};       ///< `[codex] billing` and each `[codex_price."MODEL"]`.
+  /// `[pools]`, a capacity for each name, and `heavy` with capacity 1 when it is not named. `serve` and a command that
+  /// runs work in this process set them on the database; a command that only reads does not.
+  std::vector<engine::store::pool_definition> pools_{};
 };
 
 /// Reads the home's `config.toml` (a missing file is an empty one).
@@ -54,13 +58,15 @@ export struct settings {
 ///         or of an `[anthropic]` value that is not allowed (`base_url` is `https://api.anthropic.com` or a loopback
 ///         `http://` server, `ca_bundle` a non-empty path), or of a `[codex]` or `[codex_price."MODEL"]` value that is not
 ///         allowed (`billing` is `api` or `subscription`; `input`, `cached_input` and `output` are non-negative numbers
-///         in US dollars per million tokens and `as_of` a string).
+///         in US dollars per million tokens and `as_of` a string), or of a `[pools]` value that is not allowed (a name of
+///         `a-z`, `0-9`, `_` and `-`, at most 64, and a capacity from 1 to 1000000).
 export [[nodiscard]] auto load_settings() -> std::expected<settings, std::string>;
 
 /// Where the engine database of a command line came from, in the order of the rule.
 export enum class database_source : std::uint8_t {
   flag,        ///< `--database`.
   environment, ///< `$CENTURION_DATABASE`.
+  step,        ///< For a `pool` command inside a run's step: `$CENTURION_POOL_DATABASE`.
   config,      ///< `[daemon] database` in `config.toml`.
   standard,    ///< `<home>/data/centurion.db`.
 };
@@ -93,6 +99,11 @@ export [[nodiscard]] auto global_defaults() -> process_defaults;
 /// and the name and version it reports.
 /// @return The daemon defaults (`global_defaults`'s `daemon_command_`, `daemon_idle_exit_` and `server_`).
 export [[nodiscard]] auto daemon_defaults() -> engine::commands::daemon_defaults;
+
+/// The pools a process that runs work sets on its database: those of `config.toml`, or `heavy` with capacity 1. A
+/// `config.toml` that cannot be read counts as absent: `select_database` is where it is reported.
+/// @return The pools.
+export [[nodiscard]] auto configured_pools() -> std::vector<engine::store::pool_definition>;
 
 /// The environment a command line of either binary is parsed against: the process's, and, where it names no database, the one
 /// the command line selects as the value of `CENTURION_DATABASE`. The database's default is the home's `config.toml` or the

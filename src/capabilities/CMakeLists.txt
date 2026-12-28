@@ -20,6 +20,7 @@ centurion_add_module(capabilities
     ${_centurion_capabilities_session_sources}
   DEPS
     centurion::capability
+    centurion::pool_lease
     centurion::process_identity
     centurion_engine::async
     centurion_engine::capability

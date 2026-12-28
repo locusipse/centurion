@@ -217,6 +217,17 @@ auto document::declared(std::string_view table) const -> bool {
   return _tables.contains(table);
 }
 
+auto document::keys(std::string_view table) const -> std::vector<std::string> {
+  auto       out   = std::vector<std::string>{};
+  auto const named = _tables.find(table);
+  if (named != _tables.end()) {
+    for (auto const& [key, _] : named->second) {
+      out.push_back(key);
+    }
+  }
+  return out;
+}
+
 auto document::names_under(std::string_view parent) const -> std::vector<std::string> {
   auto const prefix = std::string{parent} + ".";
   auto       names  = std::vector<std::string>{};

@@ -367,6 +367,9 @@ export struct codex_paths {
   std::filesystem::path tmpdir_{};      ///< The call's own TMPDIR, `write`.
   std::filesystem::path git_dir_{};     ///< The repository's git common directory, `read` for every call.
   std::filesystem::path install_dir_{}; ///< The directory of the Codex executable, `read`.
+  /// The directory of the leases of pool slots, `read`, for a call that holds slots: a command of the call reads the
+  /// lease to use them.
+  std::filesystem::path pool_leases_{};
 };
 
 /// A TOML basic string holding @p text: quoted, with `"`, `\` and control characters escaped. Codex parses a `-c`

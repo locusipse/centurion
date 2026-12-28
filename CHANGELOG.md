@@ -4,6 +4,16 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Pools: a limit on how much heavy work runs at once on a machine.** `[pools]`
+  in `config.toml` names them, and `heavy` has one slot unless it says otherwise.
+  A workflow's activity call states `uses = { heavy = 1 }` and its bundle's
+  manifest `pools` (surface `lua-5.5-v12`); `centurion pool run -- <command>`
+  holds a slot for a command line outside any run, and `centurion pool list`
+  shows who holds and who waits. See
+  [docs/guides/pools.md](docs/guides/pools.md).
+- The `centurion` program is smaller. Its symbol names held the whole command
+  tree, help text included, once for every function that used it; with
+  etcli-cpp v0.3.0 they only name the tree. Commands behave as before.
 - On macOS, `cmake --install` puts LLVM's licence in `share/centurion/licenses/llvm/`, for the LLVM runtime a release
   ships beside the programs.
 - `cmake --install` puts the notice of RE2's `util/rune.cc` in `share/centurion/licenses/re2/NOTICE`; RE2's licence

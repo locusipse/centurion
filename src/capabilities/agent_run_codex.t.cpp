@@ -343,6 +343,28 @@ TEST_CASE("a Codex call runs with a private home that holds only links to the ow
   }
 }
 
+TEST_CASE("a Codex call of a step that holds pool slots gets their lease and may read its directory",
+          "[host][agent][codex][pool]") {
+  auto const f = fixture{};
+  // The lease directory is named through a link, as a home behind one would be.
+  auto const real = f.root() / "data" / "c.db.leases";
+  REQUIRE(std::filesystem::create_directories(real));
+  std::filesystem::create_directory_symlink(f.root() / "data", f.root() / "linked");
+  auto const lease   = (f.root() / "linked" / "c.db.leases" / "a.lease").string();
+  auto       where   = fixture::scope(uuid());
+  where.environment_ = {{"CENTURION_POOL_LEASE", lease}, {"CENTURION_POOL_DATABASE", (f.root() / "c.db").string()}};
+  auto const result  = f.run(where, f.call("ok-text"));
+  REQUIRE(result.outcome_ == outcome::completed);
+  auto const calls = f.calls();
+  REQUIRE(calls.size() == 1);
+  auto const env = with_prefix(calls.front(), "env=");
+  CHECK(std::ranges::contains(env, "CENTURION_POOL_LEASE=" + lease));
+  CHECK(std::ranges::contains(env, "CENTURION_POOL_DATABASE=" + (f.root() / "c.db").string()));
+  CHECK(std::ranges::any_of(with_prefix(calls.front(), "arg="), [&](std::string const& arg) {
+    return arg.starts_with("permissions.centurion.filesystem=") && arg.contains("\"" + real.string() + "\"=\"read\"");
+  }));
+}
+
 TEST_CASE("a Codex call runs codex exec in the worktree with the exact argv and a closed environment", "[host][agent][codex]") {
   auto const openai    = env_guard{"OPENAI_API_KEY", "sk-test-openai"};
   auto const anthropic = env_guard{"ANTHROPIC_API_KEY", "sk-test-anthropic"};

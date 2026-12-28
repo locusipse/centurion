@@ -122,6 +122,12 @@ TEST_CASE("unknown tables and keys are read and may be ignored", "[config]") {
   CHECK(document.find("daemon", "database")->string_ == "d.db");
 }
 
+TEST_CASE("the keys of a table are listed, and an absent table has none", "[config]") {
+  auto const document = parse_ok("[pools]\nheavy = 1\ngpu = 2\n");
+  CHECK(document.keys("pools") == std::vector<std::string>{"gpu", "heavy"});
+  CHECK(document.keys("absent").empty());
+}
+
 TEST_CASE("a construct the reader does not support fails with its line", "[config]") {
   struct unsupported {
     std::string_view text_;
