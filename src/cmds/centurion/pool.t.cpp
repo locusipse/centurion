@@ -196,6 +196,21 @@ public:
   // Installs the bundle whose one step runs `step.sh` with the input's `tag` and `argv`, heavy when the input says so.
   auto install() const -> void {
     auto const bundle = _root / "bundle";
+    write_step_bundle(bundle);
+    auto const [code, text] = cli({"bundle", "install", bundle.string()});
+    INFO(text);
+    REQUIRE(code == 0);
+  }
+
+  // Puts that bundle in a workflow folder of `config.toml` with the prefix `acme`, for a start to install.
+  auto offer_in_folder() const -> void {
+    auto const folder = _root / "folder";
+    write_step_bundle(folder / "pooled");
+    spill(folder / "workflows.json", R"({"schema_version":1,"prefix":"acme"})");
+    spill(_root / "h" / "config.toml", std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string()));
+  }
+
+  auto write_step_bundle(fs::path const& bundle) const -> void {
     fs::create_directories(bundle);
     spill(bundle / "bundle.json", std::format(R"({{"schema_version":1,"name":"pooled","version":1,"entry":"main.lua",
 "lua_version":"5.5","engine_version":"lua-5.5-v12","pools":{{"heavy":1}},
@@ -215,13 +230,11 @@ if not result.passed then
 end
 return workflow.complete(json.encode({ output = result.stdout.text .. result.stderr.text }))
 )");
-    auto const [code, text] = cli({"bundle", "install", bundle.string()});
-    INFO(text);
-    REQUIRE(code == 0);
   }
 
   // Starts a run of the step, which by default waits until the test releases its tag.
-  auto start(std::string const& tag, bool heavy, std::vector<std::string> argv = {}) const -> std::string {
+  auto start(std::string const& tag, bool heavy, std::vector<std::string> argv = {}, std::string const& workflow = "pooled") const
+      -> std::string {
     if (argv.empty()) {
       argv = {"sh", "hold.sh", tag + ".go"};
     }
@@ -229,7 +242,7 @@ return workflow.complete(json.encode({ output = result.stdout.text .. result.std
     for (auto const& word : argv) {
       words += std::format("{}\"{}\"", words.empty() ? "" : ",", word);
     }
-    auto const [code, text] = cli({"--json", "run", "start", "pooled", "--input",
+    auto const [code, text] = cli({"--json", "run", "start", workflow, "--input",
                                    std::format(R"({{"tag":"{}","heavy":{},"argv":[{}]}})", tag, heavy, words)});
     INFO(text);
     REQUIRE(code == 0);
@@ -409,4 +422,18 @@ return workflow.complete(json.encode({ ok = ok, why = tostring(why) }))
   CHECK(finish(holder.child_) == 0);
   // It holds no grant, so it fails once it runs.
   CHECK(at.ended(run).contains("\"failed\""));
+}
+
+TEST_CASE("a workflow installed from a workflow folder keeps its manifest's pools", "[pool][e2e]") {
+  auto const at = home{};
+  at.offer_in_folder();
+  auto const holder = at.spawn({"pool", "run", "--", "sh", at.work().string() + "/hold.sh", at.work().string() + "/b.go"});
+  CHECK(eventually([&] { return at.cli({"pool", "list"}).second.contains("1 of 1"); }));
+  auto const run = at.start("a", true, {"true"}, "acme/pooled");
+  CHECK(eventually([&] { return at.cli({"pool", "list", "--json"}).second.contains(run); }));
+  at.release("b");
+  CHECK(finish(holder.child_) == 0);
+  auto const shown = at.ended(run);
+  INFO(shown);
+  CHECK(shown.contains("\"completed\""));
 }
