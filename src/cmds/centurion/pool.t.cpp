@@ -519,7 +519,8 @@ TEST_CASE("waiting for a run from inside a holder of a pool warns at once", "[po
   auto const ran = at.spawn({"pool", "run", "--", CENTURION_BIN, "run", "start", "pooled", "--input",
                              R"({"tag":"a","heavy":false,"argv":["true"]})", "--wait", "--timeout", "60"});
   CHECK(finish(ran.child_) == 0);
-  CHECK(slurp(ran.err_).contains("warning: this waits for a run while holding pool heavy"));
+  CHECK(slurp(ran.err_).contains("warning: this waits for a run while holding pool heavy, all of it"));
+  CHECK(slurp(ran.err_).contains("neither ends"));
   auto const outside = at.spawn(
       {"run", "start", "pooled", "--input", R"({"tag":"b","heavy":false,"argv":["true"]})", "--wait", "--timeout", "60"});
   CHECK(finish(outside.child_) == 0);
@@ -607,3 +608,31 @@ return workflow.complete(json.encode({}))
 }
 
 #endif
+
+TEST_CASE("the warning for waiting inside a holder claims no hang while the pool has a slot left", "[pool][e2e]") {
+  auto const at = home{2};
+  at.install();
+  auto const ran = at.spawn({"pool", "run", "--", CENTURION_BIN, "run", "start", "pooled", "--input",
+                             R"({"tag":"a","heavy":true,"argv":["true"]})", "--wait", "--timeout", "60"});
+  CHECK(finish(ran.child_) == 0);
+  CHECK(slurp(ran.err_).contains("may wait for a slot of it"));
+  CHECK_FALSE(slurp(ran.err_).contains("neither ends"));
+}
+
+TEST_CASE("a holder that loses its slot does not cut the way to the slots held above it", "[pool][e2e]") {
+  auto const at    = home{};
+  auto const other = (at.root() / "h" / "data" / "other.db").string();
+  auto const up    = (at.work() / "up").string();
+  auto const go    = (at.work() / "a.go").string();
+  auto const inner =
+      std::format("touch '{}'; sh '{}/hold.sh' '{}'; '{}' pool run -- echo inner", up, at.work().string(), go, CENTURION_BIN);
+  auto const ran = at.spawn({"pool", "run", "--", CENTURION_BIN, "--database", other, "pool", "run", "--", "sh", "-c", inner});
+  REQUIRE(eventually([&] { return fs::exists(up); }));
+  auto const served = engine::transport::served_by(other).value_or(0); // the daemon this case's `pool run` started
+  REQUIRE(served > 0);
+  ::kill(served, SIGKILL);
+  CHECK(eventually([&] { return slurp(ran.err_).contains("is lost"); }));
+  at.release("a");
+  CHECK(finish(ran.child_) == 0);
+  CHECK(slurp(ran.out_) == "inner\n");
+}

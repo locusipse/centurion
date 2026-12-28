@@ -48,7 +48,9 @@ export class lease {
   int                   _descriptor{-1};
   std::filesystem::path _path;
 
-  lease(int descriptor, std::filesystem::path path) noexcept;
+  record _record;
+
+  lease(int descriptor, std::filesystem::path path, record what) noexcept;
 
 public:
   lease(lease const&)                    = delete;
@@ -68,6 +70,10 @@ public:
   /// The file, which `CENTURION_POOL_LEASE` names.
   /// @return Its path.
   [[nodiscard]] auto path() const noexcept -> std::filesystem::path const&;
+
+  /// Says that the slots are no longer held, and keeps the lease, so that the leases above it are still found through
+  /// it. A lease whose file cannot be rewritten ends instead.
+  auto drop_slots() noexcept -> void;
 
   /// Ends the lease now: a command that reads it later takes a slot of its own.
   auto end() noexcept -> void;
@@ -100,8 +106,10 @@ export using provider = std::function<step(std::string_view activity_id)>;
 export inline constexpr std::size_t max_label_bytes = 160;
 
 /// The label of a command that holds or waits for slots outside a run, which `pool list` shows to whoever reads it: its
-/// words joined, with control characters and bytes that are not UTF-8 replaced, and cut to `max_label_bytes`. When
-/// anything in it looks like a secret or could announce one, only the program's name is kept, followed by `…`.
+/// words joined, with control characters and bytes that are not UTF-8 replaced, and cut to `max_label_bytes`. For an
+/// interpreter given its command as a string only the program and the option are kept. When anything else looks like a
+/// secret or could announce one, only the program's name is kept, followed by `…`. A short option with a value attached
+/// that is not plainly harmless is replaced by `…`.
 /// @param words The command line. Nothing in it is expanded.
 /// @return The label.
 export [[nodiscard]] auto label_of(std::span<std::string const> words) -> std::string;

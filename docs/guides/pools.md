@@ -122,20 +122,26 @@ centurion pool list --json
 
 Each pool with its capacity, who holds its slots and who waits, and since when.
 A step is named by its run and activity, and a `pool run` by its command line,
-shortened. When anything on the command line looks like a secret or could
-announce one, only the program's name is shown, followed by `…`. No such check
-catches everything: don't put secrets on a command line. `run watch` says when a step of the run waits for
+shortened. For a shell or another interpreter given its command as a string only
+the program and the option are shown (`sh -c …`). When anything else looks like
+a secret or could announce one, only the program's name is shown, followed by
+`…`, and a short option with a value attached that is not plainly harmless is
+shown as `…`. No such check catches everything: don't put secrets on a command
+line. `run watch` says when a step of the run waits for
 a slot.
 
 ## Limits
 
 - **Do not wrap a command that waits for a run in `pool run`** when steps of the
   run use the same pool, such as `pool run -- centurion run start NAME --wait`.
-  The step waits for the slot the wrapper holds, and waiting does not count
-  towards the run's time limits, so neither ends. A run does not borrow the
-  slot of the command that started it. `run start`, `script run` and
-  `delivery start` with `--wait` warn when they see this; `run watch` and other
-  programs do not.
+  The step may wait for the slot the wrapper holds. When no other slot can serve
+  it, it waits for ever: waiting does not count towards the run's time limits, so
+  neither ends. A run does not borrow the slot of the command that started it.
+  `run start`, `script run` and `delivery start` with `--wait` warn when they see
+  this; `run watch` and other programs do not.
+- A command that deletes its holder's lease directory (`<database>.leases/`, or
+  `centurion-pool-leases-<uid>/` under `$TMPDIR`) and then calls `pool run` waits
+  for its own holder.
 - `pool run` killed with `SIGKILL` gives its slots back while the command it
   started may still run.
 - While a command runs work in its own process (`--daemon never`, or a start

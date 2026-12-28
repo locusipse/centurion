@@ -169,6 +169,80 @@ auto private_directory(std::filesystem::path const& directory) -> bool {
          (info.st_mode & 077) == 0;
 }
 
+// What a lease file says.
+auto text_of(record const& what) -> std::string {
+  auto text = std::format("database {}\n", what.database_);
+  for (auto const& each : what.holdings_) {
+    text += std::format("pool {} {}\n", each.pool_, each.slots_);
+  }
+  if (!what.parent_.empty()) {
+    text += std::format("parent {}\n", what.parent_);
+  }
+  return text;
+}
+
+// The option that gives an interpreter its command as a string, when @p words run one: the index of the interpreter and
+// the option as it is shown.
+auto command_string(std::span<std::string const> words) -> std::optional<std::pair<std::size_t, std::string>> {
+  for (auto at = std::size_t{0}; at < words.size(); ++at) {
+    auto const name   = std::filesystem::path{words[at]}.filename().string();
+    auto const shell  = name == "sh" || name == "bash" || name == "zsh" || name == "dash" || name == "ksh" || name == "fish";
+    auto const python = name.starts_with("python");
+    auto const script = name == "perl" || name == "ruby" || name == "node";
+    if (!shell && !python && !script) {
+      continue;
+    }
+    for (auto next = at + 1; next < words.size(); ++next) {
+      auto const word = std::string_view{words[next]};
+      if (word == "--eval" || word == "--print" || word.starts_with("--eval=") || word.starts_with("--print=")) {
+        return std::pair{at, std::string{word.substr(0, word.find('='))}};
+      }
+      if (!word.starts_with('-') || word.starts_with("--")) {
+        if (word.starts_with("--")) {
+          continue;
+        }
+        break; // the script or module it runs: what follows are that program's own words
+      }
+      auto const letter = shell || python ? word.find('c') : word.find_first_of(name == "node" ? "ep" : "eE");
+      if (letter != std::string_view::npos) {
+        // Only the option: what is attached to it may be the command itself.
+        return std::pair{at, word.size() <= 4 ? std::string{word} : std::format("-{}", word[letter])};
+      }
+      if (python && word == "-m") {
+        break;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// Whether a word is a short option with a value attached that may be a password, as `-phunter2` is. Numbers, build
+// options and a few letters of flags are plainly harmless.
+auto attached_value(std::string_view word) -> bool {
+  if (word.size() <= 2 || word[0] != '-' || word[1] == '-') {
+    return false;
+  }
+  auto const letter = word[1];
+  if (std::string_view{"jOWILlv"}.contains(letter)) {
+    return false;
+  }
+  if (letter == 'p' || letter == 'P' || letter == 'u') {
+    return true;
+  }
+  auto const rest = word.substr(2);
+  return word.size() > 3 && !std::ranges::all_of(rest, [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// Whether an argument, or a word inside it, is such an option.
+auto holds_attached_value(std::string_view argument) -> bool {
+  for (auto const part : std::views::split(argument, ' ')) {
+    if (attached_value(std::string_view{part})) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Writes and locks a new lease file in @p directory; its descriptor and path.
 auto write_in(std::filesystem::path const& directory, std::string_view text)
     -> std::expected<std::pair<int, std::filesystem::path>, std::string> {
@@ -195,10 +269,12 @@ auto write_in(std::filesystem::path const& directory, std::string_view text)
 
 } // namespace
 
-lease::lease(int descriptor, std::filesystem::path path) noexcept : _descriptor(descriptor), _path(std::move(path)) {
+lease::lease(int descriptor, std::filesystem::path path, record what) noexcept
+    : _descriptor(descriptor), _path(std::move(path)), _record(std::move(what)) {
 }
 
-lease::lease(lease&& other) noexcept : _descriptor(std::exchange(other._descriptor, -1)), _path(std::move(other._path)) {
+lease::lease(lease&& other) noexcept
+    : _descriptor(std::exchange(other._descriptor, -1)), _path(std::move(other._path)), _record(std::move(other._record)) {
 }
 
 lease::~lease() {
@@ -217,14 +293,31 @@ auto lease::path() const noexcept -> std::filesystem::path const& {
   return _path;
 }
 
+auto lease::drop_slots() noexcept -> void {
+  if (_descriptor < 0) {
+    return;
+  }
+  _record.holdings_.clear();
+  auto const text = text_of(_record);
+  // Replaced whole under its own name, locked before it takes it, so no reader sees half of one.
+  auto const writing    = std::filesystem::path{_path.string() + ".new"};
+  auto const descriptor = ::open(writing.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (descriptor >= 0 && ::flock(descriptor, LOCK_EX | LOCK_NB) == 0 &&
+      ::write(descriptor, text.data(), text.size()) == static_cast<::ssize_t>(text.size()) &&
+      std::rename(writing.c_str(), _path.c_str()) == 0) {
+    ::close(_descriptor);
+    _descriptor = descriptor;
+    return;
+  }
+  if (descriptor >= 0) {
+    static_cast<void>(::unlink(writing.c_str()));
+    ::close(descriptor);
+  }
+  end();
+}
+
 auto lease::make(record const& what) -> std::expected<lease, std::string> {
-  auto text = std::format("database {}\n", what.database_);
-  for (auto const& each : what.holdings_) {
-    text += std::format("pool {} {}\n", each.pool_, each.slots_);
-  }
-  if (!what.parent_.empty()) {
-    text += std::format("parent {}\n", what.parent_);
-  }
+  auto const text   = text_of(what);
   auto const beside = fs::path{what.database_ + ".leases"};
   auto       made   = std::expected<std::pair<int, fs::path>, std::string>{std::unexpect, "not a directory"};
   if (::mkdir(beside.c_str(), 0700) == 0 || errno == EEXIST) {
@@ -243,7 +336,7 @@ auto lease::make(record const& what) -> std::expected<lease, std::string> {
     }
     made = std::move(instead);
   }
-  return lease{made->first, std::move(made->second)};
+  return lease{made->first, std::move(made->second), what};
 }
 
 auto read(std::filesystem::path const& path) -> std::optional<record> {
@@ -314,11 +407,18 @@ auto label_of(std::span<std::string const> words) -> std::string {
   if (words.empty()) {
     return {};
   }
-  auto out = std::string{};
-  if (std::ranges::any_of(words, [](std::string const& word) { return suspicious(word); }) || gives_user_password(words)) {
+  auto       out     = std::string{};
+  auto const program = [&] {
+    auto name = std::filesystem::path{words.front()}.filename().string();
+    return token_in(name) || name.contains('=') ? std::string{ellipsis} : printable(name);
+  };
+  if (auto const code = command_string(words)) {
+    // A command in a string can hold anything: only who runs it is shown.
+    out = program();
+    out += code->first == 0 ? std::format(" {} {}", code->second, ellipsis) : std::format(" {}", ellipsis);
+  } else if (std::ranges::any_of(words, [](std::string const& word) { return suspicious(word); }) || gives_user_password(words)) {
     // Which part is the secret cannot be told for every form a command line has: the program's name alone is shown.
-    auto const program = fs::path{words.front()}.filename().string();
-    out                = token_in(program) || program.contains('=') ? std::string{ellipsis} : printable(program);
+    out = program();
     if (words.size() > 1 && out != ellipsis) {
       out += ' ';
       out += ellipsis;
@@ -328,7 +428,7 @@ auto label_of(std::span<std::string const> words) -> std::string {
       if (!out.empty()) {
         out += ' ';
       }
-      out += printable(word);
+      out += holds_attached_value(word) ? std::string{ellipsis} : printable(word);
     }
   }
   if (out.size() > max_label_bytes) {

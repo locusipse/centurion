@@ -96,6 +96,22 @@ TEST_CASE("the leases a lease was taken under are followed while each is kept", 
   ::close(descriptor);
 }
 
+TEST_CASE("a lease that drops its slots still leads to the ones above it", "[pool-lease]") {
+  auto const dir      = temporary{};
+  auto const database = (dir.path() / "c.db").string();
+  auto const all      = [](std::string_view) { return true; };
+  auto const outer    = pool_lease::lease::make({.database_ = database, .holdings_ = {{"heavy", 1}}});
+  REQUIRE(outer.has_value());
+  auto inner = pool_lease::lease::make({.database_ = database, .holdings_ = {{"gpu", 1}}, .parent_ = outer->path().string()});
+  REQUIRE(inner.has_value());
+  auto const path = inner->path();
+  inner->drop_slots();
+  CHECK(inner->path() == path);
+  CHECK(pool_lease::holdings(path, all) == std::vector<pool_lease::holding>{{"heavy", 1}});
+  inner->end();
+  CHECK_FALSE(fs::exists(path));
+}
+
 TEST_CASE("where the database's directory cannot be written, the lease is in a private temporary one", "[pool-lease]") {
   auto const dir      = temporary{};
   auto const database = (dir.path() / "c.db").string();
@@ -134,7 +150,7 @@ TEST_CASE("a label shows a command line only when nothing in it looks secret", "
   CHECK(label({"/usr/bin/deploy", "--password", "my secret phrase"}) == "deploy …");
   CHECK(label({"curl", "-H", "Authorization: token 0123456789abcdef", "https://host/x"}) == "curl …");
   CHECK(label({"curl", "-H", "Authorization:Bearer zzz111"}) == "curl …");
-  CHECK(label({"sh", "-c", "export TOKEN=\"aa bb\""}) == "sh …");
+  CHECK(label({"sh", "-c", "export TOKEN=\"aa bb\""}) == "sh -c …");
   CHECK(label({"login", "--pass", "hunter2"}) == "login …");
   CHECK(label({"curl", "-u", "bob:pw1"}) == "curl …");
   CHECK(label({"curl", "-ubob:pw1"}) == "curl …");
@@ -142,7 +158,19 @@ TEST_CASE("a label shows a command line only when nothing in it looks secret", "
   CHECK(label({"env", "GITHUB_TOKEN=abc123", "make"}) == "env …");
   CHECK(label({"deploy", "--api-key", "abc"}) == "deploy …");
   CHECK(label({"git", "clone", "https://me:pw@host/x"}) == "git …");
-  CHECK(label({"sh", "-c", "./build ghp_0123456789abcdef"}) == "sh …");
+  CHECK(label({"sh", "-c", "./build ghp_0123456789abcdef"}) == "sh -c …");
+  CHECK(label({"/bin/sh", "-c", "curl -u bob:pw1 https://h/x"}) == "sh -c …");
+  CHECK(label({"bash", "-lc", "make test-all"}) == "bash -lc …");
+  CHECK(label({"python3", "-cprint('pw1')"}) == "python3 -c …");
+  CHECK(label({"node", "--eval", "x()"}) == "node --eval …");
+  CHECK(label({"env", "sh", "-c", "curl -u bob:pw1 h"}) == "env …");
+  CHECK(label({"mysql", "-phunter2"}) == "mysql …");
+  CHECK(label({"mysql", "-p1234", "db"}) == "mysql … db");
+  CHECK(label({"ssh", "host", "mysql -phunter2"}) == "ssh host …");
+  CHECK(label({"ctest", "-j8", "--preset", "asan"}) == "ctest -j8 --preset asan");
+  CHECK(label({"make", "-j8", "-O2", "-rf", "test-all"}) == "make -j8 -O2 -rf test-all");
+  CHECK(label({"python3", "-m", "unittest", "-v"}) == "python3 -m unittest -v");
+  CHECK(label({"sh", "build.sh", "-c"}) == "sh build.sh -c");
   CHECK(label({"run", "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZg=="}) == "run …");
   CHECK(label({"mysql-password-reset"}) == "mysql-password-reset");
   auto const long_one = label({std::string(400, 'a')});

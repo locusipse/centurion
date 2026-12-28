@@ -329,16 +329,33 @@ auto take(engine::commands::context& invocation, bool in_step, std::string_view 
 auto warn_waiting_in_holder(engine::commands::context& invocation) -> void {
   auto       error    = std::error_code{};
   auto const database = fs::absolute(invocation.options_.database_.path_, error).lexically_normal();
-  auto       pools    = std::vector<std::string>{};
-  for (auto const& held : inherited(database)) {
-    if (!std::ranges::contains(pools, held.pool_)) {
-      pools.push_back(held.pool_);
+  auto       held     = std::map<std::string, std::uint64_t>{};
+  for (auto const& each : inherited(database)) {
+    held[each.pool_] += each.slots_;
+  }
+  if (held.empty()) {
+    return;
+  }
+  // The capacities the database has now; a pool it cannot tell of may have slots left.
+  auto sizes = std::map<std::string, std::uint64_t>{};
+  if (auto opened = engine::store::database::open({.path_ = database, .create_ = false})) {
+    auto const now = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    if (auto pools = engine::store::pool_repository{*opened}.list(now)) {
+      for (auto const& pool : *pools) {
+        sizes[pool.name_] = pool.capacity_;
+      }
     }
   }
-  for (auto const& pool : pools) {
-    say(invocation, std::format("warning: this waits for a run while holding pool {}; a step of the run that uses the pool "
-                                "waits for that slot, and neither ends",
-                                pool));
+  for (auto const& [pool, slots] : held) {
+    auto const capacity = sizes.find(pool);
+    say(invocation,
+        capacity != sizes.end() && slots >= capacity->second
+            ? std::format("warning: this waits for a run while holding pool {}, all of it; a step of the run that uses the pool "
+                          "waits for this command's slot, and then neither ends",
+                          pool)
+            : std::format("warning: this waits for a run while holding pool {}; a step of the run that uses the pool may wait "
+                          "for a slot of it",
+                          pool));
   }
 }
 
@@ -407,7 +424,8 @@ auto pool_run(engine::commands::context& invocation, pool_run_arguments const& a
     if ((!answer && answer.error().code() != client::error_code::timeout) || (answer && !answer->contains("\"held\""))) {
       held = false;
       if (lease) {
-        lease->end();
+        // Kept, without its slots: a `pool run` further in finds the holders above this one through it.
+        lease->drop_slots();
       }
       say(invocation,
           std::format("warning: the slot of pool {} is lost ({}); the command goes on, and other work of the pool "

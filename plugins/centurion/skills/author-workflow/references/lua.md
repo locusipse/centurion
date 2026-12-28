@@ -115,7 +115,7 @@ call, and waits for a free slot before it starts:
 `"pools": {"heavy": 1}`, with `engine_version` `lua-5.5-v12` or later; on an
 older surface the call fails with `unknown option uses`. The step's own commands
 do not wait for its slot again. Do not wrap a command that waits for such a run
-in `centurion pool run` of the same pool: the step would wait for that slot for
+in `centurion pool run` of the same pool: the step may wait for that slot for
 ever. See
 [the pools guide](https://github.com/locusipse/centurion/blob/main/docs/guides/pools.md).
 
