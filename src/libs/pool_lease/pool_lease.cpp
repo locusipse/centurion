@@ -291,7 +291,8 @@ auto read(std::filesystem::path const& path) -> std::optional<record> {
   return out;
 }
 
-auto holdings(fs::path const& path, std::function<bool(std::string_view)> const& of_database) -> std::vector<holding> {
+auto holdings(std::filesystem::path const& path, std::function<bool(std::string_view)> const& of_database)
+    -> std::vector<holding> {
   auto out  = std::vector<holding>{};
   auto seen = std::vector<std::string>{};
   auto next = path.string();
