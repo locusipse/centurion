@@ -4,7 +4,7 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
-## v0.4.0 (YYYY-MM-DD)
+## v0.4.0 (2026-12-28)
 
 - The Centurion plugin for Claude Code and Codex is version 0.2.0.
 - **Pools: a limit on how much heavy work runs at once on a machine.** `[pools]`
