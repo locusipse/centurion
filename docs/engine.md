@@ -8,12 +8,9 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `9e7cf082` (the head of the engine's open pull request
-[#148](https://github.com/locusipse/centurion-engine/pull/148), not yet on its
-`main`; the pin moves to the merge commit before this pin merges). What the
-recent pins brought, newest first:
+**Pinned:** `624b029` (the engine's `main`). What the recent pins brought, newest first:
 
-- `9e7cf082`: pools of slots. A step's activity call states what it takes
+- `624b029`: pools of slots. A step's activity call states what it takes
   (`uses`, surface `lua-5.5-v12`), a bundle's manifest the most its runs take
   (`pools`), the host sets the pools (`runtime_options::pools_`), the daemon
   protocol has `pool.acquire`, `pool.status`, `pool.release` and `pool.list`,
