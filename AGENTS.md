@@ -67,10 +67,12 @@ Register every new README or spec in this table or from a linked document.
   (`$CENTURION_HOME`, else `~/.centurion`), the reader and the writer of its `config.toml`:
   `[table]` headers and string, integer and boolean values, comments; anything
   else fails naming file and line, and unknown tables and keys are ignored.
-  `edit` changes the file in place and is the only writer: it holds an exclusive
-  `flock` on the file's folder (of the file a link leads to), keeps every byte a
-  change does not name, renames a new file over the old one with its mode and
-  owner, and refuses a file the reader does not accept.
+  `edit` changes the file in place and is Centurion's only writer (other
+  programs write this file too): it holds an exclusive `flock` on the file's
+  folder (of the file a link leads to), waiting no longer than the caller says,
+  keeps every byte a change does not name, renames a new file over the old one
+  with its mode and owner, reads again when the file moved underneath it, and
+  refuses a file the reader does not accept.
   The test runner gives every unit test its own `CENTURION_HOME` under the build
   directory, so no test writes the real home.
 - `src/libs/pool_lease/`: `centurion.pool_lease`, what a holder of pool slots
