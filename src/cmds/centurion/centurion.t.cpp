@@ -4944,6 +4944,8 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(began.err_.contains(std::format("run {} waits for your approval before its first step: centurion gate approve {}\n",
                                         text_field(held, "/id"), text_field(held, "/id"))));
   CHECK(text_field(held, "/status") == "waiting_user");
+  auto const delivered = bench.cli({"--json", "delivery", "start", "reads", "--input", R"({"prompt":"d"})", "--key", "d-1"});
+  CHECK(delivered.err_.contains("waits for your approval before its first step"));
   auto const run    = text_field(held, "/id");
   auto const listed = bench.cli({"--json", "gate", "list", run});
   auto const gates  = parsed(listed);

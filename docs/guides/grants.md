@@ -10,7 +10,8 @@ A start whose bundle needs something that is not listed creates the run, which
 takes no step, and puts one gate on it: `start.grants`, named `grants`, naming
 the bundle and everything that is missing.
 
-`centurion run start` says what to type for a run that waits this way.
+`centurion run start`, `centurion delivery start` and the workflow translator's
+`--run` say what to type for a run that waits this way.
 
 ```sh
 centurion gate list <run>

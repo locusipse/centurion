@@ -284,6 +284,7 @@ class RunTest(unittest.TestCase):
         with TemporaryDirectory() as root:
             root = Path(root).resolve()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root))}\n')
             env = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,
@@ -337,6 +338,7 @@ class SandboxTest(unittest.TestCase):
                                f"os.execv({str(FAKE_CLAUDE)!r}, [{str(FAKE_CLAUDE)!r}] + args)\n")
             wrapper.chmod(0o755)
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root))}\n')
             env = dict(os.environ, CENTURION_CLAUDE=str(wrapper), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root / "worktrees"), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,

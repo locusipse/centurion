@@ -83,7 +83,8 @@ lists what translates, what must be ported by hand and what changes meaning. A c
 through a literal `vendor: "codex"` option or `--default-vendor codex`, and `Bash` becomes commands under the grant
 only with `--command-prefix`. `--run` installs the translation and runs it with the delivery profile under a run
 cost ceiling (`--max-run-usd`, default 5 USD) at the first free or unchanged bundle version, a Codex call's literal schema is made
-strict or refused when translating, `--allow-model VENDOR=MODEL` widens the grant's models, and `--catalogue DIR` translates a whole folder of scripts and counts
+strict or refused when translating. A run that needs a folder or program the person has not listed waits for
+their approval (`centurion gate approve`, typed at their terminal; never approve it or edit the list for them), `--allow-model VENDOR=MODEL` widens the grant's models, and `--catalogue DIR` translates a whole folder of scripts and counts
 what does not translate. Review the translator's `meaning_changes` with the
 grant before you install the bundle, and never give `Edit`, `Write` or commands to a call that reads another agent's
 output.

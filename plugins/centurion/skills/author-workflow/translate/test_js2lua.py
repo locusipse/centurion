@@ -2244,6 +2244,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             self.assertEqual(self.centurion(database, "bundle", "install", str(LIBRARY), **env).returncode, 0)
@@ -2293,6 +2294,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2321,6 +2323,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2349,6 +2352,8 @@ class RunTest(unittest.TestCase):
         worktrees = root / "worktrees"
         worktrees.mkdir()
         database = str(root / "centurion.db")
+        # Everything the runs of a test reach lies under its root, which the home lists so that no start waits.
+        (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
         env = {"CENTURION_WORKTREES": str(worktrees), **extra}
         self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
         return repo, database, env
