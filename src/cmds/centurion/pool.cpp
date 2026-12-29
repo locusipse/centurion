@@ -210,10 +210,19 @@ auto reach_daemon(engine::commands::context& invocation, bool in_step) -> std::e
                                                    .command_   = engine::commands::handlers::daemon_command(invocation),
                                                    .idle_exit_ = invocation.daemon_.idle_exit_,
                                                    .wait_      = invocation.daemon_.wait_,
+                                                   .schema_    = engine::store::schema_version(),
                                                    .connect_   = connect});
   if (!found) {
     return std::unexpected(std::format("no daemon serves {}{}: {}", database.string(),
                                        join ? ", and this command starts none" : "", found.error().message()));
+  }
+  // A daemon of another schema is told apart before it is asked for a slot: the command could not read what follows.
+  if (join) {
+    auto const compatible = client::check_compatible(
+        *found, client::start_options{.database_ = database, .command_ = {}, .schema_ = engine::store::schema_version()});
+    if (!compatible) {
+      return std::unexpected(std::string{compatible.error().message()});
+    }
   }
   if (!std::ranges::contains(found->welcome().ops_, std::string{"pool.acquire"})) {
     return std::unexpected(std::format("the daemon that serves {} is older than this command and has no pools: stop it with "

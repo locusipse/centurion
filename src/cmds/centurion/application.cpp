@@ -486,7 +486,10 @@ template <typename Arguments> struct telling_held {
 
   static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
     auto const code = command_(invocation, arguments);
-    say_held_starts(invocation);
+    // A start that was refused made no run to say this of.
+    if (code != cmd::exit_code::failure && code != cmd::exit_code::usage) {
+      say_held_starts(invocation);
+    }
     return code;
   }
 };
@@ -618,19 +621,20 @@ auto pool_run_entry(cmd::session& host, std::vector<std::string> const& command,
   }))};
 }
 
-// The engine's message for a database that another process's daemon serves, which nothing migrates then, names the command
-// without its program; here it is this one. A message reaches the stream in one piece.
+// The engine's messages about another process's daemon (a database nothing migrates while it serves, a daemon too old to
+// ask) name the command that stops it without its program; here it is this one. A message reaches the stream in one piece.
 class named_command : public std::streambuf {
   std::ostream& _to;
 
   auto xsputn(char const* text, std::streamsize count) -> std::streamsize override {
-    constexpr auto unnamed = std::string_view{"stop it (serve stop --database "};
-    auto const     piece   = std::string_view{text, static_cast<std::size_t>(count)};
-    if (auto const at = piece.find(unnamed); at != std::string_view::npos) {
-      _to << piece.substr(0, at) << "stop it (centurion serve stop --database " << piece.substr(at + unnamed.size());
-    } else {
-      _to << piece;
+    auto piece = std::string{text, static_cast<std::size_t>(count)};
+    for (auto const unnamed :
+         {std::string_view{"stop it (serve stop --database "}, std::string_view{"`serve stop --database "}}) {
+      if (auto const at = piece.find(unnamed); at != std::string::npos) {
+        piece.insert(at + unnamed.find("serve"), "centurion ");
+      }
     }
+    _to << piece;
     return count;
   }
 
