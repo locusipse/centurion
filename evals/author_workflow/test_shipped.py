@@ -1,7 +1,7 @@
 """Every bundle the plugin ships says what it does, and a rehearsal of it takes what its lists say and no more.
 
-Each has a `rehearsal.json` whose cases reach every end. A case that ends `failed` is named for the error code it ends
-with (`build_failed: the build script fails`), so a code of the Lua that no case reaches is found.
+Each has a `rehearsal.json` whose cases reach every end. A case that ends `failed` gives the error `code` it ends
+with and is named for it (`build_failed: the build script fails`), so a code of the Lua that no case reaches is found.
 """
 import glob
 import json
@@ -54,6 +54,15 @@ class ShippedManifestTest(unittest.TestCase):
                     self.assertTrue(gate["shows"], gate["name"])
                 self.assertTrue(os.path.isfile(os.path.join(folder, "rehearsal.json")))
 
+    def test_the_isolated_child_claims_no_more_than_it_keeps(self):
+        folder = os.path.join(LIBRARY, "agent-call-v3")
+        manifest = load(os.path.join(folder, "bundle.json"))
+        # A group with one isolated item runs every item through this bundle; the others write in the shared worktree.
+        self.assertEqual(manifest["effects"]["never"], [])
+        self.assertIn("when the request asks for one", manifest["purpose"])
+        asked = {c["input"].get("isolation") for c in load(os.path.join(folder, "rehearsal.json"))["cases"]}
+        self.assertEqual(asked, {None, "worktree"})
+
     @staticmethod
     def takes_no_step(folder):
         with open(os.path.join(folder, "main.lua"), encoding="utf-8") as handle:
@@ -82,27 +91,15 @@ class ShippedRehearsalTest(unittest.TestCase):
                 self.assertNotIn("not reached:", done.stdout)
 
     def test_the_failed_cases_end_as_named_and_reach_every_code_of_the_lua(self):
+        # The rehearsal holds each case to its `code`; here each failing one has the code its name starts with.
         for folder in shipped():
             with self.subTest(bundle=os.path.relpath(folder, cases.SKILL)):
-                script = load(os.path.join(folder, "rehearsal.json"))
-                failing = [c["name"] for c in script["cases"] if c.get("ends") == "failed"]
-                # Told to expect success, the rehearsal prints each failure's record.
-                for case in script["cases"]:
-                    case.pop("ends", None)
-                copy = self.copy(folder)
-                with open(os.path.join(copy, "rehearsal.json"), "w", encoding="utf-8") as handle:
-                    json.dump(script, handle)
-                codes = {}
-                for line in rehearse(copy, self.scratch.name).stderr.splitlines():
-                    found = re.match(r'failed: case (.+?) ended failed, not completed: .*?"code":"([a-z0-9_]+)"', line)
-                    if found:
-                        codes[found.group(1)] = found.group(2)
-                self.assertEqual(sorted(codes), sorted(failing))
-                for name, code in codes.items():
-                    self.assertEqual(name.split(":")[0], code, name)
+                failing = [c for c in load(os.path.join(folder, "rehearsal.json"))["cases"] if c.get("ends") == "failed"]
+                for case in failing:
+                    self.assertEqual(case.get("code"), case["name"].split(":")[0], case["name"])
                 with open(os.path.join(folder, "main.lua"), encoding="utf-8") as handle:
                     wanted = set(FAIL_CODE.findall(handle.read()))
-                self.assertLessEqual(wanted, set(codes.values()))
+                self.assertLessEqual(wanted, {c.get("code") for c in failing})
 
     def test_a_step_a_gate_or_a_child_that_is_not_listed_fails_the_rehearsal(self):
         for example, field in (("check", "steps"), ("hold-for-review", "gates"), ("sequence", "children")):

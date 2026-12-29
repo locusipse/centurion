@@ -595,6 +595,7 @@ return wf.run_child(2))lua");
   auto const held = script(R"("holds":["agent.run"],)");
   INFO(held.out_ << held.err_);
   CHECK(held.code_ == 0);
+  CHECK(held.out_.contains("held by the parent: agent.run"));
   auto const broken = script(R"("holds":"agent.run",)");
   CHECK(broken.code_ != 0);
   CHECK(broken.err_.contains("holds"));
@@ -771,13 +772,13 @@ end)lua");
 
 TEST_CASE("an interrupted rehearsal removes its database", "[centurion][workflows][rehearsal]") {
   auto const space = bench{};
-  auto const at    = space.root_ / "one" / "slow";
-  write_bundle(at, listed_manifest("slow", no_lists), R"lua(local i = 0
-while true do
-  i = i + 1
-  workflow.sleep("s-" .. i, 1000)
-end)lua",
-               one_case);
+  auto const at    = space.root_ / "one" / "many";
+  // Case after case, so that a database is being made at the moment of the interrupt.
+  auto script = std::string{R"({"schema_version":1,"cases":[{"name":"case 0"})"};
+  for (auto index = 1; index < 2000; ++index) {
+    script += std::format(R"(,{{"name":"case {}"}})", index);
+  }
+  write_bundle(at, listed_manifest("many", no_lists), "workflow.complete(json.encode({}))", script + "]}");
   auto const temporary = space.root_ / "tmp";
   fs::create_directories(temporary);
   auto words =
@@ -802,7 +803,7 @@ end)lua",
   auto const made = [&] {
     return std::ranges::any_of(fs::directory_iterator{temporary}, [](fs::directory_entry const& entry) {
       auto status = std::error_code{};
-      return fs::exists(entry.path() / "case-0.db", status);
+      return fs::exists(entry.path() / "case-3.db", status);
     });
   };
   for (auto tries = 0; tries < 1000 && !made(); ++tries) {
@@ -953,4 +954,54 @@ TEST_CASE("eval --new names the command that converts an earlier bundle", "[cent
   INFO(ran.out_ << ran.err_);
   CHECK(ran.code_ != 0);
   CHECK(ran.err_.contains("centurion workflow convert"));
+}
+
+TEST_CASE("workflow rehearse fails a case that leaves a scripted answer unused, or ends with another code",
+          "[centurion][workflows][rehearsal]") {
+  auto const space = bench{};
+  auto const at    = space.root_ / "one" / "answers";
+  auto const lists = std::string_view{
+      R"("needs":[{"capability":"process.exec","limits":{}},{"capability":"store.put","limits":{}},
+{"capability":"store.read","limits":{}}],"steps":[{"id":"check","kind":"exec"}],
+"gates":[{"name":"go","kind":"approval","shows":[]}],"children":[])"};
+  auto const source   = std::string_view{R"lua(local wf = require("centurion.workflow")
+local reply = json.decode(workflow.activity("check", "centurion.check@1", "{}"))
+if not reply.passed then
+  wf.fail("check_failed", "the check failed")
+end
+wf.gate("go", "Go?")
+wf.finish({ ok = true }))lua"};
+  auto const rehearse = [&](std::string_view cases) {
+    write_bundle(at, listed_manifest("answers", lists), source, std::format(R"({{"schema_version":1,"cases":[{}]}})", cases));
+    auto const ran = space.cli({"workflow", "rehearse", at.string()});
+    return ran;
+  };
+  auto const fails = [&](std::string_view cases, std::string_view said) {
+    auto const ran = rehearse(cases);
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.err_.contains(said));
+  };
+  auto const good = rehearse(R"({"name":"fails","ends":"failed","code":"check_failed",
+"answers":{"check":{"result":{"passed":false}}}},{"name":"passes","answers":{"check":{"result":{"passed":true}}}})");
+  INFO(good.out_ << good.err_);
+  CHECK(good.code_ == 0);
+  fails(R"({"name":"mistyped","answers":{"chek":{"result":{"passed":false}}}})", "case mistyped leaves answers.chek unused");
+  fails(R"({"name":"long","answers":{"check":[{"result":{}},{"result":{}}]}})", "case long leaves answers.check unused");
+  fails(R"({"name":"gate","gates":{"gone":"reject"}})", "case gate leaves gates.gone unused");
+  fails(R"({"name":"other","ends":"failed","code":"push_failed","answers":{"check":{"result":{"passed":false}}}})",
+        "case other ended with code check_failed, not push_failed");
+  fails(R"({"name":"odd","code":"check_failed"})", "code");
+}
+
+TEST_CASE("an unknown key of a contract is refused with what to do", "[centurion][workflows][convert]") {
+  auto const space = bench{};
+  auto const at    = space.root_ / "one" / "optional";
+  write_bundle(at, replaced(earlier_manifest("optional"), R"("required":{})", R"("required":{},"optional":{})"),
+               "workflow.complete(json.encode({}))");
+  auto const ran = space.cli({"workflow", "convert", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK(ran.err_.contains("input contract has an unknown key 'optional'"));
+  CHECK(ran.err_.contains("remove it; a contract has only schema_version, additional_properties and required"));
 }
