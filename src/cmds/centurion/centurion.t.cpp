@@ -5191,3 +5191,135 @@ TEST_CASE("an install that keeps another copy of the host's modules says so", "[
   CHECK(json.out_.contains(R"("kept_host_modules":true)"));
   CHECK_FALSE(json.out_.contains("note:"));
 }
+
+namespace {
+
+/// Folders of workflows, each with one `reads`, and a home whose `config.toml` lists the one in use.
+struct released_bench {
+  listed_bench          at_;
+  std::filesystem::path home_   = at_.bench_.space_.path_ / "home";
+  std::filesystem::path config_ = home_ / "config.toml";
+
+  // Writes a folder of workflows under `release` whose `acme/reads` has `version`, and returns it.
+  auto folder(std::string const& release, int version, std::string_view main = "", std::string_view children = "") const
+      -> std::filesystem::path {
+    auto const root = at_.bench_.space_.path_ / release;
+    at_.reader("reads", version, children, main);
+    std::filesystem::create_directories(root);
+    std::filesystem::remove_all(root / "reads");
+    std::filesystem::rename(at_.bench_.bundles_ / "reads", root / "reads");
+    write_file(root / "workflows.json", R"({"schema_version":1,"prefix":"acme"})");
+    return std::filesystem::canonical(root);
+  }
+
+  // Makes `folder` the listed one, keeping the approvals.
+  auto use(std::filesystem::path const& folder) const -> void {
+    auto text = file_text(config_);
+    if (auto const at = text.find("[workflow_folder.\"acme\"]"); at != std::string::npos) {
+      auto const path = text.find("path = \"", at) + 8;
+      text.replace(path, text.find('"', path) - path, folder.string());
+    } else {
+      text += std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string());
+    }
+    write_file(config_, text);
+  }
+
+  // Starts `acme/reads` from the listed folder and says yes to it.
+  auto approve_reads() const -> void {
+    auto const held = at_.begin("acme/reads");
+    REQUIRE(text_field(held, "/status") == "waiting_user");
+    at_.approve(text_field(held, "/id"));
+  }
+
+  auto carry(std::filesystem::path const& from, std::filesystem::path const& to) const -> outcome {
+    return at_.bench_.cli({"grant", "carry", "--from", from.string(), "--to", to.string()});
+  }
+};
+
+constexpr std::string_view second_release = "return workflow.complete(json.encode({ done = false }))";
+
+} // namespace
+
+TEST_CASE("a folder and the bundle installed from it have one digest", "[centurion][grant_list]") {
+  auto const at     = released_bench{};
+  auto const folder = at.folder("one", 1, "", R"("acme/absent@3")");
+  auto const read   = at.at_.bench_.cli({"--json", "workflow", "digest", folder.string()});
+  INFO(read.out_ << read.err_);
+  REQUIRE(read.code_ == 0);
+  auto const digests = parsed(read);
+  CHECK(text_field(digests, "/format") == "centurion.workflow-digests.v1");
+  CHECK(text_field(digests, "/workflows/0/name") == "acme/reads");
+  CHECK(text_field(digests, "/workflows/0/children_sha256").empty());
+  CHECK(text_field(digests, "/workflows/0/missing/0") == "acme/absent@3");
+  CHECK_FALSE(std::filesystem::exists(at.at_.bench_.space_.path_ / "centurion.db"));
+  CHECK_FALSE(std::filesystem::exists(at.config_));
+
+  // One bundle's directory is its own folder's workflow.
+  auto const one = at.at_.bench_.cli({"workflow", "digest", (folder / "reads").string()});
+  CHECK(one.out_.starts_with("acme/reads@1  "));
+  CHECK(one.out_.contains("missing: acme/absent@3"));
+
+  auto const plain = at.folder("two", 1);
+  auto const alone = parsed(at.at_.bench_.cli({"--json", "workflow", "digest", plain.string()}));
+  at.use(plain);
+  REQUIRE(at.at_.bench_.cli({"workflow", "install", "acme/reads"}).code_ == 0);
+  auto const listed = at.at_.bench_.cli({"--json", "bundle", "list"});
+  CHECK(listed.out_.contains(text_field(alone, "/workflows/0/content_sha256")));
+}
+
+TEST_CASE("grant carry gives an approval to the listed folder's next form, and only adds", "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const old = at.folder("old", 1);
+  auto const now = at.folder("new", 2, second_release);
+  at.use(old);
+  at.approve_reads();
+  at.use(now);
+  auto const before  = file_text(at.config_);
+  auto const carried = at.carry(old, now);
+  INFO(carried.out_ << carried.err_);
+  REQUIRE(carried.code_ == 0);
+  CHECK(carried.out_.starts_with("added folder "));
+  CHECK(carried.out_.contains("for acme/reads@2"));
+  CHECK(file_text(at.config_).starts_with(before));
+  CHECK(text_field(at.at_.begin("acme/reads"), "/status") == "completed");
+
+  auto const again = at.carry(old, now);
+  CHECK(again.code_ == 0);
+  CHECK(again.out_ == "nothing to carry\n");
+  // And back.
+  at.use(old);
+  CHECK(at.carry(now, old).out_ == "nothing to carry\n");
+  CHECK(text_field(at.at_.begin("acme/reads"), "/status") == "completed");
+  CHECK(at.at_.bench_.cli({"grant", "carry", "--from", old.string()}).code_ == 2);
+}
+
+TEST_CASE("grant carry refuses a target that no listed folder holds", "[centurion][grant_list]") {
+  auto const at      = released_bench{};
+  auto const old     = at.folder("old", 1);
+  auto const checked = at.folder("new", 2, second_release);
+  auto const own     = at.folder("own", 2, "return workflow.complete(json.encode({ done = 'mine' }))");
+  at.use(old);
+  at.approve_reads();
+  auto const before = file_text(at.config_);
+
+  // A program approved for one workflow names a folder of its own.
+  auto const from_outside = at.carry(old, own);
+  CHECK(from_outside.code_ == 1);
+  CHECK(from_outside.err_.contains("acme/reads@2 is not what a folder listed in"));
+  CHECK(file_text(at.config_) == before);
+
+  // The listed copy was edited, and the checked one passed.
+  at.use(own);
+  auto const edited = file_text(at.config_);
+  CHECK(at.carry(old, checked).code_ == 1);
+  CHECK(file_text(at.config_) == edited);
+
+  // A folder that only claims the name is not the one that was approved.
+  at.use(checked);
+  auto const claimed = file_text(at.config_);
+  auto const hostile = at.folder("hostile", 1, "return workflow.complete(json.encode({ done = 'other' }))");
+  auto const nothing = at.carry(hostile, checked);
+  CHECK(nothing.code_ == 0);
+  CHECK(nothing.out_ == "nothing to carry\n");
+  CHECK(file_text(at.config_) == claimed);
+}

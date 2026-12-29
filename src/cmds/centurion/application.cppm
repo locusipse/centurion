@@ -335,6 +335,19 @@ auto grant_list(engine::commands::context& invocation) -> engine::commands::exit
 /// @return The exit code.
 auto grant_remove(engine::commands::context& invocation, grant_remove_arguments const& args) -> engine::commands::exit_code;
 
+/// `grant carry`.
+struct grant_carry_arguments {
+  std::string_view from_; ///< `--from`.
+  std::string_view to_;   ///< `--to`.
+};
+
+/// Gives the approvals of the workflows in one folder to those of the same name in another, which a listed folder must
+/// hold (`grant carry`). Entries are only added.
+/// @param invocation The output streams; `--json` gives what was added.
+/// @param args The two folders.
+/// @return 0, also when there is nothing to carry; 1 when nothing could be added; 2 without both folders.
+auto grant_carry(engine::commands::context& invocation, grant_carry_arguments const& args) -> engine::commands::exit_code;
+
 /// Rejects one gate with a reason, addressed as `gate_approve` is.
 /// @param invocation The database, principal and output streams.
 /// @param args The target, `--gate`, `--reason`, `--key` and `--local`.
@@ -523,6 +536,18 @@ struct workflow_folder_arguments {
   std::string_view              folder_; ///< The bundle's directory.
   std::vector<std::string_view> with_;   ///< More bundles a child run may name.
 };
+
+/// `workflow digest`.
+struct workflow_digest_arguments {
+  std::string_view folder_; ///< A folder of workflows, or one bundle's directory.
+};
+
+/// Prints what approvals are held by: each workflow's name, version and digests (`workflow digest`). It reads the folder
+/// alone, and opens no database and no `config.toml`.
+/// @param invocation The output streams; `--json` gives `centurion.workflow-digests.v1`.
+/// @param args The folder.
+/// @return 0, or 1 when the folder holds no workflow that can be read.
+auto workflow_digest(engine::commands::context& invocation, workflow_digest_arguments const& args) -> engine::commands::exit_code;
 
 /// Walks the cases of a bundle's `rehearsal.json` with every activity answered from the file, so that no model is called and
 /// no program started, and compares what they took with the manifest's `steps`, `gates` and `children` (`workflow rehearse`).

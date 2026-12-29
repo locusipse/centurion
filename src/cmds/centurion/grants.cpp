@@ -7,6 +7,7 @@ import centurion.config;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.host.grant_list;
+import centurion.host.workflow_folders;
 
 namespace centurion::cmd::centurion {
 
@@ -100,6 +101,55 @@ auto grant_remove(engine::commands::context& invocation, grant_remove_arguments 
   }
   return exit_code::ok;
 }
+
+auto grant_carry(engine::commands::context& invocation, grant_carry_arguments const& args) -> exit_code {
+  if (args.from_.empty() || args.to_.empty()) {
+    invocation.err_ << "error: give --from and --to, the folder of the workflows as they were and as they are to be\n";
+    return exit_code::usage;
+  }
+  auto const from = grants::read_workflows(args.from_);
+  if (!from) {
+    return refused(invocation, from.error());
+  }
+  auto const to = grants::read_workflows(args.to_);
+  if (!to) {
+    return refused(invocation, to.error());
+  }
+  auto const folders = host::workflow_folders::load_configured();
+  if (!folders) {
+    return refused(invocation, folders.error());
+  }
+  auto const listed = grants::workflows_of(*folders);
+  for (auto const* each : {&from->problems_, &to->problems_}) {
+    for (auto const& problem : *each) {
+      invocation.err_ << "warning: " << display(problem) << '\n';
+    }
+  }
+  auto const added = grants::carry(list_file(), from->workflows_, to->workflows_, listed.workflows_, grants::terminal_wait);
+  if (!added) {
+    return refused(invocation, added.error());
+  }
+  if (invocation.json_) {
+    auto out = engine::json::writer{};
+    out.begin_object().key("added").begin_array();
+    for (auto const& each : *added) {
+      out.begin_object().key("kind").value(kind_name(each.kind_)).key("label").value(each.label_);
+      out.key("path").value(each.path_).key("workflow").value(each.workflow_).key("digest").value(each.digest_).end_object();
+    }
+    out.end_array().end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+    return exit_code::ok;
+  }
+  for (auto const& each : *added) {
+    invocation.out_ << std::format("added {} {}: {} for {}\n", kind_name(each.kind_), display(each.label_), display(each.path_),
+                                   display(each.workflow_));
+  }
+  if (added->empty()) {
+    invocation.out_ << "nothing to carry\n";
+  }
+  return exit_code::ok;
+}
+
 /// @endcond
 
 } // namespace centurion::cmd::centurion

@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 27,
-                                                     .max_nodes_         = 94};
+                                                     .max_nodes_         = 96};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -265,7 +265,9 @@ consteval auto workflow() -> subtree {
           texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")),
       one("convert", "rewrite a bundle.json of the earlier form, filling steps, gates and children from a rehearsal",
           place("folder", "the bundle's directory"),
-          texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")));
+          texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")),
+      one("digest", "print the digests approvals are held by, of the workflows in a folder or of one (--json for JSON)",
+          place("folder", "a folder of workflows, or one bundle's directory")));
 }
 
 consteval auto gate() -> subtree {
@@ -292,7 +294,10 @@ consteval auto grant() -> subtree {
                leaf("list", "list what a run may be granted without asking, from config.toml (--json for JSON)"),
                one("remove", "take folders and programs out of the list; open runs keep what they were granted",
                    word("label", "the name grant list shows; none with --workflow", false),
-                   text("--workflow", "take out every entry of one workflow: its name, or name@version")));
+                   text("--workflow", "take out every entry of one workflow: its name, or name@version")),
+               leaf("carry", "give the approvals of one folder's workflows to another's of the same name (--json for JSON)",
+                    text("--from", "the folder of the workflows as they were"),
+                    text("--to", "the folder of the workflows as they are to be")));
 }
 
 consteval auto steer() -> subtree {

@@ -191,6 +191,11 @@ auto action_entries(cmd::session& host) {
             return grant_remove_arguments{.label_    = some(!cmd::field<"label">(call).empty(), cmd::field<"label">(call)),
                                           .workflow_ = some(cmd::given<"--workflow">(call), cmd::field<"--workflow">(call))};
           })),
+      etcli::on<"grant carry">(cmd::handle(host, &grant_carry,
+                                           [](auto const& call) {
+                                             return grant_carry_arguments{.from_ = cmd::field<"--from">(call),
+                                                                          .to_   = cmd::field<"--to">(call)};
+                                           })),
       etcli::on<"gate answer">(cmd::handle(host, &gate_answer,
                                            [](auto const& call) {
                                              return gate_answer_arguments{
@@ -285,14 +290,15 @@ auto action_entries(cmd::session& host) {
                                                                               .local_ = cmd::field<"--local">(call)};
                                              })),
       etcli::on<"spec">(cmd::group(host, "spec")),
-      etcli::on<"spec ready">(cmd::handle(
-          host, &spec_ready,
-          [](auto const& call) {
-            return spec_ready_arguments{.run_       = cmd::field<"run">(call),
-                                        .conductor_ = some(cmd::given<"--conductor">(call), cmd::field<"--conductor">(call)),
-                                        .key_       = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
-                                        .local_     = cmd::field<"--local">(call)};
-          })),
+      etcli::on<"spec ready">(cmd::handle(host, &spec_ready,
+                                          [](auto const& call) {
+                                            return spec_ready_arguments{
+                                                .run_ = cmd::field<"run">(call),
+                                                .conductor_ =
+                                                    some(cmd::given<"--conductor">(call), cmd::field<"--conductor">(call)),
+                                                .key_   = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
+                                                .local_ = cmd::field<"--local">(call)};
+                                          })),
   };
 }
 
@@ -312,6 +318,9 @@ auto tool_entries(cmd::session& host) {
                                                    return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
                                                                                     .with_   = all(cmd::field<"--with">(call))};
                                                  })),
+      etcli::on<"workflow digest">(
+          cmd::handle(host, &workflow_digest,
+                      [](auto const& call) { return workflow_digest_arguments{.folder_ = cmd::field<"folder">(call)}; })),
       etcli::on<"workflow convert">(cmd::handle(host, &workflow_convert,
                                                 [](auto const& call) {
                                                   return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),

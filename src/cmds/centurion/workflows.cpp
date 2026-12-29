@@ -7,6 +7,7 @@ import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
 import centurion.engine.runtime;
+import centurion.host.grant_list;
 import centurion.host.workflow_folders;
 
 namespace centurion::cmd::centurion {
@@ -185,6 +186,51 @@ auto is_named(std::string_view reference, folders::workflow const& sibling) -> b
 }
 
 } // namespace
+
+auto workflow_digest(engine::commands::context& invocation, workflow_digest_arguments const& args)
+    -> engine::commands::exit_code {
+  auto const read = host::grant_list::read_workflows(args.folder_);
+  if (!read) {
+    return handlers::fail(invocation, display(read.error()));
+  }
+  for (auto const& problem : read->problems_) {
+    invocation.err_ << "warning: " << display(problem) << '\n';
+  }
+  auto out = engine::json::writer{};
+  if (invocation.json_) {
+    out.begin_object().key("format").value("centurion.workflow-digests.v1").key("workflows").begin_array();
+  }
+  for (auto const& each : read->workflows_) {
+    auto missing = std::vector<std::string>{};
+    for (auto const& child : each.children_) {
+      if (!child.installed_) {
+        missing.push_back(std::format("{}@{}", child.name_, child.version_));
+      }
+    }
+    // The digest over the children is one only when all of them were read.
+    auto const below = missing.empty() ? host::grant_list::children_digest(each.children_) : std::string{};
+    if (invocation.json_) {
+      out.begin_object().key("name").value(each.name_).key("version").value(each.version_);
+      out.key("content_sha256").value(each.digest_).key("children_sha256").value(below);
+      out.key("missing").begin_array();
+      for (auto const& child : missing) {
+        out.value(child);
+      }
+      out.end_array().end_object();
+    } else {
+      invocation.out_ << std::format("{}  {}  {}", display(each.qualified()), each.digest_, below.empty() ? "-" : below);
+      for (std::size_t at = 0; at < missing.size(); ++at) {
+        invocation.out_ << (at == 0 ? "  missing: " : ", ") << display(missing[at]);
+      }
+      invocation.out_ << '\n';
+    }
+  }
+  if (invocation.json_) {
+    out.end_array().end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+  }
+  return engine::commands::exit_code::ok;
+}
 
 auto load_named_workflow(engine::commands::context& invocation, std::string_view reference)
     -> std::optional<engine::commands::exit_code> {

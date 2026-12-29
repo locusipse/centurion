@@ -15,6 +15,7 @@ export module centurion.host.grant_list;
 
 import std;
 import centurion.engine.runtime;
+import centurion.host.workflow_folders;
 import centurion.engine.store;
 
 export namespace centurion::host::grant_list {
@@ -230,5 +231,35 @@ enum class state : std::uint8_t {
 /// @return The check.
 [[nodiscard]] auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity)
     -> engine::runtime::start_check;
+
+/// The workflows some folders hold, as an install of them would be told to a start.
+struct read_folders {
+  std::vector<workflow>    workflows_; ///< Those that can run, in name order.
+  std::vector<std::string> problems_;  ///< Why the others were left out.
+};
+
+/// The workflows of folders already read, with their digests. A listed workflow is looked for among them by its exact
+/// installed name and version; one that is not there counts as not installed.
+/// @param found The folders.
+/// @return The workflows and what was left out.
+[[nodiscard]] auto workflows_of(workflow_folders::catalogue const& found) -> read_folders;
+
+/// The workflows of one folder of workflows, or the one workflow of a bundle's directory.
+/// @param folder The folder.
+/// @return The workflows, or why none can be read.
+[[nodiscard]] auto read_workflows(std::filesystem::path const& folder) -> std::expected<read_folders, std::string>;
+
+/// Gives the approvals of the workflows in @p from to those of the same name in @p to: for each entry whose name, version
+/// and digests are a workflow of @p from, the same path for the workflow of @p to. Entries are only added, in one edit.
+/// Nothing is added when a target is not, by its digests, what a listed folder holds under its name and version.
+/// @param config The `config.toml`.
+/// @param from The workflows as they were.
+/// @param to The workflows as they are to be.
+/// @param listed The workflows of the folders `config.toml` lists.
+/// @param limit How long to wait for another edit of the file.
+/// @return What was added, or why nothing was.
+[[nodiscard]] auto carry(std::filesystem::path const& config, std::span<workflow const> from, std::span<workflow const> to,
+                         std::span<workflow const> listed, std::chrono::milliseconds limit)
+    -> std::expected<std::vector<entry>, std::string>;
 
 } // namespace centurion::host::grant_list

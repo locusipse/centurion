@@ -755,6 +755,69 @@ auto approvable(std::string_view shown, std::span<engine::store::capability_gran
   return add;
 }
 
+namespace {
+
+/// What one workflow is to be given.
+struct addition {
+  workflow          who_;   ///< The workflow.
+  std::vector<item> items_; ///< What it is given.
+};
+
+/// Adds, in one edit, the entries @p wanted does not have yet; returns those added.
+auto add_all(fs::path const& config, std::span<addition const> wanted, std::chrono::milliseconds limit)
+    -> std::expected<std::vector<entry>, std::string> {
+  auto       added  = std::vector<entry>{};
+  auto const decide = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
+    auto listed = entries_of(document, config);
+    if (!listed) {
+      return std::unexpected(listed.error());
+    }
+    added.clear();
+    auto changes = std::vector<config::change>{};
+    for (auto const& [who, items] : wanted) {
+      auto const children = children_digest(who.children_);
+      for (auto const& each : items) {
+        if (covered(each, *listed, who)) {
+          continue;
+        }
+        auto       label = label_for(who, each, *listed);
+        auto const table =
+            config::table_name{.bare_ = std::string{each.kind_ == kind::folder ? folder_table : program_table}, .quoted_ = label};
+        auto const set = [&](std::string_view key, std::string const& value) {
+          changes.push_back({.kind_ = config::change_kind::set, .table_ = table, .key_ = std::string{key}, .value_ = value});
+        };
+        set(path_key, each.path_);
+        set(workflow_key, who.qualified());
+        set(digest_key, who.digest_);
+        if (!children.empty()) {
+          set(children_key, children);
+        }
+        auto const made = entry{.label_    = std::move(label),
+                                .kind_     = each.kind_,
+                                .path_     = each.path_,
+                                .workflow_ = who.qualified(),
+                                .digest_   = who.digest_,
+                                .children_ = children};
+        listed->push_back(made);
+        added.push_back(made);
+      }
+    }
+    return changes;
+  };
+  if (auto edited = config::edit(config, decide, say_waiting, limit); !edited) {
+    return std::unexpected(edited.error());
+  }
+  return added;
+}
+
+/// Whether two are one workflow in one form.
+auto same_form(workflow const& left, workflow const& right) -> bool {
+  return left.name_ == right.name_ && left.version_ == right.version_ && left.digest_ == right.digest_ &&
+         children_digest(left.children_) == children_digest(right.children_);
+}
+
+} // namespace
+
 auto add(std::filesystem::path const& config, workflow const& asking, std::span<item const> items,
          std::chrono::milliseconds limit) -> std::expected<void, std::string> {
   if (items.empty()) {
@@ -763,42 +826,139 @@ auto add(std::filesystem::path const& config, workflow const& asking, std::span<
   if (auto whole = complete(asking); !whole) {
     return whole;
   }
-  auto const children = children_digest(asking.children_);
-  auto const decide   = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
-    auto listed = entries_of(document, config);
-    if (!listed) {
-      return std::unexpected(listed.error());
-    }
-    auto changes = std::vector<config::change>{};
-    for (auto const& each : items) {
-      if (covered(each, *listed, asking)) {
-        continue;
-      }
-      auto       label = label_for(asking, each, *listed);
-      auto const table =
-          config::table_name{.bare_ = std::string{each.kind_ == kind::folder ? folder_table : program_table}, .quoted_ = label};
-      auto const set = [&](std::string_view key, std::string const& value) {
-        changes.push_back({.kind_ = config::change_kind::set, .table_ = table, .key_ = std::string{key}, .value_ = value});
-      };
-      set(path_key, each.path_);
-      set(workflow_key, asking.qualified());
-      set(digest_key, asking.digest_);
-      if (!children.empty()) {
-        set(children_key, children);
-      }
-      listed->push_back({.label_    = std::move(label),
-                         .kind_     = each.kind_,
-                         .path_     = each.path_,
-                         .workflow_ = asking.qualified(),
-                         .digest_   = asking.digest_,
-                         .children_ = children});
-    }
-    return changes;
-  };
-  if (auto edited = config::edit(config, decide, say_waiting, limit); !edited) {
-    return std::unexpected(edited.error());
+  auto const wanted = std::array{addition{.who_ = asking, .items_ = {items.begin(), items.end()}}};
+  if (auto added = add_all(config, wanted, limit); !added) {
+    return std::unexpected(added.error());
   }
   return {};
+}
+
+auto workflows_of(workflow_folders::catalogue const& found) -> read_folders {
+  struct form {
+    workflow                                           who_;
+    std::vector<std::pair<std::string, std::uint64_t>> lists_;
+  };
+  auto out   = read_folders{};
+  auto forms = std::vector<form>{};
+  for (auto const& each : found.folders_) {
+    out.problems_.append_range(each.problems_);
+  }
+  for (auto const& each : found.workflows_) {
+    auto const named = each.name_.empty() ? each.directory_.string() : each.name_;
+    if (!each.ready()) {
+      out.problems_.push_back(std::format("{}: {}", named, each.problems_.back()));
+      continue;
+    }
+    auto const manifest = engine::runtime::read_bundle(each.directory_, workflow_folders::convert_command);
+    if (!manifest) {
+      out.problems_.push_back(std::format("{}: {}", named, manifest.error().message()));
+      continue;
+    }
+    forms.push_back(
+        {.who_   = {.name_ = each.name_, .version_ = each.version_, .digest_ = manifest->content_sha256_, .children_ = {}},
+         .lists_ = engine::runtime::listed_children(manifest->manifest_json_)});
+  }
+  for (auto const& root : forms) {
+    auto who  = root.who_;
+    auto seen = std::set<std::pair<std::string, std::uint64_t>>{{who.name_, who.version_}};
+    auto next = std::vector<std::pair<std::string, std::uint64_t>>{root.lists_};
+    while (!next.empty()) {
+      auto const wanted = std::move(next.back());
+      next.pop_back();
+      if (!seen.insert(wanted).second) {
+        continue;
+      }
+      auto const at = std::ranges::find_if(
+          forms, [&](form const& each) { return each.who_.name_ == wanted.first && each.who_.version_ == wanted.second; });
+      if (at == forms.end()) {
+        who.children_.push_back({.name_ = wanted.first, .version_ = wanted.second, .digest_ = {}, .installed_ = false});
+        continue;
+      }
+      who.children_.push_back({.name_ = wanted.first, .version_ = wanted.second, .digest_ = at->who_.digest_});
+      next.append_range(at->lists_);
+    }
+    std::ranges::sort(who.children_, {}, [](child const& each) { return std::pair{each.name_, each.version_}; });
+    out.workflows_.push_back(std::move(who));
+  }
+  return out;
+}
+
+auto read_workflows(std::filesystem::path const& folder) -> std::expected<read_folders, std::string> {
+  auto       failure = std::error_code{};
+  auto const at      = fs::canonical(folder, failure);
+  if (failure || !fs::is_directory(at, failure)) {
+    return std::unexpected(std::format("{} is not a folder that can be read", folder.string()));
+  }
+  auto const one    = fs::exists(at / "bundle.json", failure);
+  auto const listed = std::array{workflow_folders::entry{.label_ = "", .path_ = one ? at.parent_path() : at}};
+  auto       found  = workflow_folders::load(listed);
+  if (one && found.folders_.front().prefix_.empty()) {
+    // A bundle's directory outside a folder of workflows: its name is its manifest's.
+    auto const manifest = engine::runtime::read_bundle(at, workflow_folders::convert_command);
+    if (!manifest) {
+      return std::unexpected(std::string{manifest.error().message()});
+    }
+    found = {};
+    found.workflows_.push_back(
+        {.name_ = manifest->name_, .version_ = manifest->version_, .directory_ = at, .label_ = "", .problems_ = {}});
+  }
+  auto out = workflows_of(found);
+  if (one) {
+    std::erase_if(out.workflows_, [&](workflow const& each) {
+      return std::ranges::none_of(found.workflows_, [&](workflow_folders::workflow const& in) {
+        return in.directory_.filename() == at.filename() && in.name_ == each.name_;
+      });
+    });
+  }
+  if (out.workflows_.empty()) {
+    return std::unexpected(out.problems_.empty() ? std::format("{} holds no workflow", folder.string()) : out.problems_.front());
+  }
+  return out;
+}
+
+auto carry(std::filesystem::path const& config, std::span<workflow const> from, std::span<workflow const> to,
+           std::span<workflow const> listed, std::chrono::milliseconds limit) -> std::expected<std::vector<entry>, std::string> {
+  auto const approved = load(config);
+  if (!approved) {
+    return std::unexpected(approved.error());
+  }
+  auto wanted  = std::vector<addition>{};
+  auto refused = std::string{};
+  for (auto const& old : from) {
+    auto items = std::vector<item>{};
+    for (auto const& each : *approved) {
+      auto const was = item{.kind_ = each.kind_, .path_ = each.path_, .asked_ = each.path_};
+      if (each.workflow_ == old.qualified() && covered(was, std::span{&each, 1}, old)) {
+        items.push_back(was);
+      }
+    }
+    if (items.empty()) {
+      continue;
+    }
+    for (auto const& target : to) {
+      if (target.name_ != old.name_ || !complete(target)) {
+        continue;
+      }
+      auto missed = missing(items, *approved, target);
+      if (missed.empty()) {
+        continue;
+      }
+      if (std::ranges::none_of(listed, [&](workflow const& each) { return same_form(each, target); })) {
+        refused += std::format("{}{}", refused.empty() ? "" : ", ", escaped(target.qualified()));
+        continue;
+      }
+      wanted.push_back({.who_ = target, .items_ = std::move(missed)});
+    }
+  }
+  if (!refused.empty()) {
+    return std::unexpected(std::format("grant list: {} is not what a folder listed in {} holds under that name; nothing was "
+                                       "added",
+                                       refused, config.string()));
+  }
+  if (wanted.empty()) {
+    return std::vector<entry>{};
+  }
+  return add_all(config, wanted, limit);
 }
 
 namespace {
