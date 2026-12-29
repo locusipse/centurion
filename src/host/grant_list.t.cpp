@@ -74,6 +74,11 @@ auto quoted(std::string_view text) -> std::string {
   return out + "\"";
 }
 
+/// A folder that exists and no list of a test names.
+auto sources_of_this_test() -> fs::path {
+  return fs::path{__FILE__}.parent_path();
+}
+
 auto read_grant(std::string_view repository) -> st::capability_grant {
   return {"workspace.read", std::format(R"({{"repository":{}}})", quoted(repository))};
 }
@@ -332,7 +337,16 @@ TEST_CASE("every process of Centurion that starts runs sets the start check", "[
   auto executor = centurion::engine::async::thread_executor{};
   auto registry = centurion::host::make_extensions(executor);
   REQUIRE(registry.has_value());
-  CHECK(static_cast<bool>(centurion::host::runtime_options(":memory:", *registry).start_check_));
+  auto const memory = centurion::host::runtime_options(":memory:", *registry).start_check_;
+  REQUIRE(static_cast<bool>(memory));
+  // A database in memory has no store to put a question in: what is not listed is refused.
+  auto const asked = memory({.run_id_         = "run",
+                             .principal_      = "local",
+                             .bundle_name_    = "b",
+                             .bundle_version_ = 1,
+                             .grants_         = std::vector{read_grant(sources_of_this_test().string())}});
+  REQUIRE_FALSE(asked.has_value());
+  CHECK(asked.error().contains("could not be recorded"));
   auto const sources = fs::path{__FILE__}.parent_path().parent_path();
   auto       builds  = std::set<std::string>{};
   auto       touches = std::set<std::string>{};

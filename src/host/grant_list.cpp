@@ -443,6 +443,9 @@ auto start_check(std::filesystem::path config, std::filesystem::path store_file,
     auto const unrecorded = [](std::string_view why) {
       return std::unexpected(std::format("grant list: the question could not be recorded: {}", why));
     };
+    if (store_file.empty()) {
+      return unrecorded("there is no store: the database is in memory");
+    }
     if (identity.empty()) {
       return unrecorded("the host names no engine database for the store");
     }
