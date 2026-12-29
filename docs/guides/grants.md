@@ -69,8 +69,13 @@ The first word of each command prefix of an `agent.run` grant is a program, and
 is asked about and listed like the programs of `process.exec`. A bare word is
 looked up on the `PATH` an agent's commands get
 (`/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin`); one that is
-not found there, or a relative path, refuses the start. The question also names
-the vendors the grant allows and says whether the agent may run any command.
+not found there, or a relative path, refuses the start. The question shows each
+whole prefix under its program, names the vendors the grant allows and says what
+commands the agent can run. A path that leads to `/` refuses the start.
+
+A limit: the agent's own shell may have another `PATH`, taken from your shell's
+start files, so a bare word may run another file than the one the question
+names. Write a prefix's first word as an absolute path when the file matters.
 
 - The vendor's own program (`claude`, `codex`) is not listed: it is the one this
   machine has.
@@ -84,7 +89,7 @@ the vendors the grant allows and says whether the agent may run any command.
 
 `centurion eval`, replayed or live, needs the same list. Before the first case
 it asks one question that names everything the evals need and the list does not
-hold, and takes the typed `yes`. With no terminal, or any other answer, nothing
+hold, with the evals that need each, and takes the typed `yes`. With no terminal, or any other answer, nothing
 runs; the message gives the lines to add to `config.toml`.
 
 ## Taking an approval back
