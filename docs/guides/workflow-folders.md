@@ -72,7 +72,8 @@ path, so a name is never read as a path or a path as a name.
 
 A start by a prefixed name installs that workflow from its folder, and the
 other workflows of the same folder so that its child runs resolve by name. A
-sibling that cannot be installed is a warning. A workflow that calls one from
+sibling that cannot be installed is a warning, unless the workflow lists it in
+its `children`: then the start is refused with its problem. A workflow that calls one from
 another folder needs that one installed first (`workflow install`).
 
 A name that no folder holds, or a `name@version` other than the folder's, is

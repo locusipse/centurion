@@ -12,10 +12,6 @@ when it is installed or started, with the fields it is missing and the command
 that converts it. A run that was open before the update goes on, and still
 starts its old child bundles.
 
-A list that may be empty must be a list in Lua too: an output contract that
-declares `"logs": "array"` refuses `{}`, which is what an empty table encodes
-as. `wf.finish` sends `logs` as a list; build your own with `json.array`.
-
 ## Rehearse
 
 ```sh
@@ -27,8 +23,15 @@ A rehearsal runs the bundle's Lua for each case of `rehearsal.json`, beside
 `bundle.json`, on a database of its own. Every activity is answered without its
 program: no model is called, no command runs and nothing outside the temporary
 directory is written. It fails when a case takes a step, stops at a gate or
-starts a child that the manifest does not list, or does not end as the case
-says. A listed one that no case reaches is printed and does not fail.
+starts a child that the manifest does not list, takes one as another kind, or
+does not end as the case says. A listed one that no case reaches is printed and
+does not fail. It also fails on anything an install would refuse, such as a
+field that still says `TODO`.
+
+A case that would not end is stopped and reported as
+`case X did not end after ...`: after 200 runs, 4000 events of history, 500
+returns for answers and timers, or 30 seconds. Interrupting the command removes
+its temporary database.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.
@@ -64,13 +67,30 @@ scripted, so a case that reaches one does not finish.
 ## What the lists hold
 
 A step's `id` is its activity or child-run key, or a gate's name; `*` in it
-matches any characters, as in `phase-*.agent`. With
-`repeats`, the `id` also matches every `id-<anything>`: the step `phase-0.agent`
-covers `phase-0.agent-2` and `phase-0.agent-3`. The kinds Centurion writes are
-`exec` (a program), `model` (a model turn), `gate`, `child` (child runs) and
-`activity` (any other activity). A rehearsal
-compares names, not kinds, and lists only what the run itself does, not what its
-children do.
+matches any characters, as in `phase-*.agent`. With `repeats`, the `id` also
+matches every `id-<anything>`: the step `phase-0.agent` covers
+`phase-0.agent-2`, and a turn covers the keys of its tool calls below it.
+
+The kinds are `exec` (a program), `model` (a model turn), `gate`, `child`
+(child runs) and `activity` (any other activity). A rehearsal compares each
+step's kind, the bundle of a `child` step that names one, and each gate's kind,
+`approval` or `question`. A step that may start more than one bundle names
+none. What a gate `shows` cannot be observed and is not checked. Only what the
+run itself does is compared, not what its children do.
+
+## Move a bundle of the earlier form
+
+A bundle of `"schema_version": 1` is refused when it is installed or started,
+with the fields it is missing and the command that converts it. A start is also
+refused when a child the workflow lists, in its folder, cannot be installed. A
+run that was open before the update goes on, and still starts its old child
+bundles. Convert the bundle, then check its Lua:
+
+- A workflow must return an object. Where it returns a list, a string or a
+  number, write `workflow.complete(json.encode({ result = value }))`.
+- A list that may be empty must be a list in Lua too: an output contract that
+  declares `"logs": "array"` refuses `{}`, which is what an empty table encodes
+  as. `wf.finish` sends `logs` as a list; build your own with `json.array`.
 
 ## Convert
 
@@ -82,10 +102,15 @@ It rewrites a `bundle.json` of the earlier form in place:
 
 - `grants` becomes `needs`, and `version` is raised by one, because an installed
   version cannot be given a new manifest. A bundle that names this one in its
-  `children` or its Lua needs the new version.
-- `steps`, `gates` and `children` are what the cases of `rehearsal.json` took.
-  With no `rehearsal.json` one case runs with the default answers, so the steps
-  of branches it does not reach are missing.
-- `purpose`, `requires`, `effects` and `output_contract` hold `"TODO"`. A person
-  or a model fills them in; no install takes a bundle that still says `TODO`.
-  Each gate's `shows` is empty.
+  `children` or its Lua needs the new version. A file with both `needs` and
+  `grants` is refused.
+- A field of the new form that the file already has is kept as written.
+  `steps`, `gates` and `children` gain what the cases of `rehearsal.json` took
+  and they do not cover. With no `rehearsal.json` one case runs with the default
+  answers, so the steps of branches it does not reach are missing.
+- The number of a phase is written `*`, as in `phase-*.agent`. Where steps that
+  differ come to one id, it says so.
+- An absent `purpose`, `requires`, `effects` or `output_contract` is written as
+  `"TODO"`, for a person or a model to fill in. A folder install, a start by
+  name, `bundle install` and `rehearse` refuse a field that still says `TODO`.
+  An added gate's `shows` is empty.
