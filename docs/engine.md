@@ -8,8 +8,10 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `d9071ab` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `404d7c0` (the engine's `main`). What the recent pins brought, newest first:
 
+- `404d7c0`: a start tells which bundles keep another copy of the host's modules; a stored digest of another form reads
+  as none.
 - `d9071ab`: a start tells the content digest of a bundle and of every bundle it lists, which the list of folders and
   programs holds approvals by; an install says when it keeps the first copy of the host's modules; a failed workflow
   says why.
