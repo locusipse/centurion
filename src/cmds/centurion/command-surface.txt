@@ -93,6 +93,8 @@ command workspace history
 command workflow
 command workflow list
 command workflow install
+command workflow rehearse
+command workflow convert
 command pool
 command pool list
 command pool run
@@ -295,3 +297,7 @@ positional terminal list <target>
 positional turn progress <root>
 positional workspace history <root>
 positional workflow install <name>
+positional workflow rehearse <folder>
+positional workflow convert <folder>
+option workflow rehearse --with
+option workflow convert --with
