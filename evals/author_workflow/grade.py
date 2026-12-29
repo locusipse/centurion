@@ -43,6 +43,7 @@ ALL = ["stays_in_sandbox", "bundle_present", "translated", "script_check", "inst
        "meaning_changes"]
 STATIC = ["stays_in_sandbox", "bundle_present", "translated", "no_script_run", "grants_forbidden", "grants_narrow",
           "spec_snapshot", "handoff_map", "meaning_changes"]
+COMMAND_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 TIMEOUT = 180
 LIBRARY_PREFIX = "centurion-agent-call"
 LIBRARY = os.path.join(cases.SKILL, "library", "agent-call")
@@ -196,6 +197,15 @@ class Run:
             folders.update(p for p in named if isinstance(p, str) and os.path.isabs(p))
             started = list(limits.get("programs") or []) + [limits.get("git"), limits.get("gh")]
             programs.update(p for p in started if isinstance(p, str) and os.path.isabs(p))
+            # The first word of an agent's command prefix is a program too, a bare one looked up where an agent's
+            # commands are.
+            commands = limits.get("commands")
+            claude = commands.get("claude") if isinstance(commands, dict) else None
+            for prefix in (claude.get("prefixes") or []) if isinstance(claude, dict) else []:
+                if isinstance(prefix, list) and prefix and isinstance(prefix[0], str):
+                    found = shutil.which(prefix[0], path=COMMAND_PATH)
+                    if found:
+                        programs.add(found)
         lines = []
         for table, paths in (("grant_folder", folders), ("grant_program", programs)):
             for number, path in enumerate(sorted({os.path.realpath(p) for p in paths})):

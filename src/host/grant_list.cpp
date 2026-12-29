@@ -88,6 +88,18 @@ auto escaped(std::string_view text) -> std::string {
   return out;
 }
 
+/// The file a bare command word of an agent grant starts, on the `PATH` its commands have; empty when there is none.
+auto on_command_path(std::string_view word) -> fs::path {
+  for (auto const part : std::views::split(capabilities::agent_contract::command_path, ':')) {
+    auto const candidate = fs::path{std::string_view{part}} / word;
+    auto       error     = std::error_code{};
+    if (fs::is_regular_file(candidate, error) && ::access(candidate.c_str(), X_OK) == 0) {
+      return candidate;
+    }
+  }
+  return {};
+}
+
 /// Resolves @p asked and adds it to @p out.
 auto need(std::vector<item>& out, kind what, std::string_view asked) -> std::expected<void, std::string> {
   auto const refused = [&](std::string_view why) -> std::expected<void, std::string> {
@@ -96,7 +108,14 @@ auto need(std::vector<item>& out, kind what, std::string_view asked) -> std::exp
   if (!readable(asked)) {
     return refused("cannot be shown as it is");
   }
-  auto const given = fs::path{asked};
+  auto given = fs::path{asked};
+  // A bare command word of an agent grant: a program of a `process.exec` grant is absolute, its capability sees to it.
+  if (what == kind::program && !asked.empty() && !asked.contains('/')) {
+    given = on_command_path(asked);
+    if (given.empty()) {
+      return refused("is not on the path an agent's commands have");
+    }
+  }
   if (!given.is_absolute()) {
     return refused("is not an absolute path");
   }
@@ -170,6 +189,12 @@ auto named(std::string_view capability, std::string_view limits_json)
     auto out = named_paths{{kind::folder, limits->repository_}};
     for (auto const& each : limits->read_dirs_) {
       out.emplace_back(kind::folder, each);
+    }
+    // What a command of the agent may begin with is a program the start runs.
+    if (limits->claude_commands_) {
+      for (auto const& prefix : limits->claude_commands_->prefixes_) {
+        out.emplace_back(kind::program, prefix.front());
+      }
     }
     return out;
   }
@@ -263,6 +288,12 @@ auto say_waiting(std::string_view message) -> void {
   std::println(std::cerr, "centurion: {}", message);
 }
 
+/// Whether two paths lead to one folder, whatever they are written as: a volume can be reached by more than one path.
+auto same_folder(fs::path const& left, fs::path const& right) -> bool {
+  auto error = std::error_code{};
+  return fs::equivalent(left, right, error) && !error;
+}
+
 /// The home folder, resolved, or empty when there is none.
 auto home_folder() -> std::string {
   auto const* set = std::getenv("HOME");
@@ -272,6 +303,57 @@ auto home_folder() -> std::string {
   auto error = std::error_code{};
   auto real  = fs::canonical(fs::path{set}, error);
   return error ? std::string{} : real.native();
+}
+
+/// What more than a folder of its own an approval of @p folder gives, in words; empty for any other folder.
+auto reach_of(fs::path const& folder) -> std::string_view {
+  if (same_folder(folder, "/") || same_folder(folder, "/System/Volumes/Data")) {
+    return "This gives everything on the whole disk.";
+  }
+  auto const home = fs::path{home_folder()};
+  if (home.empty()) {
+    return {};
+  }
+  if (same_folder(folder, home)) {
+    return "This gives everything in your home folder.";
+  }
+  for (auto above = home.parent_path(); above != home.root_path(); above = above.parent_path()) {
+    if (same_folder(folder, above)) {
+      return "This gives everything in your home folder, and more.";
+    }
+  }
+  return same_folder(folder / home.relative_path(), home) ? "This gives everything in your home folder, and more."
+                                                          : std::string_view{};
+}
+
+/// What the agent grants of a start allow that no line of a question names.
+struct agents {
+  std::vector<std::string> vendors_;         ///< The vendors allowed, each once.
+  bool                     prefixes_{false}; ///< Claude may run commands that begin as the grant says.
+  bool                     any_{false};      ///< Codex may run any command inside its sandbox.
+};
+
+auto agents_of(std::span<engine::store::capability_grant const> grants) -> agents {
+  auto out = agents{};
+  for (auto const& grant : grants) {
+    if (grant.capability_ != "agent.run") {
+      continue;
+    }
+    // `asks` has refused limits that are not valid.
+    auto const limits = capabilities::agent_contract::validate_limits(grant.limits_json_);
+    if (!limits) {
+      continue;
+    }
+    for (auto const& vendor : limits->vendors_) {
+      if (!std::ranges::contains(out.vendors_, vendor)) {
+        out.vendors_.push_back(vendor);
+      }
+    }
+    out.prefixes_ = out.prefixes_ || limits->claude_commands_.has_value();
+    out.any_      = out.any_ || limits->codex_commands_;
+  }
+  std::ranges::sort(out.vendors_);
+  return out;
 }
 
 } // namespace
@@ -307,20 +389,60 @@ auto missing(std::span<item const> needed, std::span<entry const> listed) -> std
   return out;
 }
 
-auto question(std::string_view bundle, std::span<item const> items, std::filesystem::path const& config) -> std::string {
+auto question(std::string_view bundle, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
+              std::filesystem::path const& config) -> std::string {
   auto out = std::format("{} asks to be allowed, on this machine:\n", bundle);
   for (auto const& each : items) {
     out += std::format("{}{}\n", each.kind_ == kind::folder ? folder_line : program_line, each.path_);
     if (each.asked_ != each.path_) {
       out += std::format("      (the grant names it {})\n", each.asked_);
     }
+    if (auto const reach = each.kind_ == kind::folder ? reach_of(each.path_) : std::string_view{}; !reach.empty()) {
+      out += std::format("      {}\n", reach);
+    }
+  }
+  auto const agent = agents_of(grants);
+  if (!agent.vendors_.empty()) {
+    auto names = std::string{};
+    for (auto const& vendor : agent.vendors_) {
+      names += (names.empty() ? "" : ", ") + vendor;
+    }
+    out += std::format("The grant lets an agent work here: {}. The vendor's own program is this machine's and is not listed.\n",
+                       names);
+  }
+  if (agent.prefixes_) {
+    out += "The claude agent may run the commands the grant allows, which begin as the grant says.\n";
+  }
+  if (agent.any_) {
+    out += "The codex agent may run any command inside its sandbox, whatever is listed.\n";
   }
   out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
                      "for every workflow whose manifest needs them, and are not asked for again.\n",
                      config.string());
-  out += "This fixes which program runs and where it starts. It does not stop a program from reading or changing files "
-         "elsewhere. Paths are checked when a run starts.\n";
+  if (agent.any_) {
+    out += "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
+           "files elsewhere. Paths are checked when a run starts.\n";
+  } else if (!agent.vendors_.empty()) {
+    out += "This fixes which file each program named here is, and where the work starts. It does not stop a program or an "
+           "agent from reading or changing files elsewhere, or a program from starting others. Paths are checked when a run "
+           "starts.\n";
+  } else {
+    out += "This fixes which program runs and where it starts. It does not stop a program from reading or changing files "
+           "elsewhere. Paths are checked when a run starts.\n";
+  }
   out += "To take one back: centurion grant list, then centurion grant remove <label>";
+  return out;
+}
+
+auto table_lines(std::span<item const> items, std::span<entry const> listed) -> std::string {
+  auto taken = std::vector<entry>{listed.begin(), listed.end()};
+  auto out   = std::string{};
+  for (auto const& each : items) {
+    auto label = label_for(each, taken);
+    out +=
+        std::format("[{}.\"{}\"]\npath = {:?}\n", each.kind_ == kind::folder ? folder_table : program_table, label, each.path_);
+    taken.push_back({.label_ = std::move(label), .kind_ = each.kind_, .path_ = each.path_});
+  }
   return out;
 }
 
@@ -378,19 +500,19 @@ auto add(std::filesystem::path const& config, std::span<item const> items, std::
 }
 
 auto remove(std::filesystem::path const& config, std::string_view label, std::chrono::milliseconds limit)
-    -> std::expected<std::optional<entry>, std::string> {
-  auto       removed = std::optional<entry>{};
+    -> std::expected<std::vector<entry>, std::string> {
+  auto       removed = std::vector<entry>{};
   auto const decide  = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
     auto const listed = entries_of(document, config);
     if (!listed) {
       return std::unexpected(listed.error());
     }
     auto changes = std::vector<config::change>{};
-    removed.reset();
+    removed.clear();
     // A person may have written one label in both tables: both go, since the label names both.
     for (auto const& each : *listed) {
       if (each.label_ == label) {
-        removed = each;
+        removed.push_back(each);
         changes.push_back({.kind_  = config::change_kind::remove_table,
                            .table_ = {.bare_   = std::string{each.kind_ == kind::folder ? folder_table : program_table},
                                       .quoted_ = each.label_}});
@@ -425,16 +547,7 @@ auto start_check(std::filesystem::path config, std::filesystem::path store_file,
     if (wanted.empty()) {
       return std::nullopt;
     }
-    auto const home = home_folder();
-    for (auto const& each : wanted) {
-      if (each.kind_ == kind::folder && (each.path_ == "/" || (!home.empty() && within(home, each.path_)))) {
-        return std::unexpected(std::format(
-            "grant list: {} is your home folder or holds it, and is not asked for. If every workflow that needs a folder "
-            "may work in all of it, add to {}:\n[grant_folder.\"home\"]\npath = {:?}",
-            each.path_, config.string(), each.path_));
-      }
-    }
-    auto text = question(std::format("{}@{}", subject.bundle_name_, subject.bundle_version_), wanted, config);
+    auto text = question(std::format("{}@{}", subject.bundle_name_, subject.bundle_version_), wanted, subject.grants_, config);
     if (wanted.size() > max_items || text.size() > store::max_gate_summary_bytes) {
       return std::unexpected(std::format("grant list: {} needs more folders and programs than one question can name ({}); "
                                          "add them to {} by hand",

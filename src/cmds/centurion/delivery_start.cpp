@@ -250,7 +250,9 @@ auto start_delivery(engine::commands::context& invocation, delivery_start_argume
 auto delivery_start(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code {
   auto const code = start_delivery(invocation, args);
   // After the start's runtime is gone: a run that waits for an approval says what to type.
-  say_held_starts(invocation);
+  if (code != engine::commands::exit_code::failure && code != engine::commands::exit_code::usage) {
+    say_held_starts(invocation);
+  }
   return code;
 }
 

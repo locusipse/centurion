@@ -678,7 +678,8 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     // The list first: a process that ends between the two leaves the question open with the lines in the file, and the
     // same approval then only admits.
     if (auto added = host::grant_list::add(list, granted, on.list_wait()); !added) {
-      return refusal(wire::status::unavailable,
+      // Not `unavailable`: a client sends that again, and would wait for the file a second time.
+      return refusal(wire::status::internal,
                      std::format("the answer was not taken: {}. Nothing was approved and the question stays open", added.error()),
                      "list_not_written");
     }
@@ -689,6 +690,11 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
         failure.message_ =
             std::format("the run was not admitted: {}. The run has not ended and the question stays open", failure.message_);
         failure.details_json_ = R"({"reason":"still_held"})";
+        if (!granted.empty()) {
+          failure.message_ += std::format(". The folders and programs it named are in {} now; take one back with "
+                                          "`centurion grant remove <label>`",
+                                          list.string());
+        }
       }
       return std::unexpected(std::move(failure));
     }

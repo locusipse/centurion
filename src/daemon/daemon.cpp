@@ -784,10 +784,6 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
   }
-  // An eval runs what its suite grants, in the suite's own folders: a person starts it by hand and it asks nothing.
-  if (eval != nullptr) {
-    composed.options_.start_check_ = {};
-  }
   // An eval's database is its own, so nothing else sets its pools. `centuriond`'s are set where its work is run.
   if (eval != nullptr) {
     composed.options_.pools_ = configured_pools();

@@ -378,7 +378,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
   options.convert_command_ = std::string{workflow_folders::convert_command};
   // A start whose bundle needs a folder or program that is not listed waits for a person. Every runtime built here holds
-  // such a start; one that runs a person's evals clears the check.
+  // such a start, an eval's too: `centurion eval` asks before its first case.
   options.start_check_ =
       grant_list::start_check(config::home() / config::file_name, store.file_.value_or(std::filesystem::path{}), store.identity_);
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`

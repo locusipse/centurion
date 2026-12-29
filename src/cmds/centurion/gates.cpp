@@ -511,8 +511,7 @@ auto confirm_start(engine::commands::context& invocation, gate_answer_arguments 
   if (!*shown) {
     return fail(invocation, failed("the question of this held start is not recorded; reject it and start the run again"));
   }
-  auto const typed = approval_prompt ? approval_prompt(invocation.err_, (**shown).content_.summary_)
-                                     : ask_at_terminal(invocation.err_, (**shown).content_.summary_);
+  auto const typed = typed_approval(invocation.err_, (**shown).content_.summary_);
   if (!typed) {
     return fail(invocation, failed(std::format("a held start is approved at a terminal, by typing yes: run `centurion gate "
                                                "approve {}` in one. Nothing was approved",
@@ -1073,12 +1072,27 @@ auto say_held_starts(engine::commands::context& invocation) -> void {
   if (!pending) {
     return;
   }
+  // One line however many wait. Run ids sort by when they were made.
+  auto waiting = std::size_t{0};
+  auto newest  = std::string{};
   for (auto const& item : *pending) {
     if (asks_to_start(item)) {
-      invocation.err_ << std::format("run {} waits for your approval before its first step: centurion gate approve {}\n",
-                                     item.run_id_, item.run_id_);
+      ++waiting;
+      newest = std::max(newest, std::string{item.run_id_});
     }
   }
+  if (waiting == 1) {
+    invocation.err_ << std::format("run {} waits for your approval before its first step: centurion gate approve {}\n", newest,
+                                   newest);
+  } else if (waiting > 1) {
+    invocation.err_ << std::format("{} runs wait for your approval before their first step, the newest {}: centurion gate "
+                                   "approve {}\n",
+                                   waiting, newest, newest);
+  }
+}
+
+auto typed_approval(std::ostream& out, std::string_view question) -> std::optional<std::string> {
+  return approval_prompt ? approval_prompt(out, question) : ask_at_terminal(out, question);
 }
 
 auto set_approval_prompt(approval_prompt_type prompt) -> void {

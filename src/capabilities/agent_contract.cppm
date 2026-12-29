@@ -355,6 +355,9 @@ export [[nodiscard]] auto codex_sandbox(input const& call) -> std::string_view;
 /// The name of the permission profile every Codex call runs under.
 export inline constexpr std::string_view codex_profile_name = "centurion";
 
+/// The `PATH` an agent's vendor program and its commands are started with, which a bare command word is looked up on.
+export inline constexpr std::string_view command_path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
+
 /// The standard tool folders every Codex call's permission profile reads, so a call can run git, a compiler and make:
 /// the system, Homebrew's and the local prefixes and the Command Line Tools. A fixed list of the host, shown with the
 /// grant before a translated run and recorded in each Codex call's result.

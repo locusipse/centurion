@@ -72,13 +72,22 @@ struct entry {
 /// @return Those of @p needed that are not covered, in order.
 [[nodiscard]] auto missing(std::span<item const> needed, std::span<entry const> listed) -> std::vector<item>;
 
-/// The text a person is asked with.
+/// The text a person is asked with. It says of a folder that is the home folder, holds it or is the whole disk that it
+/// gives all of that, and of an agent grant which vendors it allows and whether the agent may run any command.
 /// @param bundle The bundle, as `name@version`.
 /// @param items What is missing.
+/// @param grants The grants the start would hold.
 /// @param config The file an approval is written to.
 /// @return The text.
-[[nodiscard]] auto question(std::string_view bundle, std::span<item const> items, std::filesystem::path const& config)
+[[nodiscard]] auto question(std::string_view bundle, std::span<item const> items,
+                            std::span<engine::store::capability_grant const> grants, std::filesystem::path const& config)
     -> std::string;
+
+/// The lines that list @p items, for a person who writes them into `config.toml` by hand.
+/// @param items The folders and programs.
+/// @param listed The list, so that no label is taken twice.
+/// @return One table with its `path` for each item.
+[[nodiscard]] auto table_lines(std::span<item const> items, std::span<entry const> listed) -> std::string;
 
 /// What an approval of a shown question adds now: the needs of the run that are not listed, each of which @p shown names.
 /// @param shown The text the person was asked with.
@@ -100,13 +109,14 @@ struct entry {
 /// @param config The file.
 /// @param label The entry's label.
 /// @param limit How long to wait for another writer of the file.
-/// @return The entry that was removed; none when no entry has the label; or why the file could not be changed.
+/// @return The entries that were removed, one for each table that has the label; none when no entry has it; or why the file
+/// could not be changed.
 [[nodiscard]] auto remove(std::filesystem::path const& config, std::string_view label, std::chrono::milliseconds limit)
-    -> std::expected<std::optional<entry>, std::string>;
+    -> std::expected<std::vector<entry>, std::string>;
 
 /// The engine's check of a start: nothing to ask when the list covers what the run needs, else one question for all that is
-/// missing, recorded as the gate `start.grants` of the run in Centurion's store. A folder that is the home folder or holds
-/// it, and a path that is not there, are refused rather than asked about.
+/// missing, recorded as the gate `start.grants` of the run in Centurion's store. A path that is not there is refused rather
+/// than asked about.
 /// @param config The list's file.
 /// @param store_file Centurion's store.
 /// @param identity The engine database the store belongs to.

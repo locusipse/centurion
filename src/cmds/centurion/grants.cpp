@@ -60,11 +60,13 @@ auto grant_remove(engine::commands::context& invocation, grant_remove_arguments 
   if (!removed) {
     return refused(invocation, removed.error());
   }
-  if (!*removed) {
+  if (removed->empty()) {
     return refused(invocation, std::format("no approval is named {}; see centurion grant list", args.label_));
   }
-  invocation.out_ << std::format("removed {} {}: {}. Runs that are open keep what they were granted\n",
-                                 kind_name((*removed)->kind_), display((*removed)->label_), display((*removed)->path_));
+  for (auto const& each : *removed) {
+    invocation.out_ << std::format("removed {} {}: {}. Runs that are open keep what they were granted\n", kind_name(each.kind_),
+                                   display(each.label_), display(each.path_));
+  }
   return exit_code::ok;
 }
 /// @endcond

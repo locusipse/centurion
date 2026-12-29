@@ -316,7 +316,7 @@ export using approval_prompt_type = std::function<std::optional<std::string>(std
 /// @param invocation The database, principal and streams.
 export auto say_held_starts(engine::commands::context& invocation) -> void;
 
-/// Sets how `gate approve` of a held start asks, or the terminal when empty. For tests only; not thread-safe.
+/// Sets how `gate approve` of a held start and `eval` ask, or the terminal when empty. For tests only; not thread-safe.
 /// @param prompt The prompt.
 export auto set_approval_prompt(approval_prompt_type prompt) -> void;
 
@@ -726,5 +726,11 @@ private:
 export [[nodiscard]] auto make_application(engine::runtime::runtime_options const& base,
                                            engine::commands::daemon_mode mode = engine::commands::daemon_mode::automatic)
     -> std::expected<application, std::string>;
+
+/// Asks for a typed approval: at the terminal, or as `set_approval_prompt` set.
+/// @param out Where the question is written.
+/// @param question The question.
+/// @return What was typed, or none when nobody can be asked.
+auto typed_approval(std::ostream& out, std::string_view question) -> std::optional<std::string>;
 
 } // namespace centurion::cmd::centurion
