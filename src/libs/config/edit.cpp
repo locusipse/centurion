@@ -191,7 +191,7 @@ auto refusal(change const& wanted) -> std::optional<std::string> {
     return "a table's and a key's name is letters, digits, '_' and '-'; nothing was changed";
   }
   auto const* text = std::get_if<std::string>(&wanted.value_);
-  if (!is_utf8(wanted.table_.quoted_) || (wanted.kind_ == change_kind::set && text != nullptr && !is_utf8(*text))) {
+  if (!is_utf8(wanted.table_.quoted_.value_or("")) || (wanted.kind_ == change_kind::set && text != nullptr && !is_utf8(*text))) {
     return "what is to be written is not UTF-8 text; nothing was changed";
   }
   return std::nullopt;
@@ -199,7 +199,8 @@ auto refusal(change const& wanted) -> std::optional<std::string> {
 
 // Makes one change to the lines. @p now is what they hold.
 void make(std::vector<line>& lines, document const& now, change const& wanted) {
-  auto const  name   = wanted.table_.quoted_.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + wanted.table_.quoted_;
+  auto const  quoted = wanted.table_.quoted_.value_or("");
+  auto const  name   = quoted.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + quoted;
   auto const* there  = now.find(name, wanted.key_);
   auto const  header = now.header_line(name); // 1-based, so it is also the index of the line after the header
   auto const  at     = [&](std::size_t index) { return lines.begin() + static_cast<std::ptrdiff_t>(index); };
@@ -223,8 +224,7 @@ void make(std::vector<line>& lines, document const& now, change const& wanted) {
     if (!lines.empty() && kind_of(lines.back().body_) != line_kind::blank) {
       lines.push_back({});
     }
-    auto const title =
-        wanted.table_.quoted_.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + toml_string(wanted.table_.quoted_);
+    auto const title = quoted.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + toml_string(quoted);
     lines.push_back({"[" + title + "]", {}});
     lines.push_back(std::move(added));
     return;
@@ -404,8 +404,8 @@ auto replace(std::filesystem::path const& target, std::string_view text, std::op
 
 } // namespace
 
-auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting)
-    -> std::expected<edit_result, std::string> {
+auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting,
+          std::chrono::milliseconds) -> std::expected<edit_result, std::string> {
   auto const named  = [&](std::string_view what) { return std::unexpected(std::format("{}: {}", path.string(), what)); };
   auto const target = target_of(path);
   if (!target) {

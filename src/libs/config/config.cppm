@@ -99,7 +99,7 @@ export [[nodiscard]] auto read(std::filesystem::path const& path) -> std::expect
 /// The table a change is made in: `[bare]`, or `[bare."quoted"]` for one named by a string.
 export struct table_name {
   std::string bare_;     ///< Letters, digits, `_` and `-`.
-  std::string quoted_{}; ///< The quoted part; empty when the table has none.
+  std::optional<std::string> quoted_{}; ///< The quoted part, never empty; none when the table has none.
 };
 
 /// What a change does.
@@ -144,9 +144,10 @@ export enum class edit_result : std::uint8_t {
 /// @param decide Chooses the changes under the lock, from what the file holds then. It must not edit the same folder.
 /// When the folder is not there yet, it is also asked before the folder is made.
 /// @param waiting Told once when the lock is not free after about a second.
+/// @param limit How long to wait for the lock before giving up with nothing changed.
 /// @return How it ended, or what stopped it, which names the file.
-export [[nodiscard]] auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting)
-    -> std::expected<edit_result, std::string>;
+export [[nodiscard]] auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting,
+                               std::chrono::milliseconds limit) -> std::expected<edit_result, std::string>;
 
 /// Centurion's home directory: `$CENTURION_HOME` when it is set and not empty, else `~/.centurion`, as an absolute path.
 /// @return The home. It is not created.
