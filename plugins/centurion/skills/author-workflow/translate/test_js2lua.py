@@ -2189,6 +2189,39 @@ class RunTest(unittest.TestCase):
         """The first and third answers of the parallel, the second skipped; and a list's names."""
         self.assertEqual(outcome["result"], {"first": "the answer", "third": "the answer", "low": 1, "high": 2})
 
+    def test_translated_bundles_list_the_steps_they_take(self):
+        """Each translated bundle, and each child bundle written beside it, is rehearsed: nothing it takes is missing
+        from its manifest."""
+        scripts = [("review.js", {"focus": "ok-findings"}), ("sequence.js", {"repos": ["alpha", "beta"]}),
+                   ("plan-build-fix.js", {"task": "add a verb"}), ("fan-out.js", {}), ("pipeline.js", {}),
+                   ("inline-items.js", {}), ("isolated.js", {}), ("then-parallel.js", {}), ("shapes.js", {})]
+        taken = set()
+        with TemporaryDirectory() as root:
+            repo, database, env = self.run_env(root)
+            for script, args in scripts:
+                out = Path(root) / script.removesuffix(".js")
+                self.assertEqual(js2lua.main([str(HERE / "fixtures" / script), "--out", str(out), "--repository",
+                                              str(repo)]), 0, script)
+                folder = js2lua.children_dir(out)
+                children = sorted(folder.iterdir()) if folder.is_dir() else []
+                for bundle in [out, *children]:
+                    given = args if bundle == out else {"args": args, "params": {"a1": "x"}, "item": "x", "index": 0,
+                                                        "cost_left": 1}
+                    (bundle / "rehearsal.json").write_text(json.dumps(
+                        {"schema_version": 1, "holds": ["agent.run"],
+                         "cases": [{"name": "defaults", "input": given}]}))
+                    words = ["workflow", "rehearse", str(bundle), "--with", str(LIBRARY), "--with", str(LIBRARY_V3)]
+                    for child in children:
+                        words += ["--with", str(child)]
+                    walked = self.centurion(database, *words, **env)
+                    said = walked.stdout + walked.stderr
+                    self.assertIn("case defaults:", said, f"{script} {bundle.name}: {said}")
+                    self.assertNotIn("not listed", said, f"{script} {bundle.name}: {said}")
+                    manifest = json.loads((bundle / "bundle.json").read_text())
+                    taken |= {(step["id"], step["kind"]) for step in manifest["steps"]}
+        self.assertEqual(taken, {("phase-*.agent", "model"), ("phase-*.parallel", "child"), ("fanout", "child"),
+                                 ("pipeline", "child")})
+
     def test_translated_bundles_complete(self):
         """The fixtures are three common shapes (fan-out and verify, sequential steps, plan, build and fix
         rounds) and the constructs that translate, each run to `completed` against the fake claude."""
