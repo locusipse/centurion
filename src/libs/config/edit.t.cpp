@@ -58,7 +58,7 @@ auto entries(std::filesystem::path const& folder) -> std::vector<std::string> {
   return names;
 }
 
-auto set(std::string bare, std::string key, cfg::new_value value, std::string quoted = {}) -> cfg::change {
+auto set(std::string bare, std::string key, cfg::new_value value, std::optional<std::string> quoted = {}) -> cfg::change {
   return {.kind_  = cfg::change_kind::set,
           .table_ = {std::move(bare), std::move(quoted)},
           .key_   = std::move(key),
@@ -66,19 +66,22 @@ auto set(std::string bare, std::string key, cfg::new_value value, std::string qu
 }
 
 auto unset(std::string bare, std::string key) -> cfg::change {
-  return {.kind_ = cfg::change_kind::unset, .table_ = {std::move(bare), {}}, .key_ = std::move(key)};
+  return {.kind_ = cfg::change_kind::unset, .table_ = {std::move(bare), std::nullopt}, .key_ = std::move(key)};
 }
 
-auto drop(std::string bare, std::string quoted = {}) -> cfg::change {
+auto drop(std::string bare, std::optional<std::string> quoted = {}) -> cfg::change {
   return {.kind_ = cfg::change_kind::remove_table, .table_ = {std::move(bare), std::move(quoted)}};
 }
 
 void quiet(std::string_view) {
 }
 
+constexpr auto patient = std::chrono::seconds{20};
+
 auto apply(std::filesystem::path const& file, std::vector<cfg::change> changes) -> std::expected<cfg::edit_result, std::string> {
   return cfg::edit(
-      file, [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return changes; }, quiet);
+      file, [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return changes; }, quiet,
+      patient);
 }
 
 void done(std::filesystem::path const& file, std::vector<cfg::change> changes) {
@@ -234,7 +237,7 @@ TEST_CASE("a change that cannot be written is refused and nothing changes", "[co
   auto const refused = cfg::edit(
       file,
       [](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return std::unexpected("not so"); },
-      quiet);
+      quiet, patient);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error() == "not so");
   CHECK(bytes(file) == "[a]\nx = 1\n");
@@ -251,7 +254,7 @@ TEST_CASE("a file the reader does not accept is refused and left as it is", "[co
         asked = true;
         return std::vector<cfg::change>{set("a", "y", true)};
       },
-      quiet);
+      quiet, patient);
   REQUIRE_FALSE(result.has_value());
   CHECK(result.error().starts_with(file.string() + ":2: "));
   CHECK_FALSE(asked);
@@ -374,7 +377,8 @@ TEST_CASE("an edit waits for another program's lock, says so, and reads what it 
         [&](std::string_view message) {
           put(signs.path() / "partial", message);
           std::filesystem::rename(signs.path() / "partial", signs.path() / "said");
-        });
+        },
+        patient);
     return result.has_value();
   }};
   auto const began  = std::chrono::steady_clock::now();
@@ -408,3 +412,193 @@ TEST_CASE("two processes editing at once lose nothing", "[config][edit]") {
   REQUIRE(read.has_value());
   CHECK(read->keys("a").size() == 2 * each);
 }
+
+namespace {
+
+// An edit that adds `[a] y = 2`, with @p between run while it decides: what another program does meanwhile.
+auto edit_around(std::filesystem::path const& file, std::function<void(int)> const& between, int& asked)
+    -> std::expected<cfg::edit_result, std::string> {
+  return cfg::edit(
+      file,
+      [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> {
+        between(++asked);
+        return std::vector<cfg::change>{set("a", "y", std::int64_t{2})};
+      },
+      quiet, patient);
+}
+
+} // namespace
+
+TEST_CASE("a save by a program that takes no lock is read again, not lost", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\nx = 1\n");
+  auto       asked  = 0;
+  auto const result = edit_around(
+      file,
+      [&](int time) {
+        if (time == 1) {
+          // Same size and written in place, so that only the content tells.
+          put(file, "[a]\nx = 7\n");
+        }
+      },
+      asked);
+  REQUIRE(result.has_value());
+  CHECK(asked == 2);
+  CHECK(bytes(file) == "[a]\nx = 7\ny = 2\n");
+  CHECK(entries(folder.path()) == std::vector<std::string>{"config.toml"});
+}
+
+TEST_CASE("a file made while there was none is not overwritten", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  auto       asked  = 0;
+  auto const result = edit_around(
+      file,
+      [&](int time) {
+        if (time == 1) {
+          put(file, "[store]\nfile = \"s\"\n");
+        }
+      },
+      asked);
+  REQUIRE(result.has_value());
+  CHECK(bytes(file) == "[store]\nfile = \"s\"\n\n[a]\ny = 2\n");
+}
+
+TEST_CASE("a file that keeps changing is refused and keeps the other program's text", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\n");
+  auto       asked  = 0;
+  auto const result = edit_around(file, [&](int time) { put(file, std::format("[a]\nx = {}\n", time)); }, asked);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().contains("kept changing"));
+  CHECK(result.error().contains("nothing was changed"));
+  CHECK(asked > 1);
+  CHECK(bytes(file) == std::format("[a]\nx = {}\n", asked));
+  CHECK(entries(folder.path()) == std::vector<std::string>{"config.toml"});
+}
+
+TEST_CASE("a link moved while an edit is under way is followed", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  std::filesystem::create_directories(folder.path() / "one");
+  std::filesystem::create_directories(folder.path() / "two");
+  put(folder.path() / "one" / "kept.toml", "[a]\nx = 1\n");
+  put(folder.path() / "two" / "kept.toml", "[a]\nx = 1\n");
+  std::filesystem::create_symlink(folder.path() / "one" / "kept.toml", file);
+  auto       asked  = 0;
+  auto const result = edit_around(
+      file,
+      [&](int time) {
+        if (time == 1) {
+          std::filesystem::remove(file);
+          std::filesystem::create_symlink(folder.path() / "two" / "kept.toml", file);
+        }
+      },
+      asked);
+  REQUIRE(result.has_value());
+  CHECK(bytes(folder.path() / "one" / "kept.toml") == "[a]\nx = 1\n");
+  CHECK(bytes(folder.path() / "two" / "kept.toml") == "[a]\nx = 1\ny = 2\n");
+}
+
+TEST_CASE("a folder replaced during the wait is locked again", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const home   = folder.path() / "home";
+  auto const file   = home / "config.toml";
+  std::filesystem::create_directories(home);
+  put(file, "[a]\nx = 1\n");
+  auto held   = held_folder{home};
+  auto editor = second_process{[&] { return apply(file, {set("a", "y", std::int64_t{2})}).has_value(); }};
+  std::this_thread::sleep_for(std::chrono::milliseconds{400});
+  std::filesystem::rename(home, folder.path() / "old");
+  std::filesystem::create_directories(home);
+  put(file, "[a]\nx = 5\n");
+  auto other = held_folder{home};
+  held.release();
+  std::this_thread::sleep_for(std::chrono::milliseconds{400});
+  CHECK(editor.running());
+  CHECK(bytes(file) == "[a]\nx = 5\n");
+  other.release();
+  CHECK(editor.succeeded());
+  CHECK(bytes(file) == "[a]\nx = 5\ny = 2\n");
+  CHECK(bytes(folder.path() / "old" / "config.toml") == "[a]\nx = 1\n");
+}
+
+TEST_CASE("an empty name is refused, and is not the outer table", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[grant_folder]\nx = 1\n");
+  for (auto const& each : {set("grant_folder", "path", std::string{"/"}, std::string{}), drop("grant_folder", std::string{})}) {
+    auto const result = apply(file, {each});
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().contains("empty"));
+    CHECK(bytes(file) == "[grant_folder]\nx = 1\n");
+  }
+}
+
+TEST_CASE("the wait for the lock ends at the caller's limit", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\nx = 1\n");
+  auto       held   = held_folder{folder.path()};
+  auto       asked  = false;
+  auto       said   = std::string{};
+  auto const began  = std::chrono::steady_clock::now();
+  auto const result = cfg::edit(
+      file,
+      [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> {
+        asked = true;
+        return std::vector<cfg::change>{set("a", "y", true)};
+      },
+      [&](std::string_view message) { said = message; }, std::chrono::milliseconds{1500});
+  auto const took = std::chrono::steady_clock::now() - began;
+  REQUIRE_FALSE(result.has_value());
+  CHECK(took >= std::chrono::milliseconds{1400});
+  CHECK(took < std::chrono::seconds{10});
+  CHECK(said.contains("waiting"));
+  CHECK(result.error().contains(std::filesystem::canonical(folder.path()).string()));
+  CHECK(result.error().contains("nothing was changed"));
+  CHECK_FALSE(asked);
+  CHECK(bytes(file) == "[a]\nx = 1\n");
+}
+
+TEST_CASE("an old file a killed writer left is removed by the next one", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\n");
+  auto const old   = folder.path() / ".config.toml.centurion-aB3dE9";
+  auto const young = folder.path() / ".config.toml.centurion-zz9999";
+  auto const other = folder.path() / ".config.toml.swpfil";
+  for (auto const& each : {old, young, other}) {
+    put(each, "[a]\n");
+  }
+  auto const before = std::filesystem::file_time_type::clock::now() - std::chrono::hours{2};
+  std::filesystem::last_write_time(old, before);
+  std::filesystem::last_write_time(other, before);
+  done(file, {set("a", "x", true)});
+  CHECK_FALSE(std::filesystem::exists(old));
+  CHECK(std::filesystem::exists(young));
+  CHECK(std::filesystem::exists(other));
+}
+
+#ifdef __APPLE__
+TEST_CASE("an access list is kept, and one that denies writing is honoured", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  auto const run    = [&](std::string_view command) {
+    return std::system(std::format("{} '{}'", command, file.string()).c_str()) == 0;
+  };
+  put(file, "[a]\n");
+  REQUIRE(run("/bin/chmod +a 'everyone deny write'"));
+  auto const refused = apply(file, {set("a", "x", true)});
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().contains("read-only"));
+  CHECK(bytes(file) == "[a]\n");
+  REQUIRE(run("/bin/chmod -N"));
+  REQUIRE(run("/bin/chmod +a 'everyone deny execute'"));
+  done(file, {set("a", "x", true)});
+  auto const listed = std::format("/bin/ls -le '{}' | /usr/bin/grep -q 'everyone deny execute'", file.string());
+  CHECK(std::system(listed.c_str()) == 0);
+}
+#endif

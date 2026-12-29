@@ -9,6 +9,10 @@ module;
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <sys/acl.h>
+#endif
+
 #include <cerrno>
 
 module centurion.config;
@@ -20,6 +24,13 @@ namespace centurion::config {
 namespace {
 
 constexpr auto wait_before_reporting = std::chrono::seconds{1};
+constexpr auto wait_between_tries    = std::chrono::milliseconds{20};
+// How often a file that changes under an edit is read again before the edit gives up.
+constexpr auto reads = 5;
+// What the name of a file being written ends with, before six characters of its own; and the age at which one that is
+// still there was left by a writer that was killed.
+constexpr auto written_beside = std::string_view{".centurion-"};
+constexpr auto leftover_age   = std::chrono::hours{1};
 
 auto system_message(int error) -> std::string {
   return std::error_code{error, std::generic_category()}.message();
@@ -191,7 +202,10 @@ auto refusal(change const& wanted) -> std::optional<std::string> {
     return "a table's and a key's name is letters, digits, '_' and '-'; nothing was changed";
   }
   auto const* text = std::get_if<std::string>(&wanted.value_);
-  if (!is_utf8(wanted.table_.quoted_) || (wanted.kind_ == change_kind::set && text != nullptr && !is_utf8(*text))) {
+  if (wanted.table_.quoted_ && wanted.table_.quoted_->empty()) {
+    return "a table's quoted name is empty; nothing was changed";
+  }
+  if (!is_utf8(wanted.table_.quoted_.value_or("")) || (wanted.kind_ == change_kind::set && text != nullptr && !is_utf8(*text))) {
     return "what is to be written is not UTF-8 text; nothing was changed";
   }
   return std::nullopt;
@@ -199,7 +213,8 @@ auto refusal(change const& wanted) -> std::optional<std::string> {
 
 // Makes one change to the lines. @p now is what they hold.
 void make(std::vector<line>& lines, document const& now, change const& wanted) {
-  auto const  name   = wanted.table_.quoted_.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + wanted.table_.quoted_;
+  auto const  quoted = wanted.table_.quoted_.value_or("");
+  auto const  name   = quoted.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + quoted;
   auto const* there  = now.find(name, wanted.key_);
   auto const  header = now.header_line(name); // 1-based, so it is also the index of the line after the header
   auto const  at     = [&](std::size_t index) { return lines.begin() + static_cast<std::ptrdiff_t>(index); };
@@ -223,8 +238,7 @@ void make(std::vector<line>& lines, document const& now, change const& wanted) {
     if (!lines.empty() && kind_of(lines.back().body_) != line_kind::blank) {
       lines.push_back({});
     }
-    auto const title =
-        wanted.table_.quoted_.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + toml_string(wanted.table_.quoted_);
+    auto const title = quoted.empty() ? wanted.table_.bare_ : wanted.table_.bare_ + "." + toml_string(quoted);
     lines.push_back({"[" + title + "]", {}});
     lines.push_back(std::move(added));
     return;
@@ -306,24 +320,24 @@ auto target_of(std::filesystem::path const& path) -> std::expected<std::filesyst
   return std::unexpected(std::format("{}: {}", path.string(), status.message()));
 }
 
-// Waits for the folder's lock, and says so when the wait is long.
-auto lock(int folder, std::filesystem::path const& name, report_wait const& waiting) -> std::expected<void, int> {
-  if (::flock(folder, LOCK_EX | LOCK_NB) == 0) {
-    return {};
-  }
-  auto mutex    = std::mutex{};
-  auto woken    = std::condition_variable_any{};
-  auto reporter = std::jthread{[&](std::stop_token stop) {
-    auto held = std::unique_lock{mutex};
-    woken.wait_for(held, stop, wait_before_reporting, [] { return false; });
-    if (!stop.stop_requested() && waiting) {
-      waiting(std::format("waiting for another program to finish writing in {}", name.string()));
-    }
-  }};
-  while (::flock(folder, LOCK_EX) != 0) {
-    if (errno != EINTR) {
+// Waits for the folder's lock for at most @p limit, and says so when the wait is long. The error is 0 at the limit.
+auto lock(int folder, std::filesystem::path const& name, report_wait const& waiting, std::chrono::milliseconds limit)
+    -> std::expected<void, int> {
+  auto const began = std::chrono::steady_clock::now();
+  auto       said  = false;
+  while (::flock(folder, LOCK_EX | LOCK_NB) != 0) {
+    if (errno != EWOULDBLOCK && errno != EINTR) {
       return std::unexpected(errno);
     }
+    auto const waited = std::chrono::steady_clock::now() - began;
+    if (waited >= limit) {
+      return std::unexpected(0);
+    }
+    if (!said && waited >= wait_before_reporting && waiting) {
+      said = true;
+      waiting(std::format("waiting for another program to finish writing in {}", name.string()));
+    }
+    std::this_thread::sleep_for(wait_between_tries);
   }
   return {};
 }
@@ -365,10 +379,58 @@ auto load(std::filesystem::path const& target) -> std::expected<found, std::stri
   }
 }
 
-// Writes @p text beside @p target and renames it over it.
-auto replace(std::filesystem::path const& target, std::string_view text, std::optional<struct ::stat> const& old)
-    -> std::expected<void, std::string> {
-  auto       name = (target.parent_path() / ("." + target.filename().string() + ".XXXXXX")).string();
+// Whether the file, the link that leads to it and the folder that is locked are still what was read and locked. The
+// file is compared by what it holds, not by its times.
+auto unchanged_since(std::filesystem::path const& path, std::filesystem::path const& target, int folder, found const& before)
+    -> bool {
+  auto const    now = target_of(path);
+  struct ::stat locked{};
+  struct ::stat named{};
+  if (!now || *now != target || ::fstat(folder, &locked) != 0 || ::stat(target.parent_path().c_str(), &named) != 0 ||
+      locked.st_dev != named.st_dev || locked.st_ino != named.st_ino) {
+    return false;
+  }
+  auto const again = load(target);
+  return again && again->status_.has_value() == before.status_.has_value() && again->text_ == before.text_;
+}
+
+// Removes the files that killed writers of @p target left beside it. Only a writer that holds the lock makes them, so
+// under the lock none is in use; the age spares one that a writer without the lock might have made.
+void remove_leftovers(std::filesystem::path const& target) {
+  auto const prefix = "." + target.filename().string() + std::string{written_beside};
+  auto const oldest = std::filesystem::file_time_type::clock::now() - leftover_age;
+  auto       status = std::error_code{};
+  for (auto next = std::filesystem::directory_iterator{target.parent_path(), status};
+       !status && next != std::filesystem::directory_iterator{}; next.increment(status)) {
+    auto const name = next->path().filename().string();
+    auto       each = std::error_code{};
+    if (name.size() == prefix.size() + 6 && name.starts_with(prefix) &&
+        std::filesystem::is_regular_file(next->symlink_status(each)) && next->last_write_time(each) < oldest && !each) {
+      std::filesystem::remove(next->path(), each);
+    }
+  }
+}
+
+// Gives the new file the old one's access list, where the system has such lists beside the mode.
+auto keep_access_list([[maybe_unused]] std::filesystem::path const& from, [[maybe_unused]] int to) -> bool {
+#ifdef __APPLE__
+  auto* const list = ::acl_get_file(from.c_str(), ACL_TYPE_EXTENDED);
+  if (list == nullptr) {
+    return errno == ENOENT;
+  }
+  auto const kept = ::acl_set_fd_np(to, list, ACL_TYPE_EXTENDED) == 0;
+  ::acl_free(list);
+  return kept;
+#else
+  return true;
+#endif
+}
+
+// Writes @p text beside @p target and, when @p still says that nothing moved, puts it in the target's place. False when
+// something did, and nothing was put anywhere.
+auto replace(std::filesystem::path const& target, std::string_view text, std::optional<struct ::stat> const& old,
+             std::function<bool()> const& still) -> std::expected<bool, std::string> {
+  auto       name = (target.parent_path() / ("." + target.filename().string() + std::string{written_beside} + "XXXXXX")).string();
   auto const file = descriptor{::mkostemp(name.data(), O_CLOEXEC)};
   if (file.get() < 0) {
     return std::unexpected(std::format("cannot write beside it: {}", system_message(errno)));
@@ -395,65 +457,118 @@ auto replace(std::filesystem::path const& target, std::string_view text, std::op
       text.remove_prefix(static_cast<std::size_t>(put));
     }
   }
-  if (::fsync(file.get()) != 0 || ::rename(name.c_str(), target.c_str()) != 0) {
+  if (old && !keep_access_list(target, file.get())) {
+    return std::unexpected(std::format("its access list cannot be kept: {}", system_message(errno)));
+  }
+  if (::fsync(file.get()) != 0) {
+    return std::unexpected(system_message(errno));
+  }
+  // A program that takes no lock may still save between this look and the call after it; nothing closes that window.
+  if (!still()) {
+    return false;
+  }
+  if (!old) {
+    // A link fails where a file is already there, which a rename would overwrite.
+    if (::link(name.c_str(), target.c_str()) == 0) {
+      return true;
+    }
+    if (errno == EEXIST) {
+      return false;
+    }
+    // A file system without hard links.
+    if (errno != ENOTSUP && errno != EPERM) {
+      return std::unexpected(system_message(errno));
+    }
+  }
+  if (::rename(name.c_str(), target.c_str()) != 0) {
     return std::unexpected(system_message(errno));
   }
   beside.keep();
-  return {};
+  return true;
 }
 
 } // namespace
 
-auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting)
-    -> std::expected<edit_result, std::string> {
-  auto const named  = [&](std::string_view what) { return std::unexpected(std::format("{}: {}", path.string(), what)); };
-  auto const target = target_of(path);
-  if (!target) {
-    return std::unexpected(target.error());
-  }
-  auto const folder = target->parent_path();
-  auto       status = std::error_code{};
-  if (!std::filesystem::exists(folder, status)) {
-    // Make no folder for an edit that would write nothing.
-    auto const first = changed({}, path, decide);
-    if (!first) {
-      return std::unexpected(first.error());
+auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting,
+          std::chrono::milliseconds limit) -> std::expected<edit_result, std::string> {
+  auto const named    = [&](std::string_view what) { return std::unexpected(std::format("{}: {}", path.string(), what)); };
+  auto const deadline = std::chrono::steady_clock::now() + limit;
+  auto       said     = false;
+  auto const say      = [&](std::string_view message) {
+    if (!std::exchange(said, true) && waiting) {
+      waiting(message);
     }
-    if (first->empty()) {
-      return edit_result::unchanged;
+  };
+  for (auto attempt = 0; attempt < reads; ++attempt) {
+    auto const target = target_of(path);
+    if (!target) {
+      return std::unexpected(target.error());
     }
-    std::filesystem::create_directories(folder, status);
-    if (status) {
-      return named(status.message());
+    auto const folder = target->parent_path();
+    auto       status = std::error_code{};
+    if (!std::filesystem::exists(folder, status)) {
+      // Make no folder for an edit that would write nothing.
+      auto const first = changed({}, path, decide);
+      if (!first) {
+        return std::unexpected(first.error());
+      }
+      if (first->empty()) {
+        return edit_result::unchanged;
+      }
+      std::filesystem::create_directories(folder, status);
+      if (status) {
+        return named(status.message());
+      }
+    }
+    auto const held = descriptor{::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (held.get() < 0) {
+      return named(system_message(errno));
+    }
+    auto const left = std::max(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()),
+                               std::chrono::milliseconds{0});
+    if (auto const taken = lock(held.get(), folder, say, left); !taken) {
+      if (taken.error() != 0) {
+        return named(std::format("its folder cannot be locked: {}", system_message(taken.error())));
+      }
+      return named(std::format("another program that writes in {} still holds its lock after {}; nothing was changed. Try "
+                               "again when it has ended",
+                               folder.string(), std::chrono::duration_cast<std::chrono::seconds>(limit)));
+    }
+    auto const before = load(*target);
+    if (!before) {
+      return named(before.error());
+    }
+    // The link or the folder may have moved during the wait.
+    auto const still = [&] { return unchanged_since(path, *target, held.get(), *before); };
+    if (!still()) {
+      continue;
+    }
+    remove_leftovers(*target);
+    auto const after = changed(before->text_, path, decide);
+    if (!after) {
+      return std::unexpected(after.error());
+    }
+    if (*after == before->text_) {
+      if (still()) {
+        return edit_result::unchanged;
+      }
+      continue;
+    }
+    // The mode says read-only for every user; `access` also reads what an access list denies.
+    if (before->status_ && ((before->status_->st_mode & S_IWUSR) == 0 || ::access(target->c_str(), W_OK) != 0)) {
+      return named("read-only, so it was not changed");
+    }
+    auto const done = replace(*target, *after, before->status_, still);
+    if (!done) {
+      return named(done.error());
+    }
+    if (*done) {
+      // The new file is in place; this only makes the rename last through a crash.
+      ::fsync(held.get());
+      return edit_result::written;
     }
   }
-  auto const held = descriptor{::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
-  if (held.get() < 0) {
-    return named(system_message(errno));
-  }
-  if (auto const taken = lock(held.get(), folder, waiting); !taken) {
-    return named(std::format("its folder cannot be locked: {}", system_message(taken.error())));
-  }
-  auto const before = load(*target);
-  if (!before) {
-    return named(before.error());
-  }
-  auto const after = changed(before->text_, path, decide);
-  if (!after) {
-    return std::unexpected(after.error());
-  }
-  if (*after == before->text_) {
-    return edit_result::unchanged;
-  }
-  if (before->status_ && (before->status_->st_mode & S_IWUSR) == 0) {
-    return named("read-only, so it was not changed");
-  }
-  if (auto const done = replace(*target, *after, before->status_); !done) {
-    return named(done.error());
-  }
-  // The new file is in place; this only makes the rename last through a crash.
-  ::fsync(held.get());
-  return edit_result::written;
+  return named("it kept changing while it was being edited, so nothing was changed; try again");
 }
 
 } // namespace centurion::config
