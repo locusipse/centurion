@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+## v0.4.0 (2026-12-28)
+
+- The Centurion plugin for Claude Code and Codex is version 0.2.0.
 - **Pools: a limit on how much heavy work runs at once on a machine.** `[pools]`
   in `config.toml` names them, and `heavy` has one slot unless it says otherwise.
   A workflow's activity call states `uses = { heavy = 1 }` and its bundle's
