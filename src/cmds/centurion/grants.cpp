@@ -24,10 +24,26 @@ auto state_name(grants::state is) -> std::string_view {
     return "other form";
   case grants::state::unlisted:
     return "not in a listed folder";
+  case grants::state::unseen_child:
+    return "child not in a listed folder";
   case grants::state::nothing:
     break;
   }
   return "holds for nothing";
+}
+
+auto refusal_name(grants::carry_refusal why) -> std::string_view {
+  switch (why) {
+  case grants::carry_refusal::no_target:
+    return "no_target";
+  case grants::carry_refusal::child_missing:
+    return "child_missing";
+  case grants::carry_refusal::no_digest:
+    return "no_digest";
+  case grants::carry_refusal::not_listed:
+    break;
+  }
+  return "not_listed";
 }
 
 auto kind_name(grants::kind what) -> std::string_view {
@@ -145,26 +161,45 @@ auto grant_carry(engine::commands::context& invocation, grant_carry_arguments co
       invocation.err_ << "warning: " << display(problem) << '\n';
     }
   }
-  auto const added = grants::carry(list_file(), from->workflows_, to->workflows_, listed.workflows_, grants::terminal_wait);
-  if (!added) {
-    return refused(invocation, added.error());
+  auto const done = grants::carry(list_file(), from->workflows_, to->workflows_, listed.workflows_, grants::terminal_wait);
+  if (!done) {
+    return refused(invocation, done.error());
   }
   if (invocation.json_) {
     auto out = engine::json::writer{};
-    out.begin_object().key("added").begin_array();
-    for (auto const& each : *added) {
+    out.begin_object().key("format").value("centurion.grant-carry.v1").key("added").begin_array();
+    for (auto const& each : done->added_) {
       out.begin_object().key("kind").value(kind_name(each.kind_)).key("label").value(each.label_);
       out.key("path").value(each.path_).key("workflow").value(each.workflow_).key("digest").value(each.digest_).end_object();
+    }
+    out.end_array().key("not_carried").begin_array();
+    for (auto const& each : done->not_carried_) {
+      out.begin_object().key("workflow").value(each.workflow_).key("to").value(each.to_);
+      out.key("reason").value(refusal_name(each.reason_)).key("why").value(each.why_).key("missing").begin_array();
+      for (auto const& name : each.missing_) {
+        out.value(name);
+      }
+      out.end_array().end_object();
+    }
+    out.end_array().key("problems").begin_array();
+    for (auto const* each : {&from->problems_, &to->problems_}) {
+      for (auto const& problem : *each) {
+        out.value(problem);
+      }
     }
     out.end_array().end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
     return exit_code::ok;
   }
-  for (auto const& each : *added) {
+  for (auto const& each : done->added_) {
     invocation.out_ << std::format("added {} {}: {} for {}\n", kind_name(each.kind_), display(each.label_), display(each.path_),
                                    display(each.workflow_));
   }
-  if (added->empty()) {
+  for (auto const& each : done->not_carried_) {
+    auto const names = each.to_.empty() ? each.workflow_ : std::format("{} -> {}", each.workflow_, each.to_);
+    invocation.out_ << std::format("not carried: {}: {}\n", display(names), display(each.why_));
+  }
+  if (done->added_.empty() && done->not_carried_.empty()) {
     invocation.out_ << "nothing to carry\n";
   }
   return exit_code::ok;

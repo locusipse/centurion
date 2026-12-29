@@ -342,10 +342,11 @@ struct grant_carry_arguments {
 };
 
 /// Gives the approvals of the workflows in one folder to those of the same name in another, which a listed folder must
-/// hold (`grant carry`). Entries are only added.
-/// @param invocation The output streams; `--json` gives what was added.
+/// hold (`grant carry`). Entries are only added; a workflow that cannot be carried is named with the reason.
+/// @param invocation The output streams; `--json` is `centurion.grant-carry.v1`.
 /// @param args The two folders.
-/// @return 0, also when there is nothing to carry; 1 when nothing could be added; 2 without both folders.
+/// @return 0, also when some or all were not carried; 1 when a folder or the list cannot be read or the list cannot be
+/// written; 2 without both folders.
 auto grant_carry(engine::commands::context& invocation, grant_carry_arguments const& args) -> engine::commands::exit_code;
 
 /// Rejects one gate with a reason, addressed as `gate_approve` is.

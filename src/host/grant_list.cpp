@@ -508,7 +508,8 @@ auto complete(workflow const& asking) -> std::expected<void, std::string> {
   for (auto const& each : asking.children_) {
     auto const which = std::format("{}@{}", escaped(each.name_), each.version_);
     if (!each.installed_) {
-      return std::unexpected(std::format("grant list: {} starts {}, which is not installed; no approval can hold without it",
+      return std::unexpected(std::format("grant list: {} starts {}, which is not installed, or is retired "
+                                         "(a retired version cannot be installed again); no approval can hold without it",
                                          escaped(asking.qualified()), which));
     }
     if (!is_digest(each.digest_)) {
@@ -538,7 +539,27 @@ auto missing(std::span<item const> needed, std::span<entry const> listed, workfl
 
 namespace {
 
-/// How a question begins: the workflow, its short digest and what it starts.
+/// Which of the workflow and those it starts run with older host modules. For the reader only: it is not part of what
+/// identifies the workflow, so an answer is not compared with it.
+auto older_modules(workflow const& asking) -> std::string {
+  auto out   = std::string{};
+  auto older = std::vector<std::string>{};
+  if (asking.kept_host_modules_) {
+    older.push_back(escaped(asking.qualified()));
+  }
+  for (auto const& each : asking.children_) {
+    if (each.kept_host_modules_) {
+      older.push_back(std::format("{}@{}", escaped(each.name_), each.version_));
+    }
+  }
+  for (std::size_t at = 0; at < std::min(older.size(), max_named_children); ++at) {
+    out += std::format("{} runs with an older copy of Centurion's modules; a new version of it takes the current ones.\n",
+                       older[at]);
+  }
+  return out;
+}
+
+/// How a question begins, and what an answer is compared with: the workflow, its short digest and what it starts.
 auto heading(workflow const& asking) -> std::string {
   auto out = std::format("{} (digest {}) asks to be allowed, on this machine.\n", escaped(asking.qualified()),
                          asking.digest_.substr(0, short_digest_chars));
@@ -556,19 +577,6 @@ auto heading(workflow const& asking) -> std::string {
       out += std::format(", and {} more", names.size() - max_named_children);
     }
     out += ".\n";
-  }
-  auto older = std::vector<std::string>{};
-  if (asking.kept_host_modules_) {
-    older.push_back(escaped(asking.qualified()));
-  }
-  for (auto const& each : asking.children_) {
-    if (each.kept_host_modules_) {
-      older.push_back(std::format("{}@{}", escaped(each.name_), each.version_));
-    }
-  }
-  for (std::size_t at = 0; at < std::min(older.size(), max_named_children); ++at) {
-    out += std::format("{} runs with an older copy of Centurion's modules; a new version of it takes the current ones.\n",
-                       older[at]);
   }
   return out;
 }
@@ -665,7 +673,7 @@ auto limits_of(agents const& agent) -> std::string {
 auto question(workflow const& asking, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
               std::filesystem::path const& config, std::span<entry const> listed, std::span<std::string const> needed_by)
     -> std::string {
-  auto out = heading(asking) + changed_note(asking, items, listed);
+  auto out = heading(asking) + older_modules(asking) + changed_note(asking, items, listed);
   out += described(items, grants, needed_by);
   auto const agent = agents_of(grants);
   out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
@@ -778,9 +786,10 @@ struct addition {
   std::vector<item> items_; ///< What it is given.
 };
 
-/// Adds, in one edit, the entries @p wanted does not have yet; returns those added.
-auto add_all(fs::path const& config, std::span<addition const> wanted, std::chrono::milliseconds limit)
-    -> std::expected<std::vector<entry>, std::string> {
+/// Adds, in one edit, the entries that @p plan asks for and the list does not have yet; returns those added. @p plan is
+/// asked under the file's lock, with what the file holds then.
+auto add_all(fs::path const& config, std::function<std::vector<addition>(std::span<entry const>)> const& plan,
+             std::chrono::milliseconds limit) -> std::expected<std::vector<entry>, std::string> {
   auto       added  = std::vector<entry>{};
   auto const decide = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
     auto listed = entries_of(document, config);
@@ -789,7 +798,7 @@ auto add_all(fs::path const& config, std::span<addition const> wanted, std::chro
     }
     added.clear();
     auto changes = std::vector<config::change>{};
-    for (auto const& [who, items] : wanted) {
+    for (auto const& [who, items] : plan(*listed)) {
       auto const children = children_digest(who.children_);
       for (auto const& each : items) {
         if (covered(each, *listed, who)) {
@@ -841,7 +850,9 @@ auto add(std::filesystem::path const& config, workflow const& asking, std::span<
   if (auto whole = complete(asking); !whole) {
     return whole;
   }
-  auto const wanted = std::array{addition{.who_ = asking, .items_ = {items.begin(), items.end()}}};
+  auto const wanted = [&](std::span<entry const>) {
+    return std::vector{addition{.who_ = asking, .items_ = {items.begin(), items.end()}}};
+  };
   if (auto added = add_all(config, wanted, limit); !added) {
     return std::unexpected(added.error());
   }
@@ -931,49 +942,95 @@ auto read_workflows(std::filesystem::path const& folder) -> std::expected<read_f
   return out;
 }
 
+namespace {
+
+/// The workflows @p asking starts that its folder does not hold.
+auto unseen(workflow const& asking) -> std::vector<std::string> {
+  auto out = std::vector<std::string>{};
+  for (auto const& each : asking.children_) {
+    if (!each.installed_) {
+      out.push_back(std::format("{}@{}", each.name_, each.version_));
+    }
+  }
+  return out;
+}
+
+/// Why @p asking, a workflow of the folder given as @p option, cannot be compared or given an approval.
+auto incomplete(workflow const& asking, std::string_view option, std::string const& why) -> not_carried {
+  auto out     = not_carried{.why_ = why, .reason_ = carry_refusal::no_digest};
+  out.missing_ = unseen(asking);
+  if (!out.missing_.empty()) {
+    out.reason_ = carry_refusal::child_missing;
+    out.why_    = std::format("it starts {}, which {} not in the {} folder",
+                              out.missing_ | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>(),
+                              out.missing_.size() == 1 ? "is" : "are", option);
+  }
+  return out;
+}
+
+/// The paths the list holds for @p old. One that starts a workflow its folder does not hold has no digest over its
+/// children to compare, so its entries are those of its own content.
+auto approved_paths(workflow const& old, std::span<entry const> approved) -> std::vector<item> {
+  auto const whole = complete(old).has_value();
+  auto       out   = std::vector<item>{};
+  for (auto const& each : approved) {
+    auto const was = item{.kind_ = each.kind_, .path_ = each.path_, .asked_ = each.path_};
+    if (each.unusable_.empty() && each.workflow_ == old.qualified() && each.digest_ == old.digest_ &&
+        (!whole || covered(was, std::span{&each, 1}, old))) {
+      out.push_back(was);
+    }
+  }
+  return out;
+}
+
+} // namespace
+
 auto carry(std::filesystem::path const& config, std::span<workflow const> from, std::span<workflow const> to,
-           std::span<workflow const> listed, std::chrono::milliseconds limit) -> std::expected<std::vector<entry>, std::string> {
-  auto const approved = load(config);
-  if (!approved) {
-    return std::unexpected(approved.error());
-  }
-  auto wanted  = std::vector<addition>{};
-  auto refused = std::string{};
-  for (auto const& old : from) {
-    auto items = std::vector<item>{};
-    for (auto const& each : *approved) {
-      auto const was = item{.kind_ = each.kind_, .path_ = each.path_, .asked_ = each.path_};
-      if (each.workflow_ == old.qualified() && covered(was, std::span{&each, 1}, old)) {
-        items.push_back(was);
-      }
-    }
-    if (items.empty()) {
-      continue;
-    }
-    for (auto const& target : to) {
-      if (target.name_ != old.name_ || !complete(target)) {
+           std::span<workflow const> listed, std::chrono::milliseconds limit) -> std::expected<carried, std::string> {
+  auto       out  = carried{};
+  auto const plan = [&](std::span<entry const> approved) {
+    out.not_carried_.clear();
+    auto wanted = std::vector<addition>{};
+    for (auto const& old : from) {
+      auto const items = approved_paths(old, approved);
+      if (items.empty()) {
         continue;
       }
-      auto missed = missing(items, *approved, target);
-      if (missed.empty()) {
+      auto const skip = [&](not_carried why, std::string target) {
+        why.workflow_ = old.qualified();
+        why.to_       = std::move(target);
+        out.not_carried_.push_back(std::move(why));
+      };
+      auto const target = std::ranges::find(to, old.name_, &workflow::name_);
+      if (target == to.end()) {
+        skip({.why_ = "the --to folder has no workflow of this name", .reason_ = carry_refusal::no_target}, {});
         continue;
       }
-      if (std::ranges::none_of(listed, [&](workflow const& each) { return same_form(each, target); })) {
-        refused += std::format("{}{}", refused.empty() ? "" : ", ", escaped(target.qualified()));
+      auto const whole = complete(*target);
+      auto       add   = missing(items, approved, *target);
+      if (whole && add.empty()) {
         continue;
       }
-      wanted.push_back({.who_ = target, .items_ = std::move(missed)});
+      if (auto const read = complete(old); !read) {
+        skip(incomplete(old, "--from", read.error()), target->qualified());
+      } else if (!whole) {
+        skip(incomplete(*target, "--to", whole.error()), target->qualified());
+      } else if (std::ranges::none_of(listed, [&](workflow const& each) { return same_form(each, *target); })) {
+        skip({.why_ = std::format("it is not, by its digests, what a folder listed in {} holds under that name", config.string()),
+              .reason_ = carry_refusal::not_listed},
+             target->qualified());
+      } else {
+        wanted.push_back({.who_ = *target, .items_ = std::move(add)});
+      }
     }
+    return wanted;
+  };
+  auto added = add_all(config, plan, limit);
+  if (!added) {
+    return std::unexpected(added.error());
   }
-  if (!refused.empty()) {
-    return std::unexpected(std::format("grant list: {} is not what a folder listed in {} holds under that name; nothing was "
-                                       "added",
-                                       refused, config.string()));
-  }
-  if (wanted.empty()) {
-    return std::vector<entry>{};
-  }
-  return add_all(config, wanted, limit);
+  out.added_ = std::move(*added);
+  return out;
 }
 
 namespace {
@@ -1025,16 +1082,20 @@ auto state_of(entry const& listed, std::span<workflow const> folders) -> state {
   if (!listed.unusable_.empty()) {
     return state::nothing;
   }
-  auto found = state::unlisted;
+  auto found  = state::unlisted;
+  auto unsure = false;
   for (auto const& each : folders) {
     if (for_workflow(listed, each, children_digest(each.children_))) {
       return state::holds;
     }
     if (each.name_ == name_of(listed.workflow_)) {
       found = state::other_form;
+      // The workflow itself is the one approved; what it starts cannot all be seen here.
+      unsure = unsure || (listed.workflow_ == each.qualified() && listed.digest_ == each.digest_ &&
+                          std::ranges::any_of(each.children_, [](child const& one) { return !one.installed_; }));
     }
   }
-  return found;
+  return unsure ? state::unseen_child : found;
 }
 
 auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity)

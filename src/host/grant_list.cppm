@@ -88,10 +88,34 @@ struct entry {
 
 /// Whether an entry holds, as far as the workflows of some folders say.
 enum class state : std::uint8_t {
-  holds,      ///< One of them is exactly the workflow the entry names.
-  other_form, ///< One of them has its name in another form.
-  unlisted,   ///< None of them has its name.
-  nothing,    ///< The entry itself holds for nothing.
+  holds,        ///< One of them is exactly the workflow the entry names.
+  other_form,   ///< One of them has its name in another form.
+  unlisted,     ///< None of them has its name.
+  nothing,      ///< The entry itself holds for nothing.
+  unseen_child, ///< One of them is the workflow, but starts one that no folder shows, so the folders cannot say.
+};
+
+/// Why `carry` left a workflow's approvals where they were.
+enum class carry_refusal : std::uint8_t {
+  no_target,     ///< The folder of the new workflows has none of its name.
+  child_missing, ///< It, as it was or as it is to be, starts one that its folder does not hold.
+  no_digest,     ///< It, or one it starts, has no content digest.
+  not_listed,    ///< No listed folder holds it, by its digests.
+};
+
+/// A workflow that has approvals which were not carried.
+struct not_carried {
+  std::string              workflow_{}; ///< As it was, `name@version`.
+  std::string              to_{};       ///< As it is to be; empty when there is none.
+  std::string              why_{};      ///< The reason, in words.
+  carry_refusal            reason_{};   ///< The reason.
+  std::vector<std::string> missing_{};  ///< For `child_missing`, the workflows not found.
+};
+
+/// What `carry` did.
+struct carried {
+  std::vector<entry>       added_{};       ///< The entries it added.
+  std::vector<not_carried> not_carried_{}; ///< The workflows it left, in the order of the old ones.
 };
 
 /// The digest over the workflows one starts: SHA-256 of the sorted lines `name@version digest`.
@@ -254,16 +278,17 @@ struct read_folders {
 [[nodiscard]] auto read_workflows(std::filesystem::path const& folder) -> std::expected<read_folders, std::string>;
 
 /// Gives the approvals of the workflows in @p from to those of the same name in @p to: for each entry whose name, version
-/// and digests are a workflow of @p from, the same path for the workflow of @p to. Entries are only added, in one edit.
-/// Nothing is added when a target is not, by its digests, what a listed folder holds under its name and version.
+/// and digests are a workflow of @p from, the same path for the workflow of @p to. Each workflow is taken by itself; what
+/// can be carried is added in one edit, under the file's lock. A target that is not, by its digests, what a listed folder
+/// holds under its name and version is not carried, and neither is one that cannot be compared.
 /// @param config The `config.toml`.
 /// @param from The workflows as they were.
 /// @param to The workflows as they are to be.
 /// @param listed The workflows of the folders `config.toml` lists.
 /// @param limit How long to wait for another edit of the file.
-/// @return What was added, or why nothing was.
+/// @return What was added and what was not carried, or why the file could not be read or changed.
 [[nodiscard]] auto carry(std::filesystem::path const& config, std::span<workflow const> from, std::span<workflow const> to,
                          std::span<workflow const> listed, std::chrono::milliseconds limit)
-    -> std::expected<std::vector<entry>, std::string>;
+    -> std::expected<carried, std::string>;
 
 } // namespace centurion::host::grant_list
