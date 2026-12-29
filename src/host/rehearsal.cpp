@@ -167,9 +167,14 @@ auto parse_case(json::value const& element, std::size_t index) -> std::expected<
   return out;
 }
 
-auto parse_script(std::string_view text) -> std::expected<std::vector<scripted_case>, std::string> {
+struct scripted {
+  std::vector<scripted_case> cases_;
+  std::vector<std::string>   holds_; // the capabilities a parent would hold for a bundle that runs as its child
+};
+
+auto parse_script(std::string_view text) -> std::expected<scripted, std::string> {
   auto const document = json::document::parse(text);
-  auto const shape    = std::string{R"(rehearsal.json is {"schema_version":1,"cases":[...]})"};
+  auto const shape    = std::string{R"(rehearsal.json is {"schema_version":1,"cases":[...]}, with an optional "holds")"};
   if (!document) {
     return std::unexpected(shape);
   }
@@ -177,8 +182,23 @@ auto parse_script(std::string_view text) -> std::expected<std::vector<scripted_c
   auto const list    = root.at_key("cases").and_then([](json::value v) { return v.get_array(); });
   auto const whole   = root.get_object();
   auto const version = root.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); }).value_or(0);
-  if (!list || !whole || whole->size() != 2 || version != 1) {
+  auto const held    = root.at_key("holds");
+  if (!list || !whole || whole->size() != (held ? 3U : 2U) || version != 1) {
     return std::unexpected(shape);
+  }
+  auto holds = std::vector<std::string>{};
+  if (held) {
+    auto const names = held->get_array();
+    if (!names) {
+      return std::unexpected("rehearsal.json: holds is a list of capability names");
+    }
+    for (auto const each : *names) {
+      auto const name = each.get<std::string_view>();
+      if (!name || name->empty()) {
+        return std::unexpected("rehearsal.json: holds is a list of capability names");
+      }
+      holds.emplace_back(*name);
+    }
   }
   auto cases = std::vector<scripted_case>{};
   for (auto const element : *list) {
@@ -191,7 +211,7 @@ auto parse_script(std::string_view text) -> std::expected<std::vector<scripted_c
   if (cases.empty()) {
     return std::unexpected("rehearsal.json has no case");
   }
-  return cases;
+  return scripted{.cases_ = std::move(cases), .holds_ = std::move(holds)};
 }
 
 // `*` matches any run of characters.
@@ -614,7 +634,8 @@ auto bundle_directories(fs::path const& directory) -> std::vector<fs::path> {
 
 // The manifest a bundle is rehearsed under: the current form whatever form it is written in, naming every bundle there is
 // as a child, so that the engine refuses none and the listed ones can be compared with those taken.
-auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> children) -> std::string {
+auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> children, std::span<std::string const> holds)
+    -> std::string {
   auto const document = json::document::parse(bundle.manifest_);
   auto const root     = document->root();
   auto       out      = json::writer{};
@@ -634,7 +655,21 @@ auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> ch
   }
   copy("input_contract", "input_contract", "{}");
   copy("output_contract", "output_contract", R"({"required":{}})");
-  copy("needs", root.at_key("needs") ? "needs" : "grants", "[]", json::value_type::array);
+  out.key("needs").begin_array();
+  auto named = std::vector<std::string_view>{};
+  if (auto const list =
+          root.at_key(root.at_key("needs") ? "needs" : "grants").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      named.push_back(each.at_key("capability").and_then([](json::value v) { return v.get<std::string_view>(); }).value_or(""));
+      out.value(each);
+    }
+  }
+  for (auto const& held : holds) {
+    if (!std::ranges::contains(named, std::string_view{held})) {
+      out.begin_object().key("capability").value(held).end_object();
+    }
+  }
+  out.end_array();
   copy("pools", "pools", "{}");
   copy("options", "options", "{}");
   out.key("authorized_principals").begin_array().value(principal).end_array();
@@ -664,12 +699,12 @@ auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> ch
   return out.finish().value_or("{}");
 }
 
-auto install(rt::runtime& host, candidate const& bundle, std::span<std::string const> children)
-    -> std::expected<void, std::string> {
+auto install(rt::runtime& host, candidate const& bundle, std::span<std::string const> children,
+             std::span<std::string const> holds = {}) -> std::expected<void, std::string> {
   auto const failed = [&](std::string_view why) {
     return std::unexpected(std::format("{}: {}", bundle.directory_.string(), why));
   };
-  auto manifest = rt::parse_bundle_manifest(rehearsal_manifest(bundle, children));
+  auto manifest = rt::parse_bundle_manifest(rehearsal_manifest(bundle, children, holds));
   if (!manifest) {
     return failed(manifest.error().message());
   }
@@ -993,12 +1028,14 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     return std::unexpected(target.error());
   }
   auto cases = std::vector<scripted_case>{};
+  auto holds = std::vector<std::string>{};
   if (script) {
     auto parsed = parse_script(*script);
     if (!parsed) {
       return std::unexpected(std::move(parsed.error()));
     }
-    cases = std::move(*parsed);
+    cases = std::move(parsed->cases_);
+    holds = std::move(parsed->holds_);
   } else {
     cases.push_back({.name_ = "defaults", .input_ = {}, .ends_ = "completed", .answers_ = {}, .gates_ = {}});
   }
@@ -1068,7 +1105,7 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     return std::unexpected(std::string{opened.error().message()});
   }
   auto& runtime = *opened;
-  if (auto installed = install(runtime, *target, names); !installed) {
+  if (auto installed = install(runtime, *target, names, holds); !installed) {
     return std::unexpected(std::move(installed.error()));
   }
   // A neighbour that cannot be installed matters only to a case that starts it, which then says it was not found.

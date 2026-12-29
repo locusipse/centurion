@@ -560,3 +560,33 @@ TEST_CASE("workflow rehearse asks for the cases it walks", "[centurion][workflow
   CHECK(ran.code_ != 0);
   CHECK(ran.err_.contains("rehearsal.json"));
 }
+
+TEST_CASE("a bundle that runs as a child is rehearsed with what its parent would hold", "[centurion][workflows][rehearsal]") {
+  auto const space = bench{};
+  auto const child = space.root_ / "one" / "agent-call";
+  bench::write(child / "bundle.json", R"({"schema_version":2,"name":"agent-call","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,
+"required":{}},"authorized_principals":["local"],"purpose":"Makes one call.","requires":[],
+"output_contract":{"required":{"outcome":"string"}},"needs":[],"pools":{},"options":{},
+"steps":[{"id":"call","kind":"model turn"}],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[]})");
+  bench::write(child / "main.lua", R"lua(local wf = require("centurion.workflow")
+return wf.run_child(2))lua");
+  auto const cases  = std::string{R"("cases":[{"name":"completes",
+"input":{"vendor":"claude","model":"haiku","effort":"low","prompt":"x","max_budget_usd":1,"deadline_ms":600000}}]})"};
+  auto const script = [&](std::string_view head) {
+    bench::write(child / "rehearsal.json", std::format(R"({{"schema_version":1,{}{})", head, cases));
+    auto const ran = space.cli({"workflow", "rehearse", child.string()});
+    return ran;
+  };
+
+  auto const alone = script("");
+  INFO(alone.out_ << alone.err_);
+  CHECK(alone.code_ != 0);
+  CHECK(alone.err_.contains("capability_not_granted"));
+  auto const held = script(R"("holds":["agent.run"],)");
+  INFO(held.out_ << held.err_);
+  CHECK(held.code_ == 0);
+  auto const broken = script(R"("holds":"agent.run",)");
+  CHECK(broken.code_ != 0);
+  CHECK(broken.err_.contains("holds"));
+}

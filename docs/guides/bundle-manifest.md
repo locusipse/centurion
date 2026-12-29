@@ -43,6 +43,10 @@ directory.
 ]}
 ```
 
+- `holds`, beside `cases`, names the capabilities a parent would hold, such as
+  `"holds": ["agent.run"]`. A bundle that only runs as a child declares no
+  grant of its own, since it holds its parent's; this gives its rehearsal the
+  same. It applies to the rehearsed bundle and to no install.
 - `input` is the run's input; without it, the simplest value the input contract
   admits. `ends` is `completed` (the default) or `failed`.
 - `answers` is by activity key, where `*` matches any characters.
