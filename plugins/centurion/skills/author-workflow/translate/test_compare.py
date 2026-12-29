@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import compare  # noqa: E402
+import trial_list  # noqa: E402
 import js2lua  # noqa: E402
 
 REPO = HERE.parents[4]
@@ -269,13 +270,19 @@ class PrepareTest(unittest.TestCase):
             self.assertIn("pipeline: match, 0.30 USD", quiet(compare.main, ["summary", str(directory)])[1])
 
 
-def listed(root, *programs):
-    """A home's `config.toml` that lists the folder @p root and the programs the agents' command prefixes name, so
-    that no start of a test waits for a person."""
-    lines = ['[grant_folder."test"]\npath = %s\n' % json.dumps(str(Path(root).resolve()))]
-    for name in programs:
-        lines.append('[grant_program."%s"]\npath = %s\n' % (name, json.dumps(os.path.realpath(shutil.which(name, path="/usr/bin:/bin")))))
-    return "".join(lines)
+def approved_side(run, directory, pair, database, env, root):
+    """The Centurion side of @p pair. Its start waits for a person, so with its bundles installed the list is written and
+    the side runs again in a directory prepared afresh."""
+    for _ in range(2):
+        shutil.rmtree(directory, ignore_errors=True)
+        prepared = run("prepare", str(directory))
+        assert prepared.returncode == 0, prepared.stderr
+        side = run("centurion", str(directory), pair, "--database", database, "--local")
+        if not trial_list.waits(side):
+            break
+        programs = [p for p in (shutil.which(n, path="/usr/bin:/bin") for n in ("make", "cc")) if p]
+        trial_list.write(CENTURION, database, env, [root], programs)
+    return side
 
 
 class RunTest(unittest.TestCase):
@@ -294,7 +301,6 @@ class RunTest(unittest.TestCase):
         with TemporaryDirectory() as root:
             root = Path(root).resolve()
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(listed(root, "make", "cc"))
             env = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,
@@ -302,8 +308,7 @@ class RunTest(unittest.TestCase):
             directory = root / "d"
             run = lambda *words: subprocess.run([sys.executable, str(HERE / "compare.py"), *words], env=env,
                                                 capture_output=True, text=True, check=False)
-            self.assertEqual(run("prepare", str(directory)).returncode, 0)
-            side = run("centurion", str(directory), "pipeline", "--database", database, "--local")
+            side = approved_side(run, directory, "pipeline", database, env, root)
             self.assertEqual(side.returncode, 0, side.stdout + side.stderr)
             self.assertIn("under a run cost ceiling of 10.00 USD", side.stdout)
             record = compare.load_state(directory)["pairs"]["pipeline"]["centurion"]
@@ -348,7 +353,6 @@ class SandboxTest(unittest.TestCase):
                                f"os.execv({str(FAKE_CLAUDE)!r}, [{str(FAKE_CLAUDE)!r}] + args)\n")
             wrapper.chmod(0o755)
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(listed(root, "make", "cc"))
             env = dict(os.environ, CENTURION_CLAUDE=str(wrapper), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root / "worktrees"), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,
@@ -356,8 +360,7 @@ class SandboxTest(unittest.TestCase):
             directory = root / "d"
             run = lambda *words: subprocess.run([sys.executable, str(HERE / "compare.py"), *words], env=env,
                                                 capture_output=True, text=True, check=False)
-            self.assertEqual(run("prepare", str(directory)).returncode, 0)
-            side = run("centurion", str(directory), "plan-build-fix", "--database", database, "--local")
+            side = approved_side(run, directory, "plan-build-fix", database, env, root)
             self.assertIn("plan-build-fix: ", side.stdout, side.stdout + side.stderr)
             calls = [self.parse(block) for block in log.read_text().split("call\n")[1:]]
             builds = [call for call in calls if "--settings" in call["args"]]

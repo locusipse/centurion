@@ -1109,8 +1109,9 @@ A start whose bundle needs a folder or program that is not listed waits for a ty
 ([folders and programs](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md)): the check, review,
 build-then-review and agent-answer runs below all do, with `--local --wait` returning the run `waiting_user`. A person
 approves it with `centurion gate approve ID` at a terminal. For a trial without one, set `CENTURION_HOME` to a
-throwaway directory whose `config.toml` lists the trial's own folders and programs for each workflow, with the digests
-`centurion workflow digest` prints.
+throwaway directory whose `config.toml` lists the trial's own folders and programs for each installed workflow, with its
+digest and the digest over its children ([what an entry holds](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md#what-is-listed));
+`translate/trial_list.py` writes one for a trial.
 
 Put the Centurion executable on your path and use the example bundles in a fresh
 database. `SKILL` is the skill's directory inside the plugin:

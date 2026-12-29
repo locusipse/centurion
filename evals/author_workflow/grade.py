@@ -48,6 +48,8 @@ TIMEOUT = 180
 LIBRARY_PREFIX = "centurion-agent-call"
 LIBRARY = os.path.join(cases.SKILL, "library", "agent-call")
 TRANSLATOR = os.path.join(cases.SKILL, "translate", "js2lua.py")
+sys.path.append(os.path.dirname(TRANSLATOR))
+import trial_list  # noqa: E402
 VENDOR_NAMES = ("claude", "codex", "claude-code", "@anthropic-ai", "@openai")
 CREDENTIAL = re.compile(r"^(ANTHROPIC|CLAUDE|OPENAI|CODEX)_")
 EXEC_ENV = {"PATH", "TMPDIR"}
@@ -206,12 +208,7 @@ class Run:
                     found = shutil.which(prefix[0], path=COMMAND_PATH)
                     if found:
                         programs.add(found)
-        lines = []
-        for table, paths in (("grant_folder", folders), ("grant_program", programs)):
-            for number, path in enumerate(sorted({os.path.realpath(p) for p in paths})):
-                lines.append('[%s."trial-%d"]\npath = %s\n' % (table, number, json.dumps(path)))
-        with open(os.path.join(self.environment()["CENTURION_HOME"], "config.toml"), "w") as out:
-            out.write("".join(lines))
+        trial_list.write(self.binary, os.path.join(self.work, "centurion.db"), self.environment(), folders, programs)
 
     def environment(self, claude=None, codex=None):
         env = dict(os.environ)
@@ -248,7 +245,6 @@ class Run:
         if done.returncode != 0:
             self.installed = (False, "db migrate: " + done.stderr.strip()[-300:])
             return self.installed
-        self.allow_grants()
         folders = []
         if self.case.library:
             folders.append(LIBRARY)
@@ -260,6 +256,7 @@ class Run:
                 text = (done.stderr.strip() or done.stdout.strip())[-300:]
                 self.installed = (False, "bundle install %s: %s" % (os.path.basename(folder), text))
                 return self.installed
+        self.allow_grants()
         self.installed = (True, "")
         return self.installed
 
