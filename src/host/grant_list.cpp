@@ -256,8 +256,8 @@ auto is_digest(std::string_view text) -> bool {
 
 /// Whether an entry is this workflow's, in exactly this form. @p children is `children_digest` of its children.
 auto for_workflow(entry const& each, workflow const& asking, std::string_view children) -> bool {
-  return each.unusable_.empty() && each.workflow_ == asking.qualified() && each.digest_ == asking.digest_ &&
-         each.children_ == children;
+  return complete(asking).has_value() && each.unusable_.empty() && each.workflow_ == asking.qualified() &&
+         each.digest_ == asking.digest_ && each.children_ == children;
 }
 
 auto covered(item const& needed, std::span<entry const> listed, workflow const& asking) -> bool {
@@ -497,24 +497,35 @@ auto children_digest(std::span<child const> children) -> std::string {
 }
 
 auto complete(workflow const& asking) -> std::expected<void, std::string> {
+  auto const without = [&](std::string_view which) {
+    return std::unexpected(std::format("grant list: {} has no content digest, so no approval holds for it: it was installed "
+                                       "before digests were kept. Install it under a new version",
+                                       which));
+  };
   if (!is_digest(asking.digest_)) {
-    return std::unexpected(std::format("grant list: {} has no digest, so no approval can hold for it; install it again",
-                                       escaped(asking.qualified())));
+    return without(escaped(asking.qualified()));
   }
   for (auto const& each : asking.children_) {
+    auto const which = std::format("{}@{}", escaped(each.name_), each.version_);
+    if (!each.installed_) {
+      return std::unexpected(std::format("grant list: {} starts {}, which is not installed; no approval can hold without it",
+                                         escaped(asking.qualified()), which));
+    }
     if (!is_digest(each.digest_)) {
-      return std::unexpected(std::format("grant list: {} starts {}@{}, which is not installed; no approval can hold without it",
-                                         escaped(asking.qualified()), escaped(each.name_), each.version_));
+      return without(which);
     }
   }
   return {};
 }
 
-auto provisional(std::string_view name, std::uint64_t version) -> workflow {
-  return {.name_     = std::string{name},
-          .version_  = version,
-          .digest_   = engine::crypto::sha256_hex(std::format("{}@{}", name, version)),
-          .children_ = {}};
+auto workflow_of(std::string_view name, std::uint64_t version, std::string_view digest,
+                 std::span<engine::runtime::child_content const> children) -> workflow {
+  auto out = workflow{.name_ = std::string{name}, .version_ = version, .digest_ = std::string{digest}, .children_ = {}};
+  for (auto const& each : children) {
+    out.children_.push_back(
+        {.name_ = each.name_, .version_ = each.version_, .digest_ = each.content_sha256_, .installed_ = each.installed_});
+  }
+  return out;
 }
 
 auto missing(std::span<item const> needed, std::span<entry const> listed, workflow const& asking) -> std::vector<item> {
@@ -868,7 +879,7 @@ auto start_check(std::filesystem::path config, std::filesystem::path store_file,
       return std::unexpected(
           std::format("grant list: {}; no run that needs a folder or program starts until it is corrected", listed.error()));
     }
-    auto const asking = provisional(subject.bundle_name_, subject.bundle_version_);
+    auto const asking = workflow_of(subject.bundle_name_, subject.bundle_version_, subject.content_sha256_, subject.children_);
     if (auto whole = complete(asking); !whole) {
       return std::unexpected(std::move(whole.error()));
     }

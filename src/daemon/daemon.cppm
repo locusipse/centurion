@@ -329,6 +329,7 @@ export struct held_run {
   std::vector<engine::store::capability_grant> grants_;           ///< What the run holds once admitted.
   std::string                                  bundle_name_{};    ///< The run's bundle.
   std::uint64_t                                bundle_version_{}; ///< Its version.
+  engine::runtime::bundle_content              content_{};        ///< Its digests now, read while it waits.
 };
 
 /// The engine as a write operation's caller reaches it: what the caller may read of its runs, and

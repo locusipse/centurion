@@ -17,6 +17,7 @@ import std;
 import centurion.cmd.centurion.application;
 import centurion.daemon;
 import centurion.engine.transport;
+import centurion.engine.runtime;
 
 namespace {
 
@@ -194,7 +195,7 @@ public:
             name, grants));
     spill(bundle / "main.lua", script);
     if (!grants.empty()) {
-      list_work({name});
+      list_work(bundle, name);
     }
     return cli({"bundle", "install", bundle.string()});
   }
@@ -203,6 +204,7 @@ public:
   auto install() const -> void {
     auto const bundle = _root / "bundle";
     write_step_bundle(bundle);
+    list_work(bundle, "pooled");
     auto const [code, text] = cli({"bundle", "install", bundle.string()});
     INFO(text);
     REQUIRE(code == 0);
@@ -214,23 +216,23 @@ public:
     write_step_bundle(folder / "pooled");
     spill(folder / "workflows.json", R"({"schema_version":1,"prefix":"acme"})");
     configure(std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string()));
+    list_work(folder / "pooled", "acme/pooled");
   }
 
   // The steps of these runs work in `work` and start the shell, which are listed so that no start waits for a person.
   auto configure(std::string_view settings) const -> void {
     spill(_root / "h" / "config.toml", std::string{settings});
-    list_work({"pooled", "acme/pooled"});
   }
 
-  // Lists the work folder and the shell for these workflows, as a yes to each would have.
-  auto list_work(std::vector<std::string> const& workflows) const -> void {
-    namespace grants  = centurion::host::grant_list;
+  // Lists the work folder and the shell for the workflow of a bundle's directory, installed as `name`, as a yes would.
+  auto list_work(fs::path const& bundle, std::string_view name) const -> void {
+    namespace grants = centurion::host::grant_list;
+    auto const read  = engine::runtime::read_bundle(bundle);
+    REQUIRE(read.has_value());
     auto const needed = std::vector{grants::allowed_item(grants::kind::folder, work().string()).value(),
                                     grants::allowed_item(grants::kind::program, "/bin/sh").value()};
-    for (auto const& name : workflows) {
-      REQUIRE(
-          grants::add(_root / "h" / "config.toml", grants::provisional(name, 1), needed, std::chrono::seconds{20}).has_value());
-    }
+    auto const who    = grants::workflow_of(name, read->version_, read->content_sha256_, {});
+    REQUIRE(grants::add(_root / "h" / "config.toml", who, needed, std::chrono::seconds{20}).has_value());
   }
 
   auto write_step_bundle(fs::path const& bundle) const -> void {

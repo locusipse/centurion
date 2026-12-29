@@ -8,6 +8,7 @@ import etcli;
 import etcli.run;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.version;
 import centurion.daemon;
@@ -522,6 +523,55 @@ auto load_on_start(auto entries) {
   return entries;
 }
 
+// `bundle install`'s plain lines, and a note for a bundle that keeps another copy of the host's modules. The engine's
+// command says so only as JSON, so it is run that way and its report is printed here.
+template <typename Arguments>
+auto install_with_notes(cmd::context& invocation, Arguments const& arguments,
+                        cmd::exit_code (*install)(cmd::context&, Arguments const&)) -> cmd::exit_code {
+  if (invocation.json_) {
+    return install(invocation, arguments);
+  }
+  auto       report   = std::ostringstream{};
+  auto       inner    = cmd::context{.options_   = invocation.options_,
+                                     .principal_ = invocation.principal_,
+                                     .json_      = true,
+                                     .out_       = report,
+                                     .err_       = invocation.err_,
+                                     .daemon_    = invocation.daemon_,
+                                     .failure_   = {}};
+  auto const code     = install(inner, arguments);
+  invocation.failure_ = inner.failure_;
+  auto const document = engine::json::document::parse(report.str());
+  if (!document) {
+    invocation.out_ << report.str();
+    return code;
+  }
+  auto const bundles = document->root().get_array();
+  if (!bundles) {
+    invocation.out_ << report.str();
+    return code;
+  }
+  auto host = engine::commands::handlers::open_runtime(invocation);
+  for (auto const bundle : *bundles) {
+    auto const text = [&](std::string_view key) {
+      return bundle.at_key(key)
+          .and_then([](engine::json::value value) { return value.template get<std::string_view>(); })
+          .value_or("");
+    };
+    auto const flag = [&](std::string_view key) {
+      return bundle.at_key(key).and_then([](engine::json::value value) { return value.template get<bool>(); }).value_or(false);
+    };
+    invocation.out_ << std::format("{} {} ({})\n", flag("reinstalled") ? "unchanged" : "installed", text("bundle"),
+                                   text("source_sha256").substr(0, 12));
+    if (host && flag("kept_host_modules")) {
+      if (auto const note = host::workflow_folders::kept_modules_note(*host, text("bundle")); !note.empty()) {
+        invocation.out_ << note << '\n';
+      }
+    }
+  }
+  return code;
+}
+
 // `bundle install` refuses a bundle whose manifest still holds the converter's placeholders.
 template <typename Arguments> struct filled_first {
   static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
@@ -530,7 +580,7 @@ template <typename Arguments> struct filled_first {
     if (auto const unfilled = host::workflow_folders::unfilled_problem(arguments.path_)) {
       return engine::commands::handlers::fail(invocation, *unfilled);
     }
-    return command_(invocation, arguments);
+    return install_with_notes(invocation, arguments, command_);
   }
 };
 

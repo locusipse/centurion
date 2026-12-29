@@ -53,9 +53,10 @@ struct item {
 
 /// A workflow that another one starts, itself or through a further one.
 struct child {
-  std::string   name_;      ///< Its name.
-  std::uint64_t version_{}; ///< The listed version.
-  std::string   digest_;    ///< The digest of its manifest and own files; empty when it is not installed or has none.
+  std::string   name_;            ///< Its name.
+  std::uint64_t version_{};       ///< The listed version.
+  std::string   digest_;          ///< The digest of its manifest and own files; empty when it has none.
+  bool          installed_{true}; ///< Whether a run could start it now.
 };
 
 /// The workflow an approval is asked for and holds for.
@@ -100,12 +101,14 @@ enum class state : std::uint8_t {
 /// @return Success, or which one is missing.
 [[nodiscard]] auto complete(workflow const& asking) -> std::expected<void, std::string>;
 
-/// The workflow as it is known while the engine gives a start no digest: by its name and version alone. Removed with the
-/// engine that gives digests; no release holds approvals by it.
-/// @param name The workflow's name.
+/// The workflow of a start, as the engine tells it.
+/// @param name The bundle's name.
 /// @param version Its version.
-/// @return The workflow, with a digest made from the two and no children.
-[[nodiscard]] auto provisional(std::string_view name, std::uint64_t version) -> workflow;
+/// @param digest Its content digest; empty when it was installed before digests were kept.
+/// @param children Every bundle it lists, also through its children.
+/// @return The workflow.
+[[nodiscard]] auto workflow_of(std::string_view name, std::uint64_t version, std::string_view digest,
+                               std::span<engine::runtime::child_content const> children) -> workflow;
 
 /// The folders and programs the grants of a start name, resolved, each once, folders first and each group by path. A
 /// capability this does not know is refused, so that none reaches a folder unseen.

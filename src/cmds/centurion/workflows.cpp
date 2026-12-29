@@ -140,10 +140,15 @@ auto workflow_install(engine::commands::context& invocation, workflow_install_ar
       refuse(report.error());
     } else if (invocation.json_) {
       out.begin_object().key("bundle").value(report->qualified_name_).key("source_sha256").value(report->source_sha256_);
-      out.key("reinstalled").value(report->reinstalled_).end_object();
+      out.key("reinstalled").value(report->reinstalled_).key("kept_host_modules").value(report->kept_host_modules_).end_object();
     } else {
       invocation.out_ << std::format("{} {} ({})\n", report->reinstalled_ ? "unchanged" : "installed", report->qualified_name_,
                                      report->source_sha256_.substr(0, 12));
+      if (report->kept_host_modules_) {
+        if (auto const note = folders::kept_modules_note(*host, report->qualified_name_); !note.empty()) {
+          invocation.out_ << display(note) << '\n';
+        }
+      }
     }
   }
   out.end_array();
@@ -224,8 +229,14 @@ auto load_named_workflow(engine::commands::context& invocation, std::string_view
     return handlers::fail(invocation, host.error());
   }
   auto const install = [&](folders::workflow const& each) {
-    return folders::install(
+    auto report = folders::install(
         host->bundles(), each, [&host] { return host->new_identifier(); }, engine::runtime::utc_now(), host->lua_modules());
+    if (report && report->kept_host_modules_) {
+      if (auto const note = folders::kept_modules_note(*host, report->qualified_name_); !note.empty()) {
+        invocation.err_ << display(note) << '\n';
+      }
+    }
+    return report;
   };
   if (auto const report = install(*target); !report) {
     return handlers::fail(invocation, display(report.error()));

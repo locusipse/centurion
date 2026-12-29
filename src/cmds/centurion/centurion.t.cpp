@@ -967,11 +967,14 @@ struct agent_bench {
   }
 
   // Writes a bundle named `name`. `granted` is its manifest's `needs` array, or empty for none.
-  auto bundle(std::string const& name, std::string_view main, std::string const& granted) const -> void {
+  auto bundle(std::string const& name, std::string_view main, std::string const& granted,
+              std::string_view children =
+                  R"("agent-ask@1","codex-call@1","mixed-call@1","centurion-agent-call@5","centurion-agent-call@6")") const
+      -> void {
     write_file(
         bundles_ / name / "bundle.json",
-        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":["agent-ask@1","codex-call@1","mixed-call@1","centurion-agent-call@5","centurion-agent-call@6"],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":")" +
-            name +
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[)" +
+            std::string{children} + R"(],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":")" + name +
             R"(","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",)"
             R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"prompt":"string"}},)"
             R"("authorized_principals":["local"])" +
@@ -4850,7 +4853,6 @@ auto write_needs_module(agent_bench const& bench) -> void {
 
 } // namespace
 
-// The engine records the same words for every error a script raises: the message does not say which module was missing.
 TEST_CASE("a workflow that requires centurion.delivery fails at its first evaluation", "[centurion][agent][library]") {
   auto bench = agent_bench{};
   write_needs_module(bench);
@@ -4860,7 +4862,7 @@ TEST_CASE("a workflow that requires centurion.delivery fails at its first evalua
   auto const doc = parsed(ran);
   CHECK(text_field(doc, "/status") == "failed");
   CHECK(text_field(doc, "/error/code") == "lua_runtime_error");
-  CHECK(text_field(doc, "/error/message") == "Lua workflow evaluation failed");
+  CHECK(text_field(doc, "/error/message").contains("module 'centurion.delivery' is not in this workflow's definition"));
   CHECK(pending_questions(bench).empty());
 }
 
@@ -4935,7 +4937,7 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   // The check reads the home it was built with.
   bench.base_ = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
   bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
-               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])", "");
   bench.install();
 
   auto const began = bench.start("reads", R"({"prompt":"x"})");
@@ -5030,7 +5032,7 @@ TEST_CASE("a start nobody answers fails at the run's time limit and lists nothin
   bench.base_       = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
   bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
   bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
-               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])", "");
   bench.install();
 
   auto const held = parsed(bench.start("reads", R"({"prompt":"x"})"));
@@ -5048,4 +5050,144 @@ TEST_CASE("a start nobody answers fails at the run's time limit and lists nothin
   CHECK(text_field(doc, "/status") == "failed");
   CHECK(finished.out_.contains("grant_unanswered"));
   CHECK_FALSE(std::filesystem::exists(config));
+}
+
+namespace {
+
+/// A bench whose starts ask the list of a home of its own, with a bundle that reads one folder.
+struct listed_bench {
+  agent_bench          bench_;
+  environment_variable home_{"CENTURION_HOME", (bench_.space_.path_ / "home").string()};
+
+  listed_bench() {
+    std::filesystem::create_directories(bench_.space_.path_ / "home");
+    bench_.base_ = centurion::host::runtime_options(bench_.space_.path_ / "centurion.db", bench_.registry_, bench_.settings());
+  }
+
+  // A bundle that needs to read the repository and lists `children`, a JSON array's elements.
+  auto reader(std::string const& name, int version, std::string_view children, std::string_view main = "") const -> void {
+    write_file(
+        bench_.bundles_ / name / "bundle.json",
+        std::format(R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},)"
+                    R"("options":{{}},"steps":[],"gates":[],"children":[{}],"effects":{{"writes":[],"never":[]}},)"
+                    R"("slots":[],"pools":{{}},"name":"{}","version":{},"entry":"main.lua","lua_version":"5.5",)"
+                    R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                    R"("required":{{}}}},"authorized_principals":["local"],)"
+                    R"("needs":[{{"capability":"workspace.read","limits":{{"repository":"{}"}}}}]}})",
+                    children, name, version, bench_.repository_.string()));
+    write_file(bench_.bundles_ / name / "main.lua",
+               main.empty() ? std::string_view{"return workflow.complete(json.encode({ done = true }))"} : main);
+  }
+
+  // Installs one bundle's directory alone.
+  auto install(std::string const& name) const -> void {
+    auto const done = bench_.cli({"bundle", "install", (bench_.bundles_ / name).string()});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+  }
+
+  auto begin(std::string const& name) const -> engine::json::document {
+    return parsed(bench_.start(name, "{}"));
+  }
+
+  auto approve(std::string const& run) const -> void {
+    auto const yes      = prompted{std::string{"yes"}};
+    auto const approved = bench_.cli({"gate", "approve", run, "--local"});
+    INFO(approved.out_ << approved.err_);
+    REQUIRE(approved.code_ == 0);
+    REQUIRE(text_field(parsed(settle(bench_, run)), "/status") == "completed");
+  }
+
+  auto question(std::string const& run) const -> std::string {
+    auto const nobody = prompted{std::nullopt};
+    static_cast<void>(bench_.cli({"gate", "approve", run, "--local"}));
+    return nobody.question_;
+  }
+};
+
+} // namespace
+
+TEST_CASE("an approval holds for the workflow that asked, not for another with the same needs", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("first", 1, "");
+  at.reader("second", 1, "");
+  at.install("first");
+  at.install("second");
+  auto const held = at.begin("first");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  at.approve(text_field(held, "/id"));
+  CHECK(text_field(at.begin("first"), "/status") == "completed");
+  CHECK(text_field(at.begin("second"), "/status") == "waiting_user");
+}
+
+TEST_CASE("a start with a missing child is refused, and another child under its name is asked about", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.install("top");
+  auto const without = at.bench_.start("top", "{}");
+  CHECK(without.code_ != 0);
+  CHECK(without.err_.contains("step@1, which is not installed"));
+
+  at.reader("step", 1, "");
+  at.install("step");
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run = text_field(held, "/id");
+  CHECK(at.question(run).contains("With those it starts (digest "));
+  at.approve(run);
+  CHECK(text_field(at.begin("top"), "/status") == "completed");
+
+  // A second database with the same list: the same workflow, and another one under the child's name.
+  auto       other         = listed_bench{};
+  auto const kept          = environment_variable{"CENTURION_HOME", (at.bench_.space_.path_ / "home").string()};
+  other.bench_.repository_ = at.bench_.repository_;
+  other.bench_.base_       = centurion::host::runtime_options(other.bench_.space_.path_ / "centurion.db", other.bench_.registry_,
+                                                              other.bench_.settings());
+  other.reader("top", 1, R"("step@1")");
+  other.reader("step", 1, "", "return workflow.complete(json.encode({ done = false }))");
+  other.install("step");
+  other.install("top");
+  auto const again = other.begin("top");
+  REQUIRE(text_field(again, "/status") == "waiting_user");
+  CHECK(other.question(text_field(again, "/id")).contains("top was approved, but a workflow it starts is another one"));
+}
+
+TEST_CASE("a held start approved after a newer version is installed is approved for its own version", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("reads", 1, "");
+  at.install("reads");
+  auto const held = at.begin("reads");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  at.reader("reads", 2, "", "return workflow.complete(json.encode({ done = false }))");
+  at.install("reads");
+  at.approve(text_field(held, "/id"));
+  CHECK(file_text(at.bench_.space_.path_ / "home" / "config.toml").contains("workflow = \"reads@1\""));
+  auto const newer = at.begin("reads");
+  CHECK(text_field(newer, "/status") == "waiting_user");
+}
+
+TEST_CASE("an install that keeps another copy of the host's modules says so", "[centurion][workflow]") {
+  auto bench = agent_bench{};
+  bench.bundle("plain", R"lua(return workflow.complete(json.encode({ done = true })))lua", "", "");
+  auto const bundle   = (bench.bundles_ / "plain").string();
+  auto       manifest = file_text(bench.bundles_ / "plain" / "bundle.json");
+  manifest.replace(manifest.find("lua-5.5-v7"), 10, "lua-5.5-v11");
+  write_file(bench.bundles_ / "plain" / "bundle.json", manifest);
+
+  auto without         = bench.base_;
+  without.lua_modules_ = {};
+  auto const first     = run_app(without, {"--database", bench.base_.database_.path_, "bundle", "install", bundle});
+  INFO(first.out_ << first.err_);
+  REQUIRE(first.code_ == 0);
+  CHECK(first.out_.starts_with("installed plain@1 ("));
+
+  auto const again = bench.cli({"bundle", "install", bundle});
+  INFO(again.out_ << again.err_);
+  REQUIRE(again.code_ == 0);
+  CHECK(again.out_.starts_with("unchanged plain@1 ("));
+  CHECK(again.out_.contains("note: plain@1 keeps what it was first installed with, which lacks "));
+  CHECK(again.out_.contains("Install it under a new version"));
+  auto const json = bench.cli({"--json", "bundle", "install", bundle});
+  CHECK(json.out_.contains(R"("kept_host_modules":true)"));
+  CHECK_FALSE(json.out_.contains("note:"));
 }
