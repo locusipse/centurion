@@ -54,27 +54,27 @@
   "steps": [
     {
       "id": "phase-1.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "phase-2.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "phase-3.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "phase-4.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "phase-5.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     }
   ],

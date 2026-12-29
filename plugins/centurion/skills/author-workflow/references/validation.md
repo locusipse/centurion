@@ -30,7 +30,7 @@ and the engine holds its runs to it. Write every field; no install takes a
 | `purpose`, `requires` | One sentence of what it does; what must be true before a start |
 | `output_contract` | The shape of the result, which is always an object. A workflow that ends in `wf.finish(value)` has `{"required": {"result": {"type": "object", "fields": {"required": {...}}}, "logs": "array"}}`. Require only what every completed run holds |
 | `needs`, `pools`, `options` | The grants; the most a step takes of a pool; settings with defaults and bounds, read from the input's `options` |
-| `steps`, `gates` | Each activity or child key and gate name (`repeats` matches `id-<anything>`), and for each gate its `kind` (`approval` or `question`) and what it `shows` |
+| `steps`, `gates` | Each activity or child key and gate name (`*` matches any characters, `repeats` also `id-<anything>`); a step's `kind` is `exec`, `model`, `activity`, `gate` or `child`; a gate has `kind` `approval` or `question` and what it `shows` |
 | `children` | Every bundle a run starts, as `name@version`; `wf.parallel` starts `centurion-agent-call@5`, or `@6` with an isolated item |
 | `effects`, `slots` | `{"writes": [...], "never": [...]}`; `[]` |
 

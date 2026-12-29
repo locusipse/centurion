@@ -61,12 +61,12 @@
   "steps": [
     {
       "id": "phase-1.agent",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "tests",
-      "kind": "command"
+      "kind": "exec"
     }
   ],
   "gates": [],

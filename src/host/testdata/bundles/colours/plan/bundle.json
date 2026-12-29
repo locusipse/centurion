@@ -22,7 +22,7 @@
   "steps": [
     {
       "id": "independent",
-      "kind": "child run",
+      "kind": "child",
       "bundle": "colours-worker@1"
     }
   ],

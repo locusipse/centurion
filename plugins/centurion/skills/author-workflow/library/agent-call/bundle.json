@@ -24,7 +24,7 @@
   "steps": [
     {
       "id": "call",
-      "kind": "model turn"
+      "kind": "model"
     }
   ],
   "gates": [],

@@ -70,12 +70,12 @@
   "steps": [
     {
       "id": "phase-1.agent",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     },
     {
       "id": "phase-2.agent",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     }
   ],

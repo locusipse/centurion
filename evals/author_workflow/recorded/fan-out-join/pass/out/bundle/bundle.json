@@ -57,7 +57,7 @@
   "steps": [
     {
       "id": "phase-1.parallel",
-      "kind": "child run",
+      "kind": "child",
       "bundle": "centurion-agent-call@5",
       "repeats": "each time"
     }

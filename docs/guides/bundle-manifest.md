@@ -63,10 +63,12 @@ scripted, so a case that reaches one does not finish.
 
 ## What the lists hold
 
-A step's `id` is its activity or child-run key, or a gate's name. With
+A step's `id` is its activity or child-run key, or a gate's name; `*` in it
+matches any characters, as in `phase-*.agent`. With
 `repeats`, the `id` also matches every `id-<anything>`: the step `phase-0.agent`
 covers `phase-0.agent-2` and `phase-0.agent-3`. The kinds Centurion writes are
-`command`, `model turn`, `gate`, `child run` and `activity`. A rehearsal
+`exec` (a program), `model` (a model turn), `gate`, `child` (child runs) and
+`activity` (any other activity). A rehearsal
 compares names, not kinds, and lists only what the run itself does, not what its
 children do.
 

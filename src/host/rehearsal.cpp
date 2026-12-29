@@ -853,7 +853,7 @@ auto collect(rt::runtime& host, stage const& shared, std::string_view run_id, ca
       auto const type  = (**activity).activity_type_;
       auto const needs = shared.records_.find(type);
       if (needs != shared.records_.end()) {
-        kind = needs->second == command_kind ? command_kind : needs->second == turn_kind ? turn_kind : activity_kind;
+        kind = needs->second == exec_kind ? exec_kind : needs->second == model_kind ? model_kind : activity_kind;
       }
       out.steps_.push_back({.key_ = key, .kind_ = std::string{kind}, .bundle_ = {}});
     } else if (event.event_type_ == "interaction.requested") {
@@ -976,8 +976,7 @@ auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candi
 // comparing
 
 auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool {
-  return taken == listed ||
-         (repeats && taken.size() > listed.size() + 1 && taken.starts_with(listed) && taken[listed.size()] == '-');
+  return matches(listed, taken) || (repeats && !taken.ends_with('-') && matches(std::string{listed} + "-*", taken));
 }
 
 struct listed_entry {
@@ -1069,8 +1068,8 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
   for (auto const& each : host.activities_) {
     auto const needs                       = capability_names(each.required_capabilities_json_);
     auto const has                         = [&](std::string_view name) { return std::ranges::contains(needs, name); };
-    shared->records_[each.qualified_name_] = std::string{has("process.exec")                    ? command_kind
-                                                         : has("agent.run") || has("turn.call") ? turn_kind
+    shared->records_[each.qualified_name_] = std::string{has("process.exec")                    ? exec_kind
+                                                         : has("agent.run") || has("turn.call") ? model_kind
                                                                                                 : activity_kind};
   }
   auto registry = stand_ins(host, shared, executor);

@@ -42,7 +42,7 @@
   "steps": [
     {
       "id": "ask",
-      "kind": "model turn"
+      "kind": "model"
     }
   ],
   "gates": [],

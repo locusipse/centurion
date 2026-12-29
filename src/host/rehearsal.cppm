@@ -17,11 +17,11 @@ namespace centurion::host::rehearsal {
 export inline constexpr std::string_view script_file = "rehearsal.json";
 
 /// The kinds of step a rehearsal tells apart.
-export inline constexpr std::string_view command_kind  = "command";    ///< An activity that runs a program.
-export inline constexpr std::string_view turn_kind     = "model turn"; ///< An activity that calls a model.
-export inline constexpr std::string_view gate_kind     = "gate";       ///< A stop for a person.
-export inline constexpr std::string_view child_kind    = "child run";  ///< One or more child runs under one key.
-export inline constexpr std::string_view activity_kind = "activity";   ///< Any other activity.
+export inline constexpr std::string_view exec_kind     = "exec";     ///< An activity that runs a program.
+export inline constexpr std::string_view model_kind    = "model";    ///< An activity that calls a model: a model turn.
+export inline constexpr std::string_view gate_kind     = "gate";     ///< A stop for a person.
+export inline constexpr std::string_view child_kind    = "child";    ///< One or more child runs under one key.
+export inline constexpr std::string_view activity_kind = "activity"; ///< Any other activity.
 
 /// What the host serves, which a rehearsal stands in for.
 export struct served {
@@ -77,8 +77,9 @@ export [[nodiscard]] auto rehearse(std::filesystem::path const& folder, std::opt
                                    std::span<std::filesystem::path const> with, served const& host,
                                    std::filesystem::path const& scratch) -> std::expected<record, std::string>;
 
-/// Compares what the cases took with what a manifest lists. A listed step with `repeats` matches its id or `id-<anything>`;
-/// one without matches exactly. Gates are matched by name the same way.
+/// Compares what the cases took with what a manifest lists. In a listed id, `*` matches any characters. A listed step
+/// with `repeats` matches its id or `id-<anything>`; one without matches only its id. Gates are matched by name the same
+/// way.
 /// @param manifest The text of `bundle.json`.
 /// @param done The rehearsal.
 /// @return The differences.

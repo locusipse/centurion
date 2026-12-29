@@ -50,7 +50,7 @@
   "steps": [
     {
       "id": "phase-0.agent",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     }
   ],

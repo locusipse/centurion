@@ -36,11 +36,11 @@
   "steps": [
     {
       "id": "build",
-      "kind": "command"
+      "kind": "exec"
     },
     {
       "id": "test",
-      "kind": "command"
+      "kind": "exec"
     }
   ],
   "gates": [],

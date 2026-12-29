@@ -28,7 +28,7 @@
   "steps": [
     {
       "id": "lanes",
-      "kind": "child run",
+      "kind": "child",
       "bundle": "example-branch@2"
     }
   ],

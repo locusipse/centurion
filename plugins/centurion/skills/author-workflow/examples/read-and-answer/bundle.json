@@ -59,7 +59,7 @@
   "steps": [
     {
       "id": "phase-0.loop-1.turn",
-      "kind": "model turn",
+      "kind": "model",
       "repeats": "each time"
     }
   ],

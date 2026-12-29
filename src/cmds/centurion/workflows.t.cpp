@@ -505,8 +505,8 @@ TEST_CASE("workflow convert fills the lists from a rehearsal, and rehearse holds
   CHECK_FALSE(text.contains("grants"));
   CHECK(text.contains(R"("id": "start")"));
   CHECK(text.contains(R"("id": "phase-0.agent")"));
-  CHECK(text.contains(R"("kind": "model turn")"));
-  CHECK(text.contains(R"("kind": "child run")"));
+  CHECK(text.contains(R"("kind": "model")"));
+  CHECK(text.contains(R"("kind": "child")"));
   CHECK(text.contains(R"("bundle": "centurion-agent-call@5")"));
   CHECK(text.contains(R"("children": ["centurion-agent-call@5"])"));
   CHECK(text.contains(R"("kind": "approval")"));
@@ -524,7 +524,18 @@ TEST_CASE("workflow convert fills the lists from a rehearsal, and rehearse holds
   CHECK(agreed.out_.contains("case approved: completed"));
   CHECK(agreed.out_.contains("case rejected: failed"));
 
-  auto const listed  = earlier_flow::read(flow.flow_ / "bundle.json");
+  auto const listed = earlier_flow::read(flow.flow_ / "bundle.json");
+
+  // An id may hold `*`, for a key whose number changes inside it, as a phase's does.
+  auto       starred = listed;
+  auto const in      = starred.find(R"("id": "phase-0.agent")");
+  REQUIRE(in != std::string::npos);
+  starred.replace(in, std::string_view{R"("id": "phase-0.agent")"}.size(), R"("id": "phase-*.agent")");
+  bench::write(flow.flow_ / "bundle.json", starred);
+  auto const any = space.cli(words("rehearse"));
+  INFO(any.out_ << any.err_);
+  CHECK(any.code_ == 0);
+  CHECK_FALSE(any.out_.contains("not reached"));
   auto const without = [&](std::string_view from, std::string_view to) {
     auto       changed = listed;
     auto const at      = changed.find(from);
@@ -568,7 +579,7 @@ TEST_CASE("a bundle that runs as a child is rehearsed with what its parent would
 "lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,
 "required":{}},"authorized_principals":["local"],"purpose":"Makes one call.","requires":[],
 "output_contract":{"required":{"outcome":"string"}},"needs":[],"pools":{},"options":{},
-"steps":[{"id":"call","kind":"model turn"}],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[]})");
+"steps":[{"id":"call","kind":"model"}],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[]})");
   bench::write(child / "main.lua", R"lua(local wf = require("centurion.workflow")
 return wf.run_child(2))lua");
   auto const cases  = std::string{R"("cases":[{"name":"completes",

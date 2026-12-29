@@ -24,12 +24,12 @@
   "steps": [
     {
       "id": "red",
-      "kind": "child run",
+      "kind": "child",
       "bundle": "example-branch@2"
     },
     {
       "id": "blue",
-      "kind": "child run",
+      "kind": "child",
       "bundle": "example-branch@2"
     }
   ],
