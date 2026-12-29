@@ -141,7 +141,8 @@ export enum class edit_result : std::uint8_t {
 /// the reader does not accept, a read-only file, a link that leads nowhere and an owner that cannot be kept are refused,
 /// and the file stays as it was.
 /// @param path The file. It and its folder are made when a change needs them.
-/// @param decide Chooses the changes under the lock. It must not edit the same folder.
+/// @param decide Chooses the changes under the lock, from what the file holds then. It must not edit the same folder.
+/// When the folder is not there yet, it is also asked before the folder is made.
 /// @param waiting Told once when the lock is not free after about a second.
 /// @return How it ended, or what stopped it, which names the file.
 export [[nodiscard]] auto edit(std::filesystem::path const& path, decide_changes const& decide, report_wait const& waiting)

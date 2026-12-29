@@ -1,5 +1,4 @@
-/// @file
-/// @brief Tests of changing a `config.toml` in place.
+// Changing a `config.toml` in place.
 #include <catch2/catch_test_macros.hpp>
 
 #include <fcntl.h>
@@ -17,14 +16,14 @@ namespace cfg = centurion::config;
 
 namespace {
 
-/// A folder of this test's own, removed afterwards.
+// A folder of this test's own, removed afterwards.
 class scratch {
   std::filesystem::path _path;
 
 public:
   scratch() {
     static auto count = 0;
-    _path = std::filesystem::temp_directory_path() / std::format("centurion-edit-{}-{}", ::getpid(), ++count);
+    _path             = std::filesystem::temp_directory_path() / std::format("centurion-edit-{}-{}", ::getpid(), ++count);
     std::filesystem::remove_all(_path);
     std::filesystem::create_directories(_path);
   }
@@ -34,7 +33,9 @@ public:
     auto ignored = std::error_code{};
     std::filesystem::remove_all(_path, ignored);
   }
-  [[nodiscard]] auto path() const -> std::filesystem::path const& { return _path; }
+  [[nodiscard]] auto path() const -> std::filesystem::path const& {
+    return _path;
+  }
 };
 
 void put(std::filesystem::path const& file, std::string_view text) {
@@ -58,7 +59,10 @@ auto entries(std::filesystem::path const& folder) -> std::vector<std::string> {
 }
 
 auto set(std::string bare, std::string key, cfg::new_value value, std::string quoted = {}) -> cfg::change {
-  return {.kind_ = cfg::change_kind::set, .table_ = {std::move(bare), std::move(quoted)}, .key_ = std::move(key), .value_ = std::move(value)};
+  return {.kind_  = cfg::change_kind::set,
+          .table_ = {std::move(bare), std::move(quoted)},
+          .key_   = std::move(key),
+          .value_ = std::move(value)};
 }
 
 auto unset(std::string bare, std::string key) -> cfg::change {
@@ -69,10 +73,12 @@ auto drop(std::string bare, std::string quoted = {}) -> cfg::change {
   return {.kind_ = cfg::change_kind::remove_table, .table_ = {std::move(bare), std::move(quoted)}};
 }
 
-void quiet(std::string_view) {}
+void quiet(std::string_view) {
+}
 
 auto apply(std::filesystem::path const& file, std::vector<cfg::change> changes) -> std::expected<cfg::edit_result, std::string> {
-  return cfg::edit(file, [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return changes; }, quiet);
+  return cfg::edit(
+      file, [&](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return changes; }, quiet);
 }
 
 void done(std::filesystem::path const& file, std::vector<cfg::change> changes) {
@@ -82,8 +88,8 @@ void done(std::filesystem::path const& file, std::vector<cfg::change> changes) {
   REQUIRE(result.has_value());
 }
 
-/// A second process that runs @p work and ends with 0 when it answers true. It ends itself if it hangs, and is killed if
-/// the test leaves before it was waited for.
+// A second process that runs @p work and ends with 0 when it answers true. It ends itself if it hangs, and is killed if
+// the test leaves before it was waited for.
 class second_process {
   ::pid_t _pid{-1};
 
@@ -120,7 +126,7 @@ public:
   }
 };
 
-/// Holds the lock of a folder as another program would.
+// Holds the lock of a folder as another program would.
 class held_folder {
   int _descriptor;
 
@@ -131,7 +137,9 @@ public:
   }
   held_folder(held_folder const&)                    = delete;
   auto operator=(held_folder const&) -> held_folder& = delete;
-  ~held_folder() { release(); }
+  ~held_folder() {
+    release();
+  }
   void release() {
     if (_descriptor >= 0) {
       ::flock(_descriptor, LOCK_UN);
@@ -156,14 +164,17 @@ auto wait_for(std::filesystem::path const& file) -> bool {
 TEST_CASE("an edit keeps every other byte", "[config][edit]") {
   auto const folder = scratch{};
   auto const file   = folder.path() / "config.toml";
-  put(file, "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  1  # one\r\ngpu = \"a # b\" # c\r\n"
-            "\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"");
+  put(file,
+      "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  1  # one\r\ngpu = \"a # b\" # c\r\n"
+      "\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"");
   done(file, {set("pools", "heavy", std::int64_t{2}), set("pools", "gpu", std::string{"x"})});
-  CHECK(bytes(file) == "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  2  # one\r\ngpu = \"x\" # c\r\n"
-                       "\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"");
+  CHECK(bytes(file) ==
+        "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  2  # one\r\ngpu = \"x\" # c\r\n"
+        "\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"");
   done(file, {set("pools", "extra", std::int64_t{3}), set("daemon", "database", std::string{"d.db"})});
-  CHECK(bytes(file) == "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  2  # one\r\ngpu = \"x\" # c\r\n"
-                       "extra = 3\r\n\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"\r\ndatabase = \"d.db\"");
+  CHECK(bytes(file) ==
+        "# mine\r\n[explorer]\r\nport = 4317   # theirs\r\n\r\n[pools]  # slots\r\nheavy\t=  2  # one\r\ngpu = \"x\" # c\r\n"
+        "extra = 3\r\n\r\n# about the daemon\r\n[daemon]\r\nidle_exit = \"5m\"\r\ndatabase = \"d.db\"");
 }
 
 TEST_CASE("a key is added to its table, before what follows the table", "[config][edit]") {
@@ -221,7 +232,8 @@ TEST_CASE("a change that cannot be written is refused and nothing changes", "[co
     CHECK(bytes(file) == "[a]\nx = 1\n");
   }
   auto const refused = cfg::edit(
-      file, [](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return std::unexpected("not so"); },
+      file,
+      [](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> { return std::unexpected("not so"); },
       quiet);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error() == "not so");
@@ -306,6 +318,15 @@ TEST_CASE("a read-only file and what is no file are refused", "[config][edit]") 
   CHECK(locked.error().contains("read-only"));
   CHECK(bytes(file) == "[a]\nx = 1\n");
 
+  REQUIRE(::chmod(file.c_str(), 0600) == 0);
+  REQUIRE(::chmod(folder.path().c_str(), 0500) == 0);
+  auto const sealed = apply(file, {set("a", "x", std::int64_t{2})});
+  REQUIRE(::chmod(folder.path().c_str(), 0700) == 0);
+  REQUIRE_FALSE(sealed.has_value());
+  CHECK(sealed.error().contains("cannot write beside it"));
+  CHECK(bytes(file) == "[a]\nx = 1\n");
+  CHECK(entries(folder.path()) == std::vector<std::string>{"config.toml"});
+
   std::filesystem::create_directory(folder.path() / "d");
   CHECK_FALSE(apply(folder.path() / "d", {set("a", "x", true)}).has_value());
   REQUIRE(::mkfifo((folder.path() / "pipe").c_str(), 0600) == 0);
@@ -343,10 +364,11 @@ TEST_CASE("an edit waits for another program's lock, says so, and reads what it 
   auto const signs  = scratch{};
   auto const file   = folder.path() / "config.toml";
   put(file, "[a]\nx = 1\n");
-  auto held   = held_folder{folder.path()};
-  auto editor = second_process{[&] {
+  auto       held   = held_folder{folder.path()};
+  auto       editor = second_process{[&] {
     auto const result = cfg::edit(
-        file, [](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> {
+        file,
+        [](cfg::document const&) -> std::expected<std::vector<cfg::change>, std::string> {
           return std::vector<cfg::change>{set("a", "y", std::int64_t{2})};
         },
         [&](std::string_view message) {
@@ -355,7 +377,7 @@ TEST_CASE("an edit waits for another program's lock, says so, and reads what it 
         });
     return result.has_value();
   }};
-  auto const began = std::chrono::steady_clock::now();
+  auto const began  = std::chrono::steady_clock::now();
   REQUIRE(wait_for(signs.path() / "said"));
   CHECK(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds{900});
   CHECK(editor.running());
