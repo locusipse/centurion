@@ -337,6 +337,58 @@ public:
 
 } // namespace
 
+TEST_CASE("every command that connects asks an older daemon nothing", "[centurion][daemon-mode]") {
+  auto const here     = space{};
+  auto const out      = (here.database().parent_path() / "turns.jsonl").string();
+  auto const commands = std::vector<std::vector<std::string>>{{"gate", "list", "r-1"},
+                                                             {"gate", "approve", "r-1"},
+                                                             {"gate", "reject", "r-1", "--reason", "no"},
+                                                             {"run", "watch", "r-1"},
+                                                             {"recording", "export", "r-1", "--out", out}};
+  for (auto const& command : commands) {
+    for (auto const* mode : {"join", "auto"}) {
+      auto const daemon = older_daemon{here.database()};
+      auto       words  = command;
+      words.insert(words.begin(), {"--daemon", mode});
+      auto const refused = here.cli(words);
+      INFO(mode << ' ' << command[0] << ' ' << command[1] << ": " << refused.err_);
+      CHECK(refused.code_ != 0);
+      CHECK(refused.err_.contains("`centurion serve stop --database "));
+      CHECK(daemon.asked() == 0);
+    }
+  }
+}
+
+// A new connection is one more place to forget the check, so the sources are read for them: one file opens
+// connections, and `serve status` and `serve stop`, which work with a daemon of any version, have the one other.
+TEST_CASE("Centurion connects to a daemon in one place, but to see and stop one", "[centurion][daemon-mode]") {
+  auto const sources = fs::path{__FILE__}.parent_path().parent_path().parent_path();
+  auto       opens   = std::map<std::string, std::size_t>{};
+  auto       stops   = std::size_t{0};
+  auto const count   = [](std::string const& text, std::string_view part) {
+    auto found = std::size_t{0};
+    for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  for (auto const& each : fs::recursive_directory_iterator{sources}) {
+    auto const name = each.path().filename().string();
+    if (!each.is_regular_file() || name.ends_with(".t.cpp") || (!name.ends_with(".cpp") && !name.ends_with(".cppm"))) {
+      continue;
+    }
+    auto       in   = std::ifstream{each.path()};
+    auto const text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    auto const made = count(text, "connection::open(") + count(text, "start_or_join(");
+    if (made != 0) {
+      opens[each.path().lexically_relative(sources).string()] = made;
+    }
+    stops += count(text, "connect_served(");
+  }
+  CHECK(opens == std::map<std::string, std::size_t>{{"cmds/centurion/daemon_connection.cpp", 2}, {"daemon/daemon.cpp", 1}});
+  CHECK(stops == 3); // Its definition, `serve status` and `serve stop`.
+}
+
 TEST_CASE("pool run asks an older daemon nothing and says how to stop it", "[centurion][daemon-mode]") {
   auto const here = space{};
   for (auto const* mode : {"join", "auto"}) {

@@ -374,12 +374,29 @@ TEST_CASE("the programs an agent grant's prefixes name are programs of the start
   CHECK(text.contains("(the grant names it sh)"));
   CHECK(text.contains("claude, codex"));
   CHECK_FALSE(text.contains("any command"));
+  // The whole of each prefix, so that what a program is given is not hidden behind its name.
+  CHECK(text.contains("for commands that begin: sh -c"));
+  CHECK(text.contains("for commands that begin: " + tool + " x"));
+  auto const wrapped = agent(R"(,"commands":{"claude":{"prefixes":[["env","python3","my script.py"]]}})");
+  CHECK(grants::question("flow@1", asked(wrapped), wrapped, at.config())
+            .contains("for commands that begin: env python3 \"my script.py\""));
+  CHECK(text.contains("The codex agent can run commands in a read-only sandbox with no network."));
 
   auto const open      = agent(R"(,"commands":{"codex":{"any_in_sandbox":true}})");
   auto const open_text = grants::question("flow@1", asked(open), open, at.config());
   CHECK(open_text.contains("claude, codex"));
   CHECK(open_text.contains("any command inside its sandbox"));
   CHECK_FALSE(open_text.contains("This fixes which program runs"));
+  CHECK_FALSE(open_text.contains("read-only sandbox"));
+
+  // A folder the agent may only read, written as a link that leads to the disk.
+  auto const disk = at.root() / "disk";
+  fs::create_directory_symlink("/", disk);
+  auto const reading = agent(std::format(R"(,"read_dirs":[{}])", quoted(std::string_view{disk.string()})));
+  auto const nothing = grants::asks(reading);
+  REQUIRE_FALSE(nothing.has_value());
+  CHECK(nothing.error().contains("is the whole disk"));
+  CHECK_FALSE(grants::asks(std::vector{read_grant(disk.string())}).has_value());
 
   // A word that names no program on the path an agent's commands have, and one that is not absolute, stop the start.
   for (auto const* word : {"no-such-program-here", "./tool"}) {

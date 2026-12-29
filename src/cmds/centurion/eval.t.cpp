@@ -695,6 +695,17 @@ return {
     CHECK(approved.asked_ == 1);
     CHECK(approved.question_.contains(first));
     CHECK(approved.question_.contains(second));
+    // Each folder is followed by the evals that need it, and by no other.
+    auto const one = approved.question_.find(first);
+    auto const two = approved.question_.find(second);
+    REQUIRE(one < two);
+    auto const under_first  = approved.question_.substr(one, two - one);
+    auto const under_second = approved.question_.substr(two);
+    CHECK(under_first.contains("needed by "));
+    CHECK(under_first.contains("first/main"));
+    CHECK_FALSE(under_first.contains("second/main"));
+    CHECK(under_second.contains("needed by "));
+    CHECK(under_second.contains("second/main"));
     CHECK(result.code_ == 0);
     CHECK(read(config).contains(second));
     auto const again = tree.eval({"--out", "again", "./..."});
