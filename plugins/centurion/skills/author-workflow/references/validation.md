@@ -10,7 +10,7 @@ required calls. Check the target host's registered activities and their
 versions, input and output types, grants, and retry semantics. Test fixture
 activities belong to their test host.
 
-A bundle starts with `bundle.json` (`"schema_version": 2`, whose fields are in [the manifest guide](../../../../../docs/guides/bundle-manifest.md); `centurion workflow rehearse` checks its lists) and a Lua entry file. Use a new version
+A bundle starts with `bundle.json` (`"schema_version": 2`, whose fields are in [the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md); `centurion workflow rehearse` checks its lists) and a Lua entry file. Use a new version
 when any installed bundle input changes. Child bundle definitions must be
 available to the target runtime. For child calls and runnable examples, see the [Lua authoring reference](lua.md).
 
