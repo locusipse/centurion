@@ -73,8 +73,9 @@ own, use `wf.tool_loop` with `wf.tools.read_file`, as the
 checks, the first revises), the [diff-summary example](examples/diff-summary/main.lua) is the model. It also checks in code what the
 answer must hold, and sends the answer back a bounded number of times. Ship an eval beside a loop, as those two
 do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua reference](references/lua.md#evals)). `centurion eval`
-needs the folders and programs the eval's grants name listed; it asks the person at a terminal before the first case,
-so leave that answer to them. For fan-out (several calls at once, then a join), use the workflow library:
+allows the folders and programs the eval's grants name with `--allow-folder` and `--allow-program`, or asks the person
+at a terminal before the first case. Pass those flags only for a trial's own folders and fake programs; anything of
+the person's is theirs to allow. For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,

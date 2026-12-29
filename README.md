@@ -11,7 +11,7 @@ license.
 
 ## Status
 
-Status (2026-12-18):
+Status (2026-12-29):
 
 - Works: the `centurion` command runs Lua bundles and scripts through the
   engine's command families with Centurion's activities registered, plus
@@ -47,8 +47,13 @@ Status (2026-12-18):
 - Partial: the session capability over the Impulsor library is exercised
   offline, and one authenticated Codex exec qualification has passed; the
   full four-profile acceptance on Colours, a three-task test fixture, is
-  open. `run watch` and Centurion Explorer, a separate viewer that is not yet
-  public, read run history; general pushed activity progress is planned.
+  open. `run watch` and [Centurion
+  Explorer](https://github.com/locusipse/centurion-explorer), a separate run
+  viewer, read run history; general pushed activity progress is planned.
+  Since then: bundle manifests with rehearsal, workflow folders, pools for
+  heavy work, approval gates, `git.publish`, and the approval of the folders and
+  programs a workflow may be granted (a breaking change; see the
+  [changelog](CHANGELOG.md)).
 - Not built: write and exec tools in a sandbox, the Lua loop framework, and the
   PR triage and build loops.
 
@@ -57,6 +62,11 @@ gRPC contract, is at the tag `legacy/daemon-final`; its docs are in
 [docs/legacy/](docs/legacy/README.md).
 
 ## Getting started
+
+Built programs for arm64 macOS and Linux (arm64 and x86_64) are on the
+[releases page](https://github.com/locusipse/centurion/releases); the
+[installer](https://github.com/locusipse/installer) installs one with one
+command. To build from source:
 
 Centurion needs LLVM clang 23+ with its libc++ modules, CMake 4.5+ and Ninja.
 The default arm64 macOS build also needs Zig 0.17.1 for Impulsor. See the
@@ -90,6 +100,9 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
 | [Workflow folders](docs/guides/workflow-folders.md) | Listing folders of workflows and starting one by its prefixed name |
 | [A bundle's manifest](docs/guides/bundle-manifest.md) | Rehearsing a bundle against its lists and converting an earlier manifest |
+| [Folders and programs a run may be granted](docs/guides/grants.md) | The question at a start, the list in `config.toml`, `centurion grant` |
+| [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md) | `git.publish` |
+| [Why did an agent call fail](docs/guides/why-did-an-agent-call-fail.md) | Finding the reason in traces and logs |
 | [The run contract](docs/run-contract.md) | What another program relies on to start, read, follow and answer a run over the daemon's socket |
 | [Limit heavy work](docs/guides/pools.md) | Pools of slots: `[pools]`, `uses` in a workflow, `centurion pool run` and `pool list` |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |

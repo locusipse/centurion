@@ -68,6 +68,9 @@ outside printable ASCII; and no path appears in `main.lua` (the grant's `reposit
 
 ### Paste and run
 
+A translated bundle that names a folder or program waits at its start until a person approves it with a typed `yes`
+([folders and programs](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md)).
+
 ```sh
 python3 "$SKILL/translate/js2lua.py" SCRIPT.js --run --repository /abs/path/to/repository \
   --default-model MODEL --default-effort EFFORT [--command-prefix "make test" ...] [--max-run-usd USD] \

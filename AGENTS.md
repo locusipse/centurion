@@ -16,8 +16,8 @@ C++26 with named modules and `import std`, built with CMake presets on the
 engine's toolchain, and laid out like centurion-engine and impulsor. The engine
 is a submodule at `extern/centurion-engine` ([docs/engine.md](docs/engine.md)).
 The previous product's code (the old `centuriond`, console, TUI and gRPC
-contract) is at the tag `legacy/daemon-final`. `centuriond` comes back on the
-engine (construction plan step 4b): in-process, on demand
+contract) is at the tag `legacy/daemon-final`. `centuriond` is on the
+engine: in-process, on demand
 with an idle cooldown, or long-running, over the engine's socket protocol. No
 gRPC.
 
@@ -227,7 +227,7 @@ Register every new README or spec in this table or from a linked document.
   `config.toml` lists, without running their code, and installs a workflow under its prefixed name; `rehearsal` walks a
   bundle's scripted cases with every activity answered from the file, compares what they took with its manifest and
   converts a manifest of the earlier form; `grant_list`
-  holds the folders and programs a run may be granted and holds a start that needs another; the
+  holds the folders and programs each workflow may be granted, by its digests, and holds a start that needs another; the
   registry of its activities and its runtime options, which register the
   capabilities of `src/capabilities/` (it imports them; none imports it). The runtime
   options derive the store's file from the database path and `CENTURION_STORE`,

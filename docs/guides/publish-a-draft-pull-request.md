@@ -24,6 +24,9 @@ The reference for the calls is in the
 
 ## The grant
 
+A start that names a repository, `git` and `gh` waits until a person has
+approved them ([folders and programs a run may be granted](grants.md)).
+
 The bundle's manifest names one repository and one GitHub remote:
 
 ```json

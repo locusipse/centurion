@@ -1,14 +1,16 @@
 # Folders and programs a run may be granted
 
 A bundle's `needs` can name folders and programs of this machine. Centurion
-starts such a run only when `config.toml` lists them. The first time, the run
-waits and a person is asked.
+starts such a run only when `config.toml` lists them for that workflow, in
+exactly its present form. The first time, the run waits and a person is asked.
 
 ## The question
 
 A start whose bundle needs something that is not listed creates the run, which
-takes no step, and puts one gate on it: `start.grants`, named `grants`, naming
-the bundle and everything that is missing.
+takes no step, and puts one gate on it: `start.grants`, named `grants`. It names
+the bundle, its version and the start of its digest, the workflows it starts,
+and everything that is missing. When the list has that path for the same name in
+another form, it says which changed.
 
 `centurion run start`, `centurion delivery start` and the workflow translator's
 `--run` say what to type for a run that waits this way; when several wait, one
@@ -35,21 +37,54 @@ program ends between the two, the question stays open with the lines already in
 the file: approving again only admits, and `centurion grant remove` takes them
 out.
 
+## Which workflow an approval holds for
+
+An approval holds for one workflow, as it was when it was approved:
+
+- its name and version;
+- its digest: the manifest and the bundle's own Lua files;
+- every workflow it lists in `children`, also through those, each by name,
+  version and digest.
+
+Change any of these and the next start asks again. Another workflow that needs
+the same folder is asked about too. The modules that Centurion itself gives a
+bundle are not part of the digest, so an update of Centurion alone asks nothing.
+
+A start that needs a folder or program is refused when a listed child is not
+installed: it could be installed later, under an approval that never named it.
+It is also refused when the bundle or a child was installed before digests were
+kept. Install that one again under a new version.
+
+An install of a version that is already installed keeps the copy of
+Centurion's modules that the first install stored. `bundle install` and
+`workflow install` say so when that copy differs from the present one, or lacks
+a module the runs need. A new version takes the present ones. The
+question of a held start also names a workflow, or one it starts, that runs with
+such an older copy.
+
 ## What is listed
 
 ```toml
-[grant_folder."acme"]
+[grant_folder."build acme"]
 path = "/Users/me/work/acme"
+workflow = "build@2"
+digest = "<64 hex characters>"
+children = "<64 hex characters>"   # left out when it starts none
 
-[grant_program."make"]
+[grant_program."build make"]
 path = "/usr/bin/make"
+workflow = "build@2"
+digest = "<64 hex characters>"
 ```
 
 The file is `config.toml` in Centurion's home (`$CENTURION_HOME`, else
-`~/.centurion`). The quoted label only names the entry; you may add entries by
-hand.
+`~/.centurion`). The quoted label only names the entry. An entry without a
+workflow or a digest, with a digest of another form or with an unknown key
+holds for nothing, and `grant list` says why. To write one by hand, take the two
+digests from `centurion workflow digest <folder>`; `children` there is what the
+entry's `children` takes.
 
-- A folder covers itself and everything under it, for every workflow.
+- A folder covers itself and everything under it, for the entry's workflow.
 - A program covers that one file. A folder never covers a program.
 - A start resolves links and `..` in what the bundle names, and the question
   shows and stores the resolved path. An entry is compared as it is written, so
@@ -87,20 +122,54 @@ names. Write a prefix's first word as an absolute path when the file matters.
 
 ## Evals
 
-`centurion eval`, replayed or live, needs the same list. Before the first case
-it asks one question that names everything the evals need and the list does not
-hold, with the evals that need each, and takes the typed `yes`. With no terminal, or any other answer, nothing
-runs; the message gives the lines to add to `config.toml`.
+`centurion eval`, replayed or live, neither reads nor writes the list. What an
+eval's grants name is allowed for that one command only:
+
+```sh
+centurion eval ./agents --allow-folder ~/work/acme --allow-program /usr/bin/make
+```
+
+`--allow-folder` covers that folder and what is below it, `--allow-program` one
+program file; both are resolved, and both repeat. What the flags do not cover is
+asked about once, before the first case, with the evals that need each, and takes
+the typed `yes`. With no terminal, or any other answer, nothing runs; the message
+gives the flags to add. Nothing is stored.
 
 ## Taking an approval back
 
 ```sh
-centurion grant list                # kind, label, path; --json for centurion.grants.v1
+centurion grant list                      # by workflow; --json for centurion.grants.v1
 centurion grant remove <label>
+centurion grant remove --workflow build   # or build@2
 ```
 
-Removing needs no confirmation. Open runs keep what they were granted. There is
-no command that adds: approve a question, or edit the file.
+`grant list` groups entries by workflow and says for each group whether it
+`holds`, or is in `other form` or `not in a listed folder`, going by the
+[workflow folders](workflow-folders.md) `config.toml` lists. A bundle installed
+from elsewhere is not in one, and its approval holds all the same.
+
+Removing needs no confirmation. Open runs keep what they were granted.
+
+## Carrying approvals to a new version
+
+An installer that replaces a folder of workflows can keep what a person
+approved:
+
+```sh
+centurion grant carry --from <old folder> --to <new folder>
+```
+
+For each entry that is exactly a workflow of `--from`, the same path is added for
+the workflow of the same name in `--to`. Old entries stay. Each new workflow must
+be, by its digests, what a folder listed in `config.toml` holds under that name;
+if one is not, nothing is added. It asks nothing, and with nothing to carry it
+exits 0. There is no other command that adds: approve a question, or edit the
+file.
+
+`centurion workflow digest <folder> [--json]` prints what these commands compare:
+each workflow's name, version, digest, the digest over the workflows it starts
+and any that are missing from the folder (`centurion.workflow-digests.v1`). It
+opens no database and no `config.toml`.
 
 ## What it does not stop
 
@@ -121,6 +190,9 @@ you.
 - Stop the daemon that the older version left running:
   `centurion serve stop --database <database>`.
 - Runs that were already open are not asked about.
-- Your `config.toml` has no list yet, so the next start of each workflow that
-  needs a folder or program asks once. A list that cannot be read refuses those
-  starts and names the file and line.
+- Your `config.toml` has no list yet, or one whose entries name no workflow,
+  which hold for nothing: the next start of each workflow that needs a folder or
+  program asks once. A list that cannot be read refuses those starts and names
+  the file and line.
+- A bundle installed before digests were kept needs a new version before it can
+  be approved.
