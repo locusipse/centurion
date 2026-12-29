@@ -23,6 +23,9 @@ A table without `path`, a `path` that is not a string, is empty or leaves the
 home, and `workflow_folder` written any other way are errors that name the key.
 Only commands that read the folders report them.
 
+A workflow of a listed folder is still asked about the
+[folders and programs](grants.md) its `needs` name.
+
 ## What a folder holds
 
 ```text
