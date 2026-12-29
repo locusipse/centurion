@@ -70,7 +70,8 @@ if reviewed == 0 then
   return wf.fail("no_review_completed", "no reviewer completed, so there is nothing to verify")
 end
 
-local verdict = { done = true, findings = {} }
+-- json.array: the manifest says `findings` is a list, and an empty table would encode as an object.
+local verdict = { done = true, findings = json.array({}) }
 if #listed > 0 then
   local lines = ""
   for _, line in ipairs(listed) do
