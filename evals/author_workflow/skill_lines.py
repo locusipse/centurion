@@ -58,7 +58,7 @@ LINES = [
     (SKILL, "Give `commands = true` only to a call whose prompt you wrote.", "grants_narrow"),
     (SKILL, "never give `Edit`, `Write` or commands to a call that reads another agent's output", "grants_narrow"),
     # The manifest the graders read.
-    (VALIDATION, "Write every field; no install takes a `TODO`.", "bundle_present"),
+    (VALIDATION, "Write every field; `rehearse` and an install from a folder refuse a `TODO`.", "bundle_present"),
     (SKILL, "Write the whole manifest and a `rehearsal.json` that reaches every end", "bundle_present"),
     # How a candidate is checked.
     (VALIDATION, "so run the workflow through `bundle install` and `run start`, never `script run`.",
