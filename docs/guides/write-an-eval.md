@@ -132,6 +132,12 @@ centurion eval --run '^agents/.*:two$' ./...
 named by its path from the current directory without `_eval.lua`; `--run`
 matches that name (every case of it) or `name:case`.
 
+An eval, replayed or live, starts only with the folders and programs its grants
+name listed in `config.toml`
+([folders and programs a run may be granted](grants.md)). What is missing is
+asked about once, before the first case, at a terminal; with none, nothing runs
+and the message gives the lines to add.
+
 A replay answers each `turn.call` from
 `testdata/<name>_eval/recordings.jsonl` and spends nothing. A turn the file does
 not have is an `error` for its case that names the turn. Each eval file runs on a

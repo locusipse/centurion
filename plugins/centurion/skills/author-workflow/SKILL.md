@@ -72,7 +72,9 @@ own, use `wf.tool_loop` with `wf.tools.read_file`, as the
 [Lua reference](references/lua.md#model-turns-and-tools) show. For two vendors in one loop with no tool of their own (one drafts, the other
 checks, the first revises), the [diff-summary example](examples/diff-summary/main.lua) is the model. It also checks in code what the
 answer must hold, and sends the answer back a bounded number of times. Ship an eval beside a loop, as those two
-do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua reference](references/lua.md#evals)). For fan-out (several calls at once, then a join), use the workflow library:
+do ([`main_eval.lua`](examples/diff-summary/main_eval.lua) and the [Lua reference](references/lua.md#evals)). `centurion eval`
+needs the folders and programs the eval's grants name listed; it asks the person at a terminal before the first case,
+so leave that answer to them. For fan-out (several calls at once, then a join), use the workflow library:
 `require("centurion.workflow")` with `parallel` and `phase`, as the
 [Lua reference](references/lua.md#the-workflow-library) and the
 [review example](examples/review/main.lua) show. Install its child bundle,

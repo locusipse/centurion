@@ -185,7 +185,7 @@ A client acts on `code` and `details.reason`; `message` is for a person.
 | `invalid` | `wrong_kind` | `decision` to a question, or `answer` to an approval |
 | `invalid` | `not_a_choice` | not one of the question's choices |
 | `invalid` | `decision` | `decision` is not `approve` or `reject` |
-| `unavailable` | `list_not_written` | an approval of `start.grants` could not be written to the list; the gate stays open |
+| `internal` | `list_not_written` | an approval of `start.grants` could not be written to the list; the gate stays open |
 | `conflict` | `question_stale` | what the run needs is no longer what the question named; reject it and start again |
 | `conflict`, `invalid` | `still_held` | the run was not admitted; it has not ended and the gate stays open |
 | `invalid` | `not_a_gate` | the interaction is not a gate |
@@ -196,9 +196,6 @@ A client acts on `code` and `details.reason`; `message` is for a person.
 | `unsupported` | | `interaction.answer` and `run.signal`, which the daemon does not serve |
 
 A malformed request is `invalid`, and `unavailable` means try again.
-
-An approval of `start.grants` answers with fewer fields: `id`, `run_id`,
-`outcome`, `replayed` and `released`.
 
 ## What may change
 
