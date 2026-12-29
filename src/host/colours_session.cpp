@@ -37,7 +37,7 @@ constexpr auto profiles = std::array{
 constexpr auto tasks = std::array{"T-001", "T-002", "T-003"};
 
 constexpr auto worker_manifest = R"json({
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "colours-session-worker",
   "version": 1,
   "entry": "main.lua",
@@ -45,7 +45,18 @@ constexpr auto worker_manifest = R"json({
   "engine_version": "lua-5.5-v6",
   "input_contract": { "schema_version": 1, "additional_properties": false,
                       "required": { "task": "string", "requests": "string" } },
-  "authorized_principals": ["centurion.session"]
+  "authorized_principals": ["centurion.session"],
+  "purpose": "Makes one session call for a Colours task.",
+  "requires": [],
+  "output_contract": { "required": {} },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": ["colours-session-worker@1"],
+  "effects": { "writes": [], "never": [] },
+  "slots": []
 })json";
 
 constexpr auto worker = R"lua(
