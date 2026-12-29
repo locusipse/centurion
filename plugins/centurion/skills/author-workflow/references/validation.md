@@ -19,6 +19,36 @@ starts by a prefixed name such as `acme/extract`
 ([workflow folders](https://github.com/locusipse/centurion/blob/main/docs/guides/workflow-folders.md)).
 Its `name` stays unprefixed, and a changed file still needs a new version.
 
+## Describe the bundle and rehearse it
+
+The manifest says what the workflow is, so a person or a model can choose it,
+and the engine holds its runs to it. Write every field; no install takes a
+`TODO`. Claim only what the Lua and the grants make true.
+
+| Field | Write |
+|---|---|
+| `purpose`, `requires` | One sentence of what it does; what must be true before a start |
+| `output_contract` | The shape of the result, which is always an object. A workflow that ends in `wf.finish(value)` has `{"required": {"result": {"type": "object", "fields": {"required": {...}}}, "logs": "array"}}`. Require only what every completed run holds |
+| `needs`, `pools`, `options` | The grants; the most a step takes of a pool; settings with defaults and bounds, read from the input's `options` |
+| `steps`, `gates` | Each activity or child key and gate name (`repeats` matches `id-<anything>`), and for each gate its `kind` (`approval` or `question`) and what it `shows` |
+| `children` | Every bundle a run starts, as `name@version`; `wf.parallel` starts `centurion-agent-call@5`, or `@6` with an isolated item |
+| `effects`, `slots` | `{"writes": [...], "never": [...]}`; `[]` |
+
+A list that may be empty has to be a list in Lua too: build it with
+`json.array({})`, or an empty one is refused as an object.
+
+Put `rehearsal.json` beside `bundle.json`, with cases that reach every end and
+branch of the Lua, and run
+`centurion workflow rehearse BUNDLE_DIRECTORY --with "$SKILL/library"`. It
+runs no program and no model. It fails on a step, gate or child that the
+manifest does not list; fix those, and add a case for each `not reached` line.
+The case format is in
+[the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md).
+
+A manifest of the earlier form (`grants`, `schema_version` 1) is rewritten by
+`centurion workflow convert BUNDLE_DIRECTORY --with "$SKILL/library"`. Write the
+cases first, then fill each `TODO` and each gate's `shows` from the Lua.
+
 ## Check in a disposable database
 
 Start with `centurion script check ENTRY --engine-version VERSION --input JSON`.
@@ -316,7 +346,7 @@ keeps the rules above and adds these:
 
 Preserve the authored Lua, manifest, spec snapshot, acceptance checks, and
 check results. Ordinary bundle installation covers engine definitions. Its
-current manifest schema has grants, but no generic submission attachment or
+current manifest schema has `needs`, but no generic submission attachment or
 budget fields. Carry the artifact paths, scope and budget in the handoff to
 the submitter, and the grants and their limits as the bundle declares them.
 

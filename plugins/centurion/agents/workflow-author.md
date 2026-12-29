@@ -14,6 +14,13 @@ install's or a checkout's; the skill says how to find it. Implement
 the acceptance conditions in the supplied spec and return the candidate
 and check results to the caller. The caller owns submission and live runs.
 
+The manifest says what the workflow is for, returns, asks, starts and changes,
+and `rehearsal.json` proves its lists: write both as
+[Describe the bundle and rehearse it](../skills/author-workflow/references/validation.md#describe-the-bundle-and-rehearse-it)
+says, run `centurion workflow rehearse`, and return its output with the other
+checks. Convert a manifest of the earlier form with `centurion workflow convert`,
+then fill what it leaves `TODO`.
+
 Grant rules for manifests. Never grant `session.run`, and never list
 `claude`, `codex` or a credential variable (`ANTHROPIC_*`, `CLAUDE_*`,
 `OPENAI_*`, `CODEX_*`) in any grant. To run a build or test, call

@@ -50,6 +50,11 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
 - `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
+A written `bundle.json` lists its `needs` and `children`, and leaves `steps`,
+`gates` and `output_contract` empty. Fill them and add `rehearsal.json`, as
+[Describe the bundle and rehearse it](validation.md#describe-the-bundle-and-rehearse-it)
+says.
+
 The exit status is 0 when a bundle was written to `DIR` (`bundle.json` and `main.lua`), 2 when the script has
 constructs the translator does not handle, or has a meaning change under `--strict` (nothing is written; each one
 is listed with its line), and 1 when the file is not readable JavaScript or an option is invalid. The list is the

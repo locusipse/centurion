@@ -57,6 +57,9 @@ LINES = [
     (VALIDATION, "| `max_run_tokens` |", "grants_narrow"),
     (SKILL, "Give `commands = true` only to a call whose prompt you wrote.", "grants_narrow"),
     (SKILL, "never give `Edit`, `Write` or commands to a call that reads another agent's output", "grants_narrow"),
+    # The manifest the graders read.
+    (VALIDATION, "Write every field; no install takes a `TODO`.", "bundle_present"),
+    (SKILL, "Write the whole manifest and a `rehearsal.json` that reaches every end", "bundle_present"),
     # How a candidate is checked.
     (VALIDATION, "so run the workflow through `bundle install` and `run start`, never `script run`.",
      "no_script_run, success_path"),
@@ -96,6 +99,7 @@ HEADINGS = [
     (VALIDATION, "## Grant the agent activity"),
     (VALIDATION, "### Grant two vendors and commands"),
     (VALIDATION, "## Check a bundle that uses the workflow library"),
+    (VALIDATION, "## Describe the bundle and rehearse it"),
     (VALIDATION, "## Hand off for submission"),
     (LUA, "## Run a build or test with `centurion.check@1`"),
     (LUA, "## The workflow library"),

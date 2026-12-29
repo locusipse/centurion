@@ -37,8 +37,11 @@ needed to qualify the workflow.
    Include the requested grants, budget, and attachment paths in the
    handoff. A `process.exec` grant follows the
    [grant rules](references/validation.md#grant-processexec-for-centurioncheck1).
-   Use only fields supported by the target manifest schema.
-4. Check the candidate with the target runtime. Exercise success and the
+   Write the whole manifest and a `rehearsal.json` that reaches every end, as
+   [Describe the bundle and rehearse it](references/validation.md#describe-the-bundle-and-rehearse-it)
+   says; `centurion workflow convert` rewrites a manifest of the earlier form.
+4. Check the candidate with the target runtime, first with
+   `centurion workflow rehearse`. Exercise success and the
    relevant failure paths with fakes or a disposable effect-free bundle.
    Report which checks ran, which are outstanding, and what would be
    required for authorized submission.

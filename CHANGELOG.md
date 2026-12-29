@@ -14,6 +14,9 @@ What changed in each tagged release of this repository, newest first.
 - The library child bundles are `centurion-agent-call@4`, `@5` and `@6` (were 1, 2 and 3), and the examples have a new
   version each. `wf.parallel` calls `@5` and `@6`, so install them.
 - `wf.finish`'s `logs` and `wf.refusals()` are lists when they are empty.
+- Every shipped bundle has a full manifest and a `rehearsal.json`. A `rehearsal.json` may name, in `holds`, what a
+  parent would hold for a bundle that runs as its child. The review example no longer fails when there is nothing to
+  verify, and the author-workflow skill writes the new form and rehearses it.
 
 ## v0.4.0 (2026-12-28)
 

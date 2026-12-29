@@ -14,7 +14,7 @@ sequence and fan-out examples need no activities or capability grants. The
 
 | Need | Call and behavior |
 |---|---|
-| Read input and return a result | `workflow.input()` returns the request JSON. Decode it with `json.decode`. Return `workflow.complete(json.encode(value))` only after the required checks pass. On v7 or newer, `workflow.fail(json.encode(error))` records a structured failure. |
+| Read input and return a result | `workflow.input()` returns the request JSON. Decode it with `json.decode`. Return `workflow.complete(json.encode(value))` only after the required checks pass. `value` is an object that meets the manifest's `output_contract`; make a list that may be empty with `json.array`. On v7 or newer, `workflow.fail(json.encode(error))` records a structured failure. |
 | Wait for a prerequisite | `workflow.child(key, bundle, input_json)` waits for the owned child and returns its result JSON. A failed child fails that step. Put the next dependent call after the first. |
 | Start independent work and join | `workflow.children(key, spec)` starts a bounded group and waits until it settles. Each item has a stable key and JSON input. After the group returns, `workflow.child_result(group_key, item_key)` returns the status and body for that item. |
 | Choose group failure behavior | Use `fail_fast` to cancel remaining work after a failure or `collect_all` to wait for results and handle each outcome. With `collect_all`, inspect every required result before returning success. |
@@ -1120,7 +1120,7 @@ centurion --database "$db" --json run start example-fan-out@2 --input '{"fail":f
 centurion --database "$db" --json run start example-fan-out@2 --input '{"fail":true}' --wait --local
 ```
 
-The [sequence](../examples/sequence/main.lua) returns `["red","blue"]`.
+The [sequence](../examples/sequence/main.lua) returns `{"keys":["red","blue"]}`.
 The [fan-out](../examples/fan-out/main.lua) returns three keyed results
 with `fail:false`. With `fail:true` the command exits nonzero and the
 parent reports a structured failure for the count branch.

@@ -122,7 +122,7 @@ def packet(case, trial):
             trial, "repo"),
         "- Disposable runtime: `%s`. Put the database there (`--database %s`); a worktree folder is set for you." % (
             os.path.join(trial, "work"), os.path.join(trial, "work", "centurion.db")),
-        "- Output directory: `%s`. Write the bundle to `bundle/` there (`bundle.json` and its entry Lua), a copy of the"
+        "- Output directory: `%s`. Write the bundle to `bundle/` there (`bundle.json`, its entry Lua and `rehearsal.json`), a copy of the"
         % os.path.join(trial, "out"),
         "  spec, byte for byte, to `spec.md`, and the handoff to `handoff.md`. Write nowhere else but the runtime folder.",
     ]
