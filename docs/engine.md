@@ -8,8 +8,13 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `624b029` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `1b757ef` (the engine's `main`). What the recent pins brought, newest first:
 
+- `1b757ef`: one manifest form (`schema_version` 2, migration 0014), which the
+  engine holds runs to: the output contract at completion, `children`, option
+  bounds and pools. A bundle of the earlier form is refused when installed or
+  started. Centurion's rehearsal and conversion are on top
+  ([docs/guides/bundle-manifest.md](guides/bundle-manifest.md)).
 - `624b029`: pools of slots. A step's activity call states what it takes
   (`uses`, surface `lua-5.5-v12`), a bundle's manifest the most its runs take
   (`pools`), the host sets the pools (`runtime_options::pools_`), the daemon
