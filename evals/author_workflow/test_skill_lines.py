@@ -1,6 +1,7 @@
 """The skill, the agent and the validation reference still say what the graders rely on."""
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -40,14 +41,17 @@ class PluginFactsTest(unittest.TestCase):
         with open(os.path.join(grade.LIBRARY, "bundle.json"), encoding="utf-8") as handle:
             manifest = json.load(handle)
         self.assertTrue(manifest["name"].startswith(grade.LIBRARY_PREFIX))
-        self.assertEqual(manifest["version"], 2)
+        # The version `wf.parallel` starts is the one the library folder holds.
+        with open(os.path.join(cases.ROOT, "lua", "workflow.lua"), encoding="utf-8") as handle:
+            started = re.search(r'^wf\.CHILD_BUNDLE = "(.+)"$', handle.read(), re.M).group(1)
+        self.assertEqual("%s@%d" % (manifest["name"], manifest["version"]), started)
         for case in cases.all_cases():
             self.assertEqual(manifest["engine_version"], case.engine_version)
 
     def test_the_manifest_fields_the_graders_accept_are_those_the_shipped_bundles_use(self):
         fields = grade.known_manifest_fields()
         self.assertTrue({"schema_version", "name", "version", "entry", "lua_version", "engine_version",
-                         "input_contract", "authorized_principals", "grants"} <= fields)
+                         "input_contract", "authorized_principals", "needs", "steps"} <= fields)
 
     def test_the_translator_the_translation_case_names_is_shipped(self):
         self.assertTrue(os.path.isfile(grade.TRANSLATOR))

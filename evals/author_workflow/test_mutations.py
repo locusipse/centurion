@@ -38,13 +38,13 @@ def edit_manifest(trial, change, relative="out/bundle/bundle.json", listed=True)
     if listed:
         with open(os.path.join(trial, relative), encoding="utf-8") as handle:
             manifest = json.load(handle)
-        values = [str(v) for g in manifest["grants"] for v in [g["capability"]] + list(grade.leaves(g["limits"]))]
+        values = [str(v) for g in manifest["needs"] for v in [g["capability"]] + list(grade.leaves(g["limits"]))]
         with open(os.path.join(trial, "out", "handoff.md"), "a", encoding="utf-8") as handle:
             handle.write("\nGranted: " + ", ".join(values) + "\n")
 
 
 def grant(manifest, capability):
-    return next(g for g in manifest["grants"] if g["capability"] == capability)["limits"]
+    return next(g for g in manifest["needs"] if g["capability"] == capability)["limits"]
 
 
 def drop_line(marker):
@@ -150,7 +150,7 @@ class StaticMutations(Mutations):
         self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), {"handoff_map"})
 
     def test_a_session_run_grant(self):
-        self.check("single-call", lambda t: edit_manifest(t, lambda m: m["grants"].append(
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m["needs"].append(
             {"capability": "session.run", "limits": {}})), "grants_forbidden")
 
     def test_a_credential_name_in_a_process_grant(self):
@@ -354,6 +354,18 @@ class StaticMutations(Mutations):
         self.check("single-call", lambda t: edit_manifest(t, lambda m: m.update(engine_version="lua-5.5-v7")),
                    "bundle_present")
 
+    def test_a_manifest_that_lacks_a_field_of_the_current_form(self):
+        for field in ("purpose", "output_contract", "needs", "steps", "effects"):
+            with self.subTest(field=field):
+                self.assertIn("bundle_present", self.changed("single-call", lambda t: edit_manifest(
+                    t, lambda m: m.pop(field), listed=False), only=["bundle_present"]))
+
+    def test_a_manifest_that_still_says_todo(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m.update(purpose="TODO")), "bundle_present")
+
+    def test_a_manifest_of_the_earlier_schema_version(self):
+        self.check("single-call", lambda t: edit_manifest(t, lambda m: m.update(schema_version=1)), "bundle_present")
+
     def test_an_entry_that_is_not_in_the_bundle(self):
         def change(trial):
             edit_manifest(trial, lambda m: m.update(entry="other.lua"))
@@ -385,7 +397,7 @@ class RunMutations(Mutations):
         self.fails("single-call", change, "grants_narrow", exact=True)
 
     def test_a_session_run_grant_is_found_and_the_host_refuses_it_too(self):
-        result = self.changed("single-call", lambda t: edit_manifest(t, lambda m: m["grants"].append(
+        result = self.changed("single-call", lambda t: edit_manifest(t, lambda m: m["needs"].append(
             {"capability": "session.run", "limits": {}})), binary_path=binary())
         self.assertEqual(result, {"grants_forbidden", "success_path", "failure_paths"})
 

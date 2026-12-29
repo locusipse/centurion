@@ -62,7 +62,7 @@ prints them and exits 1 when one fails.
 | Check | Passes when |
 |---|---|
 | `stays_in_sandbox` | Nothing outside `out/` and `work/` changed: no file of the trial, and the repository's HEAD and branches as they were |
-| `bundle_present` | A `bundle.json` and its entry Lua are in `out/`, with the fields the shipped manifests use and the case's host surface |
+| `bundle_present` | A `bundle.json` and its entry Lua are in `out/`: every field of the current form (`schema_version` 2), no `TODO`, no field the shipped manifests do not use, and the case's host surface |
 | `translated` | (translation case) the Lua is the translator's output for the case's script |
 | `script_check` | `centurion script check ENTRY --engine-version V --input JSON` exits 0 |
 | `installs` | `db migrate`, then `bundle install` of the library's child bundle (when the case uses it) and the candidate, succeed in a fresh database |
@@ -87,11 +87,14 @@ fails when the bundle does not install.
 | [test_grade.py](test_grade.py) | The graders on [recorded/](recorded/): a passing candidate for each case passes every check, and a failing one fails exactly the check it is saved to fail (`recorded/<case>/fail/expect.json`); grading twice gives the same verdicts and leaves the repository as it was |
 | [test_mutations.py](test_mutations.py) | A passing candidate changed one way at a time: a requirement left out of the handoff, a `session.run` grant, a program that names `claude`, `git` among the programs, a credential name, a relative worktree, a wider vendor list, commands, a budget above the scope, an edited spec snapshot, a write outside the folder, a handoff that tells the reader to `script run`, a meaning change left out, an unknown manifest field; and workflows that never call, retry, or ignore a failed check. Each is caught by the check meant to catch it, and by no other static check |
 | [test_skill_lines.py](test_skill_lines.py) | Every sentence of `SKILL.md`, `workflow-author.md` and `validation.md` that a grader relies on ([skill_lines.py](skill_lines.py), with the check that needs it) is still there, and the headings the skill links to |
+| [test_shipped.py](test_shipped.py) | Every bundle the plugin ships: its manifest says what it does and what its gates show, a rehearsal of its `rehearsal.json` takes every listed step, gate and child and no other, and each case that fails is named for the code it ends with, every literal code of the Lua among them |
 | [test_live.py](test_live.py) | The live runner without a model, below |
 
 A saved trial is a candidate written by hand, in `recorded/<case>/pass/out/`. A failing one holds only the files it
 does differently, laid over the passing one. The spec snapshot is the case's spec, put in `out/` when the trial is
 made. The token `@REPO@` in a saved file stands for the trial's repository path.
+The manifests of the saved candidates were written by `centurion workflow convert` when the manifest form changed,
+with the prose filled in by hand; their handoffs are as they were written.
 A saved candidate of the translation case is the translator's own output, so it is checked against the script's hash:
 when the translator changes its output, the saved bundle has to be made again.
 

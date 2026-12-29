@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "apply-and-test",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
@@ -10,17 +10,19 @@
     "additional_properties": false,
     "required": {}
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
         "repository": "@REPO@",
         "vendors": ["claude"],
-        "models": {"claude": ["haiku"]},
-        "efforts": {"claude": ["low"]},
+        "models": {
+          "claude": ["haiku"]
+        },
+        "efforts": {
+          "claude": ["low"]
+        },
         "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
         "max_budget_usd": 1,
         "max_deadline_ms": 300000
@@ -29,11 +31,49 @@
     {
       "capability": "process.exec",
       "limits": {
-        "worktree": {"root_run": true, "repository": "@REPO@"},
+        "worktree": {
+          "root_run": true,
+          "repository": "@REPO@"
+        },
         "programs": ["/usr/bin/make"],
         "max_deadline_ms": 300000,
         "max_output_bytes": 1048576
       }
     }
-  ]
+  ],
+  "purpose": "Carries out TASK.md with one Claude call, then runs make test in the run's own worktree.",
+  "requires": ["the repository in needs holds TASK.md and a `make test` target"],
+  "output_contract": {
+    "required": {
+      "result": {
+        "type": "object",
+        "fields": {
+          "required": {
+            "passed": "boolean"
+          }
+        }
+      },
+      "logs": "array"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-1.agent",
+      "kind": "model turn",
+      "repeats": "each time"
+    },
+    {
+      "id": "tests",
+      "kind": "command"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": ["files of the run's own worktree"],
+    "never": ["commit or push"]
+  },
+  "slots": []
 }
