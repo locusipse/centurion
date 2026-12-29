@@ -8,8 +8,11 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `5bed6bf` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `67506f9` (the engine's `main`). What the recent pins brought, newest first:
 
+- `67506f9`: a command sends nothing to a daemon that serves another database
+  schema, or says none; a start's request key is made once, so a lost answer
+  starts nothing twice.
 - `5bed6bf`: a program that brings a migration migrates nothing while another
   process's daemon serves the database, and says to stop it; a held start whose
   admission the grant policy refuses answers `still_held`.
