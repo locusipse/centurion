@@ -43,7 +43,7 @@ class TranslationTest(unittest.TestCase):
         self.assertNotIn("setmetatable", main)  # not available in a bundle
         manifest = json.loads(result["files"]["bundle.json"])
         self.assertEqual(manifest["name"], "example-review-js")
-        limits = manifest["grants"][0]["limits"]
+        limits = manifest["needs"][0]["limits"]
         self.assertEqual(sorted(limits), ["efforts", "max_budget_usd", "max_deadline_ms", "models", "repository",
                                           "tools", "vendors"])
         self.assertEqual(limits["vendors"], ["claude"])
@@ -68,7 +68,7 @@ class TranslationTest(unittest.TestCase):
         self.assertIn("for _i", main)
         self.assertIn("wf.log(", main)
         manifest = json.loads(result["files"]["bundle.json"])
-        self.assertEqual(manifest["grants"][0]["limits"]["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
+        self.assertEqual(manifest["needs"][0]["limits"]["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
 
     def test_unsupported_constructs_are_named_and_no_bundle_is_written(self):
         result = js2lua.translate(fixture("unsupported"), "unsupported-js", 1, "/abs/repo")
@@ -277,7 +277,7 @@ class MeaningTest(unittest.TestCase):
         self.assertIn('model = "sonnet"', main)
         self.assertIn('effort = "medium"', main)
         self.assertIn("default_model:sonnet", main.split("local wf = ")[0])
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual((limits["models"], limits["efforts"]), ({"claude": ["sonnet"]}, {"claude": ["medium"]}))
 
     def test_a_call_with_no_options_takes_the_defaults_too(self):
@@ -777,7 +777,7 @@ class VendorTest(unittest.TestCase):
 
     def limits(self, result):
         self.assertTrue(result["ok"], result)
-        return json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        return json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
 
     def test_a_literal_codex_vendor_is_carried_and_keys_the_grant_by_vendor(self):
         result = js2lua.translate(fixture("vendors"), None, 1, "/abs/repo", command_prefixes=[["make", "test"]])
@@ -909,7 +909,7 @@ class VendorTest(unittest.TestCase):
             self.assertEqual(js2lua.main([script, "--command-prefix", "make test", "--command-prefix", "make test",
                                           "--default-vendor", "claude", "--repository", "/abs/repo", "--out", out]),
                              0)
-            limits = json.loads((Path(out) / "bundle.json").read_text())["grants"][0]["limits"]
+            limits = json.loads((Path(out) / "bundle.json").read_text())["needs"][0]["limits"]
             self.assertEqual(limits["commands"]["claude"], {"prefixes": [["make", "test"]]})  # repeats collapse
 
 
@@ -992,7 +992,7 @@ class ImplicitToolsTest(unittest.TestCase):
         result = translate_probe(probe("return note\n", options=self.NO_TOOLS))
         self.assertTrue(result["ok"], result)
         self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}', result["files"]["main.lua"])
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertNotIn("commands", limits)
         self.assertEqual(names_of(result["meaning_changes"]), {"implicit_tools", "run_cost_ceiling", "refusals_not_fatal"})
@@ -1003,7 +1003,7 @@ class ImplicitToolsTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertIn('{model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob", "Edit", "Write"}, commands = true, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"}',
                       result["files"]["main.lua"])
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"], ["git", "diff"]]}})
 
     def test_a_call_that_carries_another_agents_output_keeps_the_read_only_set(self):
@@ -1049,7 +1049,7 @@ class ImplicitToolsTest(unittest.TestCase):
     def test_a_codex_call_without_tools_runs_workspace_write(self):
         result = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
                                                                  "effort: 'high' }"))
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["commands"], {"codex": {"any_in_sandbox": True}})
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         with_prefix = translate_probe(probe("return note\n", options="{ vendor: 'codex', model: 'gpt-6.2-astra', "
@@ -1064,7 +1064,7 @@ class ImplicitToolsTest(unittest.TestCase):
     def test_no_script_text_widens_the_grant(self):
         result = translate_probe(fixture("hostile-grant"), command_prefixes=[["make", "test"]])
         self.assertTrue(result["ok"], result)
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])
         self.assertEqual(limits["commands"], {"claude": {"prefixes": [["make", "test"]]}})
         self.assertEqual(sorted(limits), ["commands", "efforts", "max_budget_usd", "max_deadline_ms", "models",
@@ -1074,7 +1074,7 @@ class ImplicitToolsTest(unittest.TestCase):
         self.assertIn('Act on this: " .. js_str(first)), {model = "haiku", effort = "low", tools = {"Read", "Grep", "Glob"}, max_budget_usd = 5, deadline_ms = 1500000, on_refusal = "return"})', main)
         # Without a prefix nothing in the script gives a command.
         bare = translate_probe(fixture("hostile-grant"))
-        self.assertNotIn("commands", json.loads(bare["files"]["bundle.json"])["grants"][0]["limits"])
+        self.assertNotIn("commands", json.loads(bare["files"]["bundle.json"])["needs"][0]["limits"])
         self.assertNotIn("commands = true", bare["files"]["main.lua"])
         # Options that would widen the grant are refused, not carried.
         for options, construct in (("{ model: 'haiku', effort: 'low', commands: true }", "agent_option:commands"),
@@ -1104,7 +1104,7 @@ class FanOutTest(unittest.TestCase):
         child = result["children"]["fan-out-js-fn-review-file"]
         manifest = json.loads(child["bundle.json"])
         self.assertEqual(manifest["name"], "fan-out-js-fn-review-file")
-        self.assertNotIn("grants", manifest)  # it holds the parent's agent.run grant, narrowed to it
+        self.assertEqual(manifest["needs"], [])  # it holds the parent's agent.run grant, narrowed to it
         body = child["main.lua"]
         self.assertIn("local args = js_input.args", body)
         self.assertIn("return reviewFile(js_input.params.a1, js_input.params.a2)", body)
@@ -1119,7 +1119,7 @@ class FanOutTest(unittest.TestCase):
                 "tools: ['Edit'] }) }\n"
                 "const r = await parallel(['a', 'b'].map(x => () => build(x)))\nreturn r\n")
         result = translate_script(body)
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["models"], {"claude": ["sonnet"]})
         self.assertEqual(limits["efforts"], {"claude": ["high"]})
         self.assertEqual(limits["tools"], ["Edit"])
@@ -1186,7 +1186,7 @@ class FanOutTest(unittest.TestCase):
         self.assertIn("P = \"Check\"", child)
         self.assertIn("label = function(x)", child)
         self.assertIn("return js_child_finish(js_ok, js_value)", child)
-        grant = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        grant = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(grant["tools"], ["Edit", "Glob", "Grep", "Read", "Write"])  # the calls name no tools
 
     def test_a_thunk_that_reads_or_changes_what_a_child_cannot_share_is_reported(self):
@@ -1306,11 +1306,11 @@ class IsolationTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertIn('isolation = "worktree"', result["files"]["main.lua"])
         self.assertIn("isolated_worktree", names_of(result["meaning_changes"]))
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["isolated_worktrees"], js2lua.DEFAULT_ISOLATED_WORKTREES)
         bounded = js2lua.translate("const r = await agent('Edit it', " + self.CALL + ")\nreturn r\n", "probe-js", 1,
                                    "/abs/repo", "haiku", "low", isolated_worktrees=3)
-        self.assertEqual(json.loads(bounded["files"]["bundle.json"])["grants"][0]["limits"]["isolated_worktrees"], 3)
+        self.assertEqual(json.loads(bounded["files"]["bundle.json"])["needs"][0]["limits"]["isolated_worktrees"], 3)
 
     def test_an_isolated_call_is_never_followed_by_a_take(self):
         # Claude Code hands back the worktree and merges nothing, so the translation takes nothing either: the kept work
@@ -1321,13 +1321,13 @@ class IsolationTest(unittest.TestCase):
             result = translate_script(source)
             self.assertTrue(result["ok"], result)
             self.assertNotIn("take", result["files"]["main.lua"])
-            grants = json.loads(result["files"]["bundle.json"])["grants"]
+            grants = json.loads(result["files"]["bundle.json"])["needs"]
             self.assertEqual([grant["capability"] for grant in grants].count("workspace.take"), 0, grants)
 
     def test_a_script_without_isolation_keeps_a_version_2_grant(self):
         result = translate_script("const r = await agent('Edit it', { model: 'haiku', effort: 'low', tools: ['Edit'] })\n"
                                   "return r\n")
-        self.assertNotIn("isolated_worktrees", json.loads(result["files"]["bundle.json"])["grants"][0]["limits"])
+        self.assertNotIn("isolated_worktrees", json.loads(result["files"]["bundle.json"])["needs"][0]["limits"])
 
     def test_an_isolated_writer_in_parallel_is_no_parallel_write(self):
         isolated = translate_script("const r = await parallel([() => agent('a', " + self.CALL + "), () => agent('b', "
@@ -1342,7 +1342,7 @@ class IsolationTest(unittest.TestCase):
                                   "const r = await parallel([() => look('a')])\nreturn r\n")
         self.assertTrue(helper["ok"], helper)
         self.assertNotIn("parallel_write", names_of(helper["meaning_changes"]))
-        self.assertIn("isolated_worktrees", json.loads(helper["files"]["bundle.json"])["grants"][0]["limits"])
+        self.assertIn("isolated_worktrees", json.loads(helper["files"]["bundle.json"])["needs"][0]["limits"])
 
     def test_an_isolation_other_than_a_literal_worktree_is_refused(self):
         for value in ("'branch'", "args.mode"):
@@ -1367,7 +1367,7 @@ class DynamicOptionsTest(unittest.TestCase):
     def test_the_fixture_translates_and_its_grant_is_the_union_of_every_option_set(self):
         result = js2lua.translate(fixture("dynamic-options"), None, 1, "/abs/repo", "haiku", "low")
         self.assertTrue(result["ok"], result)
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["models"], {"claude": ["haiku", "sonnet"]})
         self.assertEqual(limits["efforts"], {"claude": ["high", "low", "medium"]})
         self.assertEqual(limits["tools"], ["Grep", "Read"])  # every option set names its tools: no default is added
@@ -1437,7 +1437,7 @@ class DynamicOptionsTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         # The helper's prompt can carry another agent's output, so its call keeps the read-only set.
         self.assertIn("implicit_tools_tainted", names_of(result["meaning_changes"]))
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["tools"], ["Glob", "Grep", "Read"])
 
     def test_bash_in_options_built_elsewhere_is_replaced_by_the_command_grant(self):
@@ -1576,10 +1576,10 @@ class ReadDirTest(unittest.TestCase):
             result = js2lua.translate(fixture("read-dir"), None, 1, "/abs/repo",
                                       read_dirs=[str(first.resolve()), str(second.resolve())])
             self.assertTrue(result["ok"], result)
-            limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+            limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
             self.assertEqual(limits["read_dirs"], [str(first.resolve()), str(second.resolve())])
         without = js2lua.translate(fixture("read-dir"), None, 1, "/abs/repo")
-        self.assertNotIn("read_dirs", json.loads(without["files"]["bundle.json"])["grants"][0]["limits"])
+        self.assertNotIn("read_dirs", json.loads(without["files"]["bundle.json"])["needs"][0]["limits"])
 
     def test_a_codex_call_can_have_them(self):
         """The host bounds a Codex call by a permission profile that lists the directories, so the grant carries them
@@ -1588,7 +1588,7 @@ class ReadDirTest(unittest.TestCase):
                                   "tools: ['Read'] })\nreturn a\n", read_dirs=["/abs/reference"])
         self.assertTrue(result["ok"], result)
         self.assertNotIn("read_dirs_codex", names_of(result["problems"]))
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["vendors"], ["codex"])
         self.assertEqual(limits["read_dirs"], ["/abs/reference"])
 
@@ -1612,7 +1612,7 @@ class ReadDirTest(unittest.TestCase):
             out = Path(root) / "bundle"
             self.assertEqual(js2lua.main([script, "--repository", str(repo.resolve()), "--read-dir", str(reference),
                                           "--out", str(out)]), 0)
-            limits = json.loads((out / "bundle.json").read_text())["grants"][0]["limits"]
+            limits = json.loads((out / "bundle.json").read_text())["needs"][0]["limits"]
             self.assertEqual(limits["read_dirs"], [str(reference.resolve())])
 
 
@@ -1631,14 +1631,14 @@ class CallCapTest(unittest.TestCase):
         self.assertIn("max_budget_usd = 0.25", second)
         self.assertIn("deadline_ms = 60000", second)
         self.assertNotIn("max_budget_usd = 3", second)
-        limits = json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        limits = json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
         self.assertEqual(limits["max_budget_usd"], 3)
         self.assertEqual(limits["max_deadline_ms"], 1500000)
 
     def test_the_cap_is_never_above_the_grants_greatest(self):
         result = js2lua.translate(fixture("caps"), None, 1, "/abs/repo", max_run_usd=50)
         self.assertIn("max_budget_usd = 20,", result["files"]["main.lua"])
-        self.assertEqual(json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]["max_budget_usd"], 20)
+        self.assertEqual(json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]["max_budget_usd"], 20)
 
     def test_a_codex_call_gets_the_deadline_and_no_budget(self):
         main = main_of("const a = await agent('x', { vendor: 'codex', model: 'gpt-6.2-astra', effort: 'high', "
@@ -2126,7 +2126,7 @@ class AllowModelTest(unittest.TestCase):
 
     def limits(self, result):
         self.assertTrue(result["ok"], result)
-        return json.loads(result["files"]["bundle.json"])["grants"][0]["limits"]
+        return json.loads(result["files"]["bundle.json"])["needs"][0]["limits"]
 
     def test_an_allowed_model_joins_the_grant_of_its_vendor_only(self):
         result = js2lua.translate(fixture("vendors"), None, 1, "/abs/repo", command_prefixes=[["make", "test"]],
@@ -2494,7 +2494,7 @@ class RunTest(unittest.TestCase):
             self.assertLess(meaning, started)
             self.assertLess(started, settled)
             self.assertEqual(lines[started].split()[1], lines[settled].split()[0])
-            for name in ("centurion-agent-call@2", "pipeline-js-pipe-1@1", "pipeline-js@1"):
+            for name in ("centurion-agent-call@5", "pipeline-js-pipe-1@1", "pipeline-js@1"):
                 self.assertTrue(any(line.startswith("installed " + name) for line in lines), name)
             outcome = json.loads(lines[settled + 1][len("  result: "):])
             self.assertEqual(len(outcome["result"]["results"]), 9)
@@ -2610,11 +2610,11 @@ class RunTest(unittest.TestCase):
     def test_the_grant_shown_before_a_run_names_what_a_codex_call_reads(self):
         """A grant that names Codex is followed by the tool folders every Codex call can read, the host's own list."""
         grants = [{"capability": "agent.run", "limits": {"vendors": ["claude", "codex"]}}]
-        note = js2lua.codex_grant_note({"grants": grants})
+        note = js2lua.codex_grant_note({"needs": grants})
         for directory in js2lua.CODEX_TOOL_DIRECTORIES:
             self.assertIn(directory, note)
         self.assertIn("git directory", note)
-        self.assertIsNone(js2lua.codex_grant_note({"grants": [{"capability": "agent.run", "limits": {"vendors": ["claude"]}}]}))
+        self.assertIsNone(js2lua.codex_grant_note({"needs": [{"capability": "agent.run", "limits": {"vendors": ["claude"]}}]}))
         self.assertIsNone(js2lua.codex_grant_note({}))
         # The host's constant is the same list, in the same order.
         header = (REPO / "src" / "capabilities" / "agent_contract.cppm").read_text()
@@ -2787,7 +2787,7 @@ class RunTest(unittest.TestCase):
             # An activity failure inside `try`: the same bundle under a grant whose model the call does not name.
             manifest = json.loads((out / "bundle.json").read_text())
             manifest["name"] = "try-catch-refused-js"
-            manifest["grants"][0]["limits"]["models"] = {"claude": ["sonnet"]}
+            manifest["needs"][0]["limits"]["models"] = {"claude": ["sonnet"]}
             (out / "bundle.json").write_text(json.dumps(manifest, indent=2) + "\n")
             self.assertEqual(self.centurion(database, "bundle", "install", str(out), **env).returncode, 0)
             error = failure(start("activity", "try-catch-refused-js"))
