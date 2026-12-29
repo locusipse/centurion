@@ -16,8 +16,12 @@ namespace centurion::host::rehearsal {
 /// The file of a bundle's cases, beside its manifest.
 export inline constexpr std::string_view script_file = "rehearsal.json";
 
-// Whether the listed id or name @p listed stands for the key @p taken: `*` matches any characters, and an entry that
-// repeats also stands for its numbered keys.
+/// Whether a listed id or name stands for a taken key: `*` matches any characters, and an entry that repeats also
+/// stands for its numbered keys.
+/// @param listed The id or name as the manifest writes it.
+/// @param repeats Whether the entry has `repeats`.
+/// @param taken The key, or gate name, that a case took.
+/// @return Whether it does.
 auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool;
 
 /// The kinds of step a rehearsal tells apart.
