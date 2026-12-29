@@ -552,6 +552,13 @@ return workflow.complete(workflow.activity("task", "centurion.session_run@1", pl
                           R"("needs":[{"capability":"session.run","limits":{}}])");
     refused = "no authored grants";
   }
+  SECTION("an earlier manifest is refused with the command that converts it") {
+    auto&      manifest_text = candidate.bundles_.front().manifest_;
+    auto const at            = manifest_text.find(R"("schema_version": 2)");
+    REQUIRE(at != std::string::npos);
+    manifest_text.replace(at, std::string_view{R"("schema_version": 2)"}.size(), R"("schema_version": 1)");
+    refused = "centurion workflow convert";
+  }
   SECTION("a slot for a definition outside the frozen inventory is refused") {
     preflight.slots_[0].source_sha256_ = centurion::engine::crypto::sha256_hex("another definition");
     refused                            = "frozen definitions and replay records";
