@@ -4892,3 +4892,100 @@ TEST_CASE("delivery install is an unknown command", "[centurion]") {
   CHECK(ran.err_.contains("error:"));
   CHECK(ran.err_.contains("install"));
 }
+
+namespace {
+
+struct prompted {
+  std::optional<std::string> types_;
+  int                        asked_{0};
+  std::string                question_;
+
+  explicit prompted(std::optional<std::string> types) : types_(std::move(types)) {
+    app::set_approval_prompt([this](std::ostream&, std::string_view question) {
+      ++asked_;
+      question_ = question;
+      return types_;
+    });
+  }
+  prompted(prompted const&)                    = delete;
+  auto operator=(prompted const&) -> prompted& = delete;
+  ~prompted() {
+    app::set_approval_prompt({});
+  }
+};
+
+auto file_text(std::filesystem::path const& file) -> std::string {
+  auto in = std::ifstream{file, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+} // namespace
+
+TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes admits it", "[centurion][grant_list]") {
+  auto       bench = agent_bench{};
+  auto const home  = environment_variable{"CENTURION_HOME", (bench.space_.path_ / "home").string()};
+  std::filesystem::create_directories(bench.space_.path_ / "home");
+  auto const config = bench.space_.path_ / "home" / "config.toml";
+  // The check reads the home it was built with.
+  bench.base_ = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
+  bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+  bench.install();
+
+  auto const began = bench.start("reads", R"({"prompt":"x"})");
+  auto const held  = parsed(began);
+  // What to type is said where the run was started.
+  CHECK(began.err_.contains(std::format("run {} waits for your approval before its first step: centurion gate approve {}\n",
+                                        text_field(held, "/id"), text_field(held, "/id"))));
+  CHECK(text_field(held, "/status") == "waiting_user");
+  auto const run    = text_field(held, "/id");
+  auto const listed = bench.cli({"--json", "gate", "list", run});
+  auto const gates  = parsed(listed);
+  CHECK(text_field(gates, "/gates/0/key") == "start.grants");
+  CHECK(text_field(gates, "/gates/0/name") == "grants");
+  CHECK(text_field(gates, "/gates/0/status") == "pending");
+  auto const gate = text_field(gates, "/gates/0/interaction_id");
+  CHECK(bench.cli({"interaction", "answer", gate, "yes", "--key", "i-1"}).code_ != 0);
+
+  {
+    auto const nobody  = prompted{std::nullopt};
+    auto const refused = bench.cli({"gate", "approve", gate, "--local"});
+    CHECK(refused.code_ != 0);
+    CHECK(refused.err_.contains("centurion gate approve " + gate));
+    CHECK(refused.err_.contains("Nothing was approved"));
+  }
+  {
+    auto const almost  = prompted{std::string{"y"}};
+    auto const refused = bench.cli({"gate", "approve", run, "--local"});
+    CHECK(refused.code_ != 0);
+    CHECK(almost.asked_ == 1);
+    CHECK(almost.question_.contains("  to work in the folder  " + bench.repository_.string() + "\n"));
+  }
+  CHECK_FALSE(std::filesystem::exists(config));
+  {
+    auto const yes      = prompted{std::string{"yes"}};
+    auto const approved = bench.cli({"gate", "approve", gate, "--local"});
+    INFO(approved.out_ << approved.err_);
+    CHECK(approved.code_ == 0);
+  }
+  CHECK(file_text(config).contains("[grant_folder.\"repo\"]\n"));
+  CHECK(text_field(parsed(settle(bench, run)), "/status") == "completed");
+  CHECK(text_field(parsed(bench.start("reads", R"({"prompt":"y"})")), "/status") == "completed");
+
+  auto const shown = bench.cli({"grant", "list"});
+  CHECK(shown.out_.contains(bench.repository_.string()));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("format":"centurion.grants.v1")"));
+  CHECK(bench.cli({"grant", "remove", "nothing"}).err_.contains("no approval is named nothing; see centurion grant list"));
+  CHECK(bench.cli({"grant", "remove", "repo"}).code_ == 0);
+  CHECK(bench.cli({"grant", "list"}).out_.empty());
+
+  auto const nobody = prompted{std::nullopt};
+  auto const third  = parsed(bench.start("reads", R"({"prompt":"z"})"));
+  CHECK(text_field(third, "/status") == "waiting_user");
+  auto const last     = text_field(third, "/id");
+  auto const rejected = bench.cli({"gate", "reject", last, "--reason", "no", "--local"});
+  INFO(rejected.out_ << rejected.err_);
+  CHECK(rejected.code_ == 0);
+  CHECK(nobody.asked_ == 0);
+  CHECK(bench.cli({"--json", "run", "show", last}).out_.contains("grant_refused"));
+}

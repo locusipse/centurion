@@ -45,6 +45,9 @@ command gate answer
 command gate approve
 command gate list
 command gate reject
+command grant
+command grant list
+command grant remove
 command interaction
 command interaction answer
 command interaction list

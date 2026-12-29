@@ -4,6 +4,7 @@ module centurion.host;
 
 import std;
 import centurion.capability;
+import centurion.config;
 import centurion.engine.async;
 import centurion.engine.crypto;
 import centurion.engine.extension;
@@ -13,6 +14,7 @@ import centurion.capabilities.agent_capability;
 import centurion.capabilities.agent_contract;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
+import centurion.host.grant_list;
 import centurion.host.recording;
 import centurion.host.workflow_folders;
 import centurion.host.replay;
@@ -375,6 +377,9 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
           engine::runtime::lua_module{.name_   = std::string{eval_module},
                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
   options.convert_command_ = std::string{workflow_folders::convert_command};
+  // A start whose bundle needs a folder or program that is not listed waits for a person. Every runtime built here holds
+  // such a start; one that runs a person's evals clears the check.
+  options.start_check_ = grant_list::start_check(config::home() / config::file_name, *store.file_, store.identity_);
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`
   // has no capability in a runtime of this kind: only the session workflow's own runtime grants it.
   capability::install(options,

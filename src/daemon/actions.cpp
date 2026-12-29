@@ -19,6 +19,8 @@ import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.wire;
+import centurion.config;
+import centurion.host.grant_list;
 import centurion.store;
 
 namespace centurion::daemon {
@@ -273,6 +275,11 @@ public:
   }
 };
 
+/// A workflow's gate waits on a question; the question a held start waits with is an approval the engine asks.
+auto may_be_gate(pending_interaction const& item) -> bool {
+  return item.type_ == "question" || (item.type_ == "approval" && item.prompt_ == host::grant_list::gate_prompt);
+}
+
 /// The gates Centurion's store records, found for the interactions the engine says are pending.
 class gate_book {
   lineage                                                             _lineage;
@@ -290,7 +297,7 @@ public:
   /// The gate a pending interaction is, or none: a question of the run that opened the gate whose prompt is exactly the
   /// gate's reference.
   auto find(pending_interaction const& item) -> std::expected<std::optional<store::stored_gate>, wire::failure> {
-    if (item.type_ != "question") {
+    if (!may_be_gate(item)) {
       return std::optional<store::stored_gate>{};
     }
     auto root = _lineage.root_of(item.run_id_);
@@ -583,6 +590,39 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     return not_granted(*caller, grant.empty() ? std::string_view{"gate.answer"} : std::string_view{grant});
   }
 
+  // The question a held start waits with is answered by settling the start; an approval of it first writes the list.
+  auto const start   = picked->retry_ ? earlier && earlier->record_key_.contains(std::format("/{}/", host::grant_list::gate_key))
+                                      : picked->key_ == host::grant_list::gate_key;
+  auto       held_id = std::string{};
+  auto       granted = std::vector<host::grant_list::item>{};
+  auto const list    = config::home() / config::file_name;
+  if (start) {
+    if (who.bundle_) {
+      return refusal(wire::status::invalid, "a held start is answered by a person, never by a workflow", "approval_needs_person");
+    }
+    held_id = picked->retry_ ? earlier->run_id_ : picked->run_id_;
+    if (!picked->retry_) {
+      auto const hold = on.held_start(held_id);
+      if (!hold) {
+        return std::unexpected(hold.error());
+      }
+      if (!*hold || (**hold).interaction_ != picked->interaction_) {
+        return refusal(wire::status::invalid, "this gate is not the question of a held start", "not_a_gate");
+      }
+      if (**decision == "approve") {
+        auto const shown = store::get_gate(target, picked->root_, picked->run_id_, picked->key_);
+        if (!shown) {
+          return store_refusal(shown.error());
+        }
+        auto needed = host::grant_list::approvable(*shown ? (**shown).content_.summary_ : "", (**hold).grants_, list);
+        if (!needed) {
+          return refusal(wire::status::conflict, std::format("the answer was not taken: {}", needed.error()), "question_stale");
+        }
+        granted = std::move(*needed);
+      }
+    }
+  }
+
   // What the record holds: an approval's decision and reason; a question's chosen word, or `answer` and the text.
   auto const free_text  = question && picked->choices_.empty();
   auto const recorded   = !question ? **decision : free_text || picked->retry_ ? std::string{store::question_marker} : **answer;
@@ -628,10 +668,38 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
 
   // A delegated actor answers in the person's request ledger, so its key there is its own answer's id.
   auto const ledger_key = caller->acts_for_ ? answer_id : *key;
-  auto       done       = on.answer(picked->interaction_,
-                                    question ? question_json(**answer, picked->interaction_, answer_id)
-                                             : answer_json(**decision, picked->interaction_, answer_id),
-                                    ledger_key);
+  auto const deliver    = [&]() -> std::expected<std::string, wire::failure> {
+    if (!start) {
+      return on.answer(picked->interaction_,
+                       question ? question_json(**answer, picked->interaction_, answer_id)
+                                : answer_json(**decision, picked->interaction_, answer_id),
+                       ledger_key);
+    }
+    // The list first: a process that ends between the two leaves the question open with the lines in the file, and the
+    // same approval then only admits.
+    if (auto added = host::grant_list::add(list, granted, on.list_wait()); !added) {
+      return refusal(wire::status::unavailable,
+                     std::format("the answer was not taken: {}. Nothing was approved and the question stays open", added.error()),
+                     "list_not_written");
+    }
+    if (auto settled = on.settle_start(held_id, **decision == "approve", ledger_key); !settled) {
+      // Whatever the engine's words say, a run whose hold still stands has not ended.
+      auto failure = std::move(settled.error());
+      if (auto const hold = on.held_start(held_id); hold && *hold && (**hold).waiting_) {
+        failure.message_ =
+            std::format("the run was not admitted: {}. The run has not ended and the question stays open", failure.message_);
+        failure.details_json_ = R"({"reason":"still_held"})";
+      }
+      return std::unexpected(std::move(failure));
+    }
+    auto out = json::writer{};
+    out.begin_object().key("id").value(std::string_view{picked->interaction_});
+    out.key("run_id").value(std::string_view{held_id});
+    out.key("outcome").value("answered").key("replayed").value(picked->retry_).key("released").value(true);
+    out.end_object();
+    return finished(out);
+  };
+  auto done = deliver();
   if (!done) {
     auto failure = std::move(done.error());
     if (!root.empty()) {
@@ -1495,6 +1563,68 @@ public:
   }
 };
 
+/// The serving runtimes, by the database each serves: a held start is settled by a runtime, which a consumer operation's
+/// context does not offer. A mutation's handler runs on that runtime's scheduler thread.
+struct serving_runtimes {
+  std::mutex                                                    mutex_;
+  std::map<std::string, engine::runtime::runtime*, std::less<>> by_database_;
+
+  static auto instance() -> serving_runtimes& {
+    static auto all = serving_runtimes{};
+    return all;
+  }
+
+  auto of(std::string const& database) -> engine::runtime::runtime* {
+    auto const lock  = std::scoped_lock{mutex_};
+    auto const found = by_database_.find(database);
+    return found == by_database_.end() ? nullptr : found->second;
+  }
+};
+
+/// The engine's refusal to settle a held start, as the protocol's failure.
+auto settle_failure(engine::runtime::error const& failed) -> wire::failure {
+  auto const text = std::string{failed.message()};
+  auto const cut  = text.find('\n');
+  using enum engine::runtime::error_code;
+  auto const status = failed.code() == not_found ? wire::status::not_found
+                      : failed.code() == invalid ? wire::status::invalid
+                      : failed.code() == store   ? wire::status::unavailable
+                                                 : wire::status::conflict;
+  if (cut == std::string::npos) {
+    return wire::failure{.code_ = status, .message_ = text, .details_json_ = "{}"};
+  }
+  return wire::failure{.code_         = status,
+                       .message_      = text.substr(cut + 1),
+                       .details_json_ = std::format(R"({{"reason":"{}"}})", text.substr(0, cut))};
+}
+
+auto held_in(engine::store::workflow_repository const& workflows, std::string_view run_id)
+    -> std::expected<std::optional<held_run>, wire::failure> {
+  auto const hold = workflows.start_hold_of(run_id);
+  if (!hold) {
+    return refusal(wire::status::internal, std::string{hold.error().message()});
+  }
+  if (!*hold) {
+    return std::optional<held_run>{};
+  }
+  auto grants = workflows.grants(run_id);
+  if (!grants) {
+    return refusal(wire::status::internal, std::string{grants.error().message()});
+  }
+  return std::optional{held_run{.interaction_ = (**hold).interaction_id_,
+                                .waiting_     = (**hold).state_ == engine::store::start_hold_state::held,
+                                .grants_      = std::move(*grants)}};
+}
+
+auto settle_in(engine::runtime::runtime& host, std::string_view principal, std::string_view run_id, bool admit,
+               std::string_view request_key) -> std::expected<void, wire::failure> {
+  auto const decision = admit ? engine::store::start_decision::admit : engine::store::start_decision::refuse;
+  if (auto settled = host.settle_start(run_id, decision, principal, request_key); !settled) {
+    return std::unexpected(settle_failure(settled.error()));
+  }
+  return {};
+}
+
 /// The engine database as a consumer operation reads it, or null when it cannot be opened.
 auto open_engine_database(std::filesystem::path const& database) -> std::unique_ptr<engine::store::database> {
   auto opened = engine::store::database::open(engine::store::options{.path_ = database, .create_ = false});
@@ -1558,6 +1688,30 @@ public:
       -> std::expected<std::string, wire::failure> override {
     return _context.send_signal(run_id, name, payload_json, request_key);
   }
+
+  auto list_wait() const -> std::chrono::milliseconds override {
+    return host::grant_list::daemon_wait;
+  }
+
+  auto held_start(std::string_view run_id) -> std::expected<std::optional<held_run>, wire::failure> override {
+    if (auto const run = _context.owned_run(run_id); !run) {
+      return std::unexpected(run.error());
+    }
+    auto opened = open_engine_database(_database);
+    if (!opened) {
+      return refusal(wire::status::unavailable, "the engine database cannot be read");
+    }
+    return held_in(engine::store::workflow_repository{*opened}, run_id);
+  }
+
+  auto settle_start(std::string_view run_id, bool admit, std::string_view request_key)
+      -> std::expected<void, wire::failure> override {
+    auto* const host = serving_runtimes::instance().of(_database.string());
+    if (host == nullptr) {
+      return refusal(wire::status::unsupported, "this daemon cannot answer a held start");
+    }
+    return settle_in(*host, _context.principal(), run_id, admit, request_key);
+  }
 };
 
 /// The engine of this process: the runtime's repositories, answer and signal, with `centuriond`'s results and codes.
@@ -1583,6 +1737,15 @@ public:
 
   auto acting_for(std::string_view principal) -> std::unique_ptr<run_engine> override {
     return std::make_unique<runtime_engine>(_host, std::string{principal});
+  }
+
+  auto held_start(std::string_view run_id) -> std::expected<std::optional<held_run>, wire::failure> override {
+    return held_in(_host.workflows(), run_id);
+  }
+
+  auto settle_start(std::string_view run_id, bool admit, std::string_view request_key)
+      -> std::expected<void, wire::failure> override {
+    return settle_in(_host, _principal, run_id, admit, request_key);
   }
 
   auto answer(std::string_view interaction_id, std::string_view answer_json, std::string_view request_key)
@@ -1901,7 +2064,7 @@ auto view_run(std::filesystem::path const& database, std::string_view principal,
   out.end_array();
   out.key("gates").begin_array();
   for (auto const& item : *pending) {
-    if (item.type_ != "question" || !in_view(item.run_id_)) {
+    if (!may_be_gate(item) || !in_view(item.run_id_)) {
       continue;
     }
     for (auto const& gate : gates) {
@@ -1920,6 +2083,22 @@ auto view_run(std::filesystem::path const& database, std::string_view principal,
 }
 
 } // namespace
+
+auto bind_starts(engine::runtime::runtime& host, std::filesystem::path const& served) -> review_binding {
+  auto&      all      = serving_runtimes::instance();
+  auto const database = served.string();
+  {
+    auto const lock = std::scoped_lock{all.mutex_};
+    all.by_database_.insert_or_assign(database, &host);
+  }
+  return review_binding{[&all, &host, database] {
+    auto const lock  = std::scoped_lock{all.mutex_};
+    auto const found = all.by_database_.find(database);
+    if (found != all.by_database_.end() && found->second == &host) {
+      all.by_database_.erase(found);
+    }
+  }};
+}
 
 auto in_process_engine(engine::runtime::runtime& host, std::string principal) -> std::unique_ptr<run_engine> {
   return std::make_unique<runtime_engine>(host, std::move(principal));

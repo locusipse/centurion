@@ -157,6 +157,11 @@ struct recording_export_arguments {
   std::optional<std::string_view> out_; ///< `--out`.
 };
 
+/// `grant remove`.
+struct grant_remove_arguments {
+  std::string_view label_; ///< The entry's label.
+};
+
 /// `eval`.
 struct eval_arguments {
   bool                            live_{};      ///< `--live`.
@@ -301,6 +306,30 @@ auto gate_list(engine::commands::context& invocation, gate_list_arguments const&
 /// @param args The target, `--gate`, `--note`, `--key` and `--local`.
 /// @return The exit code.
 auto gate_approve(engine::commands::context& invocation, gate_answer_arguments const& args) -> engine::commands::exit_code;
+
+/// How `gate approve` of a held start asks: given where to write and the question, what the person typed, or none when
+/// nobody can be asked.
+export using approval_prompt_type = std::function<std::optional<std::string>(std::ostream&, std::string_view)>;
+
+/// Says on standard error, for each of the principal's runs that waits at its start for an approval, what to type.
+/// Says nothing when the pending interactions cannot be read: the command before it has already answered.
+/// @param invocation The database, principal and streams.
+export auto say_held_starts(engine::commands::context& invocation) -> void;
+
+/// Sets how `gate approve` of a held start asks, or the terminal when empty. For tests only; not thread-safe.
+/// @param prompt The prompt.
+export auto set_approval_prompt(approval_prompt_type prompt) -> void;
+
+/// Lists the folders and programs a run may be granted on this machine, from `config.toml` (`--json` for JSON).
+/// @param invocation The output streams.
+/// @return The exit code.
+auto grant_list(engine::commands::context& invocation) -> engine::commands::exit_code;
+
+/// Takes one folder or program out of that list. Open runs keep what they were granted.
+/// @param invocation The output streams.
+/// @param args The entry's label.
+/// @return The exit code.
+auto grant_remove(engine::commands::context& invocation, grant_remove_arguments const& args) -> engine::commands::exit_code;
 
 /// Rejects one gate with a reason, addressed as `gate_approve` is.
 /// @param invocation The database, principal and output streams.

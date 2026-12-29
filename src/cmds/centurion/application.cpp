@@ -182,6 +182,10 @@ auto action_entries(cmd::session& host) {
                                                   .key_    = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
                                                   .local_  = cmd::field<"--local">(call)};
                                             })),
+      etcli::on<"grant">(cmd::group(host, "grant")),
+      etcli::on<"grant list">(cmd::handle(host, &grant_list)),
+      etcli::on<"grant remove">(cmd::handle(
+          host, &grant_remove, [](auto const& call) { return grant_remove_arguments{.label_ = cmd::field<"label">(call)}; })),
       etcli::on<"gate answer">(cmd::handle(host, &gate_answer,
                                            [](auto const& call) {
                                              return gate_answer_arguments{
@@ -476,10 +480,22 @@ template <typename Arguments> struct loading_workflow {
   }
 };
 
-// Puts `loading_workflow` in front of `run start`.
+// `run start` of a run that waits at its start for an approval says what to type.
+template <typename Arguments> struct telling_held {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
+
+  static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
+    auto const code = command_(invocation, arguments);
+    say_held_starts(invocation);
+    return code;
+  }
+};
+
+// Puts `loading_workflow` in front of `run start`, and `telling_held` behind it.
 template <typename Arguments, typename Reader> auto load_first(cmd::reading_handler<Arguments, Reader>& handler) -> void {
   loading_workflow<Arguments>::command_ = handler.run_;
-  handler.run_                          = &loading_workflow<Arguments>::run;
+  telling_held<Arguments>::command_     = &loading_workflow<Arguments>::run;
+  handler.run_                          = &telling_held<Arguments>::run;
 }
 
 auto load_on_start(auto entries) {
@@ -602,6 +618,39 @@ auto pool_run_entry(cmd::session& host, std::vector<std::string> const& command,
   }))};
 }
 
+// The engine's message for a database that another process's daemon serves, which nothing migrates then, names the command
+// without its program; here it is this one. A message reaches the stream in one piece.
+class named_command : public std::streambuf {
+  std::ostream& _to;
+
+  auto xsputn(char const* text, std::streamsize count) -> std::streamsize override {
+    constexpr auto unnamed = std::string_view{"stop it (serve stop --database "};
+    auto const     piece   = std::string_view{text, static_cast<std::size_t>(count)};
+    if (auto const at = piece.find(unnamed); at != std::string_view::npos) {
+      _to << piece.substr(0, at) << "stop it (centurion serve stop --database " << piece.substr(at + unnamed.size());
+    } else {
+      _to << piece;
+    }
+    return count;
+  }
+
+  auto overflow(int_type value) -> int_type override {
+    if (!traits_type::eq_int_type(value, traits_type::eof())) {
+      _to.put(traits_type::to_char_type(value));
+    }
+    return traits_type::not_eof(value);
+  }
+
+  auto sync() -> int override {
+    _to.flush();
+    return 0;
+  }
+
+public:
+  explicit named_command(std::ostream& to) : _to(to) {
+  }
+};
+
 } // namespace
 
 application::application(engine::runtime::runtime_options base, engine::commands::daemon_mode mode)
@@ -609,7 +658,10 @@ application::application(engine::runtime::runtime_options base, engine::commands
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
-  auto       host      = cmd::session{_base, out, err, daemon::daemon_defaults()};
+  auto naming = named_command{err};
+  auto errors = std::ostream{&naming};
+  errors.setf(std::ios::unitbuf);
+  auto       host      = cmd::session{_base, out, errors, daemon::daemon_defaults()};
   auto const lookup    = daemon::environment{argv};
   auto       options   = host.run_options();
   options.environment_ = lookup;

@@ -468,6 +468,8 @@ auto answers_of(std::string_view text) -> std::expected<std::vector<std::string>
   return string_list(document->root());
 }
 
+constexpr auto start_gate_key = std::string_view{"start.grants"};
+
 auto gate_key_problem(std::string_view key) -> std::optional<std::string> {
   auto const numbered = [](std::string_view digits) {
     return !digits.empty() && digits.size() <= 6 && std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; });
@@ -493,7 +495,9 @@ auto check_gate_identity(std::string_view run_id, std::string_view gate_run_id, 
   if (auto problem = token_problem(gate_run_id, max_identifier_bytes)) {
     return std::unexpected(error(error_code::invalid_input, std::format("gate run id {}", *problem)));
   }
-  if (auto problem = gate_key_problem(gate_key)) {
+  // Besides a workflow's gates, the host records the question a held start waits with. No workflow writes it: a
+  // capability checks a key with `validate_gate_key` first.
+  if (auto problem = gate_key == start_gate_key ? std::nullopt : gate_key_problem(gate_key)) {
     return std::unexpected(error(error_code::invalid_input, std::format("gate key {}", *problem)));
   }
   return {};

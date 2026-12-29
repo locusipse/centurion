@@ -228,7 +228,8 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   }
   // A reviewer workflow's `spec.review` calls act through this runtime, until the binding is released
   // before the runtime is destroyed.
-  auto review = bind_review(*host);
+  auto const starts = bind_starts(*host, database);
+  auto       review = bind_review(*host);
   if (!review) {
     return failed(invocation, review.error());
   }
@@ -782,6 +783,10 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
                                         {.worktree_for_root_run_ = host::worktree_resolver(agent), .pools_ = pools});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
+  }
+  // An eval runs what its suite grants, in the suite's own folders: a person starts it by hand and it asks nothing.
+  if (eval != nullptr) {
+    composed.options_.start_check_ = {};
   }
   // An eval's database is its own, so nothing else sets its pools. `centuriond`'s are set where its work is run.
   if (eval != nullptr) {

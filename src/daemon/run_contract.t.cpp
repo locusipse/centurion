@@ -490,3 +490,95 @@ TEST_CASE("the run contract: a run read by its id, answered by grant, and follow
   seen.insert(seen.end(), rest.begin(), rest.end());
   CHECK(seen == std::ranges::to<std::vector<std::uint64_t>>(std::views::iota(std::uint64_t{1}, last + 1)));
 }
+
+namespace {
+
+/// Installs a bundle that needs to read the folder `work` beside the database, which is a git work tree.
+void install_reader(fs::path const& database) {
+  auto const work = database.parent_path() / "work";
+  fs::create_directories(work / ".git");
+  auto const folder = database.parent_path() / "bundles" / "reads";
+  fs::create_directories(folder);
+  std::ofstream{folder / "bundle.json"}
+      << R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":"reads","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},"authorized_principals":["local"],"needs":[{"capability":"workspace.read","limits":{"repository":")"
+      << work.string() << R"("}}]})";
+  std::ofstream{folder / "main.lua"} << "return require(\"centurion.workflow\").finish({ done = true })\n";
+  auto composed = daemon::compose(database);
+  REQUIRE(composed.has_value());
+  auto opened = engine::runtime::runtime::open(composed->options_);
+  REQUIRE(opened.has_value());
+  REQUIRE(engine::runtime::install_bundles(
+              opened->bundles(), folder.parent_path(), [&] { return opened->new_identifier(); }, engine::runtime::utc_now(),
+              opened->lua_modules())
+              .has_value());
+}
+
+auto start_reader(peer& owner, std::string_view key) -> std::string {
+  return string_at(owner.ok("run.start_bundle", std::format(R"({{"bundle":"reads","request_key":"{}"}})", key)), "/run/id");
+}
+
+auto text_of(fs::path const& file) -> std::string {
+  auto in = std::ifstream{file};
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+} // namespace
+
+TEST_CASE("a held start is shown as a gate and answered through the daemon", "[daemon][contract][grant_list]") {
+  space const here;
+  auto const  home   = here.database().parent_path();
+  auto const  before = std::string{std::getenv("CENTURION_HOME") == nullptr ? "" : std::getenv("CENTURION_HOME")};
+  ::setenv("CENTURION_HOME", home.c_str(), 1);
+  auto const config = home / "config.toml";
+  install_reader(here.database());
+  {
+    serving const daemon_up{here.database()};
+    peer          owner{here.database(), "local"};
+    peer          chat{here.database(), "chat"};
+    owner.ok("centurion.actor.add",
+             R"({"kind":"person","name":"chat","principal":"chat","acts_for":"local","request_key":"add-chat"})");
+
+    // Refused first, so that nothing is listed yet.
+    auto const refused = start_reader(owner, "start-1");
+    auto const asked   = wait_for_gate(owner, refused, "grants");
+    CHECK(string_at(asked, "/gates/0/key") == "start.grants");
+    CHECK(string_at(asked, "/gates/0/kind") == "approval");
+    CHECK(string_at(asked, "/gates/0/send") == "decision");
+    CHECK(string_at(asked, "/gates/0/prompt").contains("  to work in the folder  " + (home / "work").string() + "\n"));
+    auto const gate = string_at(asked, "/gates/0/interaction_id");
+    CHECK(owner.refused("interaction.answer", std::format(R"({{"interaction_id":"{}","answer":"x","request_key":"e-1"}})", gate))
+              .starts_with("unsupported/"));
+    CHECK(chat.refused(daemon::gate_answer_operation, answer_args(gate, "decision", "approve", "c-1")) ==
+          "invalid/approval_needs_person");
+    owner.ok(daemon::gate_answer_operation, answer_args(gate, "decision", "reject", "a-1"));
+    auto const failed = wait_for_end(owner, refused);
+    CHECK(failed.contains("grant_refused"));
+    CHECK_FALSE(fs::exists(config));
+
+    auto const run      = start_reader(owner, "start-2");
+    auto const question = string_at(wait_for_gate(owner, run, "grants"), "/gates/0/interaction_id");
+    // A list that cannot be written approves nothing, and the question can be answered again.
+    {
+      std::ofstream{config};
+    }
+    fs::permissions(config, fs::perms::owner_read);
+    CHECK(owner.refused(daemon::gate_answer_operation, answer_args(question, "decision", "approve", "a-ro")) ==
+          "unavailable/list_not_written");
+    CHECK(string_at(view(owner, run), "/status") == "waiting_user");
+    CHECK(text_of(config).empty());
+    fs::permissions(config, fs::perms::owner_read | fs::perms::owner_write);
+
+    auto const answered = owner.ok(daemon::gate_answer_operation, answer_args(question, "decision", "approve", "a-2"));
+    CHECK(string_at(answered, "/outcome") == "answered");
+    CHECK(string_at(answered, "/run_id") == run);
+    CHECK(wait_for_end(owner, run).contains(R"("status":"completed")"));
+    CHECK(text_of(config).contains("[grant_folder.\"work\"]\npath = \"" + (home / "work").string() + "\"\n"));
+    // A lost reply, sent again.
+    auto const again = owner.ok(daemon::gate_answer_operation, answer_args(question, "decision", "approve", "a-2"));
+    CHECK(string_at(again, "/outcome") == "replayed");
+
+    auto const next = start_reader(owner, "start-3");
+    CHECK(wait_for_end(owner, next).contains(R"("status":"completed")"));
+  }
+  before.empty() ? ::unsetenv("CENTURION_HOME") : ::setenv("CENTURION_HOME", before.c_str(), 1);
+}

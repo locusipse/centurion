@@ -396,8 +396,9 @@ auto unchanged_since(std::filesystem::path const& path, std::filesystem::path co
     return false;
   }
   // The new file takes the old one's mode, owner and group, so a change of them is a change too.
-  return !before.status_ || (again->status_->st_mode == before.status_->st_mode && again->status_->st_uid == before.status_->st_uid &&
-                             again->status_->st_gid == before.status_->st_gid);
+  return !before.status_ ||
+         (again->status_->st_mode == before.status_->st_mode && again->status_->st_uid == before.status_->st_uid &&
+          again->status_->st_gid == before.status_->st_gid);
 }
 
 // Removes the files that killed writers of @p target left beside it. Only a writer that holds the lock makes them, so
@@ -415,8 +416,7 @@ void remove_leftovers(std::filesystem::path const& target) {
                       std::ranges::all_of(std::string_view{name}.substr(prefix.size()), [](char c) {
                         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
                       });
-    if (made &&
-        std::filesystem::is_regular_file(next->symlink_status(each)) && next->last_write_time(each) < oldest && !each) {
+    if (made && std::filesystem::is_regular_file(next->symlink_status(each)) && next->last_write_time(each) < oldest && !each) {
       std::filesystem::remove(next->path(), each);
     }
   }
@@ -441,7 +441,9 @@ auto keep_access_list([[maybe_unused]] std::filesystem::path const& from, [[mayb
 // something did, and nothing was put anywhere.
 auto replace(std::filesystem::path const& target, std::string_view text, std::optional<struct ::stat> const& old,
              std::function<bool()> const& still) -> std::expected<bool, std::string> {
-  auto       name = (target.parent_path() / ("." + target.filename().string() + std::string{written_beside} + std::string(own_characters, 'X'))).string();
+  auto name =
+      (target.parent_path() / ("." + target.filename().string() + std::string{written_beside} + std::string(own_characters, 'X')))
+          .string();
   auto const file = descriptor{::mkostemp(name.data(), O_CLOEXEC)};
   if (file.get() < 0) {
     return std::unexpected(std::format("cannot write beside it: {}", system_message(errno)));

@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 91 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 94 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 87 without them), 26 subcommands of the root, nine
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 90 without them), 27 subcommands of the root, nine
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -30,8 +30,8 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_positionals_   = 4,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
-                                                     .max_children_      = 26,
-                                                     .max_nodes_         = 91};
+                                                     .max_children_      = 27,
+                                                     .max_nodes_         = 94};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -285,6 +285,13 @@ consteval auto gate() -> subtree {
           text("--reason", "why the gate is rejected (required)"), key(), local()));
 }
 
+consteval auto grant() -> subtree {
+  return group("grant", "the folders and programs a run may be granted on this machine",
+               leaf("list", "list what a run may be granted without asking, from config.toml (--json for JSON)"),
+               one("remove", "take one folder or program out of the list; open runs keep what they were granted",
+                   word("label", "the name grant list shows")));
+}
+
 consteval auto steer() -> subtree {
   return two("steer", "record a steering note for a run in the store and signal the run with its id (centurion.steer)",
              word("run", "workflow run identifier"), word("note", "the note"), key(), local());
@@ -382,7 +389,7 @@ export inline constexpr auto tree = declare::cmd(
                                    "refused by name",
                                    detail::word("run", "the root run's identifier"),
                                    detail::path("--out", "write the file here (default: standard output)"))),
-         detail::workflow(), detail::gate(), detail::steer(), detail::actor(),
+         detail::workflow(), detail::gate(), detail::grant(), detail::steer(), detail::actor(),
          detail::group("plan", "read the plans Centurion has recorded",
                        detail::one("show", "show a recorded plan revision from Centurion's store (--json for centurion.plan.v1)",
                                    detail::word("run", "the root run's identifier"),
