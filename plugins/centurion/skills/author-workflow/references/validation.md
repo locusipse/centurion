@@ -22,8 +22,8 @@ Its `name` stays unprefixed, and a changed file still needs a new version.
 ## Describe the bundle and rehearse it
 
 The manifest says what the workflow is, so a person or a model can choose it,
-and the engine holds its runs to it. Write every field; no install takes a
-`TODO`. Claim only what the Lua and the grants make true.
+and the engine holds its runs to it. Write every field; `rehearse` and an
+install from a folder refuse a `TODO`. Claim only what the Lua and the grants make true.
 
 | Field | Write |
 |---|---|
@@ -41,7 +41,9 @@ Put `rehearsal.json` beside `bundle.json`, with cases that reach every end and
 branch of the Lua, and run
 `centurion workflow rehearse BUNDLE_DIRECTORY --with "$SKILL/library"`. It
 runs no program and no model. It fails on a step, gate or child that the
-manifest does not list; fix those, and add a case for each `not reached` line.
+manifest does not list, and on a case that leaves a scripted answer unused; fix
+those, and add a case for each `not reached` line. Give each case that ends
+`failed` the `code` it ends with.
 The case format is in
 [the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md).
 

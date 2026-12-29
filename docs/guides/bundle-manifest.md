@@ -24,7 +24,9 @@ A rehearsal runs the bundle's Lua for each case of `rehearsal.json`, beside
 program: no model is called, no command runs and nothing outside the temporary
 directory is written. It fails when a case takes a step, stops at a gate or
 starts a child that the manifest does not list, takes one as another kind, or
-does not end as the case says. A listed one that no case reaches is printed and
+does not end as the case says. It also fails a case that leaves a scripted
+answer or gate answer unused, naming its key and the case: a mistyped key would
+otherwise walk another path. A listed one that no case reaches is printed and
 does not fail. It also fails on anything an install would refuse, such as a
 field that still says `TODO`.
 
@@ -49,13 +51,15 @@ directory.
 - `holds`, beside `cases`, names the capabilities a parent would hold, such as
   `"holds": ["agent.run"]`. A bundle that only runs as a child declares no
   grant of its own, since it holds its parent's; this gives its rehearsal the
-  same. It applies to the rehearsed bundle and to no install.
+  same. It applies to the rehearsed bundle and to no install, and each rehearsal
+  prints what it adds: a start of the bundle on its own is refused it.
 - `input` is the run's input; without it, the simplest value the input contract
-  admits. `ends` is `completed` (the default) or `failed`.
+  admits. `ends` is `completed` (the default) or `failed`. A failed case may
+  give `code`, the error code its end must have.
 - `answers` is by activity key, where `*` matches any characters.
   `{"result": {...}}` is laid over the default result, object by object, and
   `{"fail": {"code": "...", "message": "..."}}` fails the call. A list answers
-  successive calls, and its last entry repeats.
+  successive calls, and its last entry repeats. Every entry has to be used.
 - `gates` is by the gate's name: `approve` (the default), `reject` or `revise`;
   for a question, a choice or the text of the answer. A list works as above.
 
@@ -86,6 +90,10 @@ refused when a child the workflow lists, in its folder, cannot be installed. A
 run that was open before the update goes on, and still starts its old child
 bundles. Convert the bundle, then check its Lua:
 
+- A contract has only `schema_version`, `additional_properties` and `required`,
+  and an output contract also `states`. Remove any other key, such as
+  `optional`: an earlier release accepted it and never read it. A field that may
+  be absent is admitted unchecked only where `additional_properties` is true.
 - A workflow must return an object. Where it returns a list, a string or a
   number, write `workflow.complete(json.encode({ result = value }))`.
 - A list that may be empty must be a list in Lua too: an output contract that

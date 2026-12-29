@@ -11,7 +11,8 @@ What changed in each tagged release of this repository, newest first.
   [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md).
 - `centurion workflow rehearse <folder>` walks the cases of a bundle's `rehearsal.json` with no model and no program, and
   fails on a step, gate or child that the manifest does not list, on a step or gate of another kind, on anything an
-  install would refuse, and on a case that does not end.
+  install would refuse, on a case that does not end, on a scripted answer no call took, and on a failed case that ends
+  with another `code` than it gives.
 - A start by a prefixed name is refused when a child the workflow lists cannot be installed.
 - The library child bundles are `centurion-agent-call@4`, `@5` and `@6` (were 1, 2 and 3), and the examples have a new
   version each. `wf.parallel` calls `@5` and `@6`, so install them.
