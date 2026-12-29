@@ -4,6 +4,17 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Breaking:** a bundle's manifest has one new form, `"schema_version": 2`, which adds `purpose`, `requires`,
+  `output_contract`, `options`, `steps`, `gates`, `children`, `effects` and `slots`, and calls `grants` `needs`. A bundle
+  of the earlier form is refused when it is installed or started; `centurion workflow convert <folder>` rewrites it. A run
+  open before the update goes on. A result must now be a JSON object. See
+  [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md).
+- `centurion workflow rehearse <folder>` walks the cases of a bundle's `rehearsal.json` with no model and no program, and
+  fails on a step, gate or child that the manifest does not list.
+- The library child bundles are `centurion-agent-call@4`, `@5` and `@6` (were 1, 2 and 3), and the examples have a new
+  version each. `wf.parallel` calls `@5` and `@6`, so install them.
+- `wf.finish`'s `logs` and `wf.refusals()` are lists when they are empty.
+
 ## v0.4.0 (2026-12-28)
 
 - The Centurion plugin for Claude Code and Codex is version 0.2.0.

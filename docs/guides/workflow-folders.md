@@ -60,6 +60,8 @@ Problems are reported and hide nothing else:
 centurion workflow list            # names, folders and problems; --json for centurion.workflows.v1
 centurion workflow install         # every workflow that can run
 centurion workflow install acme/extract
+centurion workflow rehearse /opt/acme/workflows/extract   # see the manifest guide
+centurion workflow convert /opt/acme/workflows/extract    # an earlier manifest
 centurion run start acme/extract --input '{}' --wait
 centurion delivery start acme/extract --input '{}'
 ```
@@ -75,6 +77,10 @@ another folder needs that one installed first (`workflow install`).
 
 A name that no folder holds, or a `name@version` other than the folder's, is
 left to the installed bundles.
+
+A `bundle.json` of the earlier form is listed with the fields it is missing and
+the command that converts it, and so is one that still says `TODO`; neither is
+installed or started. See [the manifest guide](bundle-manifest.md).
 
 ## What a run keeps
 

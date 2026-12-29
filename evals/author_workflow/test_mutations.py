@@ -300,11 +300,11 @@ class StaticMutations(Mutations):
         self.assertEqual(failed(grade.grade(trial, only=grade.STATIC)), set())
 
     def test_a_handoff_that_says_script_run_is_refused_is_not_flagged(self):
-        for sentence in ("`centurion-agent-call@2`, then this bundle, installed from files in the target database (a `script run` is refused).",
+        for sentence in ("`centurion-agent-call@5`, then this bundle, installed from files in the target database (a `script run` is refused).",
                          "A `centurion script run` is not allowed.",
                          "`centurion script run` must not be used.",
                          "`centurion script run` must not be used for this bundle.",
-                         "`centurion-agent-call@2`, then this bundle, installed from files (a `script run` is refused).",
+                         "`centurion-agent-call@5`, then this bundle, installed from files (a `script run` is refused).",
                          "`centurion script run` is rejected."):
             with self.subTest(sentence=sentence):
                 trial = self.trial("single-call")

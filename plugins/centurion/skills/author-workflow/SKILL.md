@@ -11,8 +11,8 @@ install and for a checkout. The plugin's root, `$PLUGIN` below, is
 home is `$CENTURION_HOME`, else `~/.centurion`), and `plugins/centurion` in a
 checkout of the repository. This skill's directory is
 `$SKILL=$PLUGIN/skills/author-workflow`. The translator is
-`$SKILL/translate/js2lua.py`, the child bundle `centurion-agent-call@2` is
-`$SKILL/library/agent-call` (and `@3`, for a `parallel` with an isolated item,
+`$SKILL/translate/js2lua.py`, the child bundle `centurion-agent-call@5` is
+`$SKILL/library/agent-call` (and `@6`, for a `parallel` with an isolated item,
 `$SKILL/library/agent-call-v3`), and the examples are `$SKILL/examples`. Set
 `PLUGIN` to the root before running a command that names `$SKILL`.
 

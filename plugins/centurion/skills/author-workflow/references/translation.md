@@ -69,7 +69,7 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js --run --repository /abs/path/to/r
 ```
 
 `--run` translates the script and, when it translates, prints the bundle's grant, its child bundles, the run cost
-ceiling and every meaning change, then installs `centurion-agent-call@2` and `@3`, the child bundles and the bundle, and starts
+ceiling and every meaning change, then installs `centurion-agent-call@5` and `@6`, the child bundles and the bundle, and starts
 the bundle as `centurion delivery start` does: a 24-hour run deadline, 4096 attempts and 4 calls at once, instead of a
 plain `run start`'s 30 minutes and 16 attempts. It starts the run under a fresh idempotency key without waiting, prints
 `run: ID`, then waits for that run (`--timeout`, default 24 hours) and prints how it settled. `--input` is the run's

@@ -10,7 +10,7 @@ required calls. Check the target host's registered activities and their
 versions, input and output types, grants, and retry semantics. Test fixture
 activities belong to their test host.
 
-A bundle starts with `bundle.json` and a Lua entry file. Use a new version
+A bundle starts with `bundle.json` (`"schema_version": 2`, whose fields are in [the manifest guide](../../../../../docs/guides/bundle-manifest.md); `centurion workflow rehearse` checks its lists) and a Lua entry file. Use a new version
 when any installed bundle input changes. Child bundle definitions must be
 available to the target runtime. For child calls and runnable examples, see the [Lua authoring reference](lua.md).
 
@@ -40,13 +40,13 @@ first-decision check covers only that part of qualification.
 ## Grant the agent activity
 
 A bundle that calls the agent activity declares the `agent.run` capability
-in its manifest `grants`, with closed limits. The limits below are version
+in its manifest `needs`, with closed limits. The limits below are version
 1's, for Claude Code alone; a grant for Codex or commands is written in
 version 2's shape ([below](#grant-two-vendors-and-commands);
 [example](../examples/agent-answer/bundle.json)):
 
 ```json
-"grants": [
+"needs": [
   {
     "capability": "agent.run",
     "limits": {
@@ -210,13 +210,13 @@ keeps every rule of the previous section and adds these:
   call names its model, or the bundle sets one with `wf.defaults`, and passes
   no `max_budget_usd`.
 - **Child bundle installed.** `wf.parallel` needs
-  [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed in
+  [`centurion-agent-call@5`](../library/agent-call/bundle.json) installed in
   the same database, beside the bundle:
   `centurion --database DB bundle install "$SKILL/library/agent-call"` (the skill's directory, as the
   [skill](../SKILL.md) defines `$SKILL`). Without it
   the run fails with `parallel_child_failed` and the child status `refused`.
   A `parallel` with an item that has `isolation = "worktree"` needs
-  `centurion-agent-call@3` ([`library/agent-call-v3`](../library/agent-call-v3/bundle.json)) too.
+  `centurion-agent-call@6` ([`library/agent-call-v3`](../library/agent-call-v3/bundle.json)) too.
 - **Check with the fakes, and nothing else.** Run `bundle install` and
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
   `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to
@@ -265,7 +265,7 @@ keeps the rules above and adds these:
 
 - **Declare the store grants.** A bundle that gates holds `store.put`
   (`gate`, `gate_settlement`) and `store.read` (`gate_answer`, `steering_note`);
-  a child that gates is given both capabilities by its parent's `grants` list.
+  a child that gates is given both capabilities by its parent's `needs` list.
   Without them the run ends `store_unavailable` at the first gate. Install the
   bundle from a file, not as a script.
 - **Sequential only.** Neither call runs inside a `parallel` thunk
@@ -348,7 +348,7 @@ attempt with `capability_not_granted`. Only an installed bundle may hold it: a
 `exec_admission_refused`.
 
 ```json
-"grants": [
+"needs": [
   {
     "capability": "process.exec",
     "limits": {

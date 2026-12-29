@@ -89,6 +89,7 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Impulsor](docs/impulsor.md) | The Impulsor session library pin, platform option and fixture test |
 | [Author a workflow from a spec](docs/guides/author-a-workflow.md) | The authoring skill and agent, and installing the plugin |
 | [Workflow folders](docs/guides/workflow-folders.md) | Listing folders of workflows and starting one by its prefixed name |
+| [A bundle's manifest](docs/guides/bundle-manifest.md) | Rehearsing a bundle against its lists and converting an earlier manifest |
 | [The run contract](docs/run-contract.md) | What another program relies on to start, read, follow and answer a run over the daemon's socket |
 | [Limit heavy work](docs/guides/pools.md) | Pools of slots: `[pools]`, `uses` in a workflow, `centurion pool run` and `pool list` |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |

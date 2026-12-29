@@ -77,7 +77,7 @@ LINES = [
     (SKILL, "`wf.parallel(thunks)` takes thunks that return a prompt and options, reads to `results.n` with nil slots, "
             "and returns `failures` and `costs`", "failure_paths"),
     (SKILL, "its items are read-only or write disjoint paths.", "grants_narrow"),
-    (AGENT, "Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@2`)",
+    (AGENT, "Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@5`)",
      "installs"),
     (AGENT, "make the `agent.run` grant cover the library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values "
             "inside it.", "success_path"),

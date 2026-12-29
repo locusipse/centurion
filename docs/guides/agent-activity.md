@@ -490,7 +490,7 @@ Replay reads the recorded result and never makes, checks or removes a
 worktree. The workspace snapshot and `process.exec` still read the root's
 worktree only. A workflow-library call passes `isolation = "worktree"`
 ([Lua reference](../../plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call)),
-and a `wf.parallel` with an isolated item runs `centurion-agent-call@3`
+and a `wf.parallel` with an isolated item runs `centurion-agent-call@6`
 (`library/agent-call-v3`).
 
 **Take kept work.** `wf.take(workspace)` takes the `workspace` of an isolated

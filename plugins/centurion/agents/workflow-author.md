@@ -58,7 +58,7 @@ table and never call `wf.agent`. The options are `vendor`, `model`, `effort`,
 and `label` and `phase`, which are only logged. `isolation = "worktree"` runs the call in a worktree of its own
 through `centurion.agent@3` and needs the grant's `isolated_worktrees`; `agentType` is refused with
 `unsupported_option`, and any other key with `invalid_options`.
-Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@2`) in the
+Install the child bundle `library/agent-call` of the skill's directory (`centurion-agent-call@5`) in the
 trial database beside the workflow, and make the `agent.run` grant cover the
 library defaults (`haiku`, `low`, 1 USD, 600000 ms) or pass values inside it.
 `wf.agent` returns `answer, reply` and `wf.parallel` returns `results, failures, costs`:

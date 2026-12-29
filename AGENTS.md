@@ -35,6 +35,7 @@ gRPC.
 | Another program driving a run over the socket: `centurion.run.get`, following, answering gates, delegated actors, error codes | [docs/run-contract.md](docs/run-contract.md) |
 | C++ style, modules, naming, Doxygen, CMake, tests | [project-standards/cpp](https://github.com/locusipse/project-standards/tree/main/cpp) |
 | Pools of slots: `[pools]`, `uses`, `centurion pool run` and `pool list`, leases | [docs/guides/pools.md](docs/guides/pools.md), then `src/libs/pool_lease/` |
+| A bundle's manifest, `rehearsal.json`, `centurion workflow rehearse` and `convert` | [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md) |
 | Workflow folders: the setting, `workflows.json`, prefixed names, `centurion workflow list` and `install` | [docs/guides/workflow-folders.md](docs/guides/workflow-folders.md) |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md) |
@@ -216,7 +217,9 @@ Register every new README or spec in this table or from a linked document.
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: `workflow_folders` reads the folders
-  `config.toml` lists, without running their code, and installs a workflow under its prefixed name; the
+  `config.toml` lists, without running their code, and installs a workflow under its prefixed name; `rehearsal` walks a
+  bundle's scripted cases with every activity answered from the file, compares what they took with its manifest and
+  converts a manifest of the earlier form; the
   registry of its activities and its runtime options, which register the
   capabilities of `src/capabilities/` (it imports them; none imports it). The runtime
   options derive the store's file from the database path and `CENTURION_STORE`,
@@ -338,7 +341,7 @@ Register every new README or spec in this table or from a linked document.
   `--local` or `--daemon never` acts in-process, refused while a daemon
   serves (tests build the tree with `join`, so none starts a daemon unasked;
   `daemon_mode.t.cpp` runs the built `centuriond`), plus `workflow list` and `workflow install` (`workflows.cpp`, which `run start` and `delivery start` of a
-  prefixed name also call), `run watch` (which names each finished
+  prefixed name also call), `workflow rehearse` and `workflow convert` (`rehearse.cpp`), `run watch` (which names each finished
   agent call's vendor), `gate` and `steer` (`gate
   approve|reject` and `steer` call `centurion.gate.answer` and
   `centurion.steer`; `--local` runs the same handler in-process), `actor`
