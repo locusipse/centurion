@@ -437,8 +437,10 @@ the bundle. Every call goes through `centurion.agent@2` and runs on Claude Code
 or on Codex, so one run may mix the two. A bundle whose grant is version 1's (Claude alone) keeps working
 when reinstalled: its calls run on Claude with the same limits, and gain no
 Codex and no commands. [`library/agent-call-v1`](../library/agent-call-v1/bundle.json)
-is `centurion-agent-call@4`, unchanged, for runs started before the library
-moved to version 2.
+is `centurion-agent-call@4`, the child that makes a `centurion.agent@1` call,
+for a workflow that starts such children itself; `wf.parallel` never starts it.
+A run that was open before an update still calls the version it named, which
+stays installed.
 
 | Call | Use |
 |---|---|
