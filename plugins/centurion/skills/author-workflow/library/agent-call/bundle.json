@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "centurion-agent-call",
-  "version": 2,
+  "version": 5,
   "entry": "main.lua",
   "lua_version": "5.5",
   "input_contract": {
@@ -10,7 +10,26 @@
     "required": {}
   },
   "engine_version": "lua-5.5-v11",
-  "authorized_principals": [
-    "local"
-  ]
+  "authorized_principals": ["local"],
+  "purpose": "Makes one agent call, on Claude or Codex, as a child run.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "call",
+      "kind": "model turn"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

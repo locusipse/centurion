@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-hold-for-review",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
@@ -12,10 +12,8 @@
       "task": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
@@ -46,5 +44,31 @@
         "records": ["gate_answer", "steering_note"]
       }
     }
-  ]
+  ],
+  "purpose": "Lets an agent edit the run's worktree and holds for a person's review of what changed.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-1.agent",
+      "kind": "model turn",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-2.changes",
+      "kind": "activity",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": ["the run's own worktree"],
+    "never": []
+  },
+  "slots": []
 }

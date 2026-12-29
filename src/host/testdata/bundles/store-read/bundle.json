@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "store-read",
   "version": 1,
   "entry": "main.lua",
@@ -12,15 +12,28 @@
       "calls": "array"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "store.read",
       "limits": {
         "records": ["gate_answer", "steering_note"]
       }
     }
-  ]
+  ],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-read-and-answer",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
@@ -12,19 +12,25 @@
       "question": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "turn.call",
       "limits": {
         "vendors": ["claude", "codex"],
-        "models": { "claude": ["sonnet"], "codex": ["gpt-6.2-astra"] },
-        "efforts": { "claude": ["low"], "codex": ["low"] },
+        "models": {
+          "claude": ["sonnet"],
+          "codex": ["gpt-6.2-astra"]
+        },
+        "efforts": {
+          "claude": ["low"],
+          "codex": ["low"]
+        },
         "max_budget_usd": 0.5,
         "max_deadline_ms": 300000,
-        "max_run_tokens": { "codex": 200000 }
+        "max_run_tokens": {
+          "codex": 200000
+        }
       }
     },
     {
@@ -33,5 +39,26 @@
         "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH"
       }
     }
-  ]
+  ],
+  "purpose": "Answers a question about a repository from files a model reads through Centurion's tool.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-0.loop-1.turn",
+      "kind": "model turn",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

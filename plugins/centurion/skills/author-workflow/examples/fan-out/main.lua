@@ -8,7 +8,7 @@ for index, key in ipairs(keys) do
 end
 
 workflow.children("lanes", {
-  workflow = "example-branch@1",
+  workflow = "example-branch@2",
   items = items,
   concurrency = 3,
   on_failure = "collect_all",

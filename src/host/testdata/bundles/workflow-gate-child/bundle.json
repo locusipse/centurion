@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "workflow-gate-child",
   "version": 1,
   "entry": "main.lua",
@@ -10,10 +10,8 @@
     "additional_properties": true,
     "required": {}
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "store.put",
       "limits": {
@@ -26,5 +24,20 @@
         "records": ["gate_answer", "steering_note"]
       }
     }
-  ]
+  ],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

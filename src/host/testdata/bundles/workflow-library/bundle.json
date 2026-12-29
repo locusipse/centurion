@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "workflow-library",
   "version": 1,
   "entry": "main.lua",
@@ -12,10 +12,8 @@
       "mode": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
@@ -28,5 +26,20 @@
         "max_deadline_ms": 120000
       }
     }
-  ]
+  ],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": ["centurion-agent-call@5", "centurion-agent-call@6"],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }
