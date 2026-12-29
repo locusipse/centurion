@@ -127,7 +127,7 @@ auto read_basic_string(std::string_view text) -> std::expected<string_read, std:
   return std::unexpected("a string is not closed on its line");
 }
 
-// The value that starts @p text (already trimmed on the left), and what follows it on the line.
+// The value that starts @p text (already trimmed on the left), with the bytes it takes; only a comment may follow.
 auto read_value(std::string_view text, std::size_t line) -> std::expected<value, std::string> {
   auto entry  = value{};
   entry.line_ = line;
@@ -178,6 +178,7 @@ auto read_value(std::string_view text, std::size_t line) -> std::expected<value,
         if (!only_comment(rest)) {
           return std::unexpected("only a comment may follow a value on its line");
         }
+        entry.size_ = token.size();
         return entry;
       }
       auto number              = std::int64_t{0};
@@ -198,6 +199,8 @@ auto read_value(std::string_view text, std::size_t line) -> std::expected<value,
   if (!only_comment(rest)) {
     return std::unexpected("only a comment may follow a value on its line");
   }
+  // `rest` is the end of `text`, or empty when the value ends it.
+  entry.size_ = rest.empty() ? text.size() : static_cast<std::size_t>(rest.data() - text.data());
   return entry;
 }
 
@@ -209,8 +212,14 @@ auto document::add(std::string_view table, std::string_view key, value entry) ->
   return at->second.try_emplace(std::string{key}, std::move(entry)).second;
 }
 
-auto document::declare(std::string_view table) -> bool {
+auto document::declare(std::string_view table, std::size_t line) -> bool {
+  _headers.try_emplace(std::string{table}, line);
   return _tables.try_emplace(std::string{table}).second;
+}
+
+auto document::header_line(std::string_view table) const -> std::size_t {
+  auto const found = _headers.find(table);
+  return found == _headers.end() ? 0 : found->second;
 }
 
 auto document::declared(std::string_view table) const -> bool {
@@ -261,6 +270,7 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
     auto       line    = text.substr(0, newline);
     text               = newline == std::string_view::npos ? std::string_view{} : text.substr(newline + 1);
     ++line_no;
+    auto const* const start = line.data();
     if (line.ends_with('\r')) {
       line.remove_suffix(1);
     }
@@ -301,7 +311,7 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
         return fail("only a comment may follow a table header on its line");
       }
       table = header;
-      if (!result.declare(table)) {
+      if (!result.declare(table, line_no)) {
         return fail(std::format("the table [{}] is written twice", table));
       }
       continue;
@@ -324,6 +334,7 @@ auto parse(std::string_view text, std::string_view name) -> std::expected<docume
     if (!entry) {
       return fail(std::format("the key '{}': {}", key, entry.error()));
     }
+    entry->column_ = static_cast<std::size_t>(written.data() - start);
     if (!result.add(table, key, std::move(*entry))) {
       return fail(std::format("the key '{}' is written twice in the table [{}]", key, table));
     }

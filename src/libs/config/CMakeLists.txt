@@ -3,4 +3,4 @@
 centurion_add_module(config
   LAYER lib
   INTERFACES config.cppm
-  SOURCES config.cpp)
+  SOURCES config.cpp edit.cpp)
