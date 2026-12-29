@@ -16,7 +16,11 @@
   "purpose": "Starts three child runs and joins their outcomes.",
   "requires": [],
   "output_contract": {
-    "required": {}
+    "required": {
+      "red": "string",
+      "count": "string",
+      "green": "string"
+    }
   },
   "needs": [],
   "pools": {},

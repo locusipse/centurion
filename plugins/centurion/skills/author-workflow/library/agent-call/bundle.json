@@ -12,9 +12,11 @@
   "engine_version": "lua-5.5-v11",
   "authorized_principals": ["local"],
   "purpose": "Makes one agent call, on Claude or Codex, as a child run.",
-  "requires": [],
+  "requires": ["the parent run holds an agent.run grant that covers the request"],
   "output_contract": {
-    "required": {}
+    "required": {
+      "outcome": "string"
+    }
   },
   "needs": [],
   "pools": {},
@@ -28,7 +30,7 @@
   "gates": [],
   "children": [],
   "effects": {
-    "writes": [],
+    "writes": ["what the request and the parent's grant let the call change in the run's worktree"],
     "never": []
   },
   "slots": []

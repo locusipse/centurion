@@ -1,0 +1,8 @@
+{"schema_version": 1, "cases": [
+  {"name": "findings, and they are verified", "answers": {"call": {"result": {"structured": {"findings": [{"severity": "minor", "title": "t", "detail": "d"}]}}}}},
+  {"name": "no findings, so nothing is verified"},
+  {"name": "one reviewer does not complete", "answers": {"call": [{"result": {"outcome": "failed"}}, {"result": {"structured": {"findings": [{"severity": "minor", "title": "t", "detail": "d"}]}}}]}},
+  {"name": "no_review_completed: no reviewer completes", "ends": "failed", "answers": {"call": {"result": {"outcome": "failed"}}}},
+  {"name": "verify_not_completed: the verify call does not complete", "ends": "failed", "answers": {"call": {"result": {"structured": {"findings": [{"severity": "minor", "title": "t", "detail": "d"}]}}}, "phase-2.agent-2": {"result": {"outcome": "failed"}}}},
+  {"name": "parallel_child_failed: a reviewer's run fails", "ends": "failed", "answers": {"call": {"fail": {"code": "agent_input_refused", "message": "outside the grant"}}}}
+]}

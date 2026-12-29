@@ -17,7 +17,9 @@
   "purpose": "Returns the supplied key, or fails when asked to.",
   "requires": [],
   "output_contract": {
-    "required": {}
+    "required": {
+      "key": "string"
+    }
   },
   "needs": [],
   "pools": {},

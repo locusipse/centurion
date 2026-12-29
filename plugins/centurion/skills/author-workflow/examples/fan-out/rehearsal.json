@@ -1,0 +1,4 @@
+{"schema_version": 1, "cases": [
+  {"name": "three branches join", "input": {"fail": false}},
+  {"name": "branch_failed: one branch fails", "ends": "failed", "input": {"fail": true}}
+]}

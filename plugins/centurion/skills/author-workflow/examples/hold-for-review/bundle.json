@@ -46,9 +46,25 @@
     }
   ],
   "purpose": "Lets an agent edit the run's worktree and holds for a person's review of what changed.",
-  "requires": [],
+  "requires": [
+    "the repository in needs is replaced with the absolute path of a git work tree",
+    "Claude Code is signed in",
+    "a person answers the gate before the run's deadline"
+  ],
   "output_contract": {
-    "required": {}
+    "required": {
+      "result": {
+        "type": "object",
+        "fields": {
+          "required": {
+            "files": "array",
+            "notes": "array",
+            "cost_usd": "number"
+          }
+        }
+      },
+      "logs": "array"
+    }
   },
   "pools": {},
   "options": {},
@@ -62,13 +78,26 @@
       "id": "phase-2.changes",
       "kind": "activity",
       "repeats": "each time"
+    },
+    {
+      "id": "review",
+      "kind": "gate"
     }
   ],
-  "gates": [],
+  "gates": [
+    {
+      "name": "review",
+      "kind": "approval",
+      "shows": ["the files the agent changed, each with its status"]
+    }
+  ],
   "children": [],
   "effects": {
-    "writes": ["the run's own worktree"],
-    "never": []
+    "writes": [
+      "files of the run's own worktree",
+      "the gate, its answer and the snapshot of the changes in Centurion's store"
+    ],
+    "never": ["run a command", "commit or push"]
   },
   "slots": []
 }

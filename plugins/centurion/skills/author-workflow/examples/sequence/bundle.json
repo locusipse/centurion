@@ -14,7 +14,9 @@
   "purpose": "Runs one child to completion before starting the next.",
   "requires": [],
   "output_contract": {
-    "required": {}
+    "required": {
+      "keys": "array"
+    }
   },
   "needs": [],
   "pools": {},

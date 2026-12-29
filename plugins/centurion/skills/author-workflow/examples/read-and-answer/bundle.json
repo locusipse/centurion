@@ -41,9 +41,18 @@
     }
   ],
   "purpose": "Answers a question about a repository from files a model reads through Centurion's tool.",
-  "requires": [],
+  "requires": [
+    "the repository in needs is replaced with the absolute path of a git work tree",
+    "Claude Code is signed in"
+  ],
   "output_contract": {
-    "required": {}
+    "required": {
+      "answer": "string",
+      "files": "array",
+      "turns": "number",
+      "reads": "number",
+      "cost_usd": "number"
+    }
   },
   "pools": {},
   "options": {},
@@ -58,7 +67,7 @@
   "children": [],
   "effects": {
     "writes": [],
-    "never": []
+    "never": ["change a file", "run a command"]
   },
   "slots": []
 }

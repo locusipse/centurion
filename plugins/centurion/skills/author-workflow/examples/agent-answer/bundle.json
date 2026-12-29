@@ -28,9 +28,14 @@
     }
   ],
   "purpose": "Asks one read-only question about a repository and returns a structured summary.",
-  "requires": [],
+  "requires": [
+    "the repository in needs is replaced with the absolute path of a git work tree",
+    "Claude Code is signed in"
+  ],
   "output_contract": {
-    "required": {}
+    "required": {
+      "summary": "string"
+    }
   },
   "pools": {},
   "options": {},
@@ -44,7 +49,7 @@
   "children": [],
   "effects": {
     "writes": [],
-    "never": []
+    "never": ["change a file of the repository"]
   },
   "slots": []
 }

@@ -23,9 +23,13 @@
     }
   ],
   "purpose": "Runs a worktree's build script and then its test script.",
-  "requires": [],
+  "requires": ["the worktree in needs is replaced with a real directory that holds build.sh and test.sh"],
   "output_contract": {
-    "required": {}
+    "required": {
+      "passed": "boolean",
+      "build": "string",
+      "test": "string"
+    }
   },
   "pools": {},
   "options": {},
@@ -42,7 +46,7 @@
   "gates": [],
   "children": [],
   "effects": {
-    "writes": [],
+    "writes": ["whatever build.sh and test.sh write: a granted command is trusted with the host"],
     "never": []
   },
   "slots": []

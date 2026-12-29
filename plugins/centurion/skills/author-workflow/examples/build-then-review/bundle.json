@@ -45,9 +45,25 @@
     }
   ],
   "purpose": "Builds with one agent, reviews with another and runs the tests under a command grant.",
-  "requires": [],
+  "requires": [
+    "the repository in needs is replaced with the absolute path of a git work tree that holds TASK.md and a `make test` target",
+    "Claude Code and Codex are signed in"
+  ],
   "output_contract": {
-    "required": {}
+    "required": {
+      "result": {
+        "type": "object",
+        "fields": {
+          "required": {
+            "summary": "string",
+            "verdict": "string",
+            "findings": "array",
+            "vendors": "array"
+          }
+        }
+      },
+      "logs": "array"
+    }
   },
   "pools": {},
   "options": {},
@@ -66,8 +82,8 @@
   "gates": [],
   "children": [],
   "effects": {
-    "writes": ["the worktree's files"],
-    "never": []
+    "writes": ["the files of the run's own worktree, and what `make test` writes there"],
+    "never": ["run an agent's command with the network on"]
   },
   "slots": []
 }

@@ -1,0 +1,5 @@
+{"schema_version": 1, "cases": [
+  {"name": "both pass"},
+  {"name": "build_failed: the build script fails", "ends": "failed", "answers": {"build": {"result": {"passed": false, "exit_status": 1}}}},
+  {"name": "test_failed: the test script fails", "ends": "failed", "answers": {"test": {"result": {"passed": false, "exit_status": 1}}}}
+]}

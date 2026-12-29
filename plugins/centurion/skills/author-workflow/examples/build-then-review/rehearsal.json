@@ -1,0 +1,5 @@
+{"schema_version": 1, "cases": [
+  {"name": "built and reviewed"},
+  {"name": "build_not_completed: the build does not complete", "ends": "failed", "answers": {"phase-1.agent-1": {"result": {"outcome": "failed"}}}},
+  {"name": "review_not_completed: the review does not complete", "ends": "failed", "answers": {"phase-2.agent-2": {"result": {"outcome": "failed"}}}}
+]}
