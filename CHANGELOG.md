@@ -10,8 +10,8 @@ What changed in each tagged release of this repository, newest first.
   list` and `grant remove` show and take back approvals. `centurion eval` allows what `--allow-folder` and
   `--allow-program` name, for that command only, and asks about the rest. The programs that an agent grant's command
   prefixes name are asked about too. A start that needs a folder or program is refused when a listed child is not
-  installed, or when a bundle was installed before digests were kept: install it under a new version. Stop an older
-  daemon after updating. See [docs/guides/grants.md](docs/guides/grants.md).
+  installed, or when a bundle with Lua modules was installed before digests were kept: install it under a new version.
+  Stop an older daemon after updating. See [docs/guides/grants.md](docs/guides/grants.md).
 - `centurion workflow digest <folder>` prints the digests approvals are held by, and `centurion grant carry --from
   <folder> --to <folder>` gives the approvals of one folder's workflows to the listed folder's next form, each
   workflow by itself, and names those it cannot carry.

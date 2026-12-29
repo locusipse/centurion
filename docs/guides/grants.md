@@ -222,5 +222,5 @@ one was allowed, as whoever can edit `config.toml` can.
   which hold for nothing: the next start of each workflow that needs a folder or
   program asks once. A list that cannot be read refuses those starts and names
   the file and line.
-- A bundle installed before digests were kept needs a new version before it can
-  be approved.
+- A bundle with Lua modules, installed before digests were kept, needs a new
+  version before it can be approved.
