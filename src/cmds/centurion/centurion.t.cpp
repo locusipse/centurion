@@ -5273,7 +5273,10 @@ TEST_CASE("grant carry gives an approval to the listed folder's next form, and o
   auto const now = at.folder("new", 2, second_release);
   at.use(old);
   at.approve_reads();
+  CHECK(at.at_.bench_.cli({"grant", "list"}).out_.contains("  holds\n"));
   at.use(now);
+  CHECK(at.at_.bench_.cli({"grant", "list"}).out_.contains("  other form\n"));
+  CHECK(at.at_.bench_.cli({"--json", "grant", "list"}).out_.contains(R"("state":"other form")"));
   auto const before  = file_text(at.config_);
   auto const carried = at.carry(old, now);
   INFO(carried.out_ << carried.err_);

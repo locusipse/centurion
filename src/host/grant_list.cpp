@@ -519,11 +519,13 @@ auto complete(workflow const& asking) -> std::expected<void, std::string> {
 }
 
 auto workflow_of(std::string_view name, std::uint64_t version, std::string_view digest,
-                 std::span<engine::runtime::child_content const> children) -> workflow {
+                 std::span<engine::runtime::child_content const> children, bool kept_host_modules) -> workflow {
   auto out = workflow{.name_ = std::string{name}, .version_ = version, .digest_ = std::string{digest}, .children_ = {}};
+  out.kept_host_modules_ = kept_host_modules;
   for (auto const& each : children) {
     out.children_.push_back(
         {.name_ = each.name_, .version_ = each.version_, .digest_ = each.content_sha256_, .installed_ = each.installed_});
+    out.children_.back().kept_host_modules_ = each.kept_host_modules_;
   }
   return out;
 }
@@ -554,6 +556,19 @@ auto heading(workflow const& asking) -> std::string {
       out += std::format(", and {} more", names.size() - max_named_children);
     }
     out += ".\n";
+  }
+  auto older = std::vector<std::string>{};
+  if (asking.kept_host_modules_) {
+    older.push_back(escaped(asking.qualified()));
+  }
+  for (auto const& each : asking.children_) {
+    if (each.kept_host_modules_) {
+      older.push_back(std::format("{}@{}", escaped(each.name_), each.version_));
+    }
+  }
+  for (std::size_t at = 0; at < std::min(older.size(), max_named_children); ++at) {
+    out += std::format("{} runs with an older copy of Centurion's modules; a new version of it takes the current ones.\n",
+                       older[at]);
   }
   return out;
 }
@@ -1039,7 +1054,8 @@ auto start_check(std::filesystem::path config, std::filesystem::path store_file,
       return std::unexpected(
           std::format("grant list: {}; no run that needs a folder or program starts until it is corrected", listed.error()));
     }
-    auto const asking = workflow_of(subject.bundle_name_, subject.bundle_version_, subject.content_sha256_, subject.children_);
+    auto const asking = workflow_of(subject.bundle_name_, subject.bundle_version_, subject.content_sha256_, subject.children_,
+                                    subject.kept_host_modules_);
     if (auto whole = complete(asking); !whole) {
       return std::unexpected(std::move(whole.error()));
     }

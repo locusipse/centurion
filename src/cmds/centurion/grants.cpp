@@ -16,6 +16,20 @@ namespace {
 namespace grants = host::grant_list;
 using engine::commands::exit_code;
 
+auto state_name(grants::state is) -> std::string_view {
+  switch (is) {
+  case grants::state::holds:
+    return "holds";
+  case grants::state::other_form:
+    return "other form";
+  case grants::state::unlisted:
+    return "not in a listed folder";
+  case grants::state::nothing:
+    break;
+  }
+  return "holds for nothing";
+}
+
 auto kind_name(grants::kind what) -> std::string_view {
   return what == grants::kind::folder ? "folder" : "program";
 }
@@ -41,6 +55,9 @@ auto grant_list(engine::commands::context& invocation) -> exit_code {
   // By the workflow each holds for; those that hold for none come first, under no name.
   std::ranges::stable_sort(*listed, {},
                            [](grants::entry const& each) { return std::tie(each.workflow_, each.digest_, each.children_); });
+  // What the listed folders hold, to say which entries are a workflow one of them has now.
+  auto const folders = host::workflow_folders::load_configured();
+  auto const present = folders ? grants::workflows_of(*folders) : grants::read_folders{};
   if (invocation.json_) {
     auto out = engine::json::writer{};
     out.begin_object().key("format").value("centurion.grants.v1").key("file").value(std::string_view{file.string()});
@@ -53,8 +70,10 @@ auto grant_list(engine::commands::context& invocation) -> exit_code {
         if (!each.children_.empty()) {
           out.key("children").value(std::string_view{each.children_});
         }
-      } else {
-        out.key("state").value("holds for nothing").key("why").value(std::string_view{each.unusable_});
+      }
+      out.key("state").value(state_name(grants::state_of(each, present.workflows_)));
+      if (!each.unusable_.empty()) {
+        out.key("why").value(std::string_view{each.unusable_});
       }
       out.end_object();
     }
@@ -64,9 +83,10 @@ auto grant_list(engine::commands::context& invocation) -> exit_code {
   }
   auto last = std::optional<std::string>{};
   for (auto const& each : *listed) {
-    auto const head = each.unusable_.empty()
-                          ? std::format("{}  {}", display(each.workflow_), display(std::string_view{each.digest_}.substr(0, 12)))
-                          : std::string{"holds for nothing"};
+    auto const head = each.unusable_.empty() ? std::format("{}  {}  {}", display(each.workflow_),
+                                                           display(std::string_view{each.digest_}.substr(0, 12)),
+                                                           state_name(grants::state_of(each, present.workflows_)))
+                                             : std::string{"holds for nothing"};
     // One workflow with other workflows under it is another form of it, and another group.
     auto const group = std::format("{}\n{}", head, each.children_);
     if (last != group) {

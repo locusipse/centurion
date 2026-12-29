@@ -767,3 +767,18 @@ TEST_CASE("a digest that is not 64 lowercase hex characters matches nothing and 
   }
   CHECK_FALSE(fs::exists(config));
 }
+
+TEST_CASE("the question says which workflow runs with an older copy of Centurion's modules", "[grant_list]") {
+  namespace rt        = centurion::engine::runtime;
+  auto const at       = place{};
+  auto const digest   = std::string(64, 'a');
+  auto const children = std::vector<rt::child_content>{
+      {.name_ = "step", .version_ = 2, .installed_ = true, .content_sha256_ = digest, .kept_host_modules_ = true}};
+  auto const items = std::vector{grants::allowed_item(grants::kind::folder, at.work()).value()};
+  auto const needs = std::vector{read_grant(at.work())};
+  auto const old   = grants::question(grants::workflow_of("flow", 1, digest, children, true), items, needs, at.config());
+  CHECK(old.contains("flow@1 runs with an older copy of Centurion's modules; a new version of it takes the current ones."));
+  CHECK(old.contains("step@2 runs with an older copy of Centurion's modules"));
+  auto const current = grants::question(grants::workflow_of("flow", 1, digest, {}), items, needs, at.config());
+  CHECK_FALSE(current.contains("older copy"));
+}
