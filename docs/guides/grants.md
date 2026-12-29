@@ -82,7 +82,10 @@ The file is `config.toml` in Centurion's home (`$CENTURION_HOME`, else
 workflow or a digest, with a digest of another form or with an unknown key
 holds for nothing, and `grant list` says why. To write one by hand, take the two
 digests from `centurion workflow digest <folder>`; `children` there is what the
-entry's `children` takes.
+entry's `children` takes. A workflow that starts one its folder does not hold has
+no digest over them there: the column shows `-` (in JSON `children_sha256` is
+empty) and `missing` names what is not found. Take `children` for it from the
+lines the question prints.
 
 - A folder covers itself and everything under it, for the entry's workflow.
 - A program covers that one file. A folder never covers a program.
@@ -135,6 +138,11 @@ asked about once, before the first case, with the evals that need each, and take
 the typed `yes`. With no terminal, or any other answer, nothing runs; the message
 gives the flags to add. Nothing is stored.
 
+A start refuses a workflow that lists a child which is not installed, but an eval
+whose needs are allowed starts it. The refusal keeps a stored approval from
+reaching a child installed later under that name; an eval stores nothing and uses
+a database of its own, so no other child can arrive in it.
+
 ## Taking an approval back
 
 ```sh
@@ -144,9 +152,12 @@ centurion grant remove --workflow build   # or build@2
 ```
 
 `grant list` groups entries by workflow and says for each group whether it
-`holds`, or is in `other form` or `not in a listed folder`, going by the
-[workflow folders](workflow-folders.md) `config.toml` lists. A bundle installed
-from elsewhere is not in one, and its approval holds all the same.
+`holds`, is in `other form`, is `not in a listed folder`, or has a `child not in
+a listed folder`, going by the [workflow folders](workflow-folders.md)
+`config.toml` lists. A bundle installed from elsewhere is not in one, and its
+approval holds all the same. `child not in a listed folder` says that the folders
+show the workflow as approved but not all it starts, so they cannot say whether
+the entry holds.
 
 Removing needs no confirmation. Open runs keep what they were granted.
 
@@ -160,11 +171,24 @@ centurion grant carry --from <old folder> --to <new folder>
 ```
 
 For each entry that is exactly a workflow of `--from`, the same path is added for
-the workflow of the same name in `--to`. Old entries stay. Each new workflow must
-be, by its digests, what a folder listed in `config.toml` holds under that name;
-if one is not, nothing is added. It asks nothing, and with nothing to carry it
-exits 0. There is no other command that adds: approve a question, or edit the
-file.
+the workflow of the same name in `--to`. Old entries stay. Each workflow is taken
+by itself, and what can be carried is added in one edit. A workflow with
+approvals that cannot be carried is named with the reason and asks again at its
+next start:
+
+| `reason` | |
+|---|---|
+| `no_target` | `--to` has no workflow of this name |
+| `child_missing` | it, old or new, starts one that its folder does not hold, such as one of another folder |
+| `not_listed` | no folder listed in `config.toml` holds the new one, by its digests, under its name and version |
+| `no_digest` | it, or one it starts, has no content digest |
+
+It asks nothing and exits 0 when it has done this, also when some or all were not
+carried; 1 when a folder or `config.toml` cannot be read or the file cannot be
+written; 2 without both folders. `--json` (`centurion.grant-carry.v1`) gives
+`added`, `not_carried` (`workflow`, `to`, `reason`, `why`, `missing`) and
+`problems`, the workflows of the two folders that could not be read. No other
+command adds an entry without a question.
 
 `centurion workflow digest <folder> [--json]` prints what these commands compare:
 each workflow's name, version, digest, the digest over the workflows it starts
@@ -184,6 +208,10 @@ stop a program that imitates a terminal, that speaks to the daemon itself, that
 edits `config.toml`, or that runs `centurion` with another `CENTURION_HOME`,
 whose list it wrote, while no daemon serves the database: what runs as you is
 you.
+
+`centurion grant carry` adds approvals without a terminal. Whoever can edit a
+listed folder and run the command can approve a changed workflow for what the old
+one was allowed, as whoever can edit `config.toml` can.
 
 ## After an update
 

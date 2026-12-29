@@ -13,7 +13,8 @@ What changed in each tagged release of this repository, newest first.
   installed, or when a bundle was installed before digests were kept: install it under a new version. Stop an older
   daemon after updating. See [docs/guides/grants.md](docs/guides/grants.md).
 - `centurion workflow digest <folder>` prints the digests approvals are held by, and `centurion grant carry --from
-  <folder> --to <folder>` gives the approvals of one folder's workflows to the listed folder's next form.
+  <folder> --to <folder>` gives the approvals of one folder's workflows to the listed folder's next form, each
+  workflow by itself, and names those it cannot carry.
 - `bundle install` and `workflow install` say when an installed version keeps a copy of Centurion's modules that
   differs from the present one.
 - Under `--daemon join`, a command sends nothing to a daemon that serves another database schema: it says to stop it.
