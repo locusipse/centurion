@@ -341,10 +341,10 @@ TEST_CASE("every command that connects asks an older daemon nothing", "[centurio
   auto const here     = space{};
   auto const out      = (here.database().parent_path() / "turns.jsonl").string();
   auto const commands = std::vector<std::vector<std::string>>{{"gate", "list", "r-1"},
-                                                             {"gate", "approve", "r-1"},
-                                                             {"gate", "reject", "r-1", "--reason", "no"},
-                                                             {"run", "watch", "r-1"},
-                                                             {"recording", "export", "r-1", "--out", out}};
+                                                              {"gate", "approve", "r-1"},
+                                                              {"gate", "reject", "r-1", "--reason", "no"},
+                                                              {"run", "watch", "r-1"},
+                                                              {"recording", "export", "r-1", "--out", out}};
   for (auto const& command : commands) {
     for (auto const* mode : {"join", "auto"}) {
       auto const daemon = older_daemon{here.database()};

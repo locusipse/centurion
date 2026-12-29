@@ -121,6 +121,9 @@ auto need(std::vector<item>& out, kind what, std::string_view asked) -> std::exp
   }
   auto error = std::error_code{};
   auto real  = fs::canonical(given, error);
+  if (!error && what == kind::folder && real == real.root_path()) {
+    return refused("is the whole disk");
+  }
   if (error) {
     return refused("is not there");
   }
@@ -328,9 +331,9 @@ auto reach_of(fs::path const& folder) -> std::string_view {
 
 /// What the agent grants of a start allow that no line of a question names.
 struct agents {
-  std::vector<std::string> vendors_;         ///< The vendors allowed, each once.
-  bool                     prefixes_{false}; ///< Claude may run commands that begin as the grant says.
-  bool                     any_{false};      ///< Codex may run any command inside its sandbox.
+  std::vector<std::string>              vendors_;    ///< The vendors allowed, each once.
+  std::vector<std::vector<std::string>> prefixes_;   ///< How the commands Claude may run begin, each once.
+  bool                                  any_{false}; ///< Codex may run any command inside its sandbox.
 };
 
 auto agents_of(std::span<engine::store::capability_grant const> grants) -> agents {
@@ -349,11 +352,35 @@ auto agents_of(std::span<engine::store::capability_grant const> grants) -> agent
         out.vendors_.push_back(vendor);
       }
     }
-    out.prefixes_ = out.prefixes_ || limits->claude_commands_.has_value();
-    out.any_      = out.any_ || limits->codex_commands_;
+    if (limits->claude_commands_) {
+      for (auto const& prefix : limits->claude_commands_->prefixes_) {
+        auto words = std::vector<std::string>{prefix.begin(), prefix.end()};
+        if (!std::ranges::contains(out.prefixes_, words)) {
+          out.prefixes_.push_back(std::move(words));
+        }
+      }
+    }
+    out.any_ = out.any_ || limits->codex_commands_;
   }
   std::ranges::sort(out.vendors_);
   return out;
+}
+
+/// The words of a command's beginning as one line. A grant's word holds no space, so no quoting is needed.
+auto shown(std::span<std::string const> words) -> std::string {
+  auto out = std::string{};
+  for (auto const& word : words) {
+    out += (out.empty() ? "" : " ") + escaped(word);
+  }
+  return out;
+}
+
+/// Whether @p word, a prefix's first, names the program at @p path.
+auto names_program(std::string_view word, std::string_view path) -> bool {
+  auto const given = word.contains('/') ? fs::path{word} : on_command_path(word);
+  auto       error = std::error_code{};
+  auto const real  = given.empty() ? fs::path{} : fs::canonical(given, error);
+  return !error && real.native() == path;
 }
 
 } // namespace
@@ -390,9 +417,11 @@ auto missing(std::span<item const> needed, std::span<entry const> listed) -> std
 }
 
 auto question(std::string_view bundle, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
-              std::filesystem::path const& config) -> std::string {
-  auto out = std::format("{} asks to be allowed, on this machine:\n", bundle);
-  for (auto const& each : items) {
+              std::filesystem::path const& config, std::span<std::string const> needed_by) -> std::string {
+  auto       out   = std::format("{} asks to be allowed, on this machine:\n", bundle);
+  auto const agent = agents_of(grants);
+  for (std::size_t at = 0; at < items.size(); ++at) {
+    auto const& each = items[at];
     out += std::format("{}{}\n", each.kind_ == kind::folder ? folder_line : program_line, each.path_);
     if (each.asked_ != each.path_) {
       out += std::format("      (the grant names it {})\n", each.asked_);
@@ -400,8 +429,15 @@ auto question(std::string_view bundle, std::span<item const> items, std::span<en
     if (auto const reach = each.kind_ == kind::folder ? reach_of(each.path_) : std::string_view{}; !reach.empty()) {
       out += std::format("      {}\n", reach);
     }
+    for (auto const& prefix : agent.prefixes_) {
+      if (each.kind_ == kind::program && !prefix.empty() && names_program(prefix.front(), each.path_)) {
+        out += std::format("      for commands that begin: {}\n", shown(prefix));
+      }
+    }
+    if (at < needed_by.size() && !needed_by[at].empty()) {
+      out += std::format("      needed by {}\n", needed_by[at]);
+    }
   }
-  auto const agent = agents_of(grants);
   if (!agent.vendors_.empty()) {
     auto names = std::string{};
     for (auto const& vendor : agent.vendors_) {
@@ -410,11 +446,13 @@ auto question(std::string_view bundle, std::span<item const> items, std::span<en
     out += std::format("The grant lets an agent work here: {}. The vendor's own program is this machine's and is not listed.\n",
                        names);
   }
-  if (agent.prefixes_) {
+  if (!agent.prefixes_.empty()) {
     out += "The claude agent may run the commands the grant allows, which begin as the grant says.\n";
   }
   if (agent.any_) {
     out += "The codex agent may run any command inside its sandbox, whatever is listed.\n";
+  } else if (std::ranges::contains(agent.vendors_, "codex")) {
+    out += "The codex agent can run commands in a read-only sandbox with no network.\n";
   }
   out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
                      "for every workflow whose manifest needs them, and are not asked for again.\n",

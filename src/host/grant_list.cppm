@@ -78,10 +78,11 @@ struct entry {
 /// @param items What is missing.
 /// @param grants The grants the start would hold.
 /// @param config The file an approval is written to.
+/// @param needed_by Who needs each of @p items, in words, in the same order; none says nothing.
 /// @return The text.
 [[nodiscard]] auto question(std::string_view bundle, std::span<item const> items,
-                            std::span<engine::store::capability_grant const> grants, std::filesystem::path const& config)
-    -> std::string;
+                            std::span<engine::store::capability_grant const> grants, std::filesystem::path const& config,
+                            std::span<std::string const> needed_by = {}) -> std::string;
 
 /// The lines that list @p items, for a person who writes them into `config.toml` by hand.
 /// @param items The folders and programs.

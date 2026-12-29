@@ -377,9 +377,8 @@ TEST_CASE("the programs an agent grant's prefixes name are programs of the start
   // The whole of each prefix, so that what a program is given is not hidden behind its name.
   CHECK(text.contains("for commands that begin: sh -c"));
   CHECK(text.contains("for commands that begin: " + tool + " x"));
-  auto const wrapped = agent(R"(,"commands":{"claude":{"prefixes":[["env","python3","my script.py"]]}})");
-  CHECK(grants::question("flow@1", asked(wrapped), wrapped, at.config())
-            .contains("for commands that begin: env python3 \"my script.py\""));
+  auto const wrapped = agent(R"(,"commands":{"claude":{"prefixes":[["env","python3","x.py"]]}})");
+  CHECK(grants::question("flow@1", asked(wrapped), wrapped, at.config()).contains("for commands that begin: env python3 x.py"));
   CHECK(text.contains("The codex agent can run commands in a read-only sandbox with no network."));
 
   auto const open      = agent(R"(,"commands":{"codex":{"any_in_sandbox":true}})");

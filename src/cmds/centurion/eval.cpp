@@ -969,8 +969,12 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
 /// this. An eval whose grants cannot be read for this is left to its start, which says why.
 /// @return Nothing when the evals may run, else the exit code after saying why nothing ran.
 auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared> const& evals) -> std::optional<exit_code> {
-  auto needed = std::vector<grant_list::item>{};
-  auto held   = std::vector<engine::store::capability_grant>{};
+  auto       needed = std::vector<grant_list::item>{};
+  auto       held   = std::vector<engine::store::capability_grant>{};
+  auto       askers = std::vector<std::string>{}; // The evals that need each of `needed`, in words.
+  auto const same   = [](grant_list::item const& left, grant_list::item const& right) {
+    return left.kind_ == right.kind_ && left.path_ == right.path_;
+  };
   for (auto const& each : evals) {
     auto grants = std::vector<engine::store::capability_grant>{};
     for (auto const& text : each.grants_) {
@@ -987,8 +991,13 @@ auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared>
       continue;
     }
     for (auto const& item : *asked) {
-      if (std::ranges::none_of(needed, [&](auto const& seen) { return seen.kind_ == item.kind_ && seen.path_ == item.path_; })) {
+      auto const at = static_cast<std::size_t>(std::ranges::find_if(needed, [&](auto const& seen) { return same(seen, item); }) -
+                                               needed.begin());
+      if (at == needed.size()) {
         needed.push_back(item);
+        askers.push_back(std::format("the eval {}", display(each.name_)));
+      } else {
+        askers[at] += std::format(", the eval {}", display(each.name_));
       }
     }
     held.insert(held.end(), grants.begin(), grants.end());
@@ -1009,7 +1018,12 @@ auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared>
   if (wanted.empty()) {
     return std::nullopt;
   }
-  auto const question = grant_list::question("centurion eval", wanted, held, config);
+  auto needed_by = std::vector<std::string>{};
+  for (auto const& item : wanted) {
+    auto const found = std::ranges::find_if(needed, [&](auto const& seen) { return same(seen, item); });
+    needed_by.push_back(askers[static_cast<std::size_t>(found - needed.begin())]);
+  }
+  auto const question = grant_list::question("centurion eval", wanted, held, config, needed_by);
   auto const typed    = typed_approval(invocation.err_, question);
   if (!typed) {
     return refused(std::format("there is no terminal to approve at.\n{}\nRun this at a terminal and type yes, or add to "
