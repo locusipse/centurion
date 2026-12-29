@@ -185,7 +185,11 @@ auto action_entries(cmd::session& host) {
       etcli::on<"grant">(cmd::group(host, "grant")),
       etcli::on<"grant list">(cmd::handle(host, &grant_list)),
       etcli::on<"grant remove">(cmd::handle(
-          host, &grant_remove, [](auto const& call) { return grant_remove_arguments{.label_ = cmd::field<"label">(call)}; })),
+          host, &grant_remove,
+          [](auto const& call) {
+            return grant_remove_arguments{.label_    = some(!cmd::field<"label">(call).empty(), cmd::field<"label">(call)),
+                                          .workflow_ = some(cmd::given<"--workflow">(call), cmd::field<"--workflow">(call))};
+          })),
       etcli::on<"gate answer">(cmd::handle(host, &gate_answer,
                                            [](auto const& call) {
                                              return gate_answer_arguments{
@@ -329,16 +333,18 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"eval">(cmd::handle(
           host, &eval,
           [](auto const& call) {
-            return eval_arguments{.live_        = cmd::field<"--live">(call),
-                                  .update_      = cmd::field<"--update">(call),
-                                  .models_      = all(cmd::field<"--model">(call)),
-                                  .max_usd_     = some(cmd::given<"--max-usd">(call), cmd::field<"--max-usd">(call)),
-                                  .concurrency_ = some(cmd::given<"--concurrency">(call), cmd::field<"--concurrency">(call)),
-                                  .run_         = some(cmd::given<"--run">(call), cmd::field<"--run">(call)),
-                                  .out_         = some(cmd::given<"--out">(call), cmd::field<"--out">(call)),
-                                  .verbose_     = cmd::field<"--verbose">(call),
-                                  .new_         = some(cmd::given<"--new">(call), cmd::field<"--new">(call)),
-                                  .packages_    = all(cmd::field<"package">(call))};
+            return eval_arguments{.live_           = cmd::field<"--live">(call),
+                                  .update_         = cmd::field<"--update">(call),
+                                  .models_         = all(cmd::field<"--model">(call)),
+                                  .max_usd_        = some(cmd::given<"--max-usd">(call), cmd::field<"--max-usd">(call)),
+                                  .concurrency_    = some(cmd::given<"--concurrency">(call), cmd::field<"--concurrency">(call)),
+                                  .run_            = some(cmd::given<"--run">(call), cmd::field<"--run">(call)),
+                                  .out_            = some(cmd::given<"--out">(call), cmd::field<"--out">(call)),
+                                  .verbose_        = cmd::field<"--verbose">(call),
+                                  .new_            = some(cmd::given<"--new">(call), cmd::field<"--new">(call)),
+                                  .packages_       = all(cmd::field<"package">(call)),
+                                  .allow_folders_  = all(cmd::field<"--allow-folder">(call)),
+                                  .allow_programs_ = all(cmd::field<"--allow-program">(call))};
           })),
       etcli::on<"terminal">(cmd::group(host, "terminal")),
       etcli::on<"terminal list">(cmd::handle(host, &terminal_list,

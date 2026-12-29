@@ -595,6 +595,7 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
                                       : picked->key_ == host::grant_list::gate_key;
   auto       held_id = std::string{};
   auto       granted = std::vector<host::grant_list::item>{};
+  auto       asking  = host::grant_list::workflow{};
   auto const list    = config::home() / config::file_name;
   if (start) {
     if (who.bundle_) {
@@ -614,7 +615,8 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
         if (!shown) {
           return store_refusal(shown.error());
         }
-        auto needed = host::grant_list::approvable(*shown ? (**shown).content_.summary_ : "", (**hold).grants_, list);
+        asking      = host::grant_list::provisional((**hold).bundle_name_, (**hold).bundle_version_);
+        auto needed = host::grant_list::approvable(*shown ? (**shown).content_.summary_ : "", (**hold).grants_, list, asking);
         if (!needed) {
           return refusal(wire::status::conflict, std::format("the answer was not taken: {}", needed.error()), "question_stale");
         }
@@ -677,7 +679,7 @@ auto gate_answer(store::database& target, write_caller const& who, run_engine& o
     }
     // The list first: a process that ends between the two leaves the question open with the lines in the file, and the
     // same approval then only admits.
-    if (auto added = host::grant_list::add(list, granted, on.list_wait()); !added) {
+    if (auto added = host::grant_list::add(list, asking, granted, on.list_wait()); !added) {
       // Not `unavailable`: a client sends that again, and would wait for the file a second time.
       return refusal(wire::status::internal,
                      std::format("the answer was not taken: {}. Nothing was approved and the question stays open", added.error()),
@@ -1617,9 +1619,18 @@ auto held_in(engine::store::workflow_repository const& workflows, std::string_vi
   if (!grants) {
     return refusal(wire::status::internal, std::string{grants.error().message()});
   }
-  return std::optional{held_run{.interaction_ = (**hold).interaction_id_,
-                                .waiting_     = (**hold).state_ == engine::store::start_hold_state::held,
-                                .grants_      = std::move(*grants)}};
+  auto starter = workflows.bundle_starter_of(run_id);
+  if (!starter) {
+    return refusal(wire::status::internal, std::string{starter.error().message()});
+  }
+  if (!*starter) {
+    return refusal(wire::status::internal, "a held run has no bundle admission");
+  }
+  return std::optional{held_run{.interaction_    = (**hold).interaction_id_,
+                                .waiting_        = (**hold).state_ == engine::store::start_hold_state::held,
+                                .grants_         = std::move(*grants),
+                                .bundle_name_    = (**starter).bundle_name_,
+                                .bundle_version_ = (**starter).bundle_version_}};
 }
 
 auto settle_in(engine::runtime::runtime& host, std::string_view principal, std::string_view run_id, bool admit,

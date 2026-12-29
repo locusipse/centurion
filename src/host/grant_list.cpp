@@ -7,6 +7,7 @@ module;
 module centurion.host.grant_list;
 
 import centurion.config;
+import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.capabilities.agent_contract;
 import centurion.capabilities.git_publish;
@@ -22,11 +23,17 @@ namespace {
 namespace fs   = std::filesystem;
 namespace json = engine::json;
 
-constexpr auto folder_table  = std::string_view{"grant_folder"};
-constexpr auto program_table = std::string_view{"grant_program"};
-constexpr auto path_key      = std::string_view{"path"};
-constexpr auto folder_line   = std::string_view{"  to work in the folder  "};
-constexpr auto program_line  = std::string_view{"  to run the program     "};
+constexpr auto             folder_table       = std::string_view{"grant_folder"};
+constexpr auto             program_table      = std::string_view{"grant_program"};
+constexpr auto             path_key           = std::string_view{"path"};
+constexpr std::string_view workflow_key       = "workflow";
+constexpr std::string_view digest_key         = "digest";
+constexpr std::string_view children_key       = "children";
+constexpr std::size_t      digest_chars       = 64;
+constexpr std::size_t      short_digest_chars = 12;
+constexpr std::size_t      max_named_children = 20;
+constexpr auto             folder_line        = std::string_view{"  to work in the folder  "};
+constexpr auto             program_line       = std::string_view{"  to run the program     "};
 
 /// The code points that change how a line reads without being seen: controls, line and direction marks, zero widths.
 auto unseen(std::uint32_t point) -> bool {
@@ -242,11 +249,64 @@ auto within(std::string_view path, std::string_view folder) -> bool {
          (path.size() > folder.size() && path.starts_with(folder) && path[folder.size()] == '/');
 }
 
-auto covered(item const& needed, std::span<entry const> listed) -> bool {
+auto is_digest(std::string_view text) -> bool {
+  return text.size() == digest_chars &&
+         std::ranges::all_of(text, [](char byte) { return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f'); });
+}
+
+/// Whether an entry is this workflow's, in exactly this form. @p children is `children_digest` of its children.
+auto for_workflow(entry const& each, workflow const& asking, std::string_view children) -> bool {
+  return each.unusable_.empty() && each.workflow_ == asking.qualified() && each.digest_ == asking.digest_ &&
+         each.children_ == children;
+}
+
+auto covered(item const& needed, std::span<entry const> listed, workflow const& asking) -> bool {
+  auto const children = children_digest(asking.children_);
   return std::ranges::any_of(listed, [&](entry const& each) {
-    return each.kind_ == needed.kind_ &&
+    return for_workflow(each, asking, children) && each.kind_ == needed.kind_ &&
            (needed.kind_ == kind::folder ? within(needed.path_, each.path_) : needed.path_ == each.path_);
   });
+}
+
+/// The name of a workflow written as `name@version`, without the version; empty when it is not written so.
+auto name_of(std::string_view qualified) -> std::string_view {
+  auto const at      = qualified.rfind('@');
+  auto const version = at == std::string_view::npos ? std::string_view{} : qualified.substr(at + 1);
+  if (at == 0 || version.empty() || !std::ranges::all_of(version, [](char byte) { return byte >= '0' && byte <= '9'; })) {
+    return {};
+  }
+  return qualified.substr(0, at);
+}
+
+/// Reads the keys of one table that say which workflow an entry holds for, and why it holds for none.
+auto read_owner(config::document const& document, std::string_view table, std::string const& label, entry& out) -> void {
+  for (auto const& key : document.keys(std::format("{}.{}", table, label))) {
+    if (key != path_key && key != workflow_key && key != digest_key && key != children_key) {
+      out.unusable_ = std::format("it has a key this version does not know: {}", escaped(key));
+      return;
+    }
+  }
+  auto const text = [&](std::string_view key) -> std::optional<std::string> {
+    auto const* found = document.find_under(table, label, key);
+    if (found == nullptr) {
+      return std::nullopt;
+    }
+    return found->kind_ == config::value_kind::string ? found->string_ : std::string{};
+  };
+  auto const owner    = text(workflow_key);
+  auto const digest   = text(digest_key);
+  auto const children = text(children_key);
+  if (!owner || name_of(*owner).empty()) {
+    out.unusable_ = "it names no workflow as name@version";
+  } else if (!digest || !is_digest(*digest)) {
+    out.unusable_ = "it has no digest of 64 hexadecimal characters";
+  } else if (children && !is_digest(*children)) {
+    out.unusable_ = "its children is not a digest of 64 hexadecimal characters";
+  } else {
+    out.workflow_ = *owner;
+    out.digest_   = *digest;
+    out.children_ = children.value_or("");
+  }
 }
 
 /// The entries a read `config.toml` holds.
@@ -265,22 +325,32 @@ auto entries_of(config::document const& document, fs::path const& file) -> std::
       if (!fs::path{path}.is_absolute()) {
         return std::unexpected(std::format("{}:{}: path is an absolute path", file.string(), found->line_));
       }
-      out.push_back({.label_ = label, .kind_ = what, .path_ = std::move(path), .line_ = found->line_});
+      auto read = entry{.label_ = label, .kind_ = what, .path_ = std::move(path), .line_ = found->line_};
+      read_owner(document, table, label, read);
+      out.push_back(std::move(read));
     }
   }
   return out;
 }
 
-auto label_for(item const& each, std::span<entry const> taken) -> std::string {
-  auto base = std::string{};
-  for (auto const byte : fs::path{each.path_}.filename().native()) {
+/// @p text with what is not a letter, a digit or one of `._-` or @p also written as `-`.
+auto plain(std::string_view text, char also = '-') -> std::string {
+  auto out = std::string{};
+  for (auto const byte : text) {
     auto const value = static_cast<unsigned char>(byte);
-    base += (std::isalnum(value) != 0 && value < 0x80) || byte == '.' || byte == '_' || byte == '-' ? byte : '-';
+    out += (std::isalnum(value) != 0 && value < 0x80) || byte == '.' || byte == '_' || byte == '-' || byte == also ? byte : '-';
   }
-  if (base.empty()) {
-    base = each.kind_ == kind::folder ? "folder" : "program";
+  return out;
+}
+
+/// The label of an entry: the workflow's name and the last part of the path. It only names the entry.
+auto label_for(workflow const& asking, item const& each, std::span<entry const> taken) -> std::string {
+  auto last = plain(fs::path{each.path_}.filename().native());
+  if (last.empty()) {
+    last = each.kind_ == kind::folder ? "folder" : "program";
   }
-  auto label = base;
+  auto const base  = std::format("{} {}", plain(asking.name_, '/'), last);
+  auto       label = base;
   for (auto number = 2; std::ranges::contains(taken, label, &entry::label_); ++number) {
     label = std::format("{}-{}", base, number);
   }
@@ -410,15 +480,105 @@ auto load(std::filesystem::path const& config) -> std::expected<std::vector<entr
   return entries_of(*document, config);
 }
 
-auto missing(std::span<item const> needed, std::span<entry const> listed) -> std::vector<item> {
+auto workflow::qualified() const -> std::string {
+  return std::format("{}@{}", name_, version_);
+}
+
+auto children_digest(std::span<child const> children) -> std::string {
+  if (children.empty()) {
+    return {};
+  }
+  auto lines = std::vector<std::string>{};
+  for (auto const& each : children) {
+    lines.push_back(std::format("{}@{} {}\n", each.name_, each.version_, each.digest_));
+  }
+  std::ranges::sort(lines);
+  return engine::crypto::sha256_hex(lines | std::views::join | std::ranges::to<std::string>());
+}
+
+auto complete(workflow const& asking) -> std::expected<void, std::string> {
+  if (!is_digest(asking.digest_)) {
+    return std::unexpected(std::format("grant list: {} has no digest, so no approval can hold for it; install it again",
+                                       escaped(asking.qualified())));
+  }
+  for (auto const& each : asking.children_) {
+    if (!is_digest(each.digest_)) {
+      return std::unexpected(std::format("grant list: {} starts {}@{}, which is not installed; no approval can hold without it",
+                                         escaped(asking.qualified()), escaped(each.name_), each.version_));
+    }
+  }
+  return {};
+}
+
+auto provisional(std::string_view name, std::uint64_t version) -> workflow {
+  return {.name_     = std::string{name},
+          .version_  = version,
+          .digest_   = engine::crypto::sha256_hex(std::format("{}@{}", name, version)),
+          .children_ = {}};
+}
+
+auto missing(std::span<item const> needed, std::span<entry const> listed, workflow const& asking) -> std::vector<item> {
   auto out = std::vector<item>{};
-  std::ranges::copy_if(needed, std::back_inserter(out), [&](item const& each) { return !covered(each, listed); });
+  std::ranges::copy_if(needed, std::back_inserter(out), [&](item const& each) { return !covered(each, listed, asking); });
   return out;
 }
 
-auto question(std::string_view bundle, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
-              std::filesystem::path const& config, std::span<std::string const> needed_by) -> std::string {
-  auto       out   = std::format("{} asks to be allowed, on this machine:\n", bundle);
+namespace {
+
+/// How a question begins: the workflow, its short digest and what it starts.
+auto heading(workflow const& asking) -> std::string {
+  auto out = std::format("{} (digest {}) asks to be allowed, on this machine.\n", escaped(asking.qualified()),
+                         asking.digest_.substr(0, short_digest_chars));
+  if (!asking.children_.empty()) {
+    auto names = std::vector<std::string>{};
+    for (auto const& each : asking.children_) {
+      names.push_back(std::format("{}@{}", escaped(each.name_), each.version_));
+    }
+    std::ranges::sort(names);
+    out += std::format("With those it starts (digest {}): ", children_digest(asking.children_).substr(0, short_digest_chars));
+    for (std::size_t at = 0; at < std::min(names.size(), max_named_children); ++at) {
+      out += (at == 0 ? "" : ", ") + names[at];
+    }
+    if (names.size() > max_named_children) {
+      out += std::format(", and {} more", names.size() - max_named_children);
+    }
+    out += ".\n";
+  }
+  return out;
+}
+
+/// What the question says when the list has one of @p items for this workflow's name in another form; empty when it has
+/// none. The workflows it starts are named as the difference only when nothing else differs.
+auto changed_note(workflow const& asking, std::span<item const> items, std::span<entry const> listed) -> std::string {
+  auto const children = children_digest(asking.children_);
+  auto       other    = false;
+  auto       below    = false;
+  for (auto const& each : listed) {
+    if (!each.unusable_.empty() || name_of(each.workflow_) != asking.name_ || for_workflow(each, asking, children) ||
+        std::ranges::none_of(items, [&](item const& one) { return one.kind_ == each.kind_ && one.path_ == each.path_; })) {
+      continue;
+    }
+    if (each.workflow_ == asking.qualified() && each.digest_ == asking.digest_) {
+      below = true;
+    } else {
+      other = true;
+    }
+  }
+  if (other) {
+    return std::format("{} was approved in another form.\n", escaped(asking.name_));
+  }
+  return below ? std::format("{} was approved, but a workflow it starts is another one.\n", escaped(asking.name_))
+               : std::string{};
+}
+
+} // namespace
+
+namespace {
+
+/// The lines of a question that say what is asked for, and what the agent grants allow that no line names.
+auto described(std::span<item const> items, std::span<engine::store::capability_grant const> grants,
+               std::span<std::string const> needed_by) -> std::string {
+  auto       out   = std::string{};
   auto const agent = agents_of(grants);
   for (std::size_t at = 0; at < items.size(); ++at) {
     auto const& each = items[at];
@@ -454,9 +614,12 @@ auto question(std::string_view bundle, std::span<item const> items, std::span<en
   } else if (std::ranges::contains(agent.vendors_, "codex")) {
     out += "The codex agent can run commands in a read-only sandbox with no network.\n";
   }
-  out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
-                     "for every workflow whose manifest needs them, and are not asked for again.\n",
-                     config.string());
+  return out;
+}
+
+/// What an approval does not do, in words.
+auto limits_of(agents const& agent) -> std::string {
+  auto out = std::string{};
   if (agent.any_) {
     out += "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
            "files elsewhere. Paths are checked when a run starts.\n";
@@ -468,24 +631,94 @@ auto question(std::string_view bundle, std::span<item const> items, std::span<en
     out += "This fixes which program runs and where it starts. It does not stop a program from reading or changing files "
            "elsewhere. Paths are checked when a run starts.\n";
   }
+  return out;
+}
+
+} // namespace
+
+auto question(workflow const& asking, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
+              std::filesystem::path const& config, std::span<entry const> listed, std::span<std::string const> needed_by)
+    -> std::string {
+  auto out = heading(asking) + changed_note(asking, items, listed);
+  out += described(items, grants, needed_by);
+  auto const agent = agents_of(grants);
+  out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
+                     "for this workflow exactly as it is now, with those it starts. Changed, it asks again.\n",
+                     config.string());
+  out += limits_of(agent);
   out += "To take one back: centurion grant list, then centurion grant remove <label>";
   return out;
 }
 
-auto table_lines(std::span<item const> items, std::span<entry const> listed) -> std::string {
-  auto taken = std::vector<entry>{listed.begin(), listed.end()};
-  auto out   = std::string{};
+auto allowed_item(kind what, std::string_view path) -> std::expected<item, std::string> {
+  auto       out   = std::vector<item>{};
+  auto const given = fs::path{path};
+  auto       error = std::error_code{};
+  auto const whole = path.empty() || given.is_absolute() ? given.native() : (fs::current_path(error) / given).native();
+  if (auto added = need(out, what, whole); !added) {
+    return std::unexpected(std::move(added.error()));
+  }
+  return out.front();
+}
+
+auto not_allowed(std::span<item const> needed, std::span<item const> allowed) -> std::vector<item> {
+  auto out = std::vector<item>{};
+  std::ranges::copy_if(needed, std::back_inserter(out), [&](item const& each) {
+    return std::ranges::none_of(allowed, [&](item const& one) {
+      return one.kind_ == each.kind_ && (each.kind_ == kind::folder ? within(each.path_, one.path_) : each.path_ == one.path_);
+    });
+  });
+  return out;
+}
+
+auto eval_question(std::span<item const> items, std::span<engine::store::capability_grant const> grants,
+                   std::span<std::string const> needed_by) -> std::string {
+  auto out = std::string{"centurion eval asks to be allowed, on this machine, for this command only:\n"};
+  out += described(items, grants, needed_by);
+  out += "Approved, it holds for this command and is stored nowhere. A folder includes all below it.\n";
+  auto limits = limits_of(agents_of(grants));
+  if (limits.ends_with('\n')) {
+    limits.pop_back();
+  }
+  return out + limits;
+}
+
+auto allowance_check(std::vector<item> allowed) -> engine::runtime::start_check {
+  return [allowed = std::move(allowed)](engine::runtime::start_subject const& subject)
+             -> std::expected<std::optional<engine::runtime::start_question>, std::string> {
+    auto const needed = asks(subject.grants_);
+    if (!needed) {
+      return std::unexpected(needed.error());
+    }
+    if (auto const rest = not_allowed(*needed, allowed); !rest.empty()) {
+      return std::unexpected(std::format("grant list: {} was not allowed for this command", escaped(rest.front().path_)));
+    }
+    return std::nullopt;
+  };
+}
+
+auto table_lines(workflow const& asking, std::span<item const> items, std::span<entry const> listed) -> std::string {
+  auto       taken    = std::vector<entry>{listed.begin(), listed.end()};
+  auto const children = children_digest(asking.children_);
+  auto       out      = std::string{};
   for (auto const& each : items) {
-    auto label = label_for(each, taken);
+    auto label = label_for(asking, each, taken);
     out +=
-        std::format("[{}.\"{}\"]\npath = {:?}\n", each.kind_ == kind::folder ? folder_table : program_table, label, each.path_);
+        std::format("[{}.\"{}\"]\n{} = {:?}\n{} = {:?}\n{} = {:?}\n", each.kind_ == kind::folder ? folder_table : program_table,
+                    label, path_key, each.path_, workflow_key, asking.qualified(), digest_key, asking.digest_);
+    if (!children.empty()) {
+      out += std::format("{} = {:?}\n", children_key, children);
+    }
     taken.push_back({.label_ = std::move(label), .kind_ = each.kind_, .path_ = each.path_});
   }
   return out;
 }
 
 auto approvable(std::string_view shown, std::span<engine::store::capability_grant const> grants,
-                std::filesystem::path const& config) -> std::expected<std::vector<item>, std::string> {
+                std::filesystem::path const& config, workflow const& asking) -> std::expected<std::vector<item>, std::string> {
+  if (auto whole = complete(asking); !whole) {
+    return std::unexpected(std::move(whole.error()));
+  }
   auto const needed = asks(grants);
   if (!needed) {
     return std::unexpected(needed.error());
@@ -494,7 +727,12 @@ auto approvable(std::string_view shown, std::span<engine::store::capability_gran
   if (!listed) {
     return std::unexpected(std::format("grant list: {}", listed.error()));
   }
-  auto add = missing(*needed, *listed);
+  auto add = missing(*needed, *listed, asking);
+  // The person saw one form of the workflow; an approval of it is for that form only.
+  if (!add.empty() && !shown.starts_with(heading(asking))) {
+    return std::unexpected(std::string{"grant list: the question no longer matches the workflow of the run, or one that it "
+                                       "starts. Reject it and start the run again"});
+  }
   for (auto const& each : add) {
     if (!shown.contains(std::format("\n{}{}\n", each.kind_ == kind::folder ? folder_line : program_line, each.path_))) {
       return std::unexpected(std::format(
@@ -506,28 +744,43 @@ auto approvable(std::string_view shown, std::span<engine::store::capability_gran
   return add;
 }
 
-auto add(std::filesystem::path const& config, std::span<item const> items, std::chrono::milliseconds limit)
-    -> std::expected<void, std::string> {
+auto add(std::filesystem::path const& config, workflow const& asking, std::span<item const> items,
+         std::chrono::milliseconds limit) -> std::expected<void, std::string> {
   if (items.empty()) {
     return {};
   }
-  auto const decide = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
+  if (auto whole = complete(asking); !whole) {
+    return whole;
+  }
+  auto const children = children_digest(asking.children_);
+  auto const decide   = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
     auto listed = entries_of(document, config);
     if (!listed) {
       return std::unexpected(listed.error());
     }
     auto changes = std::vector<config::change>{};
     for (auto const& each : items) {
-      if (covered(each, *listed)) {
+      if (covered(each, *listed, asking)) {
         continue;
       }
-      auto label = label_for(each, *listed);
-      changes.push_back(
-          {.kind_  = config::change_kind::set,
-           .table_ = {.bare_ = std::string{each.kind_ == kind::folder ? folder_table : program_table}, .quoted_ = label},
-           .key_   = std::string{path_key},
-           .value_ = each.path_});
-      listed->push_back({.label_ = std::move(label), .kind_ = each.kind_, .path_ = each.path_});
+      auto       label = label_for(asking, each, *listed);
+      auto const table =
+          config::table_name{.bare_ = std::string{each.kind_ == kind::folder ? folder_table : program_table}, .quoted_ = label};
+      auto const set = [&](std::string_view key, std::string const& value) {
+        changes.push_back({.kind_ = config::change_kind::set, .table_ = table, .key_ = std::string{key}, .value_ = value});
+      };
+      set(path_key, each.path_);
+      set(workflow_key, asking.qualified());
+      set(digest_key, asking.digest_);
+      if (!children.empty()) {
+        set(children_key, children);
+      }
+      listed->push_back({.label_    = std::move(label),
+                         .kind_     = each.kind_,
+                         .path_     = each.path_,
+                         .workflow_ = asking.qualified(),
+                         .digest_   = asking.digest_,
+                         .children_ = children});
     }
     return changes;
   };
@@ -537,7 +790,10 @@ auto add(std::filesystem::path const& config, std::span<item const> items, std::
   return {};
 }
 
-auto remove(std::filesystem::path const& config, std::string_view label, std::chrono::milliseconds limit)
+namespace {
+
+/// Takes out, in one edit, the entries @p wanted picks.
+auto remove_where(fs::path const& config, std::function<bool(entry const&)> const& wanted, std::chrono::milliseconds limit)
     -> std::expected<std::vector<entry>, std::string> {
   auto       removed = std::vector<entry>{};
   auto const decide  = [&](config::document const& document) -> std::expected<std::vector<config::change>, std::string> {
@@ -547,9 +803,8 @@ auto remove(std::filesystem::path const& config, std::string_view label, std::ch
     }
     auto changes = std::vector<config::change>{};
     removed.clear();
-    // A person may have written one label in both tables: both go, since the label names both.
     for (auto const& each : *listed) {
-      if (each.label_ == label) {
+      if (wanted(each)) {
         removed.push_back(each);
         changes.push_back({.kind_  = config::change_kind::remove_table,
                            .table_ = {.bare_   = std::string{each.kind_ == kind::folder ? folder_table : program_table},
@@ -562,6 +817,38 @@ auto remove(std::filesystem::path const& config, std::string_view label, std::ch
     return std::unexpected(edited.error());
   }
   return removed;
+}
+
+} // namespace
+
+auto remove(std::filesystem::path const& config, std::string_view label, std::chrono::milliseconds limit)
+    -> std::expected<std::vector<entry>, std::string> {
+  // A person may have written one label in both tables: both go, since the label names both.
+  return remove_where(config, [&](entry const& each) { return each.label_ == label; }, limit);
+}
+
+auto remove_workflow(std::filesystem::path const& config, std::string_view name, std::chrono::milliseconds limit)
+    -> std::expected<std::vector<entry>, std::string> {
+  return remove_where(
+      config,
+      [&](entry const& each) { return each.unusable_.empty() && (each.workflow_ == name || name_of(each.workflow_) == name); },
+      limit);
+}
+
+auto state_of(entry const& listed, std::span<workflow const> folders) -> state {
+  if (!listed.unusable_.empty()) {
+    return state::nothing;
+  }
+  auto found = state::unlisted;
+  for (auto const& each : folders) {
+    if (for_workflow(listed, each, children_digest(each.children_))) {
+      return state::holds;
+    }
+    if (each.name_ == name_of(listed.workflow_)) {
+      found = state::other_form;
+    }
+  }
+  return found;
 }
 
 auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity)
@@ -581,11 +868,15 @@ auto start_check(std::filesystem::path config, std::filesystem::path store_file,
       return std::unexpected(
           std::format("grant list: {}; no run that needs a folder or program starts until it is corrected", listed.error()));
     }
-    auto const wanted = missing(*needed, *listed);
+    auto const asking = provisional(subject.bundle_name_, subject.bundle_version_);
+    if (auto whole = complete(asking); !whole) {
+      return std::unexpected(std::move(whole.error()));
+    }
+    auto const wanted = missing(*needed, *listed, asking);
     if (wanted.empty()) {
       return std::nullopt;
     }
-    auto text = question(std::format("{}@{}", subject.bundle_name_, subject.bundle_version_), wanted, subject.grants_, config);
+    auto text = question(asking, wanted, subject.grants_, config, *listed);
     if (wanted.size() > max_items || text.size() > store::max_gate_summary_bytes) {
       return std::unexpected(std::format("grant list: {} needs more folders and programs than one question can name ({}); "
                                          "add them to {} by hand",

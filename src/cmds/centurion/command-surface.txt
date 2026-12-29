@@ -168,6 +168,8 @@ option delivery start --model
 option delivery start --resume
 option delivery start --timeout
 option delivery start --wait
+option eval --allow-folder
+option eval --allow-program
 option eval --concurrency
 option eval --live
 option eval --max-usd
@@ -189,6 +191,7 @@ option gate reject --gate
 option gate reject --key
 option gate reject --local
 option gate reject --reason
+option grant remove --workflow
 option interaction answer --key
 option interaction answer --lineage
 option interaction list --lineage

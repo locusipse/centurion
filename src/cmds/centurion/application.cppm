@@ -160,21 +160,24 @@ struct recording_export_arguments {
 
 /// `grant remove`.
 struct grant_remove_arguments {
-  std::string_view label_; ///< The entry's label.
+  std::optional<std::string_view> label_;    ///< One entry's label.
+  std::optional<std::string_view> workflow_; ///< `--workflow`.
 };
 
 /// `eval`.
 struct eval_arguments {
-  bool                            live_{};      ///< `--live`.
-  bool                            update_{};    ///< `--update`.
-  std::vector<std::string_view>   models_;      ///< Each `--model`.
-  std::optional<double>           max_usd_;     ///< `--max-usd`.
-  std::optional<std::uint64_t>    concurrency_; ///< `--concurrency`.
-  std::optional<std::string_view> run_;         ///< `--run`.
-  std::optional<std::string_view> out_;         ///< `--out`.
-  bool                            verbose_{};   ///< `--verbose`.
-  std::optional<std::string_view> new_;         ///< `--new`: the bundle's directory.
-  std::vector<std::string_view>   packages_;    ///< The packages.
+  bool                            live_{};         ///< `--live`.
+  bool                            update_{};       ///< `--update`.
+  std::vector<std::string_view>   models_;         ///< Each `--model`.
+  std::optional<double>           max_usd_;        ///< `--max-usd`.
+  std::optional<std::uint64_t>    concurrency_;    ///< `--concurrency`.
+  std::optional<std::string_view> run_;            ///< `--run`.
+  std::optional<std::string_view> out_;            ///< `--out`.
+  bool                            verbose_{};      ///< `--verbose`.
+  std::optional<std::string_view> new_;            ///< `--new`: the bundle's directory.
+  std::vector<std::string_view>   packages_;       ///< The packages.
+  std::vector<std::string_view>   allow_folders_;  ///< Each `--allow-folder`.
+  std::vector<std::string_view>   allow_programs_; ///< Each `--allow-program`.
 };
 
 /// `pr show` and `request show`.

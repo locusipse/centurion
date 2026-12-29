@@ -33,35 +33,66 @@ auto refused(engine::commands::context& invocation, std::string_view message) ->
 /// @cond implementation
 auto grant_list(engine::commands::context& invocation) -> exit_code {
   auto const file   = list_file();
-  auto const listed = grants::load(file);
+  auto       listed = grants::load(file);
   if (!listed) {
     return refused(invocation, listed.error());
   }
+  // By the workflow each holds for; those that hold for none come first, under no name.
+  std::ranges::stable_sort(*listed, {},
+                           [](grants::entry const& each) { return std::tie(each.workflow_, each.digest_, each.children_); });
   if (invocation.json_) {
     auto out = engine::json::writer{};
     out.begin_object().key("format").value("centurion.grants.v1").key("file").value(std::string_view{file.string()});
     out.key("grants").begin_array();
     for (auto const& each : *listed) {
       out.begin_object().key("label").value(std::string_view{each.label_}).key("kind").value(kind_name(each.kind_));
-      out.key("path").value(std::string_view{each.path_}).end_object();
+      out.key("path").value(std::string_view{each.path_});
+      if (each.unusable_.empty()) {
+        out.key("workflow").value(std::string_view{each.workflow_}).key("digest").value(std::string_view{each.digest_});
+        if (!each.children_.empty()) {
+          out.key("children").value(std::string_view{each.children_});
+        }
+      } else {
+        out.key("state").value("holds for nothing").key("why").value(std::string_view{each.unusable_});
+      }
+      out.end_object();
     }
     out.end_array().end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
     return exit_code::ok;
   }
+  auto last = std::optional<std::string>{};
   for (auto const& each : *listed) {
-    invocation.out_ << std::format("{:<7}  {}  {}\n", kind_name(each.kind_), display(each.label_), display(each.path_));
+    auto const head = each.unusable_.empty()
+                          ? std::format("{}  {}", display(each.workflow_), display(std::string_view{each.digest_}.substr(0, 12)))
+                          : std::string{"holds for nothing"};
+    // One workflow with other workflows under it is another form of it, and another group.
+    auto const group = std::format("{}\n{}", head, each.children_);
+    if (last != group) {
+      invocation.out_ << head << '\n';
+      last = group;
+    }
+    invocation.out_ << std::format("  {:<7}  {}  {}\n", kind_name(each.kind_), display(each.label_), display(each.path_));
+    if (!each.unusable_.empty()) {
+      invocation.out_ << std::format("           {}\n", display(each.unusable_));
+    }
   }
   return exit_code::ok;
 }
 
 auto grant_remove(engine::commands::context& invocation, grant_remove_arguments const& args) -> exit_code {
-  auto const removed = grants::remove(list_file(), args.label_, grants::terminal_wait);
+  if (args.label_.has_value() == args.workflow_.has_value()) {
+    invocation.err_ << "error: give a label, or --workflow with a workflow's name\n";
+    return exit_code::usage;
+  }
+  auto const removed = args.label_ ? grants::remove(list_file(), *args.label_, grants::terminal_wait)
+                                   : grants::remove_workflow(list_file(), *args.workflow_, grants::terminal_wait);
   if (!removed) {
     return refused(invocation, removed.error());
   }
   if (removed->empty()) {
-    return refused(invocation, std::format("no approval is named {}; see centurion grant list", args.label_));
+    return refused(invocation, std::format("no approval is {} {}; see centurion grant list", args.label_ ? "named" : "for",
+                                           args.label_ ? *args.label_ : *args.workflow_));
   }
   for (auto const& each : *removed) {
     invocation.out_ << std::format("removed {} {}: {}. Runs that are open keep what they were granted\n", kind_name(each.kind_),

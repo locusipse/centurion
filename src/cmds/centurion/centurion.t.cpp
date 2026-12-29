@@ -4981,7 +4981,8 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
     INFO(approved.out_ << approved.err_);
     CHECK(approved.code_ == 0);
   }
-  CHECK(file_text(config).contains("[grant_folder.\"repo\"]\n"));
+  CHECK(file_text(config).contains("[grant_folder.\"reads repo\"]\n"));
+  CHECK(file_text(config).contains("workflow = \"reads@1\"\n"));
   CHECK(text_field(parsed(settle(bench, run)), "/status") == "completed");
   CHECK(text_field(parsed(bench.start("reads", R"({"prompt":"y"})")), "/status") == "completed");
 
@@ -4989,7 +4990,12 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(shown.out_.contains(bench.repository_.string()));
   CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("format":"centurion.grants.v1")"));
   CHECK(bench.cli({"grant", "remove", "nothing"}).err_.contains("no approval is named nothing; see centurion grant list"));
-  CHECK(bench.cli({"grant", "remove", "repo"}).code_ == 0);
+  CHECK(shown.out_.starts_with("reads@1  "));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("workflow":"reads@1")"));
+  CHECK(bench.cli({"grant", "remove"}).code_ == 2);
+  CHECK(bench.cli({"grant", "remove", "x", "--workflow", "reads"}).code_ == 2);
+  CHECK(bench.cli({"grant", "remove", "--workflow", "other"}).err_.contains("no approval is for other"));
+  CHECK(bench.cli({"grant", "remove", "--workflow", "reads"}).code_ == 0);
   CHECK(bench.cli({"grant", "list"}).out_.empty());
 
   auto const nobody = prompted{std::nullopt};
@@ -5008,6 +5014,12 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(both.code_ == 0);
   CHECK(both.out_.contains("removed folder x: /opt/one"));
   CHECK(both.out_.contains("removed program x: /opt/two"));
+  // An entry that names no workflow is listed as one that holds for nothing, with why.
+  std::ofstream{config} << "[grant_folder.\"old\"]\npath = \"/opt/one\"\n";
+  auto const nothing = bench.cli({"grant", "list"});
+  CHECK(nothing.out_.starts_with("holds for nothing\n"));
+  CHECK(nothing.out_.contains("it names no workflow"));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("state":"holds for nothing")"));
 }
 
 TEST_CASE("a start nobody answers fails at the run's time limit and lists nothing", "[centurion][grant_list]") {

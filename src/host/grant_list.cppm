@@ -2,10 +2,15 @@
 /// @brief The folders and programs a run may be granted on this machine, kept in `config.toml`, and the question a start
 /// is held with when its bundle needs one that is not listed.
 ///
-/// A list entry is a table: `[grant_folder."<label>"]` or `[grant_program."<label>"]` with `path`. A folder entry covers
-/// the folder and what is under it; a program entry covers that one file, and a folder never covers a program. An entry's
-/// path is compared as it is written; what a start asks for is resolved first, so a link that comes to lead elsewhere is
-/// asked about again. The list is read at every start. It decides what a run is granted, not what a granted program does.
+/// A list entry is a table, `[grant_folder."<label>"]` or `[grant_program."<label>"]`, with `path`, `workflow`
+/// (`name@version`), `digest` and, for a workflow that starts others, `children`. It holds for that one workflow: the name,
+/// the digest of its manifest and own files, and the digest over those it starts must all match. An entry without a
+/// workflow or a digest, or with a key this version does not know, holds for nothing.
+///
+/// A folder entry covers the folder and what is under it; a program entry covers that one file, and a folder never covers
+/// a program. An entry's path is compared as it is written; what a start asks for is resolved first, so a link that comes
+/// to lead elsewhere is asked about again. The list is read at every start. It decides what a run is granted, not what a
+/// granted program does.
 export module centurion.host.grant_list;
 
 import std;
@@ -46,13 +51,61 @@ struct item {
   auto operator==(item const&) const -> bool = default;
 };
 
+/// A workflow that another one starts, itself or through a further one.
+struct child {
+  std::string   name_;      ///< Its name.
+  std::uint64_t version_{}; ///< The listed version.
+  std::string   digest_;    ///< The digest of its manifest and own files; empty when it is not installed or has none.
+};
+
+/// The workflow an approval is asked for and holds for.
+struct workflow {
+  std::string        name_;      ///< Its name.
+  std::uint64_t      version_{}; ///< Its version.
+  std::string        digest_;    ///< The digest of its manifest and own files, 64 hexadecimal characters.
+  std::vector<child> children_;  ///< Every workflow it starts, also through them, each once.
+
+  /// The name an entry holds.
+  /// @return `name@version`.
+  [[nodiscard]] auto qualified() const -> std::string;
+};
+
 /// One entry of the list.
 struct entry {
   std::string label_;              ///< The name it is removed by.
   kind        kind_{kind::folder}; ///< What it is.
   std::string path_;               ///< The path as written.
   std::size_t line_{0};            ///< The line of `path`.
+  std::string workflow_{};         ///< `name@version` of the workflow it holds for.
+  std::string digest_{};           ///< That workflow's digest.
+  std::string children_{};         ///< The digest over the workflows it starts; empty when it starts none.
+  std::string unusable_{};         ///< Why it holds for nothing; empty for one that can hold.
 };
+
+/// Whether an entry holds, as far as the workflows of some folders say.
+enum class state : std::uint8_t {
+  holds,      ///< One of them is exactly the workflow the entry names.
+  other_form, ///< One of them has its name in another form.
+  unlisted,   ///< None of them has its name.
+  nothing,    ///< The entry itself holds for nothing.
+};
+
+/// The digest over the workflows one starts: SHA-256 of the sorted lines `name@version digest`.
+/// @param children The workflows.
+/// @return 64 hexadecimal characters, or empty when there are none.
+[[nodiscard]] auto children_digest(std::span<child const> children) -> std::string;
+
+/// Whether a workflow can be given an approval: it and every workflow it starts have a digest.
+/// @param asking The workflow.
+/// @return Success, or which one is missing.
+[[nodiscard]] auto complete(workflow const& asking) -> std::expected<void, std::string>;
+
+/// The workflow as it is known while the engine gives a start no digest: by its name and version alone. Removed with the
+/// engine that gives digests; no release holds approvals by it.
+/// @param name The workflow's name.
+/// @param version Its version.
+/// @return The workflow, with a digest made from the two and no children.
+[[nodiscard]] auto provisional(std::string_view name, std::uint64_t version) -> workflow;
 
 /// The folders and programs the grants of a start name, resolved, each once, folders first and each group by path. A
 /// capability this does not know is refused, so that none reaches a folder unseen.
@@ -66,45 +119,54 @@ struct entry {
 /// @return The entries; or why the file cannot be read as a list, naming the file and line.
 [[nodiscard]] auto load(std::filesystem::path const& config) -> std::expected<std::vector<entry>, std::string>;
 
-/// The items no entry covers.
+/// The items no entry covers for one workflow.
 /// @param needed What a start needs.
 /// @param listed The list.
+/// @param asking The workflow that starts.
 /// @return Those of @p needed that are not covered, in order.
-[[nodiscard]] auto missing(std::span<item const> needed, std::span<entry const> listed) -> std::vector<item>;
+[[nodiscard]] auto missing(std::span<item const> needed, std::span<entry const> listed, workflow const& asking)
+    -> std::vector<item>;
 
-/// The text a person is asked with. It says of a folder that is the home folder, holds it or is the whole disk that it
-/// gives all of that, and of an agent grant which vendors it allows and whether the agent may run any command.
-/// @param bundle The bundle, as `name@version`.
+/// The text a person is asked with. It begins with the workflow, its short digest and the workflows it starts; says of a
+/// folder that is the home folder, holds it or is the whole disk that it gives all of that, and of an agent grant which
+/// vendors it allows and whether the agent may run any command; and says when the list has one of the paths for the same
+/// name in another form.
+/// @param asking The workflow that asks.
 /// @param items What is missing.
 /// @param grants The grants the start would hold.
 /// @param config The file an approval is written to.
+/// @param listed The list.
 /// @param needed_by Who needs each of @p items, in words, in the same order; none says nothing.
 /// @return The text.
-[[nodiscard]] auto question(std::string_view bundle, std::span<item const> items,
+[[nodiscard]] auto question(workflow const& asking, std::span<item const> items,
                             std::span<engine::store::capability_grant const> grants, std::filesystem::path const& config,
-                            std::span<std::string const> needed_by = {}) -> std::string;
+                            std::span<entry const> listed = {}, std::span<std::string const> needed_by = {}) -> std::string;
 
-/// The lines that list @p items, for a person who writes them into `config.toml` by hand.
+/// The lines that list @p items for one workflow, for a person who writes them into `config.toml` by hand.
+/// @param asking The workflow.
 /// @param items The folders and programs.
 /// @param listed The list, so that no label is taken twice.
-/// @return One table with its `path` for each item.
-[[nodiscard]] auto table_lines(std::span<item const> items, std::span<entry const> listed) -> std::string;
+/// @return One table for each item.
+[[nodiscard]] auto table_lines(workflow const& asking, std::span<item const> items, std::span<entry const> listed) -> std::string;
 
 /// What an approval of a shown question adds now: the needs of the run that are not listed, each of which @p shown names.
 /// @param shown The text the person was asked with.
 /// @param grants The grants the held run would hold.
 /// @param config The list's file.
+/// @param asking The held run's workflow as it is now.
 /// @return The items to add, none when the list covers all; or why this answer can no longer be taken.
 [[nodiscard]] auto approvable(std::string_view shown, std::span<engine::store::capability_grant const> grants,
-                              std::filesystem::path const& config) -> std::expected<std::vector<item>, std::string>;
+                              std::filesystem::path const& config, workflow const& asking)
+    -> std::expected<std::vector<item>, std::string>;
 
-/// Adds entries for @p items in one edit of the file; one already covered is left out.
+/// Adds entries for @p items, all for one workflow, in one edit of the file; one already covered is left out.
 /// @param config The file.
+/// @param asking The workflow.
 /// @param items The folders and programs.
 /// @param limit How long to wait for another writer of the file.
 /// @return Success, or why the file could not be written.
-[[nodiscard]] auto add(std::filesystem::path const& config, std::span<item const> items, std::chrono::milliseconds limit)
-    -> std::expected<void, std::string>;
+[[nodiscard]] auto add(std::filesystem::path const& config, workflow const& asking, std::span<item const> items,
+                       std::chrono::milliseconds limit) -> std::expected<void, std::string>;
 
 /// Takes an entry out. Comment lines stay.
 /// @param config The file.
@@ -114,6 +176,47 @@ struct entry {
 /// could not be changed.
 [[nodiscard]] auto remove(std::filesystem::path const& config, std::string_view label, std::chrono::milliseconds limit)
     -> std::expected<std::vector<entry>, std::string>;
+
+/// Takes out every entry of one workflow.
+/// @param config The file.
+/// @param name The workflow's name, for all its versions, or `name@version`.
+/// @param limit How long to wait for another writer of the file.
+/// @return The entries that were removed; or why the file could not be changed.
+[[nodiscard]] auto remove_workflow(std::filesystem::path const& config, std::string_view name, std::chrono::milliseconds limit)
+    -> std::expected<std::vector<entry>, std::string>;
+
+/// What an entry holds for among the workflows of some folders.
+/// @param listed The entry.
+/// @param folders The workflows.
+/// @return Its state.
+[[nodiscard]] auto state_of(entry const& listed, std::span<workflow const> folders) -> state;
+
+/// What a person named on the command line for one command, resolved.
+/// @param what Whether it names a folder or a program.
+/// @param path The path, absolute or from the current directory.
+/// @return The item; or why it cannot be allowed: it is not there, is not of that kind, is the whole disk or cannot be
+/// shown as it is.
+[[nodiscard]] auto allowed_item(kind what, std::string_view path) -> std::expected<item, std::string>;
+
+/// The items the allowed ones do not cover: a folder covers itself and what is under it, a program that one file.
+/// @param needed What is needed.
+/// @param allowed What one command allows.
+/// @return Those of @p needed that are not covered, in order.
+[[nodiscard]] auto not_allowed(std::span<item const> needed, std::span<item const> allowed) -> std::vector<item>;
+
+/// The text a person is asked with before evals run. An approval of it holds for that one command and is stored nowhere.
+/// @param items What the command line does not cover.
+/// @param grants The grants the evals hold.
+/// @param needed_by Who needs each of @p items, in words, in the same order.
+/// @return The text.
+[[nodiscard]] auto eval_question(std::span<item const> items, std::span<engine::store::capability_grant const> grants,
+                                 std::span<std::string const> needed_by) -> std::string;
+
+/// The check of a start for a command that allows its folders and programs itself: the list is neither read nor written,
+/// no question is recorded, and a start that needs anything else is refused.
+/// @param allowed What the command allows.
+/// @return The check.
+[[nodiscard]] auto allowance_check(std::vector<item> allowed) -> engine::runtime::start_check;
 
 /// The engine's check of a start: nothing to ask when the list covers what the run needs, else one question for all that is
 /// missing, recorded as the gate `start.grants` of the run in Centurion's store. A path that is not there is refused rather

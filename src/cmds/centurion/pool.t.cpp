@@ -12,6 +12,7 @@
 
 extern char** environ;
 
+import centurion.host.grant_list;
 import std;
 import centurion.cmd.centurion.application;
 import centurion.daemon;
@@ -192,6 +193,9 @@ public:
 "authorized_principals":["local"],"needs":[{}]}})",
             name, grants));
     spill(bundle / "main.lua", script);
+    if (!grants.empty()) {
+      list_work({name});
+    }
     return cli({"bundle", "install", bundle.string()});
   }
 
@@ -214,9 +218,19 @@ public:
 
   // The steps of these runs work in `work` and start the shell, which are listed so that no start waits for a person.
   auto configure(std::string_view settings) const -> void {
-    spill(_root / "h" / "config.toml",
-          std::format("[grant_folder.\"work\"]\npath = \"{}\"\n[grant_program.\"sh\"]\npath = \"{}\"\n{}", work().string(),
-                      fs::canonical("/bin/sh").string(), settings));
+    spill(_root / "h" / "config.toml", std::string{settings});
+    list_work({"pooled", "acme/pooled"});
+  }
+
+  // Lists the work folder and the shell for these workflows, as a yes to each would have.
+  auto list_work(std::vector<std::string> const& workflows) const -> void {
+    namespace grants  = centurion::host::grant_list;
+    auto const needed = std::vector{grants::allowed_item(grants::kind::folder, work().string()).value(),
+                                    grants::allowed_item(grants::kind::program, "/bin/sh").value()};
+    for (auto const& name : workflows) {
+      REQUIRE(
+          grants::add(_root / "h" / "config.toml", grants::provisional(name, 1), needed, std::chrono::seconds{20}).has_value());
+    }
   }
 
   auto write_step_bundle(fs::path const& bundle) const -> void {
