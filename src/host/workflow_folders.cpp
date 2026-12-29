@@ -32,28 +32,6 @@ auto read_text(fs::path const& path) -> std::optional<std::string> {
   return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
 }
 
-// Whether a value is, or holds, the string `TODO`.
-auto says_todo(engine::json::value const& element) -> bool {
-  if (auto const text = element.get<std::string_view>()) {
-    return *text == "TODO";
-  }
-  if (auto const list = element.get_array()) {
-    for (auto const each : *list) {
-      if (says_todo(each)) {
-        return true;
-      }
-    }
-  }
-  if (auto const members = element.get_object()) {
-    for (auto const [key, each] : *members) {
-      if (says_todo(each)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 auto todo_line(fs::path const& file, std::span<std::string const> fields) -> std::string {
   auto line = std::format("{}: ", file.string());
   for (auto const& field : fields) {
@@ -152,9 +130,7 @@ auto read_workflow(fs::path const& root, fs::path const& directory, std::string 
   }
   auto const manifest = engine::runtime::parse_bundle_manifest(*text, convert_command, directory.string());
   if (!manifest) {
-    if (manifest.error().message().starts_with("manifest_form\n")) {
-      name_refused();
-    }
+    name_refused();
     found.problems_.push_back(std::format("{}: {}", file.string(), manifest.error().message()));
     return found;
   }
@@ -338,7 +314,8 @@ auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {
     return fields;
   }
   for (auto const name : {"purpose", "requires", "effects", "output_contract"}) {
-    if (auto const member = document->root().at_key(name); member && says_todo(*member)) {
+    auto const member = document->root().at_key(name);
+    if (member && member->get<std::string_view>().value_or("") == "TODO") {
       fields.emplace_back(name);
     }
   }

@@ -7,6 +7,7 @@ module;
 module centurion.host.colours_session;
 
 import std;
+import centurion.host.workflow_folders;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
@@ -332,7 +333,7 @@ auto qualify(std::filesystem::path const& directory, session_run::submission& ca
     -> std::expected<qualified_replay, std::string> {
   auto source = std::optional<std::string>{};
   for (auto const& bundle : candidate.bundles_) {
-    auto manifest = engine::runtime::parse_bundle_manifest(bundle.manifest_);
+    auto manifest = engine::runtime::parse_bundle_manifest(bundle.manifest_, workflow_folders::convert_command);
     if (!manifest) {
       return std::unexpected(std::string{manifest.error().message()});
     }

@@ -12,6 +12,7 @@ import centurion.engine.extension;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.engine.store.sqlite;
 
 namespace centurion::host::rehearsal {
 
@@ -26,9 +27,13 @@ namespace crypto = engine::crypto;
 
 constexpr auto manifest_file = std::string_view{"bundle.json"};
 constexpr auto principal     = std::string_view{"rehearsal"};
-// The passes one case may take before it is called stuck: far more than the 64 children and 2^20 attempts a real tree
-// reaches in the workflows there are, and a bound on a script that loops for ever.
-constexpr auto max_passes = 20000;
+// What one case may take before it is called endless: far above what the workflows there are reach, and low enough that a
+// script which a default answer never satisfies is stopped within seconds.
+constexpr auto max_passes  = 500;  // returns from the scheduler to the rehearsal: answers and timers
+constexpr auto max_runs    = 200;  // the case's run and every run it starts
+constexpr auto max_events  = 4000; // the history of all of them, about a thousand steps
+constexpr auto max_seconds = std::chrono::seconds{30};
+constexpr auto unfinished  = std::string_view{"unfinished"};
 
 auto read_text(fs::path const& file) -> std::optional<std::string> {
   auto status = std::error_code{};
@@ -736,6 +741,59 @@ auto install(rt::runtime& host, candidate const& bundle, std::span<std::string c
 // ---------------------------------------------------------------------------
 // one case
 
+// The limits of a case, held by the case's own database: past any of them no history can be written, which ends a pass
+// that would otherwise go on for ever, as when every run starts another.
+class limits {
+  st::sqlite::database                  _database;
+  std::chrono::steady_clock::time_point _until;
+
+  explicit limits(st::sqlite::database database)
+      : _database(std::move(database)), _until(std::chrono::steady_clock::now() + max_seconds) {
+  }
+
+  [[nodiscard]] auto holds(std::string_view condition) const -> bool {
+    // The insert fails its check where the condition is true.
+    return !st::sqlite::execute_sql(
+        _database.native_handle(),
+        std::format("INSERT INTO temp.rehearsal_probe SELECT ({}); DELETE FROM temp.rehearsal_probe;", condition),
+        "reading a rehearsal's limit");
+  }
+
+public:
+  static auto set(fs::path const& file) -> std::expected<limits, std::string> {
+    auto database = st::sqlite::database::open({.path_ = file, .create_ = false});
+    if (!database) {
+      return std::unexpected(std::string{database.error().message()});
+    }
+    auto const statement = std::format(
+        "CREATE TEMP TABLE rehearsal_probe(past INTEGER CHECK (past = 0));"
+        "CREATE TRIGGER rehearsal_limit BEFORE INSERT ON workflow_events "
+        "WHEN (SELECT count(*) FROM workflow_events) >= {} OR (SELECT count(*) FROM workflow_runs) > {} "
+        "OR unixepoch('now') > {} "
+        "BEGIN SELECT RAISE(ABORT, 'rehearsal_limit'); END;",
+        max_events, max_runs,
+        std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now() + max_seconds).time_since_epoch().count());
+    if (auto made = st::sqlite::execute_sql(database->native_handle(), statement, "setting a rehearsal's limits"); !made) {
+      return std::unexpected(std::string{made.error().message()});
+    }
+    return limits{std::move(*database)};
+  }
+
+  // Which limit the case is past, if any.
+  [[nodiscard]] auto passed() const -> std::optional<std::string> {
+    if (holds(std::format("(SELECT count(*) FROM workflow_runs) >= {}", max_runs))) {
+      return std::format("{} runs", max_runs);
+    }
+    if (holds(std::format("(SELECT count(*) FROM workflow_events) >= {}", max_events - 8))) {
+      return std::format("{} events of history", max_events);
+    }
+    if (std::chrono::steady_clock::now() >= _until) {
+      return std::format("{} seconds", max_seconds.count());
+    }
+    return std::nullopt;
+  }
+};
+
 auto status_name(st::run_status status) -> std::string {
   switch (status) {
   case st::run_status::completed:
@@ -868,18 +926,20 @@ auto collect(rt::runtime& host, stage const& shared, std::string_view run_id, ca
       if (!items) {
         return std::unexpected(std::string{items.error().message()});
       }
-      auto first = std::string{};
+      auto bundles = std::vector<std::string>{};
       for (auto const& item : *items) {
         auto const bundle = bundle_of(host, item.definition_id_, item.workflow_ref_);
-        if (first.empty()) {
-          first = bundle;
+        if (!std::ranges::contains(bundles, bundle)) {
+          bundles.push_back(bundle);
         }
         started(bundle);
         if (item.refusal_json_) {
           out.failure_ += std::format("child {} was not started: {}\n", item.workflow_ref_, *item.refusal_json_);
         }
       }
-      out.steps_.push_back({.key_ = key, .kind_ = std::string{child_kind}, .bundle_ = first});
+      for (auto const& bundle : bundles) {
+        out.steps_.push_back({.key_ = key, .kind_ = std::string{child_kind}, .bundle_ = bundle});
+      }
     } else if (event.event_type_ == "child.started") {
       auto const payload = json::document::parse(event.payload_json_);
       if (!payload) {
@@ -894,7 +954,7 @@ auto collect(rt::runtime& host, stage const& shared, std::string_view run_id, ca
   return {};
 }
 
-auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candidate const& target,
+auto run_case(rt::runtime& host, stage& shared, limits const& bounds, scripted_case const& each, candidate const& target,
               std::string const& input_contract, std::size_t index) -> std::expected<case_record, std::string> {
   shared.case_ = &each;
   shared.used_.clear();
@@ -923,10 +983,19 @@ auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candi
     return out;
   }
   // The clock stands still until only a timer is left, so a sleep or a retry's wait takes no time.
-  auto now = rt::utc_now();
-  auto end = std::optional<st::run_status>{};
-  for (auto pass = 0; pass < max_passes; ++pass) {
+  auto now  = rt::utc_now();
+  auto end  = std::optional<st::run_status>{};
+  auto past = std::optional<std::string>{};
+  for (auto pass = 0; !past; ++pass) {
+    if (pass == max_passes) {
+      past = std::format("{} passes", max_passes);
+      break;
+    }
     auto const report = host.drain([&now] { return now; });
+    past              = bounds.passed();
+    if (past) {
+      break;
+    }
     if (!report) {
       return std::unexpected(std::string{report.error().message()});
     }
@@ -947,7 +1016,11 @@ auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candi
     if (!pending->empty()) {
       for (auto const& waiting : *pending) {
         if (auto answered = answer_pending(host, shared, waiting, now); !answered) {
-          return std::unexpected(std::move(answered.error()));
+          past = bounds.passed();
+          if (!past) {
+            return std::unexpected(std::move(answered.error()));
+          }
+          break;
         }
       }
       continue;
@@ -958,13 +1031,15 @@ auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candi
     }
     break;
   }
-  out.ended_ = end ? status_name(*end) : "waiting";
-  if (!end) {
+  out.ended_ = past ? std::string{unfinished} : end ? status_name(*end) : "waiting";
+  if (past) {
+    out.failure_ = std::format("did not end after {}", *past);
+  } else if (!end) {
     out.failure_ += "nothing can move the run: it waits for a signal or does not finish";
-    // Left open, it would be answered by the next case's script.
-    if (auto const left = host.interactions().pending_for_recovery(1); left && !left->empty()) {
-      out.failure_ += "; a gate is still unanswered";
-    }
+  } else if (out.failure_.contains("must be a JSON object")) {
+    out.failure_ +=
+        "\nthe workflow returns something other than an object: write workflow.complete(json.encode({ result = value })), "
+        "with json.array(value) for a list that may be empty";
   }
   if (auto collected = collect(host, shared, run->id_, out); !collected) {
     return std::unexpected(std::move(collected.error()));
@@ -975,12 +1050,10 @@ auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candi
 // ---------------------------------------------------------------------------
 // comparing
 
-auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool {
-  return matches(listed, taken) || (repeats && !taken.ends_with('-') && matches(std::string{listed} + "-*", taken));
-}
-
 struct listed_entry {
   std::string name_;
+  std::string kind_{};
+  std::string bundle_{};
   bool        repeats_{};
   bool        reached_{};
 };
@@ -989,21 +1062,36 @@ auto entries(json::value const& root, std::string_view field, std::string_view n
   auto out = std::vector<listed_entry>{};
   if (auto const list = root.at_key(field).and_then([](json::value v) { return v.get_array(); })) {
     for (auto const each : *list) {
-      out.push_back({.name_ = text_at(each, name_key).value_or(""), .repeats_ = each.at_key("repeats").has_value()});
+      out.push_back({.name_    = text_at(each, name_key).value_or(""),
+                     .kind_    = text_at(each, "kind").value_or(""),
+                     .bundle_  = text_at(each, "bundle").value_or(""),
+                     .repeats_ = each.at_key("repeats").has_value()});
     }
   }
   return out;
 }
 
-auto take(std::vector<listed_entry>& listed, std::string_view taken) -> bool {
-  auto found = false;
+// The entries that cover @p taken, each marked reached.
+auto take(std::vector<listed_entry>& listed, std::string_view taken) -> std::vector<listed_entry const*> {
+  auto found = std::vector<listed_entry const*>{};
   for (auto& each : listed) {
     if (covers(each.name_, each.repeats_, taken)) {
       each.reached_ = true;
-      found         = true;
+      found.push_back(&each);
     }
   }
   return found;
+}
+
+// Whether @p taken is not the listed step or a numbered one of it, but a key below a numbered one.
+auto below(std::string_view listed, std::string_view taken) -> bool {
+  auto const prefix = std::string{listed} + "-*";
+  return !matches(listed, taken) && matches(prefix + ".*", taken);
+}
+
+// Whether `name@version` is the bundle a step names, which may leave the version out.
+auto is_bundle(std::string_view named, std::string_view taken) -> bool {
+  return named == taken || (!named.contains('@') && taken.substr(0, taken.rfind('@')) == named);
 }
 
 void add_once(std::vector<std::string>& to, std::string line) {
@@ -1013,6 +1101,10 @@ void add_once(std::vector<std::string>& to, std::string line) {
 }
 
 } // namespace
+
+auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool {
+  return matches(listed, taken) || (repeats && !taken.ends_with('-') && matches(std::string{listed} + "-*", taken));
+}
 
 auto rehearse(std::filesystem::path const& folder, std::optional<std::string> const& script,
               std::span<std::filesystem::path const> with, served const& host, std::filesystem::path const& scratch)
@@ -1095,30 +1187,36 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
   for (auto const& each : others) {
     add_pools(each.manifest_);
   }
-  auto opened = rt::runtime::open(rt::runtime_options{.database_    = {.path_ = (scratch / "rehearsal.db").string()},
-                                                      .extensions_  = *registry,
-                                                      .worker_id_   = std::string{principal},
-                                                      .lua_modules_ = host.modules_,
-                                                      .pools_       = std::move(pools)});
-  if (!opened) {
-    return std::unexpected(std::string{opened.error().message()});
-  }
-  auto& runtime = *opened;
-  if (auto installed = install(runtime, *target, names, holds); !installed) {
-    return std::unexpected(std::move(installed.error()));
-  }
-  // A neighbour that cannot be installed matters only to a case that starts it, which then says it was not found.
-  for (auto const& each : others) {
-    static_cast<void>(install(runtime, each, names));
-  }
   auto const contract = [&] {
     auto const document = json::document::parse(target->manifest_);
     auto const member   = document->root().at_key("input_contract");
     return member ? minified(*member) : std::string{"{}"};
   }();
   auto done = record{.cases_ = {}, .defaults_ = !script};
+  // A database for each case: what an earlier one left open is not answered or counted by the next.
   for (auto index = std::size_t{0}; index < cases.size(); ++index) {
-    auto one = run_case(runtime, *shared, cases[index], *target, contract, index);
+    auto const database = scratch / std::format("case-{}.db", index);
+    auto       opened   = rt::runtime::open(rt::runtime_options{.database_    = {.path_ = database.string()},
+                                                                .extensions_  = *registry,
+                                                                .worker_id_   = std::string{principal},
+                                                                .lua_modules_ = host.modules_,
+                                                                .pools_       = pools});
+    if (!opened) {
+      return std::unexpected(std::string{opened.error().message()});
+    }
+    auto& runtime = *opened;
+    if (auto installed = install(runtime, *target, names, holds); !installed) {
+      return std::unexpected(std::move(installed.error()));
+    }
+    // A neighbour that cannot be installed matters only to a case that starts it, which then says it was not found.
+    for (auto const& each : others) {
+      static_cast<void>(install(runtime, each, names));
+    }
+    auto const bounds = limits::set(database);
+    if (!bounds) {
+      return std::unexpected(bounds.error());
+    }
+    auto one = run_case(runtime, *shared, *bounds, cases[index], *target, contract, index);
     if (!one) {
       return std::unexpected(std::move(one.error()));
     }
@@ -1144,22 +1242,47 @@ auto compare(std::string_view manifest, record const& done) -> differences {
     }
   }
   for (auto const& each : done.cases_) {
+    if (each.ended_ == unfinished) {
+      // What it took is whatever it had done when it was stopped, often thousands of keys.
+      out.broken_.push_back(std::format("case {} {}", each.name_, each.failure_));
+      continue;
+    }
     if (each.ended_ != each.expected_) {
       out.broken_.push_back(std::format("case {} ended {}, not {}: {}", each.name_, each.ended_, each.expected_, each.failure_));
     }
     for (auto const& taken : each.steps_) {
+      auto const found = take(steps, taken.key_);
       // A gate is held to the list of gates; a manifest may list it among the steps too.
-      if (!take(steps, taken.key_) && taken.kind_ != gate_kind) {
+      if (taken.kind_ == gate_kind) {
+        continue;
+      }
+      if (found.empty()) {
         add_once(out.unlisted_, std::format("step {} ({})", taken.key_, taken.kind_));
+        continue;
+      }
+      // A key below a repeated one, as a tool call's below its turn, is covered by it and is not a step of its kind.
+      if (std::ranges::all_of(found, [&](listed_entry const* entry) { return below(entry->name_, taken.key_); })) {
+        continue;
+      }
+      auto const same = std::ranges::find(found, taken.kind_, &listed_entry::kind_);
+      if (same == found.end()) {
+        add_once(out.broken_, std::format("step {} is {}, listed as {}", taken.key_, taken.kind_, found.front()->kind_));
+      } else if (!taken.bundle_.empty() && std::ranges::none_of(found, [&](listed_entry const* entry) {
+                   return entry->kind_ == taken.kind_ && (entry->bundle_.empty() || is_bundle(entry->bundle_, taken.bundle_));
+                 })) {
+        add_once(out.broken_, std::format("step {} starts {}, listed as {}", taken.key_, taken.bundle_, (*same)->bundle_));
       }
     }
     for (auto const& stopped : each.gates_) {
-      if (!take(gates, stopped.name_)) {
+      auto const found = take(gates, stopped.name_);
+      if (found.empty()) {
         add_once(out.unlisted_, std::format("gate {}", stopped.name_));
+      } else if (std::ranges::find(found, stopped.kind_, &listed_entry::kind_) == found.end()) {
+        add_once(out.broken_, std::format("gate {} is {}, listed as {}", stopped.name_, stopped.kind_, found.front()->kind_));
       }
     }
     for (auto const& child : each.children_) {
-      if (!take(children, child)) {
+      if (take(children, child).empty()) {
         add_once(out.unlisted_, std::format("child {}", child));
       }
     }

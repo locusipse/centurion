@@ -9,6 +9,7 @@ module;
 
 module centurion.host.session_run;
 
+import centurion.host.workflow_folders;
 import centurion.engine.activity;
 import centurion.engine.async;
 import centurion.engine.capability;
@@ -295,7 +296,7 @@ auto freeze(submission const& candidate) -> std::expected<frozen_submission, std
         bundle.entry_.size() > max_bytes) {
       return std::unexpected("submission bundle files exceed the supported bounds");
     }
-    auto manifest = rt::parse_bundle_manifest(bundle.manifest_);
+    auto manifest = rt::parse_bundle_manifest(bundle.manifest_, workflow_folders::convert_command);
     if (!manifest) {
       return std::unexpected(std::string{manifest.error().message()});
     }
@@ -475,7 +476,8 @@ auto run_private(request const& invocation, frozen_submission const* submitted =
   runtime = &*host;
   if (invocation.bundles_) {
     auto installed = rt::install_bundles(
-        host->bundles(), *invocation.bundles_, [&] { return host->new_identifier(); }, rt::utc_now(), host->lua_modules());
+        host->bundles(), *invocation.bundles_, [&] { return host->new_identifier(); }, rt::utc_now(), host->lua_modules(),
+        workflow_folders::convert_command);
     if (!installed) {
       return std::unexpected(std::string{installed.error().message()});
     }

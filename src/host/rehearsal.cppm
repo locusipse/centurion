@@ -16,6 +16,10 @@ namespace centurion::host::rehearsal {
 /// The file of a bundle's cases, beside its manifest.
 export inline constexpr std::string_view script_file = "rehearsal.json";
 
+// Whether the listed id or name @p listed stands for the key @p taken: `*` matches any characters, and an entry that
+// repeats also stands for its numbered keys.
+auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool;
+
 /// The kinds of step a rehearsal tells apart.
 export inline constexpr std::string_view exec_kind     = "exec";     ///< An activity that runs a program.
 export inline constexpr std::string_view model_kind    = "model";    ///< An activity that calls a model: a model turn.
@@ -87,16 +91,20 @@ export [[nodiscard]] auto compare(std::string_view manifest, record const& done)
 
 /// A manifest of the earlier form, rewritten.
 export struct conversion {
-  std::string   manifest_;  ///< The new text of `bundle.json`.
-  std::uint64_t version_{}; ///< Its version, one above the old one.
+  std::string              manifest_;  ///< The new text of `bundle.json`.
+  std::uint64_t            version_{}; ///< Its version, one above the old one.
+  std::vector<std::string> notes_;     ///< Where steps that differ are listed under one id.
+  bool                     unshown_{}; ///< Whether a gate says nothing of what it shows.
 };
 
-/// Rewrites a manifest of the earlier form: `needs` from `grants`, the version raised, `steps`, `gates` and `children` from
-/// what a rehearsal took, and the string `TODO` in `purpose`, `requires`, `effects` and `output_contract`, which a person or
-/// a model has to fill in. Keys that end in `-<number>` become one step that repeats.
+/// Rewrites a manifest of the earlier form: `needs` from `grants` and the version raised. A field of the new form that the
+/// old file already has is kept as it is written; `steps`, `gates` and `children` gain what a rehearsal took and they do
+/// not cover. A field that is absent is added, `purpose`, `requires`, `effects` and `output_contract` as the string `TODO`,
+/// which a person or a model has to fill in. Keys that end in `-<number>` become one step that repeats, and the number of
+/// a phase becomes `*`.
 /// @param manifest The text of `bundle.json`, of `schema_version` 1.
 /// @param done The bundle's rehearsal.
-/// @return The new manifest, or why this text is not converted.
+/// @return The new manifest, or why this text is not converted, as when it has both `needs` and `grants`.
 export [[nodiscard]] auto convert(std::string_view manifest, record const& done) -> std::expected<conversion, std::string>;
 
 } // namespace centurion::host::rehearsal

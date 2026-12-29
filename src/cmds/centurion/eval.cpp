@@ -1412,7 +1412,7 @@ auto write_new_eval(engine::commands::context& invocation, eval_arguments const&
     return usage("--new writes a file and runs nothing: it takes no other option and no package");
   }
   auto const directory = fs::path{*args.new_};
-  auto const manifest  = engine::runtime::read_bundle(directory);
+  auto const manifest  = engine::runtime::read_bundle(directory, host::workflow_folders::convert_command);
   if (!manifest) {
     return usage(std::format("{} holds no bundle to write an eval for: {}", display(directory.string()),
                              display(std::string{manifest.error().message()})));
