@@ -122,6 +122,7 @@ class space {
   environment _codex;
   environment _store;
   environment _api_key;
+  environment _home;
 
 public:
   space()
@@ -131,7 +132,8 @@ public:
           return fs::canonical(pattern);
         }()),
         _claude("CENTURION_CLAUDE", CENTURION_FAKE_CLAUDE), _codex("CENTURION_CODEX", CENTURION_FAKE_CODEX),
-        _store("CENTURION_STORE", (_root / "decoy-store.db").string()), _api_key("ANTHROPIC_API_KEY", std::nullopt) {
+        _store("CENTURION_STORE", (_root / "decoy-store.db").string()), _api_key("ANTHROPIC_API_KEY", std::nullopt),
+        _home("CENTURION_HOME", (_root / "home").string()) {
   }
   space(space const&)                    = delete;
   auto operator=(space const&) -> space& = delete;
@@ -573,6 +575,29 @@ return { cases = cases, checks = { x = function() return true end } }
   CHECK(tree.daemon_untouched());
 }
 
+/// Answers the next approval questions with what is typed, or has no terminal.
+class typed {
+public:
+  int         asked_{0}; ///< How many questions were asked.
+  std::string question_; ///< The last one.
+
+  /// Takes every question of the case.
+  /// @param types What is typed at each, or nothing for no terminal.
+  explicit typed(std::optional<std::string> types) {
+    app::set_approval_prompt([this, types](std::ostream&, std::string_view question) {
+      ++asked_;
+      question_ = question;
+      return types;
+    });
+  }
+  /// Not copied.
+  typed(typed const&)                    = delete;
+  auto operator=(typed const&) -> typed& = delete;
+  ~typed() {
+    app::set_approval_prompt({});
+  }
+};
+
 TEST_CASE("a case's file, a relative grant and an activity target", "[eval][target]") {
   auto const tree = space{};
   tree.write("read/testdata/main_eval/repo/README.md", "Teal is the colour.\n");
@@ -598,7 +623,8 @@ return {
   },
 }
 )lua");
-  auto const result = tree.eval({"--out", "out", "read"});
+  auto const approved = typed{"yes"};
+  auto const result   = tree.eval({"--out", "out", "read"});
   INFO(result.out_ << result.err_);
   CHECK(result.code_ == 0);
   auto const report = reported(tree, "out");
@@ -614,6 +640,68 @@ return {
   }
   CHECK(found["cases/one.json"] == one);
   CHECK(found.size() == 2);
+  CHECK(tree.daemon_untouched());
+}
+
+TEST_CASE("an eval asks once, before its first case, for what no list holds", "[eval][grants]") {
+  auto const tree = space{};
+  for (auto const* name : {"first", "second"}) {
+    auto const directory = std::string{name};
+    tree.write(directory + "/testdata/main_eval/repo/README.md", "Teal.\n");
+    REQUIRE(std::system(("git init -q -b main '" + tree.path(directory + "/testdata/main_eval/repo").string() + "'").c_str()) ==
+            0);
+    tree.write(directory + "/main_eval.lua", R"lua(
+return {
+  target = { activity = "centurion.read_file@1" },
+  grants = { { capability = "workspace.read", limits = { repository = "repo" } } },
+  cases = { { name = "one", input = { path = "README.md" } } },
+  checks = { read = function(case, output) return output.outcome == "read" end },
+}
+)lua");
+  }
+  auto const config = tree.path("home/config.toml");
+  auto const first  = tree.path("first/testdata/main_eval/repo").string();
+  auto const second = tree.path("second/testdata/main_eval/repo").string();
+
+  // With no terminal nothing runs, and the message says what to add.
+  {
+    auto const nobody = typed{std::nullopt};
+    auto const result = tree.eval({"--out", "out", "./..."});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains("nothing was run"));
+    CHECK(result.err_.contains(first));
+    CHECK(result.err_.contains(second));
+    CHECK(result.err_.contains(config.string()));
+    CHECK(result.err_.contains("[grant_folder.\"repo\"]\npath = \"" + first + "\""));
+    CHECK(result.err_.contains("[grant_folder.\"repo-2\"]\npath = \"" + second + "\""));
+    CHECK_FALSE(fs::exists(tree.path("out")));
+    CHECK_FALSE(fs::exists(config));
+  }
+  // Anything but yes is a no.
+  {
+    auto const refused = typed{"y"};
+    auto const result  = tree.eval({"--out", "out", "./..."});
+    CHECK(refused.asked_ == 1);
+    CHECK(result.code_ == 1);
+    CHECK_FALSE(fs::exists(tree.path("out")));
+    CHECK_FALSE(fs::exists(config));
+  }
+  // One question for both evals, then they run; what was approved is listed and not asked again.
+  {
+    auto const approved = typed{"yes"};
+    auto const result   = tree.eval({"--out", "out", "./..."});
+    INFO(result.out_ << result.err_);
+    CHECK(approved.asked_ == 1);
+    CHECK(approved.question_.contains(first));
+    CHECK(approved.question_.contains(second));
+    CHECK(result.code_ == 0);
+    CHECK(read(config).contains(second));
+    auto const again = tree.eval({"--out", "again", "./..."});
+    INFO(again.out_ << again.err_);
+    CHECK(approved.asked_ == 1);
+    CHECK(again.code_ == 0);
+  }
   CHECK(tree.daemon_untouched());
 }
 
@@ -967,8 +1055,9 @@ return {
 // CLI. Each is copied to a scratch tree as it is checked in, with its recordings from a live run on the real models; only
 // the read-and-answer fixture needs a `.git` made, as its header says.
 TEST_CASE("the shipped evals pass replayed with no login, no key and no model", "[eval][shipped]") {
-  auto const tree = space{};
-  auto const copy = [&](fs::path const& from, std::string_view to) {
+  auto const tree     = space{};
+  auto const approved = typed{"yes"};
+  auto const copy     = [&](fs::path const& from, std::string_view to) {
     fs::create_directories(tree.path(to).parent_path());
     fs::copy(from, tree.path(to), fs::copy_options::recursive);
   };

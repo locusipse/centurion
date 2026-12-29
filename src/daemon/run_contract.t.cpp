@@ -513,6 +513,14 @@ void install_reader(fs::path const& database) {
               .has_value());
 }
 
+void retire_reader(fs::path const& database) {
+  auto composed = daemon::compose(database);
+  REQUIRE(composed.has_value());
+  auto opened = engine::runtime::runtime::open(composed->options_);
+  REQUIRE(opened.has_value());
+  REQUIRE(opened->bundles().retire("reads", 1, engine::runtime::utc_now()).has_value());
+}
+
 auto start_reader(peer& owner, std::string_view key) -> std::string {
   return string_at(owner.ok("run.start_bundle", std::format(R"({{"bundle":"reads","request_key":"{}"}})", key)), "/run/id");
 }
@@ -563,7 +571,7 @@ TEST_CASE("a held start is shown as a gate and answered through the daemon", "[d
     }
     fs::permissions(config, fs::perms::owner_read);
     CHECK(owner.refused(daemon::gate_answer_operation, answer_args(question, "decision", "approve", "a-ro")) ==
-          "unavailable/list_not_written");
+          "internal/list_not_written");
     CHECK(string_at(view(owner, run), "/status") == "waiting_user");
     CHECK(text_of(config).empty());
     fs::permissions(config, fs::perms::owner_read | fs::perms::owner_write);
@@ -579,6 +587,19 @@ TEST_CASE("a held start is shown as a gate and answered through the daemon", "[d
 
     auto const next = start_reader(owner, "start-3");
     CHECK(wait_for_end(owner, next).contains(R"("status":"completed")"));
+
+    // A run that cannot be admitted after the yes: the lines are in the list, and the answer says how to take them out.
+    fs::remove(config);
+    auto const late       = start_reader(owner, "start-4");
+    auto const late_asked = string_at(wait_for_gate(owner, late, "grants"), "/gates/0/interaction_id");
+    retire_reader(here.database());
+    auto const kept = owner.call(daemon::gate_answer_operation, answer_args(late_asked, "decision", "approve", "a-4"));
+    REQUIRE_FALSE(kept.has_value());
+    INFO(kept.error().message_);
+    CHECK(kept.error().details_json_.contains("still_held"));
+    CHECK(kept.error().message_.contains("are in " + config.string()));
+    CHECK(kept.error().message_.contains("centurion grant remove <label>"));
+    CHECK(text_of(config).contains("[grant_folder.\"work\"]"));
   }
   before.empty() ? ::unsetenv("CENTURION_HOME") : ::setenv("CENTURION_HOME", before.c_str(), 1);
 }

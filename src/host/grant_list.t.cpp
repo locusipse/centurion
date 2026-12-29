@@ -201,12 +201,12 @@ TEST_CASE("approvals are added once, listed and taken out", "[grant_list]") {
 
   auto const removed = grants::remove(at.config(), "work", patient);
   REQUIRE(removed.has_value());
-  REQUIRE(removed->has_value());
-  CHECK((*removed)->path_ == at.work());
+  REQUIRE(removed->size() == 1);
+  CHECK(removed->front().path_ == at.work());
   CHECK(grants::missing(needed, *grants::load(at.config())).size() == 1);
   auto const again = grants::remove(at.config(), "work", patient);
   REQUIRE(again.has_value());
-  CHECK_FALSE(again->has_value());
+  CHECK(again->empty());
 }
 
 TEST_CASE("two folders of one name get two labels, and odd names are plain ones", "[grant_list]") {
@@ -237,7 +237,7 @@ TEST_CASE("an entry without an absolute path stops the list", "[grant_list]") {
 TEST_CASE("an approval adds only what the question named", "[grant_list]") {
   auto const at   = place{};
   auto const held = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
-  auto const text = grants::question("flow@1", asked(held), at.config());
+  auto const text = grants::question("flow@1", asked(held), held, at.config());
   CHECK(text.starts_with("flow@1 asks to be allowed, on this machine:\n"));
   CHECK(text.contains("  to work in the folder  " + at.work() + "\n"));
   CHECK(text.contains("  to run the program     " + (at.root() / "tool").string() + "\n"));
@@ -249,7 +249,7 @@ TEST_CASE("an approval adds only what the question named", "[grant_list]") {
   // The same grants, after a link has come to lead elsewhere.
   fs::create_directory_symlink(at.root() / "work", at.root() / "link");
   auto const through    = std::vector{exec_grant((at.root() / "link").string(), (at.root() / "tool").string())};
-  auto const asked_then = grants::question("flow@1", asked(through), at.config());
+  auto const asked_then = grants::question("flow@1", asked(through), through, at.config());
   CHECK(asked_then.contains("(the grant names it " + (at.root() / "link").string() + ")"));
   fs::remove(at.root() / "link");
   fs::create_directory_symlink(at.root() / "other", at.root() / "link");
@@ -306,24 +306,99 @@ TEST_CASE("the check of a start records one question for all that is missing", "
   CHECK_FALSE(listed->has_value());
 }
 
-TEST_CASE("the home folder is not asked for, and a broken list stops what needs it", "[grant_list]") {
+TEST_CASE("the home folder, the disk and what holds home are asked about in plain words", "[grant_list]") {
+  auto const* set = std::getenv("HOME");
+  REQUIRE(set != nullptr);
+  fs::create_directories(set);
+  auto const home = fs::canonical(set);
+  auto const held = [](fs::path const& folder) { return std::vector{read_grant(folder.string())}; };
+  auto const said = [&](fs::path const& folder) {
+    auto const at = place{};
+    return grants::question("flow@1", asked(held(folder)), held(folder), at.config());
+  };
+
+  auto const in_home = std::string{"This gives everything in your home folder"};
+  auto const on_disk = std::string{"This gives everything on the whole disk"};
+  CHECK(said(home).contains(in_home));
+  CHECK_FALSE(said(home).contains(on_disk));
+  CHECK(said(home.parent_path()).contains(in_home));
+  // No grant can name `/` itself, so no start asks for it; the words are there for a disk reached by another path.
+  CHECK_FALSE(grants::asks(held("/")).has_value());
+  auto const root = std::vector{grants::item{.kind_ = grants::kind::folder, .path_ = "/", .asked_ = "/"}};
+  CHECK(grants::question("flow@1", root, held("/"), place{}.config()).contains(on_disk));
+  CHECK_FALSE(said(sources_of_this_test()).contains("This gives everything"));
+
+  // The same folders by the path of the data volume, which no comparison of text would know.
+  if (auto const data = fs::path{"/System/Volumes/Data"}; fs::is_directory(data)) {
+    CHECK(said(data).contains(on_disk));
+    if (auto const also = data / home.relative_path(); fs::exists(also)) {
+      CHECK(said(also).contains(in_home));
+    }
+  }
+
+  // Asked, approved and listed, like any folder.
+  auto const at    = place{};
+  auto const check = grants::start_check(at.config(), at.root() / "store.db", "identity");
+  auto const above = held(home.parent_path());
+  auto const asked_start =
+      check({.run_id_ = "r", .principal_ = "local", .bundle_name_ = "flow", .bundle_version_ = 1, .grants_ = above});
+  auto const why = asked_start ? std::string{} : asked_start.error();
+  INFO(why);
+  REQUIRE(asked_start.has_value());
+  CHECK(asked_start->has_value());
+  REQUIRE(grants::add(at.config(), asked(above), patient).has_value());
+  CHECK(grants::missing(asked(held(home)), grants::load(at.config()).value()).empty());
+}
+
+TEST_CASE("the programs an agent grant's prefixes name are programs of the start", "[grant_list]") {
+  auto const at    = place{};
+  auto const tool  = (at.root() / "tool").string();
+  auto const agent = [&](std::string_view commands) {
+    return std::vector<st::capability_grant>{
+        {"agent.run", std::format(R"({{"repository":{},"vendors":["claude","codex"],"models":{{"claude":["m"],"codex":["n"]}},)"
+                                  R"("efforts":{{"claude":["low"],"codex":["low"]}},"tools":["Read"],"max_budget_usd":1,)"
+                                  R"("max_deadline_ms":1000{}}})",
+                                  quoted(std::string_view{at.work()}), commands)}};
+  };
+  auto const prefixed = agent(
+      std::format(R"(,"commands":{{"claude":{{"prefixes":[[{},"x"],["sh","-c"],["sh"]]}}}})", quoted(std::string_view{tool})));
+  auto const found = asked(prefixed);
+  auto const shell = fs::canonical("/bin/sh").string();
+  REQUIRE(found.size() == 3);
+  CHECK(found[0].path_ == at.work());
+  CHECK(std::ranges::contains(paths(found), tool));
+  CHECK(std::ranges::contains(paths(found), shell));
+
+  auto const text = grants::question("flow@1", found, prefixed, at.config());
+  CHECK(text.contains("to run the program     " + shell));
+  CHECK(text.contains("(the grant names it sh)"));
+  CHECK(text.contains("claude, codex"));
+  CHECK_FALSE(text.contains("any command"));
+
+  auto const open      = agent(R"(,"commands":{"codex":{"any_in_sandbox":true}})");
+  auto const open_text = grants::question("flow@1", asked(open), open, at.config());
+  CHECK(open_text.contains("claude, codex"));
+  CHECK(open_text.contains("any command inside its sandbox"));
+  CHECK_FALSE(open_text.contains("This fixes which program runs"));
+
+  // A word that names no program on the path an agent's commands have, and one that is not absolute, stop the start.
+  for (auto const* word : {"no-such-program-here", "./tool"}) {
+    auto const refused = grants::asks(agent(std::format(R"(,"commands":{{"claude":{{"prefixes":[["{}"]]}}}})", word)));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().contains(word));
+  }
+
+  // Listing the folder alone leaves the programs to be asked about.
+  REQUIRE(grants::add(at.config(), std::vector{found[0]}, patient).has_value());
+  CHECK(grants::missing(found, grants::load(at.config()).value()).size() == 2);
+}
+
+TEST_CASE("a broken list stops what needs it", "[grant_list]") {
   auto const at    = place{};
   auto const check = grants::start_check(at.config(), at.root() / "store.db", "identity");
   auto const ask   = [&](std::vector<st::capability_grant> const& what) {
     return check({.run_id_ = "r", .principal_ = "local", .bundle_name_ = "flow", .bundle_version_ = 1, .grants_ = what});
   };
-  auto const* home = std::getenv("HOME");
-  REQUIRE(home != nullptr);
-  fs::create_directories(home);
-  for (auto const& folder : {std::string{"/"}, fs::canonical(home).string(), fs::canonical(home).parent_path().string()}) {
-    auto const refused = ask({exec_grant(folder == "/" ? "/usr" : folder, (at.root() / "tool").string())});
-    if (folder == "/") {
-      continue;
-    }
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().contains("home folder"));
-    CHECK(refused.error().contains("[grant_folder.\"home\"]"));
-  }
   std::ofstream{at.config()} << "[grant_folder.\"x\"\n";
   auto const broken = ask({read_grant(at.work())});
   REQUIRE_FALSE(broken.has_value());
@@ -332,7 +407,7 @@ TEST_CASE("the home folder is not asked for, and a broken list stops what needs 
 }
 
 // Nothing starts a run without the check: a runtime's options are built in two places, the host's, which sets it, and the
-// rehearsal's, which runs no model and no program; and only the evals clear it.
+// rehearsal's, which runs no model and no program; and nothing clears it.
 TEST_CASE("every process of Centurion that starts runs sets the start check", "[grant_list]") {
   auto executor = centurion::engine::async::thread_executor{};
   auto registry = centurion::host::make_extensions(executor);
@@ -364,5 +439,5 @@ TEST_CASE("every process of Centurion that starts runs sets the start check", "[
     }
   }
   CHECK(builds == std::set<std::string>{"host.cpp", "rehearsal.cpp"});
-  CHECK(touches == std::set<std::string>{"daemon.cpp", "host.cpp"});
+  CHECK(touches == std::set<std::string>{"host.cpp"});
 }

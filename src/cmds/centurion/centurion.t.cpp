@@ -4945,7 +4945,12 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
                                         text_field(held, "/id"), text_field(held, "/id"))));
   CHECK(text_field(held, "/status") == "waiting_user");
   auto const delivered = bench.cli({"--json", "delivery", "start", "reads", "--input", R"({"prompt":"d"})", "--key", "d-1"});
-  CHECK(delivered.err_.contains("waits for your approval before its first step"));
+  // One line however many wait, naming the newest; and none after a start that was refused.
+  CHECK(delivered.err_.contains("2 runs wait for your approval before their first step"));
+  CHECK_FALSE(delivered.err_.contains("waits for your approval"));
+  auto const refused_start = bench.cli({"run", "start", "no-such-bundle"});
+  CHECK(refused_start.code_ != 0);
+  CHECK_FALSE(refused_start.err_.contains("approval"));
   auto const run    = text_field(held, "/id");
   auto const listed = bench.cli({"--json", "gate", "list", run});
   auto const gates  = parsed(listed);
@@ -4996,4 +5001,39 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(rejected.code_ == 0);
   CHECK(nobody.asked_ == 0);
   CHECK(bench.cli({"--json", "run", "show", last}).out_.contains("grant_refused"));
+
+  // One label written by hand in both tables: both go, and both are named.
+  std::ofstream{config} << "[grant_folder.\"x\"]\npath = \"/opt/one\"\n[grant_program.\"x\"]\npath = \"/opt/two\"\n";
+  auto const both = bench.cli({"grant", "remove", "x"});
+  CHECK(both.code_ == 0);
+  CHECK(both.out_.contains("removed folder x: /opt/one"));
+  CHECK(both.out_.contains("removed program x: /opt/two"));
+}
+
+TEST_CASE("a start nobody answers fails at the run's time limit and lists nothing", "[centurion][grant_list]") {
+  auto       bench = agent_bench{};
+  auto const home  = environment_variable{"CENTURION_HOME", (bench.space_.path_ / "home").string()};
+  std::filesystem::create_directories(bench.space_.path_ / "home");
+  auto const config = bench.space_.path_ / "home" / "config.toml";
+  bench.base_       = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
+  bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
+  bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+  bench.install();
+
+  auto const held = parsed(bench.start("reads", R"({"prompt":"x"})"));
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+  {
+    // A pass of the scheduler ends it; a run that waits on a person counts as settled, so waiting for it runs none.
+    auto host = engine::runtime::runtime::open(bench.base_);
+    REQUIRE(host.has_value());
+    REQUIRE(host->drain([] { return engine::runtime::utc_now(); }).has_value());
+  }
+  auto const finished = bench.cli({"--json", "run", "show", text_field(held, "/id")});
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(finished.out_.contains("grant_unanswered"));
+  CHECK_FALSE(std::filesystem::exists(config));
 }
