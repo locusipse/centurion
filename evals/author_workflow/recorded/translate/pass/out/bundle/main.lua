@@ -3,7 +3,7 @@
 -- Script SHA-256: 548a95e1af302367035090ce49705649b9541ab200a7a98ad22943df0fed7b83
 -- Translator version: 1
 -- Do not edit by hand: change the script and translate it again.
--- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel, and the
+-- Install centurion-agent-call@5 (library/agent-call) beside this bundle when it calls parallel, and the
 -- child bundles the translator wrote beside it when it fans out to a helper or runs a pipeline.
 -- Meaning changes from the script (read before install), names only:
 -- json_format, run_cost_ceiling, refusals_not_fatal

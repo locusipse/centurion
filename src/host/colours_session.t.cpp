@@ -255,10 +255,11 @@ TEST_CASE("authored Colours dispatch setup follows both checked replays", "[host
   auto const directory = scratch{};
   auto       manifest  = [](std::string_view name, std::string_view fields) {
     return std::format(R"({{
-      "schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
+      "schema_version":2,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
+      "purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"needs":[],"pools":{{}},"options":{{}},"steps":[],"gates":[],"effects":{{"writes":[],"never":[]}},"slots":[],"children":[{}],
       "input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}}
     }})",
-                       name, fields);
+                       name, name == "reviewed-colours" ? R"("reviewed-worker@1")" : "", fields);
   };
   auto candidate = centurion::host::session_run::submission{
       .root_name_    = "reviewed-colours",

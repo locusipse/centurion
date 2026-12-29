@@ -8,7 +8,7 @@
 
 The script is JavaScript in the form Claude Code's workflow runner reads: `export const meta`, a body that calls
 `agent()`, `parallel()`, `pipeline()`, `phase()`, `log()` and reads `args`. The output is a bundle directory (bundle.json
-and main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@2` installed beside it. A `parallel` over
+and main.lua) that requires `centurion.workflow` and needs `centurion-agent-call@5` installed beside it. A `parallel` over
 a top-level helper and a `pipeline` run one child run per item, of child bundles written beside the bundle, in
 `<out>.children/`. The
 grant is `agent.run`'s version 2 limits, keyed by vendor: a call runs on Claude Code unless its
@@ -1726,7 +1726,8 @@ class Translator:
             what = {"pipeline": "one pipeline item", "inline": "one parallel item with a body of its own"}.get(
                 spec["kind"]) or "one fan-out item of " + spec["helper"]
             main = assemble_main(child, child_header(self.bundle_name, what, child.meaning), body, child=True)
-            self.child_files[name] = {"bundle.json": manifest_text(name, self.version, None), "main.lua": main}
+            self.child_files[name] = {"bundle.json": manifest_text(name, self.version, None, steps=taken_steps(child, True)),
+                                      "main.lua": main}
 
     def absorb(self, child):
         """Adds a child's calls to this bundle's grant and its meaning changes to this report."""
@@ -4044,7 +4045,7 @@ def header_lines(meta, meaning, script_sha256):
         f"-- Script SHA-256: {script_sha256}",
         f"-- Translator version: {TRANSLATOR_VERSION}",
         "-- Do not edit by hand: change the script and translate it again.",
-        "-- Install centurion-agent-call@2 (library/agent-call) beside this bundle when it calls parallel, and the",
+        "-- Install centurion-agent-call@5 (library/agent-call) beside this bundle when it calls parallel, and the",
         "-- child bundles the translator wrote beside it when it fans out to a helper or runs a pipeline.",
     ]
     names = list(dict.fromkeys(name for name, _ in meaning))
@@ -4135,9 +4136,44 @@ def assemble_main(translator, header, body, child=False):
     return "\n".join(main) + "\n"
 
 
-def manifest_text(name, version, grants):
+# The library child bundles a `wf.parallel` runs, by name and version: the engine refuses a child the manifest leaves out.
+AGENT_CALL_REFERENCE = f"{AGENT_CALL_BUNDLE}@5"
+AGENT_CALL_ISOLATED_REFERENCE = f"{AGENT_CALL_BUNDLE}@6"
+# The most the manifest's purpose holds.
+MAX_PURPOSE = 500
+
+
+def taken_steps(translator, child):
+    """The manifest's `steps` of a translated bundle: one for each kind of key its prelude helpers make. A phase's
+    number is part of an agent's or a parallel's key, so those ids hold `*`. A step names its bundle when there is
+    only one it can start."""
+    needed = prelude_names(translator, child)
+    steps = []
+
+    def step(key, kind, bundles=()):
+        entry = {"id": key, "kind": kind}
+        if len(bundles) == 1:
+            entry["bundle"] = next(iter(bundles))
+        steps.append({**entry, "repeats": "each time"})
+
+    if "js_agent" in needed:
+        step("phase-*.agent", "model")
+    if "js_parallel" in needed:
+        step("phase-*.parallel", "child",
+             [AGENT_CALL_REFERENCE] + ([AGENT_CALL_ISOLATED_REFERENCE] if translator.isolated_calls else []))
+    if "js_fanout" in needed:
+        kinds = {name: spec["kind"] == "pipeline" for name, spec in translator.child_specs.items()
+                 if name in translator.child_files}
+        for group, piped in (("fanout", False), ("pipeline", True)):
+            bundles = [translator.child_ref(name) for name, pipeline in kinds.items() if pipeline == piped]
+            if bundles:
+                step(group, "child", bundles)
+    return steps
+
+
+def manifest_text(name, version, grants, purpose="", children=(), steps=()):
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "name": name,
         "version": version,
         "entry": "main.lua",
@@ -4146,8 +4182,22 @@ def manifest_text(name, version, grants):
         "input_contract": {"schema_version": 1, "additional_properties": True, "required": {}},
         "authorized_principals": ["local"],
     }
-    if grants is not None:
-        manifest["grants"] = grants
+    purpose = " ".join(purpose.split())[:MAX_PURPOSE]
+    limits = grants[0]["limits"] if grants else {}
+    writes = bool({"Edit", "Write"} & set(limits.get("tools", []))) or "commands" in limits
+    manifest.update({
+        "purpose": purpose if purpose and purpose != "TODO" else f"Translated from a workflow script: {name}.",
+        "requires": [],
+        "output_contract": {"required": {}},
+        "needs": grants or [],
+        "pools": {},
+        "options": {},
+        "steps": list(steps),
+        "gates": [],
+        "children": list(children),
+        "effects": {"writes": ["the run's worktree"] if writes else [], "never": []},
+        "slots": [],
+    })
     return json.dumps(manifest, indent=2) + "\n"
 
 
@@ -4242,7 +4292,14 @@ def translate(src: str, name: str | None, version: int, repository: str | None, 
             # Version 3's grant: directories the calls may read and never write.
             limits["read_dirs"] = list(read_dirs)
         grants = [{"capability": "agent.run", "limits": limits}]
-    files = {"bundle.json": manifest_text(bundle_name, version, grants), "main.lua": main_text}
+    children = [translator.child_ref(name) for name in translator.children if name in translator.child_files]
+    if "wf.parallel(" in main_text:
+        children.append(AGENT_CALL_REFERENCE)
+        if translator.isolated_calls:
+            children.append(AGENT_CALL_ISOLATED_REFERENCE)
+    files = {"bundle.json": manifest_text(bundle_name, version, grants, str(meta.get("description") or ""), children,
+                                          taken_steps(translator, False)),
+             "main.lua": main_text}
     return {
         "ok": True,
         "name": bundle_name,
@@ -4357,7 +4414,7 @@ def read_dir_error(value, repository):
 def codex_grant_note(manifest):
     """The line shown with a grant that names Codex: what a Codex call reads besides its worktree and the grant's own
     `read_dirs` (the tool folders, and the repository's git directory read-only), or None when the grant has no Codex."""
-    for grant in manifest.get("grants") or []:
+    for grant in manifest.get("needs") or []:
         if "codex" in grant.get("limits", {}).get("vendors", []):
             return ("  Codex calls also read, in every call: " + ", ".join(CODEX_TOOL_DIRECTORIES) +
                     "; and the repository's git directory, never writing it")
@@ -4540,7 +4597,7 @@ def main(argv=None):
     run = parser.add_argument_group("paste and run (--run)")
     run.add_argument("--run", action="store_true",
                      help="translate, print the grant and the meaning changes, install the bundle, its child bundles "
-                          "and centurion-agent-call@2 and @3, start it with the delivery profile and wait until it settles")
+                          "and centurion-agent-call@5 and @6, start it with the delivery profile and wait until it settles")
     run.add_argument("--input", default="{}", help="the run's input JSON, the script's args (default: {})")
     run.add_argument("--centurion", type=Path, help="the centurion binary (default: $CENTURION_BIN, centurion on the "
                                                     "PATH, then <home>/bin/centurion)")
@@ -4654,7 +4711,7 @@ def main_run(args):
         return 1
     manifest = json.loads(result["files"]["bundle.json"])
     print("grant (read it before the run starts):")
-    for grant in manifest.get("grants", []):
+    for grant in manifest.get("needs", []):
         print(f"  {grant['capability']}: {json.dumps(grant['limits'], sort_keys=True)}")
     note = codex_grant_note(manifest)
     if note:

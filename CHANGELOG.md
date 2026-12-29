@@ -4,6 +4,25 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Breaking:** a bundle's manifest has one new form, `"schema_version": 2`, which adds `purpose`, `requires`,
+  `output_contract`, `options`, `steps`, `gates`, `children`, `effects` and `slots`, and calls `grants` `needs`. A bundle
+  of the earlier form is refused when it is installed or started; `centurion workflow convert <folder>` rewrites it. A run
+  open before the update goes on. A result must now be a JSON object. See
+  [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md).
+- `centurion workflow rehearse <folder>` walks the cases of a bundle's `rehearsal.json` with no model and no program, and
+  fails on a step, gate or child that the manifest does not list, on a step or gate of another kind, on anything an
+  install would refuse, on a case that does not end, on a scripted answer no call took, and on a failed case that ends
+  with another `code` than it gives.
+- A start by a prefixed name is refused when a child the workflow lists cannot be installed.
+- The library child bundles are `centurion-agent-call@4`, `@5` and `@6` (were 1, 2 and 3), and the examples have a new
+  version each. `wf.parallel` calls `@5` and `@6`, so install them.
+- `wf.finish`'s `logs` and `wf.refusals()` are lists when they are empty.
+- A step's `kind` is `exec`, `model`, `activity`, `gate` or `child`, and `*` in a step's id matches any characters. A
+  translated bundle lists the steps its script can take.
+- Every shipped bundle has a full manifest and a `rehearsal.json`. A `rehearsal.json` may name, in `holds`, what a
+  parent would hold for a bundle that runs as its child. The review example no longer fails when there is nothing to
+  verify, and the author-workflow skill writes the new form and rehearses it.
+
 ## v0.4.0 (2026-12-28)
 
 - The Centurion plugin for Claude Code and Codex is version 0.2.0.

@@ -14,6 +14,7 @@ import centurion.capabilities.agent_contract;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
 import centurion.host.recording;
+import centurion.host.workflow_folders;
 import centurion.host.replay;
 import centurion.capabilities.git_publish;
 import centurion.capabilities.store_capability;
@@ -373,6 +374,7 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
                                       .source_ = std::string(centurion_host_workflow_lua, centurion_host_workflow_lua_size)},
           engine::runtime::lua_module{.name_   = std::string{eval_module},
                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
+  options.convert_command_ = std::string{workflow_folders::convert_command};
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`
   // has no capability in a runtime of this kind: only the session workflow's own runtime grants it.
   capability::install(options,

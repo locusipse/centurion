@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "review-js",
   "version": 1,
   "entry": "main.lua",
@@ -13,7 +13,12 @@
   "authorized_principals": [
     "local"
   ],
-  "grants": [
+  "purpose": "Review a repository for three concerns, then verify the findings",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
@@ -40,5 +45,29 @@
         ]
       }
     }
-  ]
+  ],
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-*.agent",
+      "kind": "model",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-*.parallel",
+      "kind": "child",
+      "bundle": "centurion-agent-call@5",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": [
+    "centurion-agent-call@5"
+  ],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

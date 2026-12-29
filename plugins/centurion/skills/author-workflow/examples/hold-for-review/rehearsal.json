@@ -1,0 +1,7 @@
+{"schema_version": 1, "cases": [
+  {"name": "approved", "answers": {"phase-2.changes-*": {"result": {"files": [{"status": "M", "path": "src/a.c"}]}}}},
+  {"name": "approved with nothing changed"},
+  {"name": "review_rejected: the person rejects", "ends": "failed", "code": "review_rejected", "gates": {"review": "reject"}},
+  {"name": "agent_failed: the call does not complete", "ends": "failed", "code": "agent_failed", "answers": {"phase-1.agent-1": {"result": {"outcome": "failed"}}}},
+  {"name": "workspace_unavailable: the changes cannot be read", "ends": "failed", "code": "workspace_unavailable", "answers": {"phase-2.changes-*": {"result": {"error": "no worktree"}}}}
+]}

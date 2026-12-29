@@ -153,6 +153,34 @@ auto workflow_install(engine::commands::context& invocation, workflow_install_ar
   return finish();
 }
 
+namespace {
+
+// The children a workflow's manifest lists, as written.
+auto listed_children(std::filesystem::path const& directory) -> std::vector<std::string> {
+  auto       out  = std::vector<std::string>{};
+  auto       in   = std::ifstream{directory / "bundle.json", std::ios::binary};
+  auto const text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  if (auto const document = engine::json::document::parse(text)) {
+    if (auto const list = document->root().at_key("children").and_then([](engine::json::value v) { return v.get_array(); })) {
+      for (auto const each : *list) {
+        out.emplace_back(each.get<std::string_view>().value_or(""));
+      }
+    }
+  }
+  return out;
+}
+
+// Whether a child reference, `name` or `name@version`, with the folder's prefix or without it, names @p sibling.
+auto is_named(std::string_view reference, folders::workflow const& sibling) -> bool {
+  auto const at      = reference.rfind('@');
+  auto const name    = reference.substr(0, at);
+  auto const bare    = std::string_view{sibling.name_}.substr(sibling.name_.find('/') + 1);
+  auto const version = at == std::string_view::npos ? std::string_view{} : reference.substr(at + 1);
+  return (name == sibling.name_ || name == bare) && (version.empty() || version == std::to_string(sibling.version_));
+}
+
+} // namespace
+
 auto load_named_workflow(engine::commands::context& invocation, std::string_view reference)
     -> std::optional<engine::commands::exit_code> {
   auto const selector = handlers::parse_selector(reference);
@@ -172,6 +200,25 @@ auto load_named_workflow(engine::commands::context& invocation, std::string_view
   if (target == nullptr || (selector->second && *selector->second != target->version_)) {
     return std::nullopt;
   }
+  // A child the workflow lists is refused now, not when the run reaches it, after the steps before it.
+  auto const listed = listed_children(target->directory_);
+  auto const needed = [&](folders::workflow const& sibling) {
+    return std::ranges::any_of(listed, [&](std::string_view reference) { return is_named(reference, sibling); });
+  };
+  for (auto const& child : listed) {
+    folders::workflow const* broken = nullptr;
+    auto                     ready  = false;
+    for (auto const& sibling : found->workflows_) {
+      if (sibling.label_ == target->label_ && is_named(child, sibling)) {
+        ready  = ready || sibling.ready();
+        broken = sibling.ready() ? broken : &sibling;
+      }
+    }
+    if (broken != nullptr && !ready) {
+      return handlers::fail(invocation, std::format("{} lists the child {}, which cannot be installed: {}",
+                                                    display(target->name_), display(child), display(broken->problems_.back())));
+    }
+  }
   auto host = handlers::open_runtime(invocation);
   if (!host) {
     return handlers::fail(invocation, host.error());
@@ -184,10 +231,17 @@ auto load_named_workflow(engine::commands::context& invocation, std::string_view
     return handlers::fail(invocation, display(report.error()));
   }
   for (auto const& sibling : found->workflows_) {
-    if (&sibling == target || sibling.label_ != target->label_ || !sibling.ready()) {
+    if (&sibling == target || sibling.label_ != target->label_) {
       continue;
     }
-    if (auto const report = install(sibling); !report) {
+    if (!sibling.ready()) {
+      invocation.err_ << std::format("warning: not installed: {}: {}\n",
+                                     display(sibling.name_.empty() ? sibling.directory_.string() : sibling.name_),
+                                     display(sibling.problems_.back()));
+    } else if (auto const report = install(sibling); !report) {
+      if (needed(sibling)) {
+        return handlers::fail(invocation, display(report.error()));
+      }
       invocation.err_ << "warning: not installed: " << display(report.error()) << '\n';
     }
   }

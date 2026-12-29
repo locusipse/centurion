@@ -56,6 +56,21 @@ export struct catalogue {
   std::vector<workflow> workflows_; ///< In name order; those without a name first.
 };
 
+/// The command that rewrites a bundle of the earlier form, which a refusal of one names before its folder.
+export inline constexpr std::string_view convert_command = "centurion workflow convert";
+
+/// What a converted manifest still has to be told: the fields among `purpose`, `requires`, `effects` and `output_contract`
+/// that hold the string `TODO`. A bundle with one is not installed.
+/// @param manifest The text of `bundle.json`.
+/// @return Their names; none for text that is not a JSON object.
+export [[nodiscard]] auto unfilled_fields(std::string_view manifest) -> std::vector<std::string>;
+
+/// Why the bundles at a path cannot be installed yet: `bundle.json` in it, or in the directories directly under it, that
+/// still say `TODO`.
+/// @param path A bundle directory, or a directory of them.
+/// @return One line naming each file and field, or none.
+export [[nodiscard]] auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::string>;
+
 /// Whether @p text is a prefix: a lower-case letter, then up to 31 of `a-z`, `0-9` and `-`.
 /// @param text The text.
 /// @return True when it is.

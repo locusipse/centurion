@@ -73,7 +73,7 @@ class ScriptsTest(unittest.TestCase):
                                     command_prefixes=PREFIXES)
         self.assertEqual(sequence["children"], {})
         # The calls that build or check run commands under the granted prefixes, and only those.
-        commands = json.loads(sequence["files"]["bundle.json"])["grants"][0]["limits"]["commands"]
+        commands = json.loads(sequence["files"]["bundle.json"])["needs"][0]["limits"]["commands"]
         self.assertEqual(commands["claude"]["prefixes"], PREFIXES)
 
     def test_the_fixture_builds_and_fails_its_tests_until_its_functions_are_written(self):

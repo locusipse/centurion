@@ -423,18 +423,20 @@ public:
   /// With `changes` set, the run ends by reading the shared worktree's changes.
   void install_flow(std::string const& name, int version, std::string const& models) const {
     auto const bundle = _root / (name + "-" + std::to_string(version));
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"{}","version":{},"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[)"
-                      R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
-                      R"("models":{{"claude":{}}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
-                      R"("max_budget_usd":1,"max_deadline_ms":120000,"isolated_worktrees":4}}}},)"
-                      R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}},)"
-                      R"({{"capability":"workspace.take","limits":{{"repository":"{}"}}}},)"
-                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
-                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
-                      name, version, repository().string(), models, repository().string(), repository().string()));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":["centurion-agent-call@5","centurion-agent-call@6"],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"{}","version":{},"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local","mallory"],"needs":[)"
+            R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
+            R"("models":{{"claude":{}}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
+            R"("max_budget_usd":1,"max_deadline_ms":120000,"isolated_worktrees":4}}}},)"
+            R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}},)"
+            R"({{"capability":"workspace.take","limits":{{"repository":"{}"}}}},)"
+            R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+            R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+            name, version, repository().string(), models, repository().string(), repository().string()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -531,10 +533,11 @@ return workflow.complete(json.encode(out))
                     R"({{"capability":"workspace.take","limits":{{"repository":"{0}"}}}})",
                     repository().string());
     auto const child = _root / "take-child";
-    write(child / "bundle.json",
-          R"({"schema_version":1,"name":"take-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
-          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
-          R"("required":{}},"authorized_principals":["local","mallory"]})");
+    write(
+        child / "bundle.json",
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"take-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+        R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+        R"("required":{}},"authorized_principals":["local","mallory"]})");
     write(child / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local request = json.decode(workflow.input())
@@ -547,11 +550,13 @@ end
 return workflow.complete(body)
 )lua");
     auto const flow = _root / "take-flow";
-    write(flow / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"take-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[{}]}})",
-                      grants));
+    write(
+        flow / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":["take-child@1"],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"take-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local","mallory"],"needs":[{}]}})",
+            grants));
     write(flow / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -588,10 +593,11 @@ return workflow.complete("{}")
   /// that worktree (the input's `command`, when set) or an agent call asking `p1`; the second item asks `p2`.
   void install_exec_flow() const {
     auto const child = _root / "exec-child";
-    write(child / "bundle.json",
-          R"({"schema_version":1,"name":"exec-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
-          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
-          R"("required":{}},"authorized_principals":["local","mallory"]})");
+    write(
+        child / "bundle.json",
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"exec-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+        R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+        R"("required":{}},"authorized_principals":["local","mallory"]})");
     write(child / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local request = json.decode(workflow.input())
@@ -604,16 +610,18 @@ end
 return workflow.complete(body)
 )lua");
     auto const flow = _root / "exec-flow";
-    write(flow / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"exec-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local","mallory"],"grants":[)"
-                      R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
-                      R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
-                      R"("max_budget_usd":1,"max_deadline_ms":120000}}}},)"
-                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":"{}"}},)"
-                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
-                      repository().string(), repository().string()));
+    write(
+        flow / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":["exec-child@1"],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"exec-flow","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local","mallory"],"needs":[)"
+            R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
+            R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read","Edit","Write"],)"
+            R"("max_budget_usd":1,"max_deadline_ms":120000}}}},)"
+            R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":"{}"}},)"
+            R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+            repository().string(), repository().string()));
     write(flow / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())

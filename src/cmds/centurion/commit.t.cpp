@@ -189,17 +189,19 @@ public:
   /// in order. `agent` makes the worktree and edits it, `sh` runs a script as a check does, `commit` calls the activity.
   void install_bundle() const {
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"commit-steps","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
-                      R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
-                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
-                      R"("programs":[{},"/bin/sh"],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,)"
-                      R"("max_output_bytes":65536}}}},)"
-                      R"({{"capability":"workspace.changes","limits":{{"repository":{}}}}}]}})",
-                      quote(repository().string()), quote(repository().string()), quote(_git), quote(repository().string())));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":["commit-child@1"],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"commit-steps","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
+            R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
+            R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
+            R"("programs":[{},"/bin/sh"],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,)"
+            R"("max_output_bytes":65536}}}},)"
+            R"({{"capability":"workspace.changes","limits":{{"repository":{}}}}}]}})",
+            quote(repository().string()), quote(repository().string()), quote(_git), quote(repository().string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -239,13 +241,15 @@ return workflow.complete(json.encode({ results = results }))
   /// The child of a `child` step: it commits its input, under a grant for the root run's worktree.
   void install_child_bundle() const {
     auto const bundle = _root / "child";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"commit-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
-                      R"("programs":[{}],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
-                      quote(repository().string()), quote(_git)));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"commit-child","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
+            R"("programs":[{}],"env":{{"pass":["PATH"]}},"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+            quote(repository().string()), quote(_git)));
     write(bundle / "main.lua",
           "return workflow.complete(workflow.activity(\"commit\", \"centurion.commit@1\", workflow.input()))\n");
     auto const installed = cli({"bundle", "install", bundle.string()});

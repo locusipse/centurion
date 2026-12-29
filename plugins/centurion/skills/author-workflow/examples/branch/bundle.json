@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-branch",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v7",
@@ -13,7 +13,23 @@
       "fail": "boolean"
     }
   },
-  "authorized_principals": [
-    "local"
-  ]
+  "authorized_principals": ["local"],
+  "purpose": "Returns the supplied key, or fails when asked to.",
+  "requires": [],
+  "output_contract": {
+    "required": {
+      "key": "string"
+    }
+  },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

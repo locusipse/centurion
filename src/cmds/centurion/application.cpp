@@ -3,6 +3,7 @@
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.host.workflow_folders;
 import etcli;
 import etcli.run;
 import centurion.engine.commands;
@@ -297,6 +298,16 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"workflow install">(
           cmd::handle(host, &workflow_install,
                       [](auto const& call) { return workflow_install_arguments{.names_ = all(cmd::field<"name">(call))}; })),
+      etcli::on<"workflow rehearse">(cmd::handle(host, &workflow_rehearse,
+                                                 [](auto const& call) {
+                                                   return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
+                                                                                    .with_   = all(cmd::field<"--with">(call))};
+                                                 })),
+      etcli::on<"workflow convert">(cmd::handle(host, &workflow_convert,
+                                                [](auto const& call) {
+                                                  return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
+                                                                                   .with_   = all(cmd::field<"--with">(call))};
+                                                })),
       etcli::on<"delivery">(cmd::group(host, "delivery")),
       etcli::on<"delivery start">(cmd::handle(
           host, &delivery_start,
@@ -388,18 +399,19 @@ auto tool_entries(cmd::session& host) {
                                                                                  .count_guest_ = std::nullopt,
                                                                                  .green_guest_ = std::nullopt};
                                                   })),
-      etcli::on<"colours codex-interactive">(cmd::handle(
-          host, &colours_client<host::colours_live::client::codex_interactive>,
-          [](auto const& call) {
-            return colours_run_arguments{
-                .socket_         = cmd::field<"socket">(call),
-                .guest_          = cmd::field<"guest">(call),
-                .evidence_       = cmd::field<"evidence">(call),
-                .live_terminals_ = cmd::field<"--live-terminals">(call),
-                .all_tasks_      = cmd::field<"--all-tasks">(call),
-                .count_guest_    = some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
-                .green_guest_    = some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call))};
-          })),
+      etcli::on<"colours codex-interactive">(cmd::handle(host, &colours_client<host::colours_live::client::codex_interactive>,
+                                                         [](auto const& call) {
+                                                           return colours_run_arguments{
+                                                               .socket_         = cmd::field<"socket">(call),
+                                                               .guest_          = cmd::field<"guest">(call),
+                                                               .evidence_       = cmd::field<"evidence">(call),
+                                                               .live_terminals_ = cmd::field<"--live-terminals">(call),
+                                                               .all_tasks_      = cmd::field<"--all-tasks">(call),
+                                                               .count_guest_ = some(cmd::given<"--parallel-count-guest">(call),
+                                                                                    cmd::field<"--parallel-count-guest">(call)),
+                                                               .green_guest_ = some(cmd::given<"--parallel-green-guest">(call),
+                                                                                    cmd::field<"--parallel-green-guest">(call))};
+                                                         })),
 #endif
   };
 }
@@ -477,6 +489,36 @@ auto load_on_start(auto entries) {
             [](auto& each) {
               if constexpr (std::remove_cvref_t<decltype(each)>::path() == std::string_view{"run start"}) {
                 load_first(each.handler_);
+              }
+            }(entry),
+            ...);
+      },
+      entries);
+  return entries;
+}
+
+// `bundle install` refuses a bundle whose manifest still holds the converter's placeholders.
+template <typename Arguments> struct filled_first {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
+
+  static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
+    if (auto const unfilled = host::workflow_folders::unfilled_problem(arguments.path_)) {
+      return engine::commands::handlers::fail(invocation, *unfilled);
+    }
+    return command_(invocation, arguments);
+  }
+};
+
+auto check_on_install(auto entries) {
+  std::apply(
+      [](auto&... entry) {
+        (
+            [](auto& each) {
+              if constexpr (std::remove_cvref_t<decltype(each)>::path() == std::string_view{"bundle install"}) {
+                [&]<typename Arguments, typename Reader>(cmd::reading_handler<Arguments, Reader>& handler) {
+                  filled_first<Arguments>::command_ = handler.run_;
+                  handler.run_                      = &filled_first<Arguments>::run;
+                }(each.handler_);
               }
             }(entry),
             ...);
@@ -579,11 +621,12 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   }
   auto const command = cut_command(words);
   auto       status  = -1; // the status of `pool run`'s command line, which is not one of the commands' exit codes
-  auto const table   = cmd::handlers_of<tree>(
-      cmd::pool_entries(host), pool_run_entry(host, command, status), etcli::on<"">(cmd::group(host)), cmd::db_entries(host),
-      cmd::bundle_entries(host), hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
-      load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
-      daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
+  auto const table =
+      cmd::handlers_of<tree>(cmd::pool_entries(host), pool_run_entry(host, command, status), etcli::on<"">(cmd::group(host)),
+                             cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
+                             hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
+                             load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
+                             daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   auto const code =
       etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
   return status >= 0 ? status : code;

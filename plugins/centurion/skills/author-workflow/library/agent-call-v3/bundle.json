@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "centurion-agent-call",
-  "version": 3,
+  "version": 6,
   "entry": "main.lua",
   "lua_version": "5.5",
   "input_contract": {
@@ -10,7 +10,28 @@
     "required": {}
   },
   "engine_version": "lua-5.5-v11",
-  "authorized_principals": [
-    "local"
-  ]
+  "authorized_principals": ["local"],
+  "purpose": "Makes one agent call as a child run, in a worktree of its own when the request asks for one.",
+  "requires": ["the parent run holds an agent.run grant that covers the request and allows isolated worktrees when the request asks for one"],
+  "output_contract": {
+    "required": {
+      "outcome": "string"
+    }
+  },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "call",
+      "kind": "model"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": ["a worktree of the call's own, kept when it changed, or else the worktree the run's calls share"],
+    "never": []
+  },
+  "slots": []
 }

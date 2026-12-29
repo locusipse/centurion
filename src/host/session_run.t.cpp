@@ -375,7 +375,9 @@ TEST_CASE("scoped session children share a single-use dispatch budget", "[host][
   {
     auto file = std::ofstream{bundle / "bundle.json"};
     file << R"({
-      "schema_version": 1,
+      "schema_version": 2,
+      "purpose": "A test workflow.", "requires": [], "output_contract": {"required": {}}, "needs": [], "pools": {},
+      "options": {}, "steps": [], "gates": [], "children": [], "effects": {"writes": [], "never": []}, "slots": [],
       "name": "scoped-child",
       "version": 1,
       "entry": "main.lua",
@@ -446,11 +448,12 @@ TEST_CASE("frozen submission preflights a named three-child bundle against appro
   auto const path     = scratch.database();
   auto       manifest = [](std::string_view name, std::string_view fields) {
     return std::format(R"({{
-      "schema_version": 1, "name": "{}", "version": 1, "entry": "main.lua",
+      "schema_version": 2, "name": "{}", "version": 1, "entry": "main.lua",
       "lua_version": "5.5", "engine_version": "lua-5.5-v7",
+      "purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"needs":[],"pools":{{}},"options":{{}},"steps":[],"gates":[],"effects":{{"writes":[],"never":[]}},"slots":[],"children":[{}],
       "input_contract": {{"schema_version": 1, "additional_properties": false, "required": {}}}
     }})",
-                       name, fields);
+                       name, name == "submitted-colours" ? R"("submitted-branch@1")" : "", fields);
   };
   auto candidate = session_run::submission{
       .root_name_    = "submitted-colours",
@@ -542,9 +545,19 @@ return workflow.complete(workflow.activity("task", "centurion.session_run@1", pl
     refused = "approved digest";
   }
   SECTION("an authored manifest cannot request a session grant") {
-    auto& manifest_text = candidate.bundles_.front().manifest_;
-    manifest_text.insert(manifest_text.rfind('}'), R"(, "grants": [{"capability":"session.run"}])");
+    auto&      manifest_text = candidate.bundles_.front().manifest_;
+    auto const none          = manifest_text.find(R"("needs":[])");
+    REQUIRE(none != std::string::npos);
+    manifest_text.replace(none, std::string_view{R"("needs":[])"}.size(),
+                          R"("needs":[{"capability":"session.run","limits":{}}])");
     refused = "no authored grants";
+  }
+  SECTION("an earlier manifest is refused with the command that converts it") {
+    auto&      manifest_text = candidate.bundles_.front().manifest_;
+    auto const at            = manifest_text.find(R"("schema_version": 2)");
+    REQUIRE(at != std::string::npos);
+    manifest_text.replace(at, std::string_view{R"("schema_version": 2)"}.size(), R"("schema_version": 1)");
+    refused = "centurion workflow convert";
   }
   SECTION("a slot for a definition outside the frozen inventory is refused") {
     preflight.slots_[0].source_sha256_ = centurion::engine::crypto::sha256_hex("another definition");

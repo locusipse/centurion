@@ -60,6 +60,8 @@ Problems are reported and hide nothing else:
 centurion workflow list            # names, folders and problems; --json for centurion.workflows.v1
 centurion workflow install         # every workflow that can run
 centurion workflow install acme/extract
+centurion workflow rehearse /opt/acme/workflows/extract   # see the manifest guide
+centurion workflow convert /opt/acme/workflows/extract    # an earlier manifest
 centurion run start acme/extract --input '{}' --wait
 centurion delivery start acme/extract --input '{}'
 ```
@@ -70,11 +72,16 @@ path, so a name is never read as a path or a path as a name.
 
 A start by a prefixed name installs that workflow from its folder, and the
 other workflows of the same folder so that its child runs resolve by name. A
-sibling that cannot be installed is a warning. A workflow that calls one from
+sibling that cannot be installed is a warning, unless the workflow lists it in
+its `children`: then the start is refused with its problem. A workflow that calls one from
 another folder needs that one installed first (`workflow install`).
 
 A name that no folder holds, or a `name@version` other than the folder's, is
 left to the installed bundles.
+
+A `bundle.json` of the earlier form is listed with the fields it is missing and
+the command that converts it, and so is one that still says `TODO`; neither is
+installed or started. See [the manifest guide](bundle-manifest.md).
 
 ## What a run keeps
 

@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-check",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v7",
@@ -10,20 +10,44 @@
     "additional_properties": false,
     "required": {}
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "process.exec",
       "limits": {
         "worktree": "/absolute/path/to/worktree",
-        "programs": [
-          "/bin/sh"
-        ],
+        "programs": ["/bin/sh"],
         "max_deadline_ms": 600000,
         "max_output_bytes": 1048576
       }
     }
-  ]
+  ],
+  "purpose": "Runs a worktree's build script and then its test script.",
+  "requires": ["the worktree in needs is replaced with a real directory that holds build.sh and test.sh"],
+  "output_contract": {
+    "required": {
+      "passed": "boolean",
+      "build": "string",
+      "test": "string"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "build",
+      "kind": "exec"
+    },
+    {
+      "id": "test",
+      "kind": "exec"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": ["whatever build.sh and test.sh write: a granted command is trusted with the host"],
+    "never": []
+  },
+  "slots": []
 }

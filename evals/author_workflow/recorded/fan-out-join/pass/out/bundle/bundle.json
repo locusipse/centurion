@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "parallel-review",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
@@ -12,22 +12,61 @@
       "focus": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
         "repository": "@REPO@",
         "vendors": ["claude", "codex"],
-        "models": {"claude": ["haiku"], "codex": ["gpt-6.2-astra"]},
-        "efforts": {"claude": ["low"], "codex": ["low"]},
+        "models": {
+          "claude": ["haiku"],
+          "codex": ["gpt-6.2-astra"]
+        },
+        "efforts": {
+          "claude": ["low"],
+          "codex": ["low"]
+        },
         "tools": ["Read", "Grep", "Glob"],
         "max_budget_usd": 1,
         "max_deadline_ms": 300000,
-        "max_run_tokens": {"codex": 500000}
+        "max_run_tokens": {
+          "codex": 500000
+        }
       }
     }
-  ]
+  ],
+  "purpose": "Reviews a repository for correctness, tests and docs at once and joins the reports.",
+  "requires": ["the workflow library's child bundle centurion-agent-call@5 is installed"],
+  "output_contract": {
+    "required": {
+      "result": {
+        "type": "object",
+        "fields": {
+          "required": {
+            "reviews": "array",
+            "failures": "array"
+          }
+        }
+      },
+      "logs": "array"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-1.parallel",
+      "kind": "child",
+      "bundle": "centurion-agent-call@5",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": ["centurion-agent-call@5"],
+  "effects": {
+    "writes": [],
+    "never": ["change a file of the repository"]
+  },
+  "slots": []
 }

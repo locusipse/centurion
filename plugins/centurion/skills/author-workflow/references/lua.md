@@ -14,7 +14,7 @@ sequence and fan-out examples need no activities or capability grants. The
 
 | Need | Call and behavior |
 |---|---|
-| Read input and return a result | `workflow.input()` returns the request JSON. Decode it with `json.decode`. Return `workflow.complete(json.encode(value))` only after the required checks pass. On v7 or newer, `workflow.fail(json.encode(error))` records a structured failure. |
+| Read input and return a result | `workflow.input()` returns the request JSON. Decode it with `json.decode`. Return `workflow.complete(json.encode(value))` only after the required checks pass. `value` is an object that meets the manifest's `output_contract`; make a list that may be empty with `json.array`. On v7 or newer, `workflow.fail(json.encode(error))` records a structured failure. |
 | Wait for a prerequisite | `workflow.child(key, bundle, input_json)` waits for the owned child and returns its result JSON. A failed child fails that step. Put the next dependent call after the first. |
 | Start independent work and join | `workflow.children(key, spec)` starts a bounded group and waits until it settles. Each item has a stable key and JSON input. After the group returns, `workflow.child_result(group_key, item_key)` returns the status and body for that item. |
 | Choose group failure behavior | Use `fail_fast` to cancel remaining work after a failure or `collect_all` to wait for results and handle each outcome. With `collect_all`, inspect every required result before returning success. |
@@ -432,13 +432,15 @@ read-only sandbox.
 over the agent activity and child runs. The host
 embeds it, so a bundle needs no copy. It needs `lua-5.5-v11` and an
 `agent.run` grant, and a `parallel` call also needs the child bundle
-[`centurion-agent-call@2`](../library/agent-call/bundle.json) installed beside
+[`centurion-agent-call@5`](../library/agent-call/bundle.json) installed beside
 the bundle. Every call goes through `centurion.agent@2` and runs on Claude Code
 or on Codex, so one run may mix the two. A bundle whose grant is version 1's (Claude alone) keeps working
 when reinstalled: its calls run on Claude with the same limits, and gain no
 Codex and no commands. [`library/agent-call-v1`](../library/agent-call-v1/bundle.json)
-is `centurion-agent-call@1`, unchanged, for runs started before the library
-moved to version 2.
+is `centurion-agent-call@4`, the child that makes a `centurion.agent@1` call,
+for a workflow that starts such children itself; `wf.parallel` never starts it.
+A run that was open before an update still calls the version it named, which
+stays installed.
 
 | Call | Use |
 |---|---|
@@ -500,7 +502,7 @@ beside the worktrees root): the commit is there and not in the repository, so
 a later call cannot `git merge` it, so the workflow takes it with `wf.take`
 (below), or the owner takes it by hand. A call that did not change its worktree
 has it removed. A `wf.parallel`
-with an isolated item runs every item through `centurion-agent-call@3`
+with an isolated item runs every item through `centurion-agent-call@6`
 (`library/agent-call-v3`, installed beside `library/agent-call`), and its
 fourth return value, `workspaces`, holds each isolated item's `reply.workspace`. The
 grant needs `isolated_worktrees`, the most worktrees one root run may make
@@ -627,7 +629,7 @@ local notes = wf.steering()
 - **Grants and installation.** A bundle that gates declares `store.put` with
   `{"records": ["gate", "gate_settlement"]}` and `store.read` with
   `{"records": ["gate_answer", "steering_note"]}` beside its other grants (a
-  child that gates names both capabilities in the parent's `grants` list), and
+  child that gates names both capabilities in the parent's `needs` list), and
   is installed from a file: a script run cannot gate. `wf.gate` makes up to four
   store calls (the record, up to two to read the answer, the outcome), so a
   workflow that counts attempts reserves 4 for each gate. A store that cannot be
@@ -1115,12 +1117,12 @@ trial=$(mktemp -d)
 db="$trial/centurion.db"
 centurion --database "$db" db migrate
 centurion --database "$db" bundle install "$examples"
-centurion --database "$db" --json run start example-sequence@1 --wait --local
-centurion --database "$db" --json run start example-fan-out@1 --input '{"fail":false}' --wait --local
-centurion --database "$db" --json run start example-fan-out@1 --input '{"fail":true}' --wait --local
+centurion --database "$db" --json run start example-sequence@2 --wait --local
+centurion --database "$db" --json run start example-fan-out@2 --input '{"fail":false}' --wait --local
+centurion --database "$db" --json run start example-fan-out@2 --input '{"fail":true}' --wait --local
 ```
 
-The [sequence](../examples/sequence/main.lua) returns `["red","blue"]`.
+The [sequence](../examples/sequence/main.lua) returns `{"keys":["red","blue"]}`.
 The [fan-out](../examples/fan-out/main.lua) returns three keyed results
 with `fail:false`. With `fail:true` the command exits nonzero and the
 parent reports a structured failure for the count branch.
@@ -1128,7 +1130,7 @@ Use `centurion --database "$db" --json run history RUN_ID` with the returned
 `id` to see child request and resolution events. Use live activity timing
 to establish actual overlap in an end-to-end scenario run.
 
-Installing the examples directory also installs `example-check@1` with its
+Installing the examples directory also installs `example-check@2` with its
 placeholder worktree, which fails at the start of a run. To run the
 [check example](../examples/check/bundle.json), copy it, replace
 `/absolute/path/to/worktree` with a real directory holding `build.sh` and
@@ -1144,7 +1146,7 @@ printf 'echo building\n' > "$trial/wt/build.sh"
 printf 'echo testing\n' > "$trial/wt/test.sh"
 centurion --database "$checkdb" db migrate
 centurion --database "$checkdb" bundle install "$check"
-centurion --database "$checkdb" --json run start example-check@1 --wait --local
+centurion --database "$checkdb" --json run start example-check@2 --wait --local
 ```
 
 It completes with `passed: true`, `build: "building\n"` and
@@ -1153,7 +1155,7 @@ It completes with `passed: true`, `build: "building\n"` and
 
 The [review](../examples/review/main.lua) example needs the agent-call child
 bundle as well as its own repository path. Install
-[`library/agent-call`](../library/agent-call/bundle.json) (`centurion-agent-call@2`) with it, in the same
+[`library/agent-call`](../library/agent-call/bundle.json) (`centurion-agent-call@5`) with it, in the same
 directory of bundles, and replace the placeholder in `review/bundle.json` as the
 agent-answer steps below do. Run it against the fake `claude` with
 `{"focus":"ok-findings"}`: three reviewers and one verify call complete, and
@@ -1208,7 +1210,7 @@ export CENTURION_CLAUDE="$PWD/src/host/testdata/fake-claude" CENTURION_WORKTREES
 db="$trial/agent.db"
 centurion --database "$db" db migrate
 centurion --database "$db" bundle install "$trial/bundles"
-centurion --database "$db" --json run start example-agent-answer@1 --input '{"question":"ok-summary"}' --wait --local
+centurion --database "$db" --json run start example-agent-answer@2 --input '{"question":"ok-summary"}' --wait --local
 ```
 
 The fake `claude` answers by a marker in the prompt, so the question

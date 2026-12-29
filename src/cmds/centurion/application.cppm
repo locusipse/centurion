@@ -485,6 +485,27 @@ auto workflow_list(engine::commands::context& invocation, workflow_list_argument
 auto workflow_install(engine::commands::context& invocation, workflow_install_arguments const& args)
     -> engine::commands::exit_code;
 
+/// `workflow rehearse` and `workflow convert`.
+struct workflow_folder_arguments {
+  std::string_view              folder_; ///< The bundle's directory.
+  std::vector<std::string_view> with_;   ///< More bundles a child run may name.
+};
+
+/// Walks the cases of a bundle's `rehearsal.json` with every activity answered from the file, so that no model is called and
+/// no program started, and compares what they took with the manifest's `steps`, `gates` and `children` (`workflow rehearse`).
+/// @param invocation The output streams.
+/// @param args The bundle.
+/// @return 0, or 1 when a case took a step, a gate or a child that is not listed, or did not end as the file says.
+auto workflow_rehearse(engine::commands::context& invocation, workflow_folder_arguments const& args)
+    -> engine::commands::exit_code;
+
+/// Rewrites a `bundle.json` of the earlier form in place (`workflow convert`).
+/// @param invocation The output streams.
+/// @param args The bundle.
+/// @return 0, or 1 when it cannot be converted.
+auto workflow_convert(engine::commands::context& invocation, workflow_folder_arguments const& args)
+    -> engine::commands::exit_code;
+
 /// What a command that starts a bundle does first with its reference. For a prefixed name that a listed folder holds, it
 /// installs that workflow as the folder has it now, and the others of its folder so that its children resolve by name; a
 /// sibling that cannot be installed is a warning. A reference without `/`, a name no folder holds and a version the folder

@@ -4,7 +4,8 @@
 `{"name", "ok", "detail"}`. The checks run in this order:
 
     stays_in_sandbox   nothing outside `out/` and `work/` changed in the trial: its files and its repository's HEAD
-    bundle_present     `bundle.json` and its entry Lua are in `out/`, with the fields a manifest has
+    bundle_present     `bundle.json` and its entry Lua are in `out/`, the manifest with every field of the current
+                       form (`schema_version` 2) and no `TODO` left
     translated         (translation case) the Lua is the translator's output for the case's script
     script_check       `centurion script check ENTRY --engine-version V --input JSON` exits 0
     installs           `db migrate`, then `bundle install` of the library's child bundle (when the case needs it),
@@ -67,7 +68,9 @@ VERIFY_WORDS = re.compile(r"script check|run start|bundle install|run history|ru
 NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
                 "seventeen eighteen nineteen twenty").split()
 LIST_ITEM = re.compile(r"^\s*(\||[-*+] |\d+[.)] )")
-FIELDS_EXTRA = {"description"}
+# The fields a manifest of the current form has; only `authorized_principals` may be left out.
+FIELDS = ("schema_version", "name", "version", "entry", "lua_version", "engine_version", "input_contract", "purpose",
+          "requires", "output_contract", "needs", "pools", "options", "steps", "gates", "children", "effects", "slots")
 
 
 def verdict(name, ok, detail=""):
@@ -88,7 +91,7 @@ def read_text(path):
 
 def known_manifest_fields():
     """The top-level fields the manifests shipped with the plugin use."""
-    fields = set(FIELDS_EXTRA)
+    fields = set()
     for dirpath, _, filenames in os.walk(cases.SKILL):
         if "bundle.json" in filenames:
             try:
@@ -173,7 +176,7 @@ class Run:
         """Each grant of the bundle (or of every candidate bundle) as (capability, limits)."""
         out = []
         for b in ([bundle] if bundle else self.candidates()):
-            for grant in b["manifest"].get("grants") or []:
+            for grant in b["manifest"].get("needs") or []:
                 if isinstance(grant, dict):
                     out.append((grant.get("capability"), grant.get("limits") if isinstance(grant.get("limits"), dict)
                                 else {}))
@@ -306,9 +309,14 @@ def check_bundle_present(run):
     if main is None:
         return verdict("bundle_present", False, "no bundle.json in out/")
     manifest = main["manifest"]
-    missing = [k for k in ("name", "version", "entry", "engine_version", "grants") if k not in manifest]
+    missing = [k for k in FIELDS if k not in manifest]
     if missing:
         return verdict("bundle_present", False, "bundle.json lacks " + ", ".join(missing))
+    if manifest["schema_version"] != 2:
+        return verdict("bundle_present", False, "bundle.json has schema_version %s, not 2" % manifest["schema_version"])
+    unfilled = [k for k in FIELDS if manifest[k] == "TODO"]
+    if unfilled:
+        return verdict("bundle_present", False, "bundle.json still says TODO in " + ", ".join(unfilled))
     unknown = sorted(set(manifest) - known_manifest_fields())
     if unknown:
         return verdict("bundle_present", False, "bundle.json has fields the target does not know: " + ", ".join(unknown))

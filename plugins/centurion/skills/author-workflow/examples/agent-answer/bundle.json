@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-agent-answer",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v7",
@@ -12,10 +12,8 @@
       "question": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
@@ -28,5 +26,30 @@
         "max_deadline_ms": 300000
       }
     }
-  ]
+  ],
+  "purpose": "Asks one read-only question about a repository and returns a structured summary.",
+  "requires": [
+    "the repository in needs is replaced with the absolute path of a git work tree",
+    "Claude Code is signed in"
+  ],
+  "output_contract": {
+    "required": {
+      "summary": "string"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "ask",
+      "kind": "model"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": ["change a file of the repository"]
+  },
+  "slots": []
 }

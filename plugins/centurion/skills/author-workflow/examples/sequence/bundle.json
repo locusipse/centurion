@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-sequence",
-  "version": 1,
+  "version": 2,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v7",
@@ -10,7 +10,34 @@
     "additional_properties": false,
     "required": {}
   },
-  "authorized_principals": [
-    "local"
-  ]
+  "authorized_principals": ["local"],
+  "purpose": "Runs one child to completion before starting the next.",
+  "requires": [],
+  "output_contract": {
+    "required": {
+      "keys": "array"
+    }
+  },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "red",
+      "kind": "child",
+      "bundle": "example-branch@2"
+    },
+    {
+      "id": "blue",
+      "kind": "child",
+      "bundle": "example-branch@2"
+    }
+  ],
+  "gates": [],
+  "children": ["example-branch@2"],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

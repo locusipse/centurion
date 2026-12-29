@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "store-put",
   "version": 1,
   "entry": "main.lua",
@@ -12,15 +12,28 @@
       "calls": "array"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "store.put",
       "limits": {
         "records": ["plan", "gate", "gate_settlement", "delivery_request", "pull_request", "review", "decision", "eval_case", "eval_summary"]
       }
     }
-  ]
+  ],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "colours-worker",
   "version": 1,
   "entry": "main.lua",
@@ -8,7 +8,25 @@
   "input_contract": {
     "schema_version": 1,
     "additional_properties": false,
-    "required": { "task": "string" }
+    "required": {
+      "task": "string"
+    }
   },
-  "authorized_principals": ["local"]
+  "authorized_principals": ["local"],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "needs": [],
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": ["colours-worker@1"],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

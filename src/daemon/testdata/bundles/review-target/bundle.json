@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "review-target",
   "version": 1,
   "entry": "main.lua",
@@ -10,9 +10,35 @@
     "additional_properties": true,
     "required": {}
   },
-  "authorized_principals": [
-    "local",
-    "other"
+  "authorized_principals": ["local", "other"],
+  "needs": [],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-0.gate",
+      "kind": "gate",
+      "gate": "phase-0.gate",
+      "repeats": "each time"
+    }
   ],
-  "grants": []
+  "gates": [
+    {
+      "name": "phase-0.gate",
+      "kind": "approval",
+      "shows": [],
+      "repeats": "each time"
+    }
+  ],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

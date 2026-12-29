@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 89 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 91 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 85 without them), 26 subcommands of the root, nine
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 87 without them), 26 subcommands of the root, nine
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 26,
-                                                     .max_nodes_         = 89};
+                                                     .max_nodes_         = 91};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -257,7 +257,13 @@ consteval auto workflow() -> subtree {
                                                                        .description_   = "prefix/name, or prefix/name@version",
                                                                        .value_         = etcli::value_kind::text,
                                                                        .required_      = false,
-                                                                       .maximum_count_ = 64}))}));
+                                                                       .maximum_count_ = 64}))}),
+      one("rehearse", "walk the cases of rehearsal.json with no model or program, and compare with the manifest's lists",
+          place("folder", "the bundle's directory"),
+          texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")),
+      one("convert", "rewrite a bundle.json of the earlier form, filling steps, gates and children from a rehearsal",
+          place("folder", "the bundle's directory"),
+          texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")));
 }
 
 consteval auto gate() -> subtree {

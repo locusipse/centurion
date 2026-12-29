@@ -50,6 +50,12 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js \
 - `--strict` makes every [meaning change](#what-changes-meaning) block the bundle, like an unsupported construct.
 - `--json` prints the report as JSON: `unsupported`, `meaning_changes`, the call counts and the bundle path.
 
+A written `bundle.json` lists its `needs`, `children` and `steps`, and leaves
+`output_contract` empty; a translated script has no gates. Fill the contract
+and add `rehearsal.json`, as
+[Describe the bundle and rehearse it](validation.md#describe-the-bundle-and-rehearse-it)
+says.
+
 The exit status is 0 when a bundle was written to `DIR` (`bundle.json` and `main.lua`), 2 when the script has
 constructs the translator does not handle, or has a meaning change under `--strict` (nothing is written; each one
 is listed with its line), and 1 when the file is not readable JavaScript or an option is invalid. The list is the
@@ -69,7 +75,7 @@ python3 "$SKILL/translate/js2lua.py" SCRIPT.js --run --repository /abs/path/to/r
 ```
 
 `--run` translates the script and, when it translates, prints the bundle's grant, its child bundles, the run cost
-ceiling and every meaning change, then installs `centurion-agent-call@2` and `@3`, the child bundles and the bundle, and starts
+ceiling and every meaning change, then installs `centurion-agent-call@5` and `@6`, the child bundles and the bundle, and starts
 the bundle as `centurion delivery start` does: a 24-hour run deadline, 4096 attempts and 4 calls at once, instead of a
 plain `run start`'s 30 minutes and 16 attempts. It starts the run under a fresh idempotency key without waiting, prints
 `run: ID`, then waits for that run (`--timeout`, default 24 hours) and prints how it settled. `--input` is the run's

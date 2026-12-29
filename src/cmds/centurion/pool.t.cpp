@@ -185,11 +185,14 @@ public:
       -> std::pair<int, std::string> {
     auto const bundle = _root / name;
     fs::create_directories(bundle);
-    spill(bundle / "bundle.json", std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua",
+    spill(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"name":"{}","version":1,"entry":"main.lua",
 "lua_version":"5.5","engine_version":"lua-5.5-v12","pools":{{"heavy":1}},
 "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
-"authorized_principals":["local"],"grants":[{}]}})",
-                                              name, grants));
+"authorized_principals":["local"],"needs":[{}]}})",
+            name, grants));
     spill(bundle / "main.lua", script);
     return cli({"bundle", "install", bundle.string()});
   }
@@ -213,13 +216,16 @@ public:
 
   auto write_step_bundle(fs::path const& bundle) const -> void {
     fs::create_directories(bundle);
-    spill(bundle / "bundle.json", std::format(R"({{"schema_version":1,"name":"pooled","version":1,"entry":"main.lua",
+    spill(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"name":"pooled","version":1,"entry":"main.lua",
 "lua_version":"5.5","engine_version":"lua-5.5-v12","pools":{{"heavy":1}},
 "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
 "authorized_principals":["local"],
-"grants":[{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],"max_deadline_ms":600000,
+"needs":[{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],"max_deadline_ms":600000,
 "max_output_bytes":1048576}}}}]}})",
-                                              work().string()));
+            work().string()));
     spill(bundle / "main.lua", R"(local input = json.decode(workflow.input())
 local argv = { "sh", "step.sh", input.tag }
 for _, word in ipairs(input.argv) do argv[#argv + 1] = word end

@@ -1,7 +1,7 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "example-diff-summary",
-  "version": 2,
+  "version": 3,
   "entry": "main.lua",
   "lua_version": "5.5",
   "engine_version": "lua-5.5-v11",
@@ -12,20 +12,77 @@
       "diff": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "turn.call",
       "limits": {
         "vendors": ["claude", "codex"],
-        "models": { "claude": ["sonnet"], "codex": ["gpt-6.2-astra"] },
-        "efforts": { "claude": ["low"], "codex": ["low"] },
+        "models": {
+          "claude": ["sonnet"],
+          "codex": ["gpt-6.2-astra"]
+        },
+        "efforts": {
+          "claude": ["low"],
+          "codex": ["low"]
+        },
         "max_budget_usd": 0.5,
         "max_deadline_ms": 300000,
-        "max_run_tokens": { "codex": 200000 }
+        "max_run_tokens": {
+          "codex": 200000
+        }
       }
     }
-  ]
+  ],
+  "purpose": "Summarises a diff with a model, without any tool of the vendor's.",
+  "requires": [
+    "the diff is at most 64 KiB, as git writes it with its a/ and b/ prefixes",
+    "Claude Code and Codex are signed in"
+  ],
+  "output_contract": {
+    "required": {
+      "summary": "string",
+      "files": "array",
+      "missed": "array",
+      "revised": "boolean",
+      "sent_back": "number",
+      "first_summary": "string"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-1.turn",
+      "kind": "model",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-2.turn",
+      "kind": "model",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-3.turn",
+      "kind": "model",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-4.turn",
+      "kind": "model",
+      "repeats": "each time"
+    },
+    {
+      "id": "phase-5.turn",
+      "kind": "model",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": ["read or change a file: a model is given only the diff"]
+  },
+  "slots": []
 }

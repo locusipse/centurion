@@ -11,6 +11,7 @@
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.host.workflow_folders;
 import centurion.config;
 import centurion.daemon;
 import centurion.engine.commands;
@@ -294,7 +295,8 @@ struct prepared {
   std::size_t                                     recorded_turns_{};
   std::vector<case_file_entry>                    cases_;
   std::map<std::string, std::string, std::less<>> case_files_;
-  std::string                                     target_json_; ///< `{"bundle": "name@N"}` or `{"activity": "type@N"}`.
+  std::string                                     target_json_;      ///< `{"bundle": "name@N"}` or `{"activity": "type@N"}`.
+  std::string                                     target_reference_; ///< The bundle the eval starts children of.
   std::optional<fs::path>                         target_dir_;
   std::vector<std::string>                        checks_;
   std::vector<std::string>                        scorers_;
@@ -422,10 +424,11 @@ auto prepare(engine::runtime::runtime& loader, fs::path const& file, options con
   auto const target_activity = target ? text_of(*target, "activity") : std::nullopt;
   auto       manifest_grants = std::string{"[]"};
   if (target_activity) {
-    out.target_json_ = std::format(R"({{"activity":{}}})", quote(*target_activity));
+    out.target_json_      = std::format(R"({{"activity":{}}})", quote(*target_activity));
+    out.target_reference_ = std::format("{}@1", activity_bundle);
   } else {
     auto const directory = file.parent_path();
-    auto       manifest  = engine::runtime::read_bundle(directory);
+    auto       manifest  = engine::runtime::read_bundle(directory, host::workflow_folders::convert_command);
     if (!manifest) {
       return fail(
           std::format("{} names no target and has no bundle beside it: name an activity in `target`", display(out.name_)));
@@ -439,11 +442,12 @@ auto prepare(engine::runtime::runtime& loader, fs::path const& file, options con
       return fail(std::format("the target bundle {} does not authorize the principal {}", display(manifest->name_),
                               display(std::string{principal})));
     }
-    out.target_dir_  = directory;
-    out.target_json_ = std::format(R"({{"bundle":{}}})", quote(std::format("{}@{}", manifest->name_, manifest->version_)));
+    out.target_dir_       = directory;
+    out.target_reference_ = std::format("{}@{}", manifest->name_, manifest->version_);
+    out.target_json_      = std::format(R"({{"bundle":{}}})", quote(out.target_reference_));
     if (auto text = read_text(directory / "bundle.json")) {
       if (auto const doc = json::document::parse(*text)) {
-        if (auto const grants = doc->root().at_key("grants")) {
+        if (auto const grants = doc->root().at_key("needs")) {
           manifest_grants = json::minify(*grants).value_or("[]");
         }
       }
@@ -663,9 +667,11 @@ auto write_bundles(fs::path const& directory, prepared const& each, std::string_
                    std::span<std::string const> grants) -> std::expected<void, std::string> {
   auto const principals = std::format("[{}]", quote(principal));
   auto       manifest   = std::format(
-      R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
-      R"("input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},"authorized_principals":{},"grants":[)",
-      eval_bundle, surface, principals);
+      R"({{"schema_version":2,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
+      R"("input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},"authorized_principals":{},)"
+      R"("purpose":"Runs one eval file.","requires":[],"output_contract":{{"required":{{}}}},"pools":{{}},"options":{{}},)"
+      R"("steps":[],"gates":[],"effects":{{"writes":[],"never":[]}},"slots":[],"children":[{}],"needs":[)",
+      eval_bundle, surface, principals, quote(each.target_reference_));
   for (auto const& grant : grants) {
     manifest += grant + ",";
   }
@@ -683,9 +689,11 @@ auto write_bundles(fs::path const& directory, prepared const& each, std::string_
     return {};
   }
   auto const child = std::format(
-      R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
+      R"({{"schema_version":2,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"{}",)"
       R"("input_contract":{{"schema_version":1,"additional_properties":false,"required":{{"activity":"string","input":"object"}}}},)"
-      R"("authorized_principals":{}}})",
+      R"("authorized_principals":{},"purpose":"Runs one activity as an eval's target.","requires":[],)"
+      R"("output_contract":{{"required":{{}}}},"needs":[],"pools":{{}},"options":{{}},"steps":[],"gates":[],"children":[],)"
+      R"("effects":{{"writes":[],"never":[]}},"slots":[]}})",
       activity_bundle, surface, principals);
   constexpr auto main      = std::string_view{R"lua(local input = json.decode(workflow.input())
 local body, error_json = workflow.try_activity("target", input.activity, json.encode(input.input),
@@ -901,8 +909,8 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
     installs.push_back(*each.target_dir_);
   }
   for (auto const& path : installs) {
-    if (auto installed =
-            engine::runtime::install_bundles(host->bundles(), path, identifiers, engine::runtime::utc_now(), host->lua_modules());
+    if (auto installed = engine::runtime::install_bundles(host->bundles(), path, identifiers, engine::runtime::utc_now(),
+                                                          host->lua_modules(), host::workflow_folders::convert_command);
         !installed) {
       return fail(std::string{installed.error().message()});
     }
@@ -1404,7 +1412,7 @@ auto write_new_eval(engine::commands::context& invocation, eval_arguments const&
     return usage("--new writes a file and runs nothing: it takes no other option and no package");
   }
   auto const directory = fs::path{*args.new_};
-  auto const manifest  = engine::runtime::read_bundle(directory);
+  auto const manifest  = engine::runtime::read_bundle(directory, host::workflow_folders::convert_command);
   if (!manifest) {
     return usage(std::format("{} holds no bundle to write an eval for: {}", display(directory.string()),
                              display(std::string{manifest.error().message()})));

@@ -32,6 +32,14 @@ auto read_text(fs::path const& path) -> std::optional<std::string> {
   return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
 }
 
+auto todo_line(fs::path const& file, std::span<std::string const> fields) -> std::string {
+  auto line = std::format("{}: ", file.string());
+  for (auto const& field : fields) {
+    line += std::format("{} still says TODO; ", field);
+  }
+  return line + "fill it in before installing";
+}
+
 // Whether the real path of @p path is below the real path @p root.
 auto stays_in(fs::path const& root, fs::path const& path) -> bool {
   auto       failure  = std::error_code{};
@@ -100,8 +108,29 @@ auto read_workflow(fs::path const& root, fs::path const& directory, std::string 
     found.problems_.push_back(std::format("{} cannot be read", file.string()));
     return found;
   }
-  auto const manifest = engine::runtime::parse_bundle_manifest(*text);
+  // A manifest that is refused still has its name, so that `workflow install` and a start by name say why.
+  auto const name_refused = [&] {
+    auto const document = engine::json::document::parse(*text);
+    if (!document) {
+      return;
+    }
+    auto const name = document->root().at_key("name").and_then([](engine::json::value v) { return v.get<std::string_view>(); });
+    auto const version =
+        document->root().at_key("version").and_then([](engine::json::value v) { return v.get<std::uint64_t>(); });
+    if (name && version && valid_name(*name)) {
+      found.name_    = std::format("{}/{}", prefix, *name);
+      found.version_ = *version;
+    }
+  };
+  // Said before the manifest is judged: the converter's placeholders are not all of the fields' types.
+  if (auto const fields = unfilled_fields(*text); !fields.empty()) {
+    name_refused();
+    found.problems_.push_back(todo_line(file, fields));
+    return found;
+  }
+  auto const manifest = engine::runtime::parse_bundle_manifest(*text, convert_command, directory.string());
   if (!manifest) {
+    name_refused();
     found.problems_.push_back(std::format("{}: {}", file.string(), manifest.error().message()));
     return found;
   }
@@ -113,7 +142,7 @@ auto read_workflow(fs::path const& root, fs::path const& directory, std::string 
   }
   found.name_    = std::format("{}/{}", prefix, manifest->name_);
   found.version_ = manifest->version_;
-  if (auto const whole = engine::runtime::read_bundle(directory); !whole) {
+  if (auto const whole = engine::runtime::read_bundle(directory, convert_command); !whole) {
     found.problems_.push_back(std::format("{}: {}", directory.string(), whole.error().message()));
   }
   return found;
@@ -257,8 +286,11 @@ auto find(catalogue const& found, std::string_view name) -> std::expected<workfl
 auto install(engine::store::bundle_repository& bundles, workflow const& found, std::function<std::string()> const& identifiers,
              engine::store::timestamp installed_at, std::span<engine::runtime::lua_module const> host_modules)
     -> std::expected<installed, std::string> {
-  auto const failed   = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", found.name_, why)); };
-  auto       manifest = engine::runtime::read_bundle(found.directory_);
+  auto const failed = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", found.name_, why)); };
+  if (auto const unfilled = unfilled_problem(found.directory_)) {
+    return failed(*unfilled);
+  }
+  auto manifest = engine::runtime::read_bundle(found.directory_, convert_command);
   if (!manifest) {
     return failed(manifest.error().message());
   }
@@ -266,46 +298,51 @@ auto install(engine::store::bundle_repository& bundles, workflow const& found, s
   if (!found.name_.ends_with("/" + manifest->name_)) {
     return failed("its manifest was renamed while it was being read");
   }
-  if (engine::runtime::loads_modules(manifest->engine_version_)) {
-    auto modules = engine::runtime::with_host_modules(std::move(manifest->modules_), host_modules);
-    if (!modules) {
-      return failed(modules.error().message());
+  manifest->name_   = found.name_;
+  auto const report = engine::runtime::install_bundle(bundles, std::move(*manifest), identifiers, installed_at, host_modules);
+  if (!report) {
+    return failed(report.error().message());
+  }
+  return installed{
+      .qualified_name_ = report->qualified_name_, .source_sha256_ = report->source_sha256_, .reinstalled_ = report->reinstalled_};
+}
+
+auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {
+  auto       fields   = std::vector<std::string>{};
+  auto const document = engine::json::document::parse(manifest);
+  if (!document) {
+    return fields;
+  }
+  for (auto const name : {"purpose", "requires", "effects", "output_contract"}) {
+    auto const member = document->root().at_key(name);
+    if (member && member->get<std::string_view>().value_or("") == "TODO") {
+      fields.emplace_back(name);
     }
-    manifest->modules_ = std::move(*modules);
   }
-  auto const added = bundles.install(engine::store::install_workflow_bundle_request{
-      .id_           = identifiers(),
-      .identity_     = engine::store::workflow_bundle_identity{.name_                  = found.name_,
-                                                               .version_               = manifest->version_,
-                                                               .input_contract_json_   = manifest->input_contract_json_,
-                                                               .input_contract_sha256_ = manifest->input_contract_sha256_,
-                                                               .authorized_principals_ = manifest->authorized_principals_,
-                                                               .grants_                = manifest->grants_,
-                                                               .pools_                 = manifest->pools_},
-      .definition_   = engine::store::workflow_definition{.id_                    = identifiers(),
-                                                          .name_                  = found.name_,
-                                                          .version_               = manifest->version_,
-                                                          .source_                = manifest->source_,
-                                                          .source_sha256_         = manifest->source_sha256_,
-                                                          .lua_version_           = manifest->lua_version_,
-                                                          .engine_version_        = manifest->engine_version_,
-                                                          .capabilities_json_     = "{}",
-                                                          .default_policy_json_   = "{}",
-                                                          .origin_                = engine::store::workflow_origin::file,
-                                                          .created_by_session_id_ = std::nullopt,
-                                                          .created_at_            = installed_at,
-                                                          .modules_               = manifest->modules_},
-      .installed_at_ = installed_at,
-  });
-  if (!added) {
-    return failed(added.error().message());
+  return fields;
+}
+
+auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::string> {
+  auto status      = std::error_code{};
+  auto directories = std::vector<fs::path>{};
+  if (fs::exists(path / manifest_file, status)) {
+    directories.push_back(path);
+  } else {
+    for (auto walk = fs::directory_iterator{path, status}; !status && walk != fs::directory_iterator{}; walk.increment(status)) {
+      directories.push_back(walk->path());
+    }
+    std::ranges::sort(directories);
   }
-  if (auto const published = bundles.publish(found.name_, manifest->version_, installed_at); !published) {
-    return failed(published.error().message());
+  auto lines = std::string{};
+  for (auto const& directory : directories) {
+    auto const file = directory / manifest_file;
+    if (auto const text = read_text(file)) {
+      if (auto const fields = unfilled_fields(*text); !fields.empty()) {
+        lines += std::format("{}{}", lines.empty() ? "" : "\n", todo_line(file, fields));
+      }
+    }
   }
-  return installed{.qualified_name_ = added->bundle_.qualified_name_,
-                   .source_sha256_  = manifest->source_sha256_,
-                   .reinstalled_    = added->reinstalled_};
+  return lines.empty() ? std::nullopt : std::optional{std::move(lines)};
 }
 
 } // namespace centurion::host::workflow_folders

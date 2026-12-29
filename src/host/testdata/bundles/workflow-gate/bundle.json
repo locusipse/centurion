@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "workflow-gate",
   "version": 1,
   "entry": "main.lua",
@@ -12,10 +12,8 @@
       "mode": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
@@ -40,5 +38,20 @@
         "records": ["gate_answer", "steering_note"]
       }
     }
-  ]
+  ],
+  "purpose": "A test workflow.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [],
+  "gates": [],
+  "children": ["centurion-agent-call@5", "workflow-gate-child@1"],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

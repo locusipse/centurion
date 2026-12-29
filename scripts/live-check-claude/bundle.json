@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "live-check-claude",
   "version": 1,
   "entry": "main.lua",
@@ -12,22 +12,53 @@
       "label": "string"
     }
   },
-  "authorized_principals": [
-    "local"
-  ],
-  "grants": [
+  "authorized_principals": ["local"],
+  "needs": [
     {
       "capability": "agent.run",
       "limits": {
         "repository": "/REPLACE/WITH/ABSOLUTE/REPOSITORY/PATH",
         "vendors": ["claude"],
-        "models": { "claude": ["sonnet"] },
-        "efforts": { "claude": ["low"] },
+        "models": {
+          "claude": ["sonnet"]
+        },
+        "efforts": {
+          "claude": ["low"]
+        },
         "tools": ["Read", "Grep", "Glob", "Edit", "Write"],
         "max_budget_usd": 0.5,
         "max_deadline_ms": 600000,
-        "commands": { "claude": { "prefixes": [["make", "test"], ["make", "probe"]], "max_command_ms": 120000 } }
+        "commands": {
+          "claude": {
+            "prefixes": [
+              ["make", "test"],
+              ["make", "probe"]
+            ],
+            "max_command_ms": 120000
+          }
+        }
       }
     }
-  ]
+  ],
+  "purpose": "Checks a live Claude Code call.",
+  "requires": [],
+  "output_contract": {
+    "required": {}
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "phase-0.agent",
+      "kind": "model",
+      "repeats": "each time"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
 }

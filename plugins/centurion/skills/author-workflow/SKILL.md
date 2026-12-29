@@ -11,8 +11,8 @@ install and for a checkout. The plugin's root, `$PLUGIN` below, is
 home is `$CENTURION_HOME`, else `~/.centurion`), and `plugins/centurion` in a
 checkout of the repository. This skill's directory is
 `$SKILL=$PLUGIN/skills/author-workflow`. The translator is
-`$SKILL/translate/js2lua.py`, the child bundle `centurion-agent-call@2` is
-`$SKILL/library/agent-call` (and `@3`, for a `parallel` with an isolated item,
+`$SKILL/translate/js2lua.py`, the child bundle `centurion-agent-call@5` is
+`$SKILL/library/agent-call` (and `@6`, for a `parallel` with an isolated item,
 `$SKILL/library/agent-call-v3`), and the examples are `$SKILL/examples`. Set
 `PLUGIN` to the root before running a command that names `$SKILL`.
 
@@ -37,8 +37,11 @@ needed to qualify the workflow.
    Include the requested grants, budget, and attachment paths in the
    handoff. A `process.exec` grant follows the
    [grant rules](references/validation.md#grant-processexec-for-centurioncheck1).
-   Use only fields supported by the target manifest schema.
-4. Check the candidate with the target runtime. Exercise success and the
+   Write the whole manifest and a `rehearsal.json` that reaches every end, as
+   [Describe the bundle and rehearse it](references/validation.md#describe-the-bundle-and-rehearse-it)
+   says; `centurion workflow convert` rewrites a manifest of the earlier form.
+4. Check the candidate with the target runtime, first with
+   `centurion workflow rehearse`. Exercise success and the
    relevant failure paths with fakes or a disposable effect-free bundle.
    Report which checks ran, which are outstanding, and what would be
    required for authorized submission.

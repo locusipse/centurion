@@ -235,13 +235,15 @@ public:
   /// nobody opened.
   void install_bundle() const {
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"publish-steps","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"grants":[{},)"
-                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
-                      R"({{"capability":"store.read","limits":{{"records":["gate_answer"]}}}}]}})",
-                      grant()));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"publish-steps","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"needs":[{},)"
+            R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+            R"({{"capability":"store.read","limits":{{"records":["gate_answer"]}}}}]}})",
+            grant()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())

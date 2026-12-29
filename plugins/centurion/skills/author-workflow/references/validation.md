@@ -10,7 +10,7 @@ required calls. Check the target host's registered activities and their
 versions, input and output types, grants, and retry semantics. Test fixture
 activities belong to their test host.
 
-A bundle starts with `bundle.json` and a Lua entry file. Use a new version
+A bundle starts with `bundle.json` (`"schema_version": 2`, whose fields are in [the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md); `centurion workflow rehearse` checks its lists) and a Lua entry file. Use a new version
 when any installed bundle input changes. Child bundle definitions must be
 available to the target runtime. For child calls and runnable examples, see the [Lua authoring reference](lua.md).
 
@@ -18,6 +18,38 @@ A bundle may also live in a workflow folder that `config.toml` lists, and then
 starts by a prefixed name such as `acme/extract`
 ([workflow folders](https://github.com/locusipse/centurion/blob/main/docs/guides/workflow-folders.md)).
 Its `name` stays unprefixed, and a changed file still needs a new version.
+
+## Describe the bundle and rehearse it
+
+The manifest says what the workflow is, so a person or a model can choose it,
+and the engine holds its runs to it. Write every field; `rehearse` and an
+install from a folder refuse a `TODO`. Claim only what the Lua and the grants make true.
+
+| Field | Write |
+|---|---|
+| `purpose`, `requires` | One sentence of what it does; what must be true before a start |
+| `output_contract` | The shape of the result, which is always an object. A workflow that ends in `wf.finish(value)` has `{"required": {"result": {"type": "object", "fields": {"required": {...}}}, "logs": "array"}}`. Require only what every completed run holds |
+| `needs`, `pools`, `options` | The grants; the most a step takes of a pool; settings with defaults and bounds, read from the input's `options` |
+| `steps`, `gates` | Each activity or child key and gate name (`*` matches any characters, `repeats` also `id-<anything>`); a step's `kind` is `exec`, `model`, `activity`, `gate` or `child`; a gate has `kind` `approval` or `question` and what it `shows` |
+| `children` | Every bundle a run starts, as `name@version`; `wf.parallel` starts `centurion-agent-call@5`, or `@6` with an isolated item |
+| `effects`, `slots` | `{"writes": [...], "never": [...]}`; `[]` |
+
+A list that may be empty has to be a list in Lua too: build it with
+`json.array({})`, or an empty one is refused as an object.
+
+Put `rehearsal.json` beside `bundle.json`, with cases that reach every end and
+branch of the Lua, and run
+`centurion workflow rehearse BUNDLE_DIRECTORY --with "$SKILL/library"`. It
+runs no program and no model. It fails on a step, gate or child that the
+manifest does not list, and on a case that leaves a scripted answer unused; fix
+those, and add a case for each `not reached` line. Give each case that ends
+`failed` the `code` it ends with.
+The case format is in
+[the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md).
+
+A manifest of the earlier form (`grants`, `schema_version` 1) is rewritten by
+`centurion workflow convert BUNDLE_DIRECTORY --with "$SKILL/library"`. Write the
+cases first, then fill each `TODO` and each gate's `shows` from the Lua.
 
 ## Check in a disposable database
 
@@ -40,13 +72,13 @@ first-decision check covers only that part of qualification.
 ## Grant the agent activity
 
 A bundle that calls the agent activity declares the `agent.run` capability
-in its manifest `grants`, with closed limits. The limits below are version
+in its manifest `needs`, with closed limits. The limits below are version
 1's, for Claude Code alone; a grant for Codex or commands is written in
 version 2's shape ([below](#grant-two-vendors-and-commands);
 [example](../examples/agent-answer/bundle.json)):
 
 ```json
-"grants": [
+"needs": [
   {
     "capability": "agent.run",
     "limits": {
@@ -210,13 +242,13 @@ keeps every rule of the previous section and adds these:
   call names its model, or the bundle sets one with `wf.defaults`, and passes
   no `max_budget_usd`.
 - **Child bundle installed.** `wf.parallel` needs
-  [`centurion-agent-call@2`](../library/agent-call/bundle.json) installed in
+  [`centurion-agent-call@5`](../library/agent-call/bundle.json) installed in
   the same database, beside the bundle:
   `centurion --database DB bundle install "$SKILL/library/agent-call"` (the skill's directory, as the
   [skill](../SKILL.md) defines `$SKILL`). Without it
   the run fails with `parallel_child_failed` and the child status `refused`.
   A `parallel` with an item that has `isolation = "worktree"` needs
-  `centurion-agent-call@3` ([`library/agent-call-v3`](../library/agent-call-v3/bundle.json)) too.
+  `centurion-agent-call@6` ([`library/agent-call-v3`](../library/agent-call-v3/bundle.json)) too.
 - **Check with the fakes, and nothing else.** Run `bundle install` and
   `run start NAME@VERSION --wait --local` with `CENTURION_CLAUDE` set to
   `src/host/testdata/fake-claude`, and `CENTURION_CODEX` set to
@@ -265,7 +297,7 @@ keeps the rules above and adds these:
 
 - **Declare the store grants.** A bundle that gates holds `store.put`
   (`gate`, `gate_settlement`) and `store.read` (`gate_answer`, `steering_note`);
-  a child that gates is given both capabilities by its parent's `grants` list.
+  a child that gates is given both capabilities by its parent's `needs` list.
   Without them the run ends `store_unavailable` at the first gate. Install the
   bundle from a file, not as a script.
 - **Sequential only.** Neither call runs inside a `parallel` thunk
@@ -316,7 +348,7 @@ keeps the rules above and adds these:
 
 Preserve the authored Lua, manifest, spec snapshot, acceptance checks, and
 check results. Ordinary bundle installation covers engine definitions. Its
-current manifest schema has grants, but no generic submission attachment or
+current manifest schema has `needs`, but no generic submission attachment or
 budget fields. Carry the artifact paths, scope and budget in the handoff to
 the submitter, and the grants and their limits as the bundle declares them.
 
@@ -348,7 +380,7 @@ attempt with `capability_not_granted`. Only an installed bundle may hold it: a
 `exec_admission_refused`.
 
 ```json
-"grants": [
+"needs": [
   {
     "capability": "process.exec",
     "limits": {

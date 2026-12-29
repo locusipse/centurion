@@ -66,8 +66,8 @@ class StaticTest(unittest.TestCase):
         trial = self.trials[case.name, "pass"]
         manifest = json.loads(read(os.path.join(trial, "out", "bundle", "bundle.json")))
         repo = os.path.realpath(os.path.join(trial, "repo"))
-        self.assertEqual(manifest["grants"][0]["limits"]["repository"], repo)
-        self.assertEqual(manifest["grants"][1]["limits"]["worktree"], {"root_run": True, "repository": repo})
+        self.assertEqual(manifest["needs"][0]["limits"]["repository"], repo)
+        self.assertEqual(manifest["needs"][1]["limits"]["worktree"], {"root_run": True, "repository": repo})
         self.assertNotIn(fixtures.REPO_TOKEN, read(os.path.join(trial, "out", "handoff.md")))
 
     def test_a_failing_candidate_is_the_passing_one_with_its_own_files_laid_over_it(self):

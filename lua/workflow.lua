@@ -44,15 +44,15 @@ local wf = {}
 -- The activity every agent call uses, and the bundle `parallel` runs once per item. It is installed beside the bundle
 -- that calls parallel: `plugins/centurion/skills/author-workflow/library/agent-call`.
 wf.AGENT_ACTIVITY = "centurion.agent@2"
-wf.CHILD_BUNDLE = "centurion-agent-call@2"
+wf.CHILD_BUNDLE = "centurion-agent-call@5"
 
 -- The activity and child bundle of a call with `isolation = "worktree"`: version 3, which runs the call in a worktree of
 -- its own (`plugins/centurion/skills/author-workflow/library/agent-call-v3`). A call without it stays on version 2.
 wf.AGENT_ACTIVITY_V3 = "centurion.agent@3"
-wf.CHILD_BUNDLE_V3 = "centurion-agent-call@3"
+wf.CHILD_BUNDLE_V3 = "centurion-agent-call@6"
 
--- The version 1 activity, which wf.run_child() without a version still calls: `centurion-agent-call@1`, installed before
--- version 2, keeps its meaning (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
+-- The version 1 activity, which wf.run_child() without a version still calls: `centurion-agent-call@4`, the child of
+-- that activity (`plugins/centurion/skills/author-workflow/library/agent-call-v1`).
 wf.AGENT_ACTIVITY_V1 = "centurion.agent@1"
 
 -- The activity wf.changes uses: a read-only snapshot of the root run's worktree.
@@ -172,8 +172,9 @@ local called = false
 local refusals = {}
 local MAX_REFUSALS = 256
 
+-- An empty list still encodes as a list, so a bundle whose output contract declares `logs` an array completes.
 local function logs_copy()
-  local copy = {}
+  local copy = json.array({})
   for index, line in ipairs(log_lines) do
     copy[index] = line
   end
@@ -1235,7 +1236,7 @@ end
 -- {outcome, value, cost_usd, reason}, and for version 2 the `vendor` too: any agent outcome is a value, and `value` is set
 -- only when it completed. It fails only when the activity failed, with that failure's code. The bundle named by
 -- wf.CHILD_BUNDLE calls this from its main.lua with version 2, `centurion.agent@2`; without a version it calls
--- `centurion.agent@1`, as `centurion-agent-call@1` always has. wf.CHILD_BUNDLE_V3 calls it with version 3,
+-- `centurion.agent@1`, as `centurion-agent-call@4` always has. wf.CHILD_BUNDLE_V3 calls it with version 3,
 -- `centurion.agent@3`, and its completion adds the call's workspace object (`reply.workspace`).
 -- @param version Optional: 2 for `centurion.agent@2`, 3 for `centurion.agent@3`; nil for `centurion.agent@1`.
 function wf.run_child(version)
@@ -1427,7 +1428,7 @@ end
 -- The refusals so far, each {call, tool, target}, oldest first: the tool uses a vendor refused in calls made with
 -- `on_refusal = "return"`, here and in the child runs that handed theirs over with wf.add_refusals.
 function wf.refusals()
-  local copy = {}
+  local copy = json.array({})
   for index, entry in ipairs(refusals) do
     copy[index] = { call = entry.call, tool = entry.tool, target = entry.target }
   end
