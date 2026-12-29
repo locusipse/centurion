@@ -559,6 +559,7 @@ TEST_CASE("the wait for the lock ends at the caller's limit", "[config][edit]") 
   CHECK(said.contains("waiting"));
   CHECK(result.error().contains(std::filesystem::canonical(folder.path()).string()));
   CHECK(result.error().contains("nothing was changed"));
+  CHECK(result.error().contains("after 1500ms"));
   CHECK_FALSE(asked);
   CHECK(bytes(file) == "[a]\nx = 1\n");
 }
@@ -567,19 +568,68 @@ TEST_CASE("an old file a killed writer left is removed by the next one", "[confi
   auto const folder = scratch{};
   auto const file   = folder.path() / "config.toml";
   put(file, "[a]\n");
-  auto const old   = folder.path() / ".config.toml.centurion-aB3dE9";
-  auto const young = folder.path() / ".config.toml.centurion-zz9999";
+  auto const old   = folder.path() / ".config.toml.centurion-edit-aB3dE9fGh1";
+  auto const young = folder.path() / ".config.toml.centurion-edit-zz99999999";
   auto const other = folder.path() / ".config.toml.swpfil";
-  for (auto const& each : {old, young, other}) {
+  // Names a person might give a copy of their own.
+  auto const copy  = folder.path() / ".config.toml.centurion-backup";
+  auto const dated = folder.path() / ".config.toml.centurion-edit-2026.12.29";
+  auto const kept  = folder.path() / ".config.toml.centurion-edit-old";
+  for (auto const& each : {old, young, other, copy, dated, kept}) {
     put(each, "[a]\n");
   }
   auto const before = std::filesystem::file_time_type::clock::now() - std::chrono::hours{2};
   std::filesystem::last_write_time(old, before);
-  std::filesystem::last_write_time(other, before);
+  for (auto const& each : {other, copy, dated, kept}) {
+    std::filesystem::last_write_time(each, before);
+  }
   done(file, {set("a", "x", true)});
   CHECK_FALSE(std::filesystem::exists(old));
   CHECK(std::filesystem::exists(young));
   CHECK(std::filesystem::exists(other));
+  CHECK(std::filesystem::exists(copy));
+  CHECK(std::filesystem::exists(dated));
+  CHECK(std::filesystem::exists(kept));
+}
+
+TEST_CASE("a mode set while an edit is under way is kept", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\n");
+  REQUIRE(::chmod(file.c_str(), 0644) == 0);
+  auto       asked  = 0;
+  auto const result = edit_around(
+      file,
+      [&](int time) {
+        if (time == 1) {
+          REQUIRE(::chmod(file.c_str(), 0600) == 0);
+        }
+      },
+      asked);
+  REQUIRE(result.has_value());
+  struct ::stat status{};
+  REQUIRE(::stat(file.c_str(), &status) == 0);
+  CHECK((status.st_mode & 07777) == 0600);
+  CHECK(asked == 2);
+}
+
+TEST_CASE("a file removed while an edit is under way is read again, not called read-only", "[config][edit]") {
+  auto const folder = scratch{};
+  auto const file   = folder.path() / "config.toml";
+  put(file, "[a]\nx = 1\n");
+  auto       asked  = 0;
+  auto const result = edit_around(
+      file,
+      [&](int time) {
+        if (time == 1) {
+          std::filesystem::remove(file);
+        }
+      },
+      asked);
+  INFO((result.has_value() ? std::string{} : result.error()));
+  REQUIRE(result.has_value());
+  CHECK(asked == 2);
+  CHECK(bytes(file) == "[a]\ny = 2\n");
 }
 
 #ifdef __APPLE__

@@ -27,9 +27,10 @@ constexpr auto wait_before_reporting = std::chrono::seconds{1};
 constexpr auto wait_between_tries    = std::chrono::milliseconds{20};
 // How often a file that changes under an edit is read again before the edit gives up.
 constexpr auto reads = 5;
-// What the name of a file being written ends with, before six characters of its own; and the age at which one that is
-// still there was left by a writer that was killed.
-constexpr auto written_beside = std::string_view{".centurion-"};
+// What the name of a file being written ends with, before characters of its own, and how many of those there are: a name
+// nobody types, since one that is still there after an hour is taken for a killed writer's and removed.
+constexpr auto written_beside = std::string_view{".centurion-edit-"};
+constexpr auto own_characters = std::size_t{10};
 constexpr auto leftover_age   = std::chrono::hours{1};
 
 auto system_message(int error) -> std::string {
@@ -391,7 +392,12 @@ auto unchanged_since(std::filesystem::path const& path, std::filesystem::path co
     return false;
   }
   auto const again = load(target);
-  return again && again->status_.has_value() == before.status_.has_value() && again->text_ == before.text_;
+  if (!again || again->status_.has_value() != before.status_.has_value() || again->text_ != before.text_) {
+    return false;
+  }
+  // The new file takes the old one's mode, owner and group, so a change of them is a change too.
+  return !before.status_ || (again->status_->st_mode == before.status_->st_mode && again->status_->st_uid == before.status_->st_uid &&
+                             again->status_->st_gid == before.status_->st_gid);
 }
 
 // Removes the files that killed writers of @p target left beside it. Only a writer that holds the lock makes them, so
@@ -404,7 +410,12 @@ void remove_leftovers(std::filesystem::path const& target) {
        !status && next != std::filesystem::directory_iterator{}; next.increment(status)) {
     auto const name = next->path().filename().string();
     auto       each = std::error_code{};
-    if (name.size() == prefix.size() + 6 && name.starts_with(prefix) &&
+    // `mkostemp` puts letters and digits there.
+    auto const made = name.size() == prefix.size() + own_characters && name.starts_with(prefix) &&
+                      std::ranges::all_of(std::string_view{name}.substr(prefix.size()), [](char c) {
+                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+                      });
+    if (made &&
         std::filesystem::is_regular_file(next->symlink_status(each)) && next->last_write_time(each) < oldest && !each) {
       std::filesystem::remove(next->path(), each);
     }
@@ -430,7 +441,7 @@ auto keep_access_list([[maybe_unused]] std::filesystem::path const& from, [[mayb
 // something did, and nothing was put anywhere.
 auto replace(std::filesystem::path const& target, std::string_view text, std::optional<struct ::stat> const& old,
              std::function<bool()> const& still) -> std::expected<bool, std::string> {
-  auto       name = (target.parent_path() / ("." + target.filename().string() + std::string{written_beside} + "XXXXXX")).string();
+  auto       name = (target.parent_path() / ("." + target.filename().string() + std::string{written_beside} + std::string(own_characters, 'X'))).string();
   auto const file = descriptor{::mkostemp(name.data(), O_CLOEXEC)};
   if (file.get() < 0) {
     return std::unexpected(std::format("cannot write beside it: {}", system_message(errno)));
@@ -530,9 +541,12 @@ auto edit(std::filesystem::path const& path, decide_changes const& decide, repor
       if (taken.error() != 0) {
         return named(std::format("its folder cannot be locked: {}", system_message(taken.error())));
       }
+      auto const waited = limit % std::chrono::seconds{1} == std::chrono::milliseconds{0}
+                              ? std::format("{}", std::chrono::duration_cast<std::chrono::seconds>(limit))
+                              : std::format("{}", limit);
       return named(std::format("another program that writes in {} still holds its lock after {}; nothing was changed. Try "
                                "again when it has ended",
-                               folder.string(), std::chrono::duration_cast<std::chrono::seconds>(limit)));
+                               folder.string(), waited));
     }
     auto const before = load(*target);
     if (!before) {
@@ -555,8 +569,16 @@ auto edit(std::filesystem::path const& path, decide_changes const& decide, repor
       continue;
     }
     // The mode says read-only for every user; `access` also reads what an access list denies.
-    if (before->status_ && ((before->status_->st_mode & S_IWUSR) == 0 || ::access(target->c_str(), W_OK) != 0)) {
-      return named("read-only, so it was not changed");
+    if (before->status_) {
+      if ((before->status_->st_mode & S_IWUSR) == 0) {
+        return named("read-only, so it was not changed");
+      }
+      if (::access(target->c_str(), W_OK) != 0) {
+        if (errno == ENOENT) {
+          continue; // removed meanwhile: read again
+        }
+        return named("read-only, so it was not changed");
+      }
     }
     auto const done = replace(*target, *after, before->status_, still);
     if (!done) {
