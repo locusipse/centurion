@@ -83,6 +83,7 @@ struct scripted_case {
   std::string                                                  name_;
   std::optional<std::string>                                   input_;
   std::string                                                  ends_{"completed"};
+  std::string                                                  code_; // of a failed end, or empty for any
   std::map<std::string, std::vector<answer>, std::less<>>      answers_;
   std::map<std::string, std::vector<std::string>, std::less<>> gates_;
 };
@@ -128,6 +129,11 @@ auto parse_case(json::value const& element, std::size_t index) -> std::expected<
       if (out.ends_ != "completed" && out.ends_ != "failed") {
         return broken("ends is \"completed\" or \"failed\"");
       }
+    } else if (key == "code") {
+      out.code_ = value.get<std::string>().value_or("");
+      if (out.code_.empty()) {
+        return broken("code is the error code the case ends with");
+      }
     } else if (key == "answers" || key == "gates") {
       auto const entries = value.get_object();
       if (!entries) {
@@ -168,6 +174,9 @@ auto parse_case(json::value const& element, std::size_t index) -> std::expected<
   }
   if (out.name_.empty()) {
     return broken("a case has a name");
+  }
+  if (!out.code_.empty() && out.ends_ != "failed") {
+    return broken("code goes with \"ends\": \"failed\"");
   }
   return out;
 }
@@ -711,7 +720,12 @@ auto install(rt::runtime& host, candidate const& bundle, std::span<std::string c
   };
   auto manifest = rt::parse_bundle_manifest(rehearsal_manifest(bundle, children, holds));
   if (!manifest) {
-    return failed(manifest.error().message());
+    auto why = std::string{manifest.error().message()};
+    if (why.contains("contract") && why.contains("has an unknown key")) {
+      why += std::format("; remove it; a contract has only schema_version, additional_properties and required{}",
+                         why.contains("output contract") ? " and states" : "");
+    }
+    return failed(why);
   }
   auto       status   = std::error_code{};
   auto const entry    = bundle.directory_ / manifest->entry_;
@@ -960,24 +974,25 @@ auto run_case(rt::runtime& host, stage& shared, limits const& bounds, scripted_c
   shared.used_.clear();
   shared.gates_.clear();
   shared.rows_.clear();
-  auto       out = case_record{.name_     = each.name_,
-                               .expected_ = each.ends_,
-                               .ended_    = "not started",
-                               .failure_  = {},
-                               .steps_    = {},
-                               .gates_    = {},
-                               .children_ = {}};
-  auto const run = rt::start_bundle_run(host, {.name_        = target.name_,
-                                               .version_     = target.version_,
-                                               .input_json_  = each.input_ ? *each.input_ : default_input(input_contract),
-                                               .principal_   = std::string{principal},
-                                               .request_key_ = std::format("case-{}", index),
-                                               .budget_      = {.input_bytes_          = std::uint64_t{1} << 28U,
-                                                                .result_bytes_         = std::uint64_t{1} << 28U,
-                                                                .evidence_bytes_       = std::uint64_t{1} << 28U,
-                                                                .activity_concurrency_ = 64U,
-                                                                .attempt_ceiling_      = 4096U,
-                                                                .run_deadline_         = std::chrono::hours{24}}});
+  auto out           = case_record{.name_     = each.name_,
+                                   .expected_ = each.ends_,
+                                   .ended_    = "not started",
+                                   .failure_  = {},
+                                   .steps_    = {},
+                                   .gates_    = {},
+                                   .children_ = {}};
+  out.expected_code_ = each.code_;
+  auto const run     = rt::start_bundle_run(host, {.name_        = target.name_,
+                                                   .version_     = target.version_,
+                                                   .input_json_  = each.input_ ? *each.input_ : default_input(input_contract),
+                                                   .principal_   = std::string{principal},
+                                                   .request_key_ = std::format("case-{}", index),
+                                                   .budget_      = {.input_bytes_          = std::uint64_t{1} << 28U,
+                                                                    .result_bytes_         = std::uint64_t{1} << 28U,
+                                                                    .evidence_bytes_       = std::uint64_t{1} << 28U,
+                                                                    .activity_concurrency_ = 64U,
+                                                                    .attempt_ceiling_      = 4096U,
+                                                                    .run_deadline_         = std::chrono::hours{24}}});
   if (!run) {
     out.failure_ = std::string{run.error().message()};
     return out;
@@ -1007,6 +1022,9 @@ auto run_case(rt::runtime& host, stage& shared, limits const& bounds, scripted_c
     if (status_name(status) != "waiting") {
       end = status;
       out.failure_ += (**current).error_json_.value_or("");
+      if (auto const error = json::document::parse((**current).error_json_.value_or("{}"))) {
+        out.code_ = text_at(error->root(), "code").value_or("");
+      }
       break;
     }
     auto const pending = host.interactions().pending_for_recovery(100);
@@ -1041,6 +1059,16 @@ auto run_case(rt::runtime& host, stage& shared, limits const& bounds, scripted_c
         "\nthe workflow returns something other than an object: write workflow.complete(json.encode({ result = value })), "
         "with json.array(value) for a list that may be empty";
   }
+  auto const unused = [&](std::string_view family, auto const& scripted) {
+    for (auto const& [key, list] : scripted) {
+      auto const used = shared.used_.find(std::format("{}\n{}", family, key));
+      if (!past && (used == shared.used_.end() || used->second < list.size())) {
+        out.unused_.push_back(std::format("{}.{}", family, key));
+      }
+    }
+  };
+  unused("answers", each.answers_);
+  unused("gates", each.gates_);
   if (auto collected = collect(host, shared, run->id_, out); !collected) {
     return std::unexpected(std::move(collected.error()));
   }
@@ -1106,6 +1134,18 @@ auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bo
   return matches(listed, taken) || (repeats && !taken.ends_with('-') && matches(std::string{listed} + "-*", taken));
 }
 
+auto unmet(case_record const& each) -> std::vector<std::string> {
+  auto out = std::vector<std::string>{};
+  if (each.ended_ == "failed" && each.expected_ == "failed" && !each.expected_code_.empty() &&
+      each.code_ != each.expected_code_) {
+    out.push_back(std::format("ended with code {}, not {}", each.code_, each.expected_code_));
+  }
+  for (auto const& answer : each.unused_) {
+    out.push_back(std::format("leaves {} unused", answer));
+  }
+  return out;
+}
+
 auto rehearse(std::filesystem::path const& folder, std::optional<std::string> const& script,
               std::span<std::filesystem::path const> with, served const& host, std::filesystem::path const& scratch)
     -> std::expected<record, std::string> {
@@ -1128,7 +1168,7 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     cases = std::move(parsed->cases_);
     holds = std::move(parsed->holds_);
   } else {
-    cases.push_back({.name_ = "defaults", .input_ = {}, .ends_ = "completed", .answers_ = {}, .gates_ = {}});
+    cases.push_back({.name_ = "defaults", .input_ = {}, .ends_ = "completed", .code_ = {}, .answers_ = {}, .gates_ = {}});
   }
 
   // The bundles a child run may name: those beside this one, and those of each directory given.
@@ -1192,7 +1232,23 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     auto const member   = document->root().at_key("input_contract");
     return member ? minified(*member) : std::string{"{}"};
   }();
-  auto done = record{.cases_ = {}, .defaults_ = !script};
+  auto done = record{.cases_ = {}, .defaults_ = !script, .held_ = {}};
+  // What only the script gives this bundle: its own manifest does not ask for it.
+  auto const own = json::document::parse(target->manifest_);
+  for (auto const& held : holds) {
+    auto const list  = own->root().at_key(own->root().at_key("needs") ? "needs" : "grants").and_then([](json::value v) {
+      return v.get_array();
+    });
+    auto       named = false;
+    if (list) {
+      for (auto const need : *list) {
+        named = named || text_at(need, "capability") == held;
+      }
+    }
+    if (!named) {
+      done.held_.push_back(held);
+    }
+  }
   // A database for each case: what an earlier one left open is not answered or counted by the next.
   for (auto index = std::size_t{0}; index < cases.size(); ++index) {
     auto const database = scratch / std::format("case-{}.db", index);
@@ -1249,6 +1305,9 @@ auto compare(std::string_view manifest, record const& done) -> differences {
     }
     if (each.ended_ != each.expected_) {
       out.broken_.push_back(std::format("case {} ended {}, not {}: {}", each.name_, each.ended_, each.expected_, each.failure_));
+    }
+    for (auto const& line : unmet(each)) {
+      out.broken_.push_back(std::format("case {} {}", each.name_, line));
     }
     for (auto const& taken : each.steps_) {
       auto const found = take(steps, taken.key_);

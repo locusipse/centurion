@@ -52,19 +52,23 @@ export struct gate {
 
 /// What one case did.
 export struct case_record {
-  std::string              name_;     ///< The case.
-  std::string              expected_; ///< How the script says it ends: `completed` or `failed`.
-  std::string              ended_;    ///< How it ended; `not started` or `waiting` among others.
-  std::string              failure_;  ///< Why, when it did not end completed.
-  std::vector<step>        steps_;    ///< In the order the root run took them.
-  std::vector<gate>        gates_;    ///< The gates the root run stopped at.
-  std::vector<std::string> children_; ///< The bundles the root run started, as `name@version`.
+  std::string              name_;            ///< The case.
+  std::string              expected_;        ///< How the script says it ends: `completed` or `failed`.
+  std::string              ended_;           ///< How it ended; `not started` or `waiting` among others.
+  std::string              failure_;         ///< Why, when it did not end completed.
+  std::string              expected_code_{}; ///< The code the script says a failed end has, or empty.
+  std::string              code_{};          ///< The code of the run's error.
+  std::vector<std::string> unused_{};        ///< Scripted answers no call or gate took, as `answers.KEY` or `gates.NAME`.
+  std::vector<step>        steps_;           ///< In the order the root run took them.
+  std::vector<gate>        gates_;           ///< The gates the root run stopped at.
+  std::vector<std::string> children_;        ///< The bundles the root run started, as `name@version`.
 };
 
 /// What a rehearsal did.
 export struct record {
   std::vector<case_record> cases_;    ///< In the script's order.
   bool                     defaults_; ///< Whether there was no script, so one case with default answers ran.
+  std::vector<std::string> held_{};   ///< What the script's `holds` adds to the capabilities the manifest's `needs` lists.
 };
 
 /// Where the steps taken and the manifest's lists differ.
@@ -73,6 +77,11 @@ export struct differences {
   std::vector<std::string> unreached_; ///< Listed and taken by no case.
   std::vector<std::string> broken_;    ///< Cases that did not end as the script says; each is a failure.
 };
+
+/// What a case did not do that its script says: the code of its end, and every scripted answer taken.
+/// @param each What the case did.
+/// @return A line for each, without the case's name.
+export [[nodiscard]] auto unmet(case_record const& each) -> std::vector<std::string>;
 
 /// Walks the cases of a bundle. The bundle and those it may start are rehearsed whatever the form of their manifests.
 /// @param folder The bundle's directory.

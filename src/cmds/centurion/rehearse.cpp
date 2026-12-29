@@ -55,8 +55,12 @@ public:
       if (byte == 0) {
         return;
       }
+      // Moved first: the rehearsal is still running, and no file can then be made under the path it writes to.
       auto ignored = std::error_code{};
-      fs::remove_all(directory, ignored);
+      auto doomed  = directory;
+      doomed += ".removed";
+      fs::rename(directory, doomed, ignored);
+      fs::remove_all(ignored ? directory : doomed, ignored);
       ::signal(byte, SIG_DFL);
       ::kill(::getpid(), byte);
     }};
@@ -203,6 +207,15 @@ auto workflow_rehearse(engine::commands::context& invocation, workflow_folder_ar
   for (auto const& each : done->cases_) {
     invocation.out_ << std::format("case {}: {}, {} steps\n", display(each.name_), each.ended_, each.steps_.size());
   }
+  if (!done->held_.empty()) {
+    auto names = std::string{};
+    for (auto const& each : done->held_) {
+      names += std::format("{}{}", names.empty() ? "" : ", ", each);
+    }
+    invocation.out_ << std::format("held by the parent: {}. The manifest's needs do not list it, so a start of this bundle on "
+                                   "its own is refused it\n",
+                                   display(names));
+  }
   for (auto const& line : found.unreached_) {
     invocation.out_ << std::format("not reached: {}\n", display(line));
   }
@@ -274,6 +287,9 @@ auto workflow_convert(engine::commands::context& invocation, workflow_folder_arg
     if (each.ended_ != each.expected_) {
       invocation.err_ << std::format("warning: case {} ended {}; the lists hold what it reached: {}\n", display(each.name_),
                                      each.ended_, display(each.failure_));
+    }
+    for (auto const& line : rehearsal::unmet(each)) {
+      invocation.err_ << std::format("warning: case {} {}\n", display(each.name_), display(line));
     }
   }
   return exit_code::ok;

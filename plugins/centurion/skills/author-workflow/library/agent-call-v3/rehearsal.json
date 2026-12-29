@@ -1,5 +1,6 @@
 {"schema_version": 1, "holds": ["agent.run"], "cases": [
   {"name": "the call completes", "input": {"vendor": "claude", "model": "haiku", "effort": "low", "prompt": "Say what is here.", "max_budget_usd": 1, "deadline_ms": 600000}},
+  {"name": "the call completes in a worktree of its own", "input": {"vendor": "claude", "model": "haiku", "effort": "low", "prompt": "Say what is here.", "isolation": "worktree", "max_budget_usd": 1, "deadline_ms": 600000}},
   {"name": "the call does not complete, which is a result", "input": {"vendor": "claude", "model": "haiku", "effort": "low", "prompt": "Say what is here.", "max_budget_usd": 1, "deadline_ms": 600000}, "answers": {"call": {"result": {"outcome": "failed"}}}},
-  {"name": "agent_input_refused: the activity fails, and the child fails with its code", "ends": "failed", "input": {"vendor": "claude", "model": "haiku", "effort": "low", "prompt": "Say what is here.", "max_budget_usd": 1, "deadline_ms": 600000}, "answers": {"call": {"fail": {"code": "agent_input_refused", "message": "outside the grant"}}}}
+  {"name": "agent_input_refused: the activity fails, and the child fails with its code", "ends": "failed", "code": "agent_input_refused", "input": {"vendor": "claude", "model": "haiku", "effort": "low", "prompt": "Say what is here.", "max_budget_usd": 1, "deadline_ms": 600000}, "answers": {"call": {"fail": {"code": "agent_input_refused", "message": "outside the grant"}}}}
 ]}

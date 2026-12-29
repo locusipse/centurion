@@ -1,4 +1,4 @@
 {"schema_version": 1, "cases": [
   {"name": "returns the key", "input": {"key": "red", "fail": false}},
-  {"name": "requested_failure: asked to fail", "ends": "failed", "input": {"key": "red", "fail": true}}
+  {"name": "requested_failure: asked to fail", "ends": "failed", "code": "requested_failure", "input": {"key": "red", "fail": true}}
 ]}

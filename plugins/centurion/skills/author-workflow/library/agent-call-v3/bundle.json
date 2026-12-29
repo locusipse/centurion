@@ -11,8 +11,8 @@
   },
   "engine_version": "lua-5.5-v11",
   "authorized_principals": ["local"],
-  "purpose": "Makes one agent call in a worktree of its own as a child run.",
-  "requires": ["the parent run holds an agent.run grant that covers the request and allows isolated worktrees"],
+  "purpose": "Makes one agent call as a child run, in a worktree of its own when the request asks for one.",
+  "requires": ["the parent run holds an agent.run grant that covers the request and allows isolated worktrees when the request asks for one"],
   "output_contract": {
     "required": {
       "outcome": "string"
@@ -30,8 +30,8 @@
   "gates": [],
   "children": [],
   "effects": {
-    "writes": ["a worktree of the call's own, kept when it changed"],
-    "never": ["change the worktree the run's other calls share"]
+    "writes": ["a worktree of the call's own, kept when it changed, or else the worktree the run's calls share"],
+    "never": []
   },
   "slots": []
 }
