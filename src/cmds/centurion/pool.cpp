@@ -205,12 +205,12 @@ auto reach_daemon(engine::commands::context& invocation, bool in_step) -> std::e
                               .client_  = "centurion-pool",
                               .timeout_ = 5s};
   auto const join  = in_step || invocation.daemon_.mode_ != engine::commands::daemon_mode::automatic;
-  auto       found = join ? client::connection::open(client::daemon_socket(database), connect)
-                          : client::start_or_join({.database_  = database,
-                                                   .command_   = engine::commands::handlers::daemon_command(invocation),
-                                                   .idle_exit_ = invocation.daemon_.idle_exit_,
-                                                   .wait_      = invocation.daemon_.wait_,
-                                                   .connect_   = connect});
+  auto       found = join ? open_daemon(database, connect)
+                          : start_daemon({.database_  = database,
+                                          .command_   = engine::commands::handlers::daemon_command(invocation),
+                                          .idle_exit_ = invocation.daemon_.idle_exit_,
+                                          .wait_      = invocation.daemon_.wait_,
+                                          .connect_   = connect});
   if (!found) {
     return std::unexpected(std::format("no daemon serves {}{}: {}", database.string(),
                                        join ? ", and this command starts none" : "", found.error().message()));

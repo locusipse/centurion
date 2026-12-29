@@ -22,6 +22,12 @@ import centurion.process.install;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -146,7 +152,7 @@ public:
     REQUIRE(centurion::host::add_agent_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_workspace_activity(*_registry).has_value());
     auto const agent = settings();
-    _options         = centurion::host::runtime_options(_root / "centurion.db", _registry, agent);
+    _options         = ungated(centurion::host::runtime_options(_root / "centurion.db", _registry, agent));
     auto installed =
         centurion::process::install(*_registry, _options, {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
     REQUIRE(installed.has_value());

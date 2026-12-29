@@ -2156,6 +2156,15 @@ class AllowModelTest(unittest.TestCase):
                          [("claude", "sonnet"), ("codex", "gpt-6.3-terra")])
 
 
+def listed(root, *programs):
+    """A home's `config.toml` that lists the folder @p root and the programs the agents' command prefixes name, so
+    that no start of a test waits for a person."""
+    lines = ['[grant_folder."test"]\npath = %s\n' % json.dumps(str(Path(root).resolve()))]
+    for name in programs:
+        lines.append('[grant_program."%s"]\npath = %s\n' % (name, json.dumps(os.path.realpath(shutil.which(name, path="/usr/bin:/bin")))))
+    return "".join(lines)
+
+
 class RunTest(unittest.TestCase):
     """Install the translated bundles and run them to completion with the fake claude.
 
@@ -2244,6 +2253,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             self.assertEqual(self.centurion(database, "bundle", "install", str(LIBRARY), **env).returncode, 0)
@@ -2293,6 +2303,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2321,6 +2332,7 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
+            (root / "config.toml").write_text(listed(root, "make"))
             env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2349,6 +2361,8 @@ class RunTest(unittest.TestCase):
         worktrees = root / "worktrees"
         worktrees.mkdir()
         database = str(root / "centurion.db")
+        # Everything the runs of a test reach lies under its root, which the home lists so that no start waits.
+        (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
         env = {"CENTURION_WORKTREES": str(worktrees), **extra}
         self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
         return repo, database, env

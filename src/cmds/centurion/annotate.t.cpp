@@ -27,6 +27,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -196,7 +202,7 @@ public:
     agent.worktrees_root_ = _root / "state" / "worktrees";
     agent.evidence_root_  = _root / "state" / "evidence";
     agent.environment_    = {{"FAKE_CLAUDE_LOG", _log.string()}};
-    _options              = centurion::host::runtime_options(_root / "centurion.db", _registry, agent);
+    _options              = ungated(centurion::host::runtime_options(_root / "centurion.db", _registry, agent));
     auto client           = centurion::host::make_extensions(_client_executor);
     REQUIRE(client.has_value());
     _client_registry = std::move(*client);
@@ -205,7 +211,7 @@ public:
     REQUIRE(centurion::host::add_store_document_activity(*_client_registry).has_value());
     REQUIRE(centurion::host::add_store_activity(*_client_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_client_registry).has_value());
-    _client_options = centurion::host::runtime_options(_root / "centurion.db", _client_registry, agent);
+    _client_options = ungated(centurion::host::runtime_options(_root / "centurion.db", _client_registry, agent));
     install();
   }
   bench(bench const&)                    = delete;

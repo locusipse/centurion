@@ -5,9 +5,12 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -20,6 +23,7 @@ import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.store.sqlite;
 import centurion.engine.transport;
+import centurion.engine.wire;
 import centurion.store;
 
 namespace {
@@ -29,6 +33,7 @@ namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace store  = centurion::store;
 namespace sqlite = centurion::engine::store::sqlite;
+namespace wire   = centurion::engine::wire;
 
 struct outcome {
   int         code_{};
@@ -248,7 +253,155 @@ private:
   }
 };
 
+/// A daemon from before a daemon said its schema: it holds the lock, answers the hello and counts what it is asked. Both
+/// of its waits are bounded, so a case that goes wrong fails rather than hangs.
+class older_daemon {
+  fs::path                                                 _socket;
+  std::optional<centurion::engine::transport::daemon_lock> _lock;
+  int                                                      _listener{-1};
+  std::atomic<int>                                         _asked{0};
+  std::jthread                                             _thread;
+
+  void serve(int connection) {
+    auto reader = wire::frame_reader{};
+    auto buffer = std::array<char, 4096>{};
+    for (;;) {
+      auto const got = ::recv(connection, buffer.data(), buffer.size(), 0);
+      if (got <= 0) {
+        return;
+      }
+      reader.feed(std::string_view{buffer.data(), static_cast<std::size_t>(got)});
+      for (auto frame = reader.next(); frame && *frame; frame = reader.next()) {
+        auto const message = wire::parse_client_message(**frame);
+        if (!message) {
+          return;
+        }
+        if (std::holds_alternative<wire::request>(*message)) {
+          ++_asked;
+          return;
+        }
+        if (std::holds_alternative<wire::hello>(*message)) {
+          auto const greeting = wire::welcome{
+              .engine_ = "0", .principal_ = "local", .ops_ = {"pool.acquire"}, .limits_ = {}, .server_ = "older 0.0.1"};
+          auto const sent = wire::encode_frame(*wire::encode(wire::server_message{greeting}));
+          static_cast<void>(::send(connection, sent->data(), sent->size(), 0));
+        }
+      }
+    }
+  }
+
+public:
+  explicit older_daemon(fs::path const& database) : _socket(database.string() + ".sock") {
+    auto lock = centurion::engine::transport::daemon_lock::acquire(database);
+    REQUIRE(lock.has_value());
+    _lock.emplace(std::move(*lock));
+    auto address       = ::sockaddr_un{};
+    address.sun_family = AF_UNIX;
+    auto const name    = _socket.string();
+    REQUIRE(name.size() < sizeof address.sun_path);
+    std::ranges::copy(name, address.sun_path);
+    _listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(::bind(_listener, reinterpret_cast<::sockaddr const*>(&address), sizeof address) == 0);
+    REQUIRE(::listen(_listener, 8) == 0);
+    _thread = std::jthread{[this](std::stop_token const& stop) {
+      while (!stop.stop_requested()) {
+        auto ready = ::pollfd{.fd = _listener, .events = POLLIN, .revents = 0};
+        if (::poll(&ready, 1, 20) <= 0) {
+          continue;
+        }
+        auto const connection = ::accept(_listener, nullptr, nullptr);
+        if (connection < 0) {
+          continue;
+        }
+        auto const limit = ::timeval{.tv_sec = 10, .tv_usec = 0};
+        ::setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+        serve(connection);
+        ::close(connection);
+      }
+    }};
+  }
+  older_daemon(older_daemon const&)                    = delete;
+  auto operator=(older_daemon const&) -> older_daemon& = delete;
+  ~older_daemon() {
+    _thread = {};
+    ::close(_listener);
+    auto error = std::error_code{};
+    fs::remove(_socket, error);
+    // The lock's file names this process, which `space` would otherwise signal.
+    _lock.reset();
+  }
+  [[nodiscard]] auto asked() const -> int {
+    return _asked;
+  }
+};
+
 } // namespace
+
+TEST_CASE("every command that connects asks an older daemon nothing", "[centurion][daemon-mode]") {
+  auto const here     = space{};
+  auto const out      = (here.database().parent_path() / "turns.jsonl").string();
+  auto const commands = std::vector<std::vector<std::string>>{{"gate", "list", "r-1"},
+                                                              {"gate", "approve", "r-1"},
+                                                              {"gate", "reject", "r-1", "--reason", "no"},
+                                                              {"run", "watch", "r-1"},
+                                                              {"recording", "export", "r-1", "--out", out}};
+  for (auto const& command : commands) {
+    for (auto const* mode : {"join", "auto"}) {
+      auto const daemon = older_daemon{here.database()};
+      auto       words  = command;
+      words.insert(words.begin(), {"--daemon", mode});
+      auto const refused = here.cli(words);
+      INFO(mode << ' ' << command[0] << ' ' << command[1] << ": " << refused.err_);
+      CHECK(refused.code_ != 0);
+      CHECK(refused.err_.contains("`centurion serve stop --database "));
+      CHECK(daemon.asked() == 0);
+    }
+  }
+}
+
+// A new connection is one more place to forget the check, so the sources are read for them: one file opens
+// connections, and `serve status` and `serve stop`, which work with a daemon of any version, have the one other.
+TEST_CASE("Centurion connects to a daemon in one place, but to see and stop one", "[centurion][daemon-mode]") {
+  auto const sources = fs::path{__FILE__}.parent_path().parent_path().parent_path();
+  auto       opens   = std::map<std::string, std::size_t>{};
+  auto       stops   = std::size_t{0};
+  auto const count   = [](std::string const& text, std::string_view part) {
+    auto found = std::size_t{0};
+    for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  for (auto const& each : fs::recursive_directory_iterator{sources}) {
+    auto const name = each.path().filename().string();
+    if (!each.is_regular_file() || name.ends_with(".t.cpp") || (!name.ends_with(".cpp") && !name.ends_with(".cppm"))) {
+      continue;
+    }
+    auto       in   = std::ifstream{each.path()};
+    auto const text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    auto const made = count(text, "connection::open(") + count(text, "start_or_join(");
+    if (made != 0) {
+      opens[each.path().lexically_relative(sources).string()] = made;
+    }
+    stops += count(text, "connect_served(");
+  }
+  CHECK(opens == std::map<std::string, std::size_t>{{"cmds/centurion/daemon_connection.cpp", 2}, {"daemon/daemon.cpp", 1}});
+  CHECK(stops == 3); // Its definition, `serve status` and `serve stop`.
+}
+
+TEST_CASE("pool run asks an older daemon nothing and says how to stop it", "[centurion][daemon-mode]") {
+  auto const here = space{};
+  for (auto const* mode : {"join", "auto"}) {
+    auto const daemon  = older_daemon{here.database()};
+    auto const ran     = here.database().parent_path() / "ran";
+    auto const refused = here.cli({"--daemon", mode, "pool", "run", "--", "touch", ran.string()});
+    INFO(mode << ": " << refused.err_);
+    CHECK(refused.code_ != 0);
+    CHECK(refused.err_.contains("`centurion serve stop --database "));
+    CHECK(daemon.asked() == 0);
+    CHECK_FALSE(fs::exists(ran));
+  }
+}
 
 TEST_CASE("the CLI's --daemon default is auto; everything else is centuriond's", "[centurion][daemon-mode]") {
   CHECK(app::defaults.daemon_mode_ == engine::commands::daemon_mode::automatic);

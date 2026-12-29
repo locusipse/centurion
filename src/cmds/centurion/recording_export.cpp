@@ -175,8 +175,7 @@ public:
 auto open_reader(engine::commands::context& invocation) -> std::expected<std::unique_ptr<engine_reader>, std::string> {
   auto const& database = invocation.options_.database_.path_;
   if (engine::transport::served_by(database)) {
-    auto daemon = engine::client::connection::open(engine::transport::socket_path(database),
-                                                   {.scope_ = invocation.principal_, .client_ = "centurion-recording"});
+    auto daemon = open_daemon(database, {.scope_ = invocation.principal_, .client_ = "centurion-recording"});
     if (!daemon) {
       return std::unexpected(std::string{daemon.error().message()});
     }

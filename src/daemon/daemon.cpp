@@ -228,7 +228,8 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   }
   // A reviewer workflow's `spec.review` calls act through this runtime, until the binding is released
   // before the runtime is destroyed.
-  auto review = bind_review(*host);
+  auto const starts = bind_starts(*host, database);
+  auto       review = bind_review(*host);
   if (!review) {
     return failed(invocation, review.error());
   }

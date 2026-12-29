@@ -9,6 +9,7 @@ import std;
 import centurion.engine.client;
 import centurion.engine.json;
 import centurion.engine.transport;
+import centurion.host.grant_list;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -122,7 +123,9 @@ auto summary(value root, std::string const& status, std::vector<store::stored_ga
     for (auto interaction : *pending) {
       auto type   = field(interaction, "type");
       auto prompt = field(interaction, "prompt");
-      if (auto const* gate = type == "question" ? gate_of(gates, field(interaction, "run_id"), prompt) : nullptr) {
+      if (auto const* gate = type == "question" || prompt == host::grant_list::gate_prompt
+                                 ? gate_of(gates, field(interaction, "run_id"), prompt)
+                                 : nullptr) {
         // A gate: its name and summary from the store, and the interaction id that `centurion gate approve|reject`
         // takes.
         out << "Awaiting gate " << display(gate->content_.name_) << " (" << display(field(interaction, "id")) << ")   "
@@ -166,8 +169,7 @@ auto watch(engine::commands::context& invocation, run_argument const& args) -> e
   if (!request) {
     return fail(request.error().message());
   }
-  auto daemon = engine::client::connection::open(engine::transport::socket_path(invocation.options_.database_.path_),
-                                                 {.scope_ = invocation.principal_, .client_ = "centurion-watch"});
+  auto daemon = open_daemon(invocation.options_.database_.path_, {.scope_ = invocation.principal_, .client_ = "centurion-watch"});
   if (!daemon) {
     return fail(daemon.error().message());
   }

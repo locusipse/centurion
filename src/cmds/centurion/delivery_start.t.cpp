@@ -22,6 +22,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -79,7 +85,7 @@ public:
     _registry = std::move(*made);
     REQUIRE(centurion::host::add_store_activity(*_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_registry).has_value());
-    _options = centurion::host::runtime_options(_root / "centurion.db", _registry);
+    _options = ungated(centurion::host::runtime_options(_root / "centurion.db", _registry));
     REQUIRE(centurion::process::install(*_registry, _options, {.worktree_for_root_run_ = resolver()}).has_value());
     // A client process has a registry of its own, apart from the one a daemon's runtime serves.
     auto client = centurion::host::make_extensions(_client_executor);
@@ -87,7 +93,7 @@ public:
     _client_registry = std::move(*client);
     REQUIRE(centurion::host::add_store_activity(*_client_registry).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*_client_registry).has_value());
-    _client_options = centurion::host::runtime_options(_root / "centurion.db", _client_registry);
+    _client_options = ungated(centurion::host::runtime_options(_root / "centurion.db", _client_registry));
     REQUIRE(centurion::process::install(*_client_registry, _client_options, {.worktree_for_root_run_ = resolver()}).has_value());
     install_bundle();
   }

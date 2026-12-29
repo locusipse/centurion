@@ -24,6 +24,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -110,7 +116,7 @@ public:
     settings.environment_    = {{"FAKE_CLAUDE_LOG", log().string()},
                                 {"FAKE_CODEX_LOG", (_root / "codex.log").string()},
                                 {"FAKE_CLAUDE_FILES", files().string()}};
-    _options                 = centurion::host::runtime_options(_root / "centurion.db", _registry, settings);
+    _options                 = ungated(centurion::host::runtime_options(_root / "centurion.db", _registry, settings));
     install();
   }
   loop_space(loop_space const&)                    = delete;
@@ -367,10 +373,10 @@ public:
     auto settings            = centurion::capabilities::agent_run::options{};
     settings.worktrees_root_ = _root / "state/worktrees";
     settings.evidence_root_  = _root / "state/evidence";
-    _options                 = centurion::host::runtime_options(
+    _options                 = ungated(centurion::host::runtime_options(
         _root / "centurion.db", _registry, settings, {},
-        centurion::capabilities::anthropic_turn::settings{.api_key_ = "sk-ant-test-0000", .base_url_ = base_url});
-    auto const bundle = _root / "bundle";
+        centurion::capabilities::anthropic_turn::settings{.api_key_ = "sk-ant-test-0000", .base_url_ = base_url}));
+    auto const bundle        = _root / "bundle";
     write(
         bundle / "bundle.json",
         std::format(

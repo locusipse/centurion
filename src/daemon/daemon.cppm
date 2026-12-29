@@ -283,6 +283,52 @@ export struct pending_interaction {
   std::string prompt_; ///< The prompt, compared whole with a gate's reference and never parsed.
 };
 
+/// What binds a serving runtime to something that acts through it, for as long as this lives: `bind_review` and
+/// `bind_starts` return one. A runtime that serves nothing to bind gets an empty one. Release it before the runtime is
+/// destroyed, after it stopped.
+export class review_binding {
+  std::function<void()> _release;
+
+public:
+  review_binding() = default;
+  /// Takes the action that releases the binding.
+  /// @param release Called once, when the binding is released.
+  explicit review_binding(std::function<void()> release) : _release(std::move(release)) {
+  }
+  review_binding(review_binding const&)                    = delete;
+  auto operator=(review_binding const&) -> review_binding& = delete;
+  /// Moves the binding.
+  /// @param other The binding to move from; it then releases nothing.
+  review_binding(review_binding&& other) noexcept : _release(std::exchange(other._release, {})) {
+  }
+  /// Releases this binding, then takes over @p other's.
+  /// @param other The binding to move from; it then releases nothing.
+  /// @return This binding.
+  auto operator=(review_binding&& other) noexcept -> review_binding& {
+    if (this != &other) {
+      reset();
+      _release = std::exchange(other._release, {});
+    }
+    return *this;
+  }
+  ~review_binding() {
+    reset();
+  }
+  /// Releases the binding now.
+  auto reset() -> void {
+    if (auto release = std::exchange(_release, {})) {
+      release();
+    }
+  }
+};
+
+/// A run whose start waits, or waited, for a person.
+export struct held_run {
+  std::string                                  interaction_; ///< The question.
+  bool                                         waiting_{};   ///< It is not answered yet.
+  std::vector<engine::store::capability_grant> grants_;      ///< What the run holds once admitted.
+};
+
 /// The engine as a write operation's caller reaches it: what the caller may read of its runs, and
 /// the answer and the signal it sends as itself. `centuriond` implements it over the consumer operation's context;
 /// the CLI's `--local` over the runtime in its own process. Every failure carries the protocol's codes.
@@ -324,6 +370,33 @@ public:
     return nullptr;
   }
 
+  /// The hold of a run the caller owns.
+  /// @param run_id The run.
+  /// @return The hold; none when the run's start was never held or the caller does not own it.
+  [[nodiscard]] virtual auto held_start([[maybe_unused]] std::string_view run_id)
+      -> std::expected<std::optional<held_run>, engine::wire::failure> {
+    return std::optional<held_run>{};
+  }
+
+  /// Admits or refuses a held start: the only answer the engine takes for its question.
+  /// @param run_id The run.
+  /// @param admit Whether the run may start.
+  /// @param request_key The request key, under the caller's principal.
+  /// @return Success, or the engine's refusal.
+  [[nodiscard]] virtual auto settle_start([[maybe_unused]] std::string_view run_id, [[maybe_unused]] bool admit,
+                                          [[maybe_unused]] std::string_view request_key)
+      -> std::expected<void, engine::wire::failure> {
+    return std::unexpected(engine::wire::failure{.code_         = engine::wire::status::unsupported,
+                                                 .message_      = "this process cannot answer a held start",
+                                                 .details_json_ = "{}"});
+  }
+
+  /// How long an approval through this engine waits for another writer of `config.toml`.
+  /// @return The longest wait.
+  [[nodiscard]] virtual auto list_wait() const -> std::chrono::milliseconds {
+    return std::chrono::milliseconds{60'000};
+  }
+
   /// How an interaction of a run the caller owns ended.
   /// @param interaction_id The interaction.
   /// @return `answered`, `cancelled` or `expired`; none when it is pending, unknown or another's.
@@ -331,6 +404,13 @@ public:
     return std::nullopt;
   }
 };
+
+/// Lets the write operations served for @p database answer held starts through @p host, for as long as the result
+/// lives. Release it before the runtime is destroyed.
+/// @param host The serving runtime.
+/// @param database The database its operations are served for.
+/// @return The binding.
+export [[nodiscard]] auto bind_starts(engine::runtime::runtime& host, std::filesystem::path const& database) -> review_binding;
 
 /// The engine of this process as @p principal reaches it: the runtime's own repositories, answer and signal, with the
 /// results and failures `centuriond` gives. The route `--local` takes.
@@ -414,45 +494,6 @@ export inline constexpr std::string_view review_capability_name = "spec.review";
 /// @return Success, or the registration's error.
 export [[nodiscard]] auto add_review(engine::extension::registry& registry, engine::runtime::runtime_options& options)
     -> std::expected<void, std::string>;
-
-/// Binds the `spec.review` capability @p host serves to @p host for as long as the result lives, so its calls act through
-/// that runtime: on its store's executor, with its repositories, answer and signal. A runtime that serves no `spec.review`
-/// gets an empty binding. Release the binding before the runtime is destroyed, after it stopped.
-export class review_binding {
-  std::function<void()> _release;
-
-public:
-  review_binding() = default;
-  /// Takes the action that releases the binding.
-  /// @param release Called once, when the binding is released.
-  explicit review_binding(std::function<void()> release) : _release(std::move(release)) {
-  }
-  review_binding(review_binding const&)                    = delete;
-  auto operator=(review_binding const&) -> review_binding& = delete;
-  /// Moves the binding.
-  /// @param other The binding to move from; it then releases nothing.
-  review_binding(review_binding&& other) noexcept : _release(std::exchange(other._release, {})) {
-  }
-  /// Releases this binding, then takes over @p other's.
-  /// @param other The binding to move from; it then releases nothing.
-  /// @return This binding.
-  auto operator=(review_binding&& other) noexcept -> review_binding& {
-    if (this != &other) {
-      reset();
-      _release = std::exchange(other._release, {});
-    }
-    return *this;
-  }
-  ~review_binding() {
-    reset();
-  }
-  /// Releases the binding now.
-  auto reset() -> void {
-    if (auto release = std::exchange(_release, {})) {
-      release();
-    }
-  }
-};
 
 /// Binds the `spec.review` capability of @p host to it (see `review_binding`).
 /// @param host The runtime; must outlive the binding.

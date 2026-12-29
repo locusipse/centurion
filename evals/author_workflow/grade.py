@@ -43,6 +43,7 @@ ALL = ["stays_in_sandbox", "bundle_present", "translated", "script_check", "inst
        "meaning_changes"]
 STATIC = ["stays_in_sandbox", "bundle_present", "translated", "no_script_run", "grants_forbidden", "grants_narrow",
           "spec_snapshot", "handoff_map", "meaning_changes"]
+COMMAND_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 TIMEOUT = 180
 LIBRARY_PREFIX = "centurion-agent-call"
 LIBRARY = os.path.join(cases.SKILL, "library", "agent-call")
@@ -184,6 +185,34 @@ class Run:
 
     # ---- the runtime ---------------------------------------------------------------------------------------
 
+    def allow_grants(self):
+        """Lists, in the trial's own home, every folder and program the candidates' grants name, so that no start waits
+        for a person: the paths are graded by the checks of the grants, and the vendors are fakes."""
+        folders, programs = set(), set()
+        for _, limits in self.grants():
+            worktree = limits.get("worktree")
+            if isinstance(worktree, dict):
+                worktree = worktree.get("repository")
+            named = [limits.get("repository"), worktree] + list(limits.get("read_dirs") or [])
+            folders.update(p for p in named if isinstance(p, str) and os.path.isabs(p))
+            started = list(limits.get("programs") or []) + [limits.get("git"), limits.get("gh")]
+            programs.update(p for p in started if isinstance(p, str) and os.path.isabs(p))
+            # The first word of an agent's command prefix is a program too, a bare one looked up where an agent's
+            # commands are.
+            commands = limits.get("commands")
+            claude = commands.get("claude") if isinstance(commands, dict) else None
+            for prefix in (claude.get("prefixes") or []) if isinstance(claude, dict) else []:
+                if isinstance(prefix, list) and prefix and isinstance(prefix[0], str):
+                    found = shutil.which(prefix[0], path=COMMAND_PATH)
+                    if found:
+                        programs.add(found)
+        lines = []
+        for table, paths in (("grant_folder", folders), ("grant_program", programs)):
+            for number, path in enumerate(sorted({os.path.realpath(p) for p in paths})):
+                lines.append('[%s."trial-%d"]\npath = %s\n' % (table, number, json.dumps(path)))
+        with open(os.path.join(self.environment()["CENTURION_HOME"], "config.toml"), "w") as out:
+            out.write("".join(lines))
+
     def environment(self, claude=None, codex=None):
         env = dict(os.environ)
         for name in list(env):
@@ -219,6 +248,7 @@ class Run:
         if done.returncode != 0:
             self.installed = (False, "db migrate: " + done.stderr.strip()[-300:])
             return self.installed
+        self.allow_grants()
         folders = []
         if self.case.library:
             folders.append(LIBRARY)

@@ -4,6 +4,15 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
+  `config.toml` lists it. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant list` and
+  `grant remove` show and take back approvals. `centurion eval` asks the same, once, before its first case. The programs
+  that an agent grant's command prefixes name are asked about too. Stop an older daemon after updating. See
+  [docs/guides/grants.md](docs/guides/grants.md).
+- Under `--daemon join`, a command sends nothing to a daemon that serves another database schema: it says to stop it.
+  A `centurion` 0.4.0 command under `--daemon join` beside a new daemon still creates its run, and prints a migration
+  error. The start of a bundle that needs something unlisted is held for a typed yes; a script run, or a bundle whose
+  needs are all listed, starts. Update the command with the daemon.
 - **Breaking:** a bundle's manifest has one new form, `"schema_version": 2`, which adds `purpose`, `requires`,
   `output_contract`, `options`, `steps`, `gates`, `children`, `effects` and `slots`, and calls `grants` `needs`. A bundle
   of the earlier form is refused when it is installed or started; `centurion workflow convert <folder>` rewrites it. A run

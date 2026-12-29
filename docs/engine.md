@@ -8,8 +8,18 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `1b757ef` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `67506f9` (the engine's `main`). What the recent pins brought, newest first:
 
+- `67506f9`: a command sends nothing to a daemon that serves another database
+  schema, or says none; a start's request key is made once, so a lost answer
+  starts nothing twice.
+- `5bed6bf`: a program that brings a migration migrates nothing while another
+  process's daemon serves the database, and says to stop it; a held start whose
+  admission the grant policy refuses answers `still_held`.
+- `52db44d`: blanks in a bundle's `needs`, filled from a start's input, and held
+  starts: a host's start check (`runtime_options::start_check_`) may hold a start
+  with a question, which `runtime::settle_start` answers (migration 0015).
+  Centurion's list of folders and programs is on top.
 - `1b757ef`: one manifest form (`schema_version` 2, migration 0014), which the
   engine holds runs to: the output contract at completion, `children`, option
   bounds and pools. A bundle of the earlier form is refused when installed or

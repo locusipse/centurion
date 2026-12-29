@@ -13,6 +13,10 @@
 /// the answer or the signal as the caller, with a decision and ids only), and with `--local`, or when no daemon serves, the
 /// same handler in this process over the runtime. The CLI writes the store itself only on that in-process route, a known
 /// gap the daemon's checks do not cover.
+module;
+
+#include <unistd.h>
+
 module centurion.cmd.centurion.application;
 
 import std;
@@ -26,6 +30,7 @@ import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.engine.transport;
 import centurion.engine.wire;
+import centurion.host.grant_list;
 import centurion.store;
 
 namespace centurion::cmd::centurion {
@@ -100,6 +105,24 @@ auto type_name(engine::store::interaction_type type) -> std::string {
   }
   return "unknown";
 }
+
+// The question a held start waits with is an approval the engine asks, under the gate's reference.
+auto asks_to_start(row const& item) -> bool {
+  return item.type_ == "approval" && item.prompt_ == host::grant_list::gate_prompt;
+}
+
+// What a person types when asked at the terminal; none when there is no terminal to ask at.
+auto ask_at_terminal(std::ostream& out, std::string_view question) -> std::optional<std::string> {
+  if (::isatty(STDIN_FILENO) == 0 || ::isatty(STDERR_FILENO) == 0) {
+    return std::nullopt;
+  }
+  out << question << "\n\nType yes to approve: " << std::flush;
+  auto line = std::string{};
+  return std::getline(std::cin, line) ? std::optional{line} : std::optional{std::string{}};
+}
+
+// The test seam of `set_approval_prompt`.
+approval_prompt_type approval_prompt;
 
 // The runtime in this process: the database file is opened directly.
 class local_source final : public source {
@@ -289,8 +312,7 @@ auto new_key() -> std::string {
 auto open_source(engine::commands::context& invocation) -> result<std::unique_ptr<source>> {
   auto const& database = invocation.options_.database_.path_;
   if (engine::transport::served_by(database)) {
-    auto daemon = engine::client::connection::open(engine::transport::socket_path(database),
-                                                   {.scope_ = invocation.principal_, .client_ = "centurion-gate"});
+    auto daemon = open_daemon(database, {.scope_ = invocation.principal_, .client_ = "centurion-gate"});
     if (!daemon) {
       return std::unexpected(client_failure(daemon.error()));
     }
@@ -433,7 +455,7 @@ public:
   // The gate a pending interaction is, or null: a question of the run that opened the gate whose prompt is exactly the gate's
   // reference. Nothing is parsed.
   auto find(row const& item) -> result<store::stored_gate const*> {
-    if (item.type_ != "question") {
+    if (item.type_ != "question" && !asks_to_start(item)) {
       return nullptr;
     }
     auto root = _lineage.root_of(item.run_id_);
@@ -452,6 +474,53 @@ public:
     return nullptr;
   }
 };
+
+// Approving a held start widens what runs may do on this machine, so a person types yes to it at a terminal, having
+// read what is asked. A rejection asks nothing.
+auto confirm_start(engine::commands::context& invocation, gate_answer_arguments const& args) -> std::optional<exit_code> {
+  auto from = open_source(invocation);
+  if (!from) {
+    return fail(invocation, from.error());
+  }
+  auto pending = (*from)->pending();
+  if (!pending) {
+    return fail(invocation, pending.error());
+  }
+  auto const held = std::ranges::find_if(*pending, [&](row const& item) {
+    return asks_to_start(item) && (item.id_ == args.target_ || item.run_id_ == args.target_) &&
+           (!args.gate_ || *args.gate_ == host::grant_list::gate_name);
+  });
+  if (held == pending->end()) {
+    return std::nullopt;
+  }
+  auto const where = store::environment_location(invocation.options_.database_.path_);
+  if (!where) {
+    return fail(invocation, failed("no store configured: the database is in memory and CENTURION_STORE is not set"));
+  }
+  auto recorded = store::open_reader(*where, store::identity_of(invocation.options_.database_.path_));
+  if (!recorded) {
+    return fail(invocation, failed(std::string{recorded.error().message()}));
+  }
+  auto const shown = *recorded
+                         ? store::get_gate((*recorded)->connection_, held->run_id_, held->run_id_, host::grant_list::gate_key)
+                         : std::expected<std::optional<store::stored_gate>, store::error>{};
+  if (!shown) {
+    return fail(invocation, failed(std::string{shown.error().message()}));
+  }
+  if (!*shown) {
+    return fail(invocation, failed("the question of this held start is not recorded; reject it and start the run again"));
+  }
+  auto const typed = typed_approval(invocation.err_, (**shown).content_.summary_);
+  if (!typed) {
+    return fail(invocation, failed(std::format("a held start is approved at a terminal, by typing yes: run `centurion gate "
+                                               "approve {}` in one. Nothing was approved",
+                                               held->id_)));
+  }
+  if (*typed != "yes") {
+    return fail(invocation, failed("not approved: the answer was not yes. The question stays open"));
+  }
+  return std::nullopt;
+}
 
 // Runs one of `centuriond`'s write operations: through the daemon when one serves the database, else, or with
 // `--local`, the same handler in this process over the runtime, after the store's identity check.
@@ -508,6 +577,11 @@ auto settle_gate(engine::commands::context& invocation, gate_answer_arguments co
   }
   if (!approve && !reason) {
     return usage(invocation, "a reject needs its reason: --reason TEXT");
+  }
+  if (approve) {
+    if (auto const stopped = confirm_start(invocation, args)) {
+      return *stopped;
+    }
   }
   return send_answer(invocation, args, "decision", approve ? "approve" : "reject");
 }
@@ -986,6 +1060,42 @@ auto local_engine(engine::commands::context& invocation, run_access& answers)
     return std::unexpected(std::string{host.error().message()});
   }
   return std::make_unique<access_engine>(std::move(*host), invocation.principal_, answers);
+}
+
+auto say_held_starts(engine::commands::context& invocation) -> void {
+  auto from = open_source(invocation);
+  if (!from) {
+    return;
+  }
+  auto const pending = (*from)->pending();
+  if (!pending) {
+    return;
+  }
+  // One line however many wait. Run ids sort by when they were made.
+  auto waiting = std::size_t{0};
+  auto newest  = std::string{};
+  for (auto const& item : *pending) {
+    if (asks_to_start(item)) {
+      ++waiting;
+      newest = std::max(newest, std::string{item.run_id_});
+    }
+  }
+  if (waiting == 1) {
+    invocation.err_ << std::format("run {} waits for your approval before its first step: centurion gate approve {}\n", newest,
+                                   newest);
+  } else if (waiting > 1) {
+    invocation.err_ << std::format("{} runs wait for your approval before their first step, the newest {}: centurion gate "
+                                   "approve {}\n",
+                                   waiting, newest, newest);
+  }
+}
+
+auto typed_approval(std::ostream& out, std::string_view question) -> std::optional<std::string> {
+  return approval_prompt ? approval_prompt(out, question) : ask_at_terminal(out, question);
+}
+
+auto set_approval_prompt(approval_prompt_type prompt) -> void {
+  approval_prompt = std::move(prompt);
 }
 
 auto set_run_access_wrapper(run_access_wrapper wrapper) -> void {

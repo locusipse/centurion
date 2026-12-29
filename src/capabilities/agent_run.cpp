@@ -169,7 +169,6 @@ auto states_root(roots const& place) -> std::filesystem::path {
 }
 
 #ifdef CENTURION_IMPULSOR_SESSION
-constexpr auto fixed_path = std::string_view{"/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"};
 
 auto base_environment() -> environment {
   auto out = environment{};
@@ -179,7 +178,7 @@ auto base_environment() -> environment {
     }
   }
   out.emplace_back("LANG", variable("LANG").value_or("en_US.UTF-8"));
-  out.emplace_back("PATH", std::string{fixed_path});
+  out.emplace_back("PATH", std::string{agent_contract::command_path});
   return out;
 }
 

@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -4744,6 +4745,10 @@ def main_run(args):
         print(f"error: delivery start failed: {started.stdout.strip()} {started.stderr.strip()}")
         return 1
     print("run: " + started.stdout.split()[0])
+    # A run that needs an unlisted folder or program waits for the person, who is told before the wait here.
+    held = started.stdout.split()[0]
+    if f"run {held} waits for your approval" in started.stderr:
+        print("approval needed: in a terminal of your own, run " + shlex.join(base + ["gate", "approve", held]))
     sys.stdout.flush()
     waited = centurion("delivery", "start", ref, "--input", args.input, "--key", key, "--wait", "--timeout",
                        str(args.timeout), *local)

@@ -151,7 +151,9 @@ auto delivery_budget() -> engine::runtime::run_budget {
   };
 }
 
-auto delivery_start(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code {
+namespace {
+
+auto start_delivery(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code {
   auto selector = handlers::parse_selector(args.bundle_);
   if (!selector) {
     invocation.err_ << "error: " << display(selector.error()) << '\n';
@@ -241,6 +243,17 @@ auto delivery_start(engine::commands::context& invocation, delivery_start_argume
   }
   handlers::print_run(invocation, *run);
   return exit_code::ok;
+}
+
+} // namespace
+
+auto delivery_start(engine::commands::context& invocation, delivery_start_arguments const& args) -> engine::commands::exit_code {
+  auto const code = start_delivery(invocation, args);
+  // After the start's runtime is gone: a run that waits for an approval says what to type.
+  if (code != engine::commands::exit_code::failure && code != engine::commands::exit_code::usage) {
+    say_held_starts(invocation);
+  }
+  return code;
 }
 
 } // namespace centurion::cmd::centurion

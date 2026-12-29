@@ -34,6 +34,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 // The command surface a tree declares, one line for each command path, positional and option, in the format of
 // command-surface.txt.
 template <auto& Tree> auto surface_of_tree() -> std::vector<std::string> {
@@ -313,7 +319,7 @@ struct colours_bench {
     auto extensions = centurion::host::make_extensions(executor_);
     REQUIRE(extensions.has_value());
     register_colours(**extensions, executor_, fixture_);
-    base_                = centurion::host::runtime_options(space_.path_ / "centurion.db", std::move(*extensions));
+    base_                = ungated(centurion::host::runtime_options(space_.path_ / "centurion.db", std::move(*extensions)));
     auto const bundles   = std::filesystem::path{CENTURION_TEST_BUNDLES} / "colours";
     auto const installed = cli({"bundle", "install", bundles.string()});
     INFO(installed.out_ << installed.err_);
@@ -359,7 +365,7 @@ auto owned_child(engine::store::workflow_repository const& store, std::string_vi
 TEST_CASE("centurion runs a bundle that calls a Centurion activity", "[centurion][commands]") {
   auto const space    = scratch{};
   auto       host     = echo_host{};
-  auto const base     = centurion::host::runtime_options(space.path_ / "unused.db", host.registry_);
+  auto const base     = ungated(centurion::host::runtime_options(space.path_ / "unused.db", host.registry_));
   auto const database = (space.path_ / "centurion.db").string();
 
   auto const installed = run_app(base, {"--database", database, "bundle", "install", CENTURION_TEST_BUNDLES});
@@ -375,7 +381,7 @@ TEST_CASE("centurion runs a bundle that calls a Centurion activity", "[centurion
 TEST_CASE("centurion runs a script that calls a Centurion activity", "[centurion][commands]") {
   auto const space  = scratch{};
   auto       host   = echo_host{};
-  auto const base   = centurion::host::runtime_options(space.path_ / "unused.db", host.registry_);
+  auto const base   = ungated(centurion::host::runtime_options(space.path_ / "unused.db", host.registry_));
   auto const script = std::filesystem::path(CENTURION_TEST_BUNDLES) / "echo" / "main.lua";
   auto const ran =
       run_app(base, {"--database", (space.path_ / "centurion.db").string(), "script", "run", script.string(), "--engine-version",
@@ -477,7 +483,7 @@ TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "
   REQUIRE(session->publish({80, 24, "visible terminal frame"}));
   auto endpoint = centurion::capabilities::live_terminal_socket::server::start(path, registry, "owner");
   REQUIRE(endpoint);
-  auto const base = centurion::host::runtime_options(":memory:", nullptr);
+  auto const base = ungated(centurion::host::runtime_options(":memory:", nullptr));
   auto const list = run_app(base, {"terminal", "list", path.string()});
   REQUIRE(list.code_ == 0);
   CHECK(list.out_.contains("attempt"));
@@ -526,7 +532,7 @@ TEST_CASE("the terminal CLI discovers two private runtimes and attaches by sessi
   REQUIRE(first_host);
   REQUIRE(second_host);
 
-  auto const base   = centurion::host::runtime_options(":memory:", nullptr);
+  auto const base   = ungated(centurion::host::runtime_options(":memory:", nullptr));
   auto       listed = run_app(base, {"--json", "terminal", "list", root.path_.string()});
   REQUIRE(listed.code_ == 0);
   auto parsed = engine::json::document::parse(listed.out_);
@@ -562,7 +568,7 @@ TEST_CASE("Colours refuses an unattested guest before creating evidence", "[cent
   auto const directory = scratch{};
   auto const socket    = directory.path_ / "missing.sock";
   auto const evidence  = directory.path_ / "evidence";
-  auto const result    = run_app(centurion::host::runtime_options(":memory:", nullptr),
+  auto const result    = run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)),
                                  {"colours", "claude-print", socket.string(), std::string(64, 'a'), evidence.string()});
   CHECK(result.code_ == 1);
   CHECK(result.err_.contains("could not be verified"));
@@ -594,7 +600,7 @@ TEST_CASE("run watch needs a daemon and never opens the database directly") {
 TEST_CASE("Colours inspection requires retained history before opening a socket", "[centurion][colours]") {
   auto const directory = scratch{};
   auto const result =
-      run_app(centurion::host::runtime_options(":memory:", nullptr), {"colours", "inspect", directory.path_.string()});
+      run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)), {"colours", "inspect", directory.path_.string()});
   CHECK(result.code_ == 1);
   CHECK(result.err_.contains("existing run.db"));
   CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.db"));
@@ -749,7 +755,7 @@ return workflow.complete(json.encode(tasks))
 #ifdef CENTURION_IMPULSOR_SESSION
   if (launch != launch_case::replay) {
     auto const result = run_app(
-        centurion::host::runtime_options(":memory:", nullptr),
+        ungated(centurion::host::runtime_options(":memory:", nullptr)),
         {"colours", "run-reviewed", candidate_path.string(), (directory.path_ / "absent.sock").string(), std::string(64, 'a'),
          evidence.string(), "--parallel-count-guest", std::string(64, 'b'), "--parallel-green-guest", std::string(64, 'c'),
          "--sha256", engine::crypto::sha256_hex(*approved), "--estimated-cost-cents",
@@ -790,7 +796,7 @@ return workflow.complete(json.encode(tasks))
     return;
   }
 #endif
-  auto const result = run_app(centurion::host::runtime_options(":memory:", nullptr),
+  auto const result = run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)),
                               {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256",
                                engine::crypto::sha256_hex(*approved), "--profile", std::string{profile}});
   INFO(result.err_);
@@ -931,7 +937,7 @@ struct agent_bench {
     REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_document_activity(*registry_).has_value());
-    base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
+    base_ = ungated(centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings()));
   }
 
   auto settings() const -> centurion::capabilities::agent_run::options {
@@ -3203,7 +3209,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   auto bench = agent_bench{};
   auto space = short_scratch{};
   // The database moves to a short path for the socket: the store moves with it, so the daemon and the commands name one file.
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_gate_test(bench);
 
   auto const& database = bench.base_.database_.path_;
@@ -3232,7 +3238,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   REQUIRE(centurion::host::add_store_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", bench.base_.database_.path_});
     return run_app(client_base, std::move(words));
@@ -3377,7 +3383,7 @@ TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench  = agent_bench{};
   auto space  = short_scratch{};
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_vendors_test(bench);
   auto const& database = bench.base_.database_.path_;
   {
@@ -3398,7 +3404,7 @@ TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][
   auto made    = centurion::host::make_extensions(clients);
   REQUIRE(made.has_value());
   REQUIRE(centurion::host::add_agent_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(database, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", database});
     return run_app(client_base, std::move(words));
@@ -3428,7 +3434,7 @@ TEST_CASE("known gap: --daemon never interaction answer still answers in-process
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench  = agent_bench{};
   auto space  = short_scratch{};
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_gate_test(bench);
   auto const& database = bench.base_.database_.path_;
   {
@@ -3453,7 +3459,7 @@ TEST_CASE("known gap: --daemon never interaction answer still answers in-process
   REQUIRE(centurion::host::add_store_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(database, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", database});
     return run_app(client_base, std::move(words));
@@ -4063,7 +4069,7 @@ TEST_CASE("the database main resolves before parsing is the one the parser gives
     }
     CAPTURE(row.words_, row.environment_.value_or("<unset>"), expected, row.config_);
     auto const environment = environment_variable{"CENTURION_DATABASE", row.environment_};
-    auto       base        = centurion::host::runtime_options(":memory:", nullptr);
+    auto       base        = ungated(centurion::host::runtime_options(":memory:", nullptr));
 
     // The global is accepted before the command word and after it; run both placements of the row's words.
     for (auto const after : {false, true}) {
@@ -4891,4 +4897,143 @@ TEST_CASE("delivery install is an unknown command", "[centurion]") {
   CHECK(ran.code_ == 2);
   CHECK(ran.err_.contains("error:"));
   CHECK(ran.err_.contains("install"));
+}
+
+namespace {
+
+struct prompted {
+  std::optional<std::string> types_;
+  int                        asked_{0};
+  std::string                question_;
+
+  explicit prompted(std::optional<std::string> types) : types_(std::move(types)) {
+    app::set_approval_prompt([this](std::ostream&, std::string_view question) {
+      ++asked_;
+      question_ = question;
+      return types_;
+    });
+  }
+  prompted(prompted const&)                    = delete;
+  auto operator=(prompted const&) -> prompted& = delete;
+  ~prompted() {
+    app::set_approval_prompt({});
+  }
+};
+
+auto file_text(std::filesystem::path const& file) -> std::string {
+  auto in = std::ifstream{file, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+} // namespace
+
+TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes admits it", "[centurion][grant_list]") {
+  auto       bench = agent_bench{};
+  auto const home  = environment_variable{"CENTURION_HOME", (bench.space_.path_ / "home").string()};
+  std::filesystem::create_directories(bench.space_.path_ / "home");
+  auto const config = bench.space_.path_ / "home" / "config.toml";
+  // The check reads the home it was built with.
+  bench.base_ = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
+  bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+  bench.install();
+
+  auto const began = bench.start("reads", R"({"prompt":"x"})");
+  auto const held  = parsed(began);
+  // What to type is said where the run was started.
+  CHECK(began.err_.contains(std::format("run {} waits for your approval before its first step: centurion gate approve {}\n",
+                                        text_field(held, "/id"), text_field(held, "/id"))));
+  CHECK(text_field(held, "/status") == "waiting_user");
+  auto const delivered = bench.cli({"--json", "delivery", "start", "reads", "--input", R"({"prompt":"d"})", "--key", "d-1"});
+  // One line however many wait, naming the newest; and none after a start that was refused.
+  CHECK(delivered.err_.contains("2 runs wait for your approval before their first step"));
+  CHECK_FALSE(delivered.err_.contains("waits for your approval"));
+  auto const refused_start = bench.cli({"run", "start", "no-such-bundle"});
+  CHECK(refused_start.code_ != 0);
+  CHECK_FALSE(refused_start.err_.contains("approval"));
+  auto const run    = text_field(held, "/id");
+  auto const listed = bench.cli({"--json", "gate", "list", run});
+  auto const gates  = parsed(listed);
+  CHECK(text_field(gates, "/gates/0/key") == "start.grants");
+  CHECK(text_field(gates, "/gates/0/name") == "grants");
+  CHECK(text_field(gates, "/gates/0/status") == "pending");
+  auto const gate = text_field(gates, "/gates/0/interaction_id");
+  CHECK(bench.cli({"interaction", "answer", gate, "yes", "--key", "i-1"}).code_ != 0);
+
+  {
+    auto const nobody  = prompted{std::nullopt};
+    auto const refused = bench.cli({"gate", "approve", gate, "--local"});
+    CHECK(refused.code_ != 0);
+    CHECK(refused.err_.contains("centurion gate approve " + gate));
+    CHECK(refused.err_.contains("Nothing was approved"));
+  }
+  {
+    auto const almost  = prompted{std::string{"y"}};
+    auto const refused = bench.cli({"gate", "approve", run, "--local"});
+    CHECK(refused.code_ != 0);
+    CHECK(almost.asked_ == 1);
+    CHECK(almost.question_.contains("  to work in the folder  " + bench.repository_.string() + "\n"));
+  }
+  CHECK_FALSE(std::filesystem::exists(config));
+  {
+    auto const yes      = prompted{std::string{"yes"}};
+    auto const approved = bench.cli({"gate", "approve", gate, "--local"});
+    INFO(approved.out_ << approved.err_);
+    CHECK(approved.code_ == 0);
+  }
+  CHECK(file_text(config).contains("[grant_folder.\"repo\"]\n"));
+  CHECK(text_field(parsed(settle(bench, run)), "/status") == "completed");
+  CHECK(text_field(parsed(bench.start("reads", R"({"prompt":"y"})")), "/status") == "completed");
+
+  auto const shown = bench.cli({"grant", "list"});
+  CHECK(shown.out_.contains(bench.repository_.string()));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("format":"centurion.grants.v1")"));
+  CHECK(bench.cli({"grant", "remove", "nothing"}).err_.contains("no approval is named nothing; see centurion grant list"));
+  CHECK(bench.cli({"grant", "remove", "repo"}).code_ == 0);
+  CHECK(bench.cli({"grant", "list"}).out_.empty());
+
+  auto const nobody = prompted{std::nullopt};
+  auto const third  = parsed(bench.start("reads", R"({"prompt":"z"})"));
+  CHECK(text_field(third, "/status") == "waiting_user");
+  auto const last     = text_field(third, "/id");
+  auto const rejected = bench.cli({"gate", "reject", last, "--reason", "no", "--local"});
+  INFO(rejected.out_ << rejected.err_);
+  CHECK(rejected.code_ == 0);
+  CHECK(nobody.asked_ == 0);
+  CHECK(bench.cli({"--json", "run", "show", last}).out_.contains("grant_refused"));
+
+  // One label written by hand in both tables: both go, and both are named.
+  std::ofstream{config} << "[grant_folder.\"x\"]\npath = \"/opt/one\"\n[grant_program.\"x\"]\npath = \"/opt/two\"\n";
+  auto const both = bench.cli({"grant", "remove", "x"});
+  CHECK(both.code_ == 0);
+  CHECK(both.out_.contains("removed folder x: /opt/one"));
+  CHECK(both.out_.contains("removed program x: /opt/two"));
+}
+
+TEST_CASE("a start nobody answers fails at the run's time limit and lists nothing", "[centurion][grant_list]") {
+  auto       bench = agent_bench{};
+  auto const home  = environment_variable{"CENTURION_HOME", (bench.space_.path_ / "home").string()};
+  std::filesystem::create_directories(bench.space_.path_ / "home");
+  auto const config = bench.space_.path_ / "home" / "config.toml";
+  bench.base_       = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
+  bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
+  bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+  bench.install();
+
+  auto const held = parsed(bench.start("reads", R"({"prompt":"x"})"));
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  std::this_thread::sleep_for(std::chrono::milliseconds{1300});
+  {
+    // A pass of the scheduler ends it; a run that waits on a person counts as settled, so waiting for it runs none.
+    auto host = engine::runtime::runtime::open(bench.base_);
+    REQUIRE(host.has_value());
+    REQUIRE(host->drain([] { return engine::runtime::utc_now(); }).has_value());
+  }
+  auto const finished = bench.cli({"--json", "run", "show", text_field(held, "/id")});
+  INFO(finished.out_ << finished.err_);
+  auto const doc = parsed(finished);
+  CHECK(text_field(doc, "/status") == "failed");
+  CHECK(finished.out_.contains("grant_unanswered"));
+  CHECK_FALSE(std::filesystem::exists(config));
 }

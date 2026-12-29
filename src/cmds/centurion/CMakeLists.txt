@@ -4,7 +4,7 @@ centurion_add_executable(centurion
   ENTRY main.cpp
   OUTPUT_NAME centurion
   INTERFACES application.cppm tree.cppm
-  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp delivery_show.cpp delivery_start.cpp eval.cpp gates.cpp plan.cpp pool.cpp recording_export.cpp rehearse.cpp run_metrics.cpp store_access.cpp terminal.cpp turn_progress.cpp watch.cpp workflows.cpp workspace.cpp
+  SOURCES actor.cpp annotate.cpp application.cpp colours_inspect.cpp colours_preflight.cpp daemon_connection.cpp delivery_show.cpp delivery_start.cpp eval.cpp gates.cpp grants.cpp plan.cpp pool.cpp recording_export.cpp rehearse.cpp run_metrics.cpp store_access.cpp terminal.cpp turn_progress.cpp watch.cpp workflows.cpp workspace.cpp
   DEPS
     centurion::capabilities
     centurion::config

@@ -23,6 +23,7 @@ import centurion.engine.store;
 import centurion.engine.telemetry;
 import centurion.engine.workflow;
 import centurion.engine.commands.handlers.shared;
+import centurion.host.grant_list;
 import centurion.host.recording;
 import centurion.capabilities.store_capability;
 import centurion.store;
@@ -31,9 +32,10 @@ namespace centurion::cmd::centurion {
 namespace {
 
 using engine::commands::exit_code;
-namespace fs   = std::filesystem;
-namespace json = engine::json;
-namespace otel = engine::telemetry;
+namespace fs         = std::filesystem;
+namespace json       = engine::json;
+namespace otel       = engine::telemetry;
+namespace grant_list = host::grant_list;
 
 /// The engine surface the generated bundles run on: the newest, which lets a child hold a subset of its parent's grants.
 constexpr auto surface = std::string_view{"lua-5.5-v11"};
@@ -962,6 +964,81 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   return result;
 }
 
+/// Asks, once and before any case runs, for every folder and program the evals need that `config.toml` does not list, and
+/// lists them on a typed `yes`. Each eval's runtime holds an unlisted start as any other does, so nothing runs without
+/// this. An eval whose grants cannot be read for this is left to its start, which says why.
+/// @return Nothing when the evals may run, else the exit code after saying why nothing ran.
+auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared> const& evals) -> std::optional<exit_code> {
+  auto       needed = std::vector<grant_list::item>{};
+  auto       held   = std::vector<engine::store::capability_grant>{};
+  auto       askers = std::vector<std::string>{}; // The evals that need each of `needed`, in words.
+  auto const same   = [](grant_list::item const& left, grant_list::item const& right) {
+    return left.kind_ == right.kind_ && left.path_ == right.path_;
+  };
+  for (auto const& each : evals) {
+    auto grants = std::vector<engine::store::capability_grant>{};
+    for (auto const& text : each.grants_) {
+      auto const document = json::document::parse(text);
+      if (!document) {
+        continue;
+      }
+      auto const limits = document->root().at_key("limits");
+      grants.push_back({text_of(document->root(), "capability").value_or(""),
+                        limits ? json::minify(*limits).value_or("{}") : std::string{"{}"}});
+    }
+    auto const asked = grant_list::asks(grants);
+    if (!asked) {
+      continue;
+    }
+    for (auto const& item : *asked) {
+      auto const at = static_cast<std::size_t>(std::ranges::find_if(needed, [&](auto const& seen) { return same(seen, item); }) -
+                                               needed.begin());
+      if (at == needed.size()) {
+        needed.push_back(item);
+        askers.push_back(std::format("the eval {}", display(each.name_)));
+      } else {
+        askers[at] += std::format(", the eval {}", display(each.name_));
+      }
+    }
+    held.insert(held.end(), grants.begin(), grants.end());
+  }
+  if (needed.empty()) {
+    return std::nullopt;
+  }
+  auto const config  = ::centurion::config::home() / ::centurion::config::file_name;
+  auto const refused = [&](std::string_view why) {
+    invocation.err_ << "error: grant list: nothing was run: " << why << '\n';
+    return exit_code::failure;
+  };
+  auto const listed = grant_list::load(config);
+  if (!listed) {
+    return refused(display(listed.error()));
+  }
+  auto const wanted = grant_list::missing(needed, *listed);
+  if (wanted.empty()) {
+    return std::nullopt;
+  }
+  auto needed_by = std::vector<std::string>{};
+  for (auto const& item : wanted) {
+    auto const found = std::ranges::find_if(needed, [&](auto const& seen) { return same(seen, item); });
+    needed_by.push_back(askers[static_cast<std::size_t>(found - needed.begin())]);
+  }
+  auto const question = grant_list::question("centurion eval", wanted, held, config, needed_by);
+  auto const typed    = typed_approval(invocation.err_, question);
+  if (!typed) {
+    return refused(std::format("there is no terminal to approve at.\n{}\nRun this at a terminal and type yes, or add to "
+                               "{}:\n{}",
+                               question, config.string(), grant_list::table_lines(wanted, *listed)));
+  }
+  if (*typed != "yes") {
+    return refused("not approved");
+  }
+  if (auto added = grant_list::add(config, wanted, grant_list::terminal_wait); !added) {
+    return refused(display(added.error()));
+  }
+  return std::nullopt;
+}
+
 // ---------------------------------------------------------------------------
 // the report
 
@@ -1525,6 +1602,10 @@ auto eval(engine::commands::context& invocation, eval_arguments const& args) -> 
       return usage(
           std::format("the estimate {} is above --max-usd {}: nothing was run", dollars(*estimate), dollars(*chosen.max_usd_)));
     }
+  }
+
+  if (auto const stopped = ask_for_grants(invocation, evals)) {
+    return *stopped;
   }
 
   auto error = std::error_code{};

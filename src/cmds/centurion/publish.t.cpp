@@ -170,9 +170,12 @@ public:
     auto composed = daemon::compose(_root / "centurion.db");
     REQUIRE(composed.has_value());
     _composition = std::move(*composed);
-    auto client  = daemon::compose(_root / "centurion.db");
+    // These tests are about something else, so no start is held for the list of folders and programs.
+    _composition.options_.start_check_ = {};
+    auto client                        = daemon::compose(_root / "centurion.db");
     REQUIRE(client.has_value());
-    _client = std::move(*client);
+    _client                       = std::move(*client);
+    _client.options_.start_check_ = {};
     install_bundle();
   }
   publish_space(publish_space const&)                    = delete;

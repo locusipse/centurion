@@ -34,9 +34,9 @@ set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_eval_cpp}
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
+  INTERFACES grant_list.cppm workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
+  SOURCES grant_list.cpp workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion::capabilities
@@ -65,6 +65,9 @@ centurion_add_module(host
     centurion_engine::json
     centurion_engine::scheduler
     centurion_engine::store_sqlite
+    centurion::config
+    centurion::process
+    centurion::store
     ${_centurion_host_session_test_deps})
 
 # The tests run bundles from the source tree.

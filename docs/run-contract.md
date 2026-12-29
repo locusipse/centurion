@@ -82,6 +82,11 @@ The run's id is `run.id` in the reply. A workflow of a
 `centurion workflow install` (or by `centurion run start` of its prefixed name)
 first; the socket starts installed bundles only.
 
+A bundle that needs a folder or program which is not
+[listed on the machine](guides/grants.md) starts in `waiting_user` with no step
+taken, and one approval gate: `key` `start.grants`, `name` `grants`, `prompt`
+the text to show a person in full.
+
 ## Reading a run: `centurion.run.get`
 
 A read. Args: `{"run_id": "<id>"}`, nothing else.
@@ -180,6 +185,9 @@ A client acts on `code` and `details.reason`; `message` is for a person.
 | `invalid` | `wrong_kind` | `decision` to a question, or `answer` to an approval |
 | `invalid` | `not_a_choice` | not one of the question's choices |
 | `invalid` | `decision` | `decision` is not `approve` or `reject` |
+| `internal` | `list_not_written` | an approval of `start.grants` could not be written to the list; the gate stays open |
+| `conflict` | `question_stale` | what the run needs is no longer what the question named; reject it and start again |
+| `conflict`, `invalid` | `still_held` | the run was not admitted; it has not ended and the gate stays open |
 | `invalid` | `not_a_gate` | the interaction is not a gate |
 | `invalid` | `gate_name` | `gate` names another gate |
 | `invalid` | `no_pending_gate` | `target` is a run id and no gate is pending there |
