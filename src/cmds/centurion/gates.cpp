@@ -312,8 +312,7 @@ auto new_key() -> std::string {
 auto open_source(engine::commands::context& invocation) -> result<std::unique_ptr<source>> {
   auto const& database = invocation.options_.database_.path_;
   if (engine::transport::served_by(database)) {
-    auto daemon = engine::client::connection::open(engine::transport::socket_path(database),
-                                                   {.scope_ = invocation.principal_, .client_ = "centurion-gate"});
+    auto daemon = open_daemon(database, {.scope_ = invocation.principal_, .client_ = "centurion-gate"});
     if (!daemon) {
       return std::unexpected(client_failure(daemon.error()));
     }

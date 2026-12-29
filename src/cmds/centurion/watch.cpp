@@ -169,8 +169,7 @@ auto watch(engine::commands::context& invocation, run_argument const& args) -> e
   if (!request) {
     return fail(request.error().message());
   }
-  auto daemon = engine::client::connection::open(engine::transport::socket_path(invocation.options_.database_.path_),
-                                                 {.scope_ = invocation.principal_, .client_ = "centurion-watch"});
+  auto daemon = open_daemon(invocation.options_.database_.path_, {.scope_ = invocation.principal_, .client_ = "centurion-watch"});
   if (!daemon) {
     return fail(daemon.error().message());
   }

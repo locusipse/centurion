@@ -17,6 +17,7 @@ export import centurion.cmd.centurion.tree;
 import std;
 import etcli;
 import etcli.run;
+import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.engine.runtime;
@@ -726,6 +727,19 @@ private:
 export [[nodiscard]] auto make_application(engine::runtime::runtime_options const& base,
                                            engine::commands::daemon_mode mode = engine::commands::daemon_mode::automatic)
     -> std::expected<application, std::string>;
+
+/// Connects to the daemon that serves a database and checks, before anything is asked of it, that it serves this
+/// program's schema.
+/// @param database The database.
+/// @param connect The scope, the client's name and the handshake's timeout.
+/// @return The connection; `conflict`, saying how to stop the daemon, for one of another schema; or a connection error.
+auto open_daemon(std::filesystem::path const& database, engine::client::connect_options const& connect)
+    -> std::expected<engine::client::connection, engine::client::error>;
+
+/// Joins the daemon that serves a database, starting one when none does, with the same check of its schema.
+/// @param options The database, the daemon command and the rest; the schema to require is set here.
+/// @return The connection, or why there is none.
+auto start_daemon(engine::client::start_options options) -> std::expected<engine::client::connection, engine::client::error>;
 
 /// Asks for a typed approval: at the terminal, or as `set_approval_prompt` set.
 /// @param out Where the question is written.
