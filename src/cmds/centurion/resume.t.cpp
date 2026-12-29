@@ -25,6 +25,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace cap    = centurion::engine::capability;
 namespace engine = centurion::engine;
@@ -89,7 +95,7 @@ class world {
   std::string _resume_identity; ///< The identity the resume wrapper names, when not the database's own.
 
   void compose() {
-    _options = centurion::host::runtime_options(database(), _registry, _agent);
+    _options = ungated(centurion::host::runtime_options(database(), _registry, _agent));
     REQUIRE(centurion::host::resume::install(
                 _options, {.engine_database_ = database(),
                            .store_file_      = centurion::store::environment_location(database()),

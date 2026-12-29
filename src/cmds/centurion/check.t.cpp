@@ -20,6 +20,12 @@ import centurion.process.install;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -73,7 +79,7 @@ public:
     REQUIRE(extensions.has_value());
     REQUIRE(centurion::host::add_store_activity(**extensions).has_value());
     REQUIRE(centurion::host::add_store_read_activity(**extensions).has_value());
-    _options = centurion::host::runtime_options(_root / "centurion.db", *extensions);
+    _options = ungated(centurion::host::runtime_options(_root / "centurion.db", *extensions));
     if (with_install) {
       // The run's `HOME` is made beside the place a run's worktree would be.
       auto installed =
@@ -334,7 +340,7 @@ auto compose(engine::async::executor& executor, fs::path const& database,
   REQUIRE(centurion::host::add_agent_activity(*out.registry_).has_value());
   REQUIRE(centurion::host::add_store_activity(*out.registry_).has_value());
   REQUIRE(centurion::host::add_store_read_activity(*out.registry_).has_value());
-  out.options_   = centurion::host::runtime_options(database, out.registry_, agent);
+  out.options_   = ungated(centurion::host::runtime_options(database, out.registry_, agent));
   auto installed = centurion::process::install(*out.registry_, out.options_,
                                                {.worktree_for_root_run_ = centurion::host::worktree_resolver(agent)});
   REQUIRE(installed.has_value());

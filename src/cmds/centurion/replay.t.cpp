@@ -26,6 +26,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 namespace app    = centurion::cmd::centurion;
 namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
@@ -207,11 +213,13 @@ public:
     settings.worktrees_root_ = _directory / "state/worktrees";
     settings.evidence_root_  = _directory / "state/evidence";
     settings.environment_    = {{"FAKE_CLAUDE_LOG", log.string()}, {"FAKE_CODEX_LOG", (_directory / "codex.log").string()}};
-    _options = recordings ? centurion::host::replay_runtime_options(database(), _registry, std::move(recordings), settings)
-                          : centurion::host::runtime_options(database(), _registry, settings, {},
-                                                             api.empty() ? centurion::capabilities::anthropic_turn::settings{}
-                                                                         : centurion::capabilities::anthropic_turn::settings{
-                                                                               .api_key_ = "sk-ant-test-0000", .base_url_ = api});
+    _options =
+        recordings
+            ? ungated(centurion::host::replay_runtime_options(database(), _registry, std::move(recordings), settings))
+            : ungated(centurion::host::runtime_options(database(), _registry, settings, {},
+                                                       api.empty() ? centurion::capabilities::anthropic_turn::settings{}
+                                                                   : centurion::capabilities::anthropic_turn::settings{
+                                                                         .api_key_ = "sk-ant-test-0000", .base_url_ = api}));
     install(repository);
   }
 

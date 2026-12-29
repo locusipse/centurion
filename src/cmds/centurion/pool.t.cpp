@@ -102,9 +102,7 @@ public:
     _home = std::make_unique<variable>("CENTURION_HOME", (_root / "h").string());
     fs::create_directories(_root / "h" / "data");
     fs::create_directories(_root / "work");
-    if (heavy != 0) {
-      spill(_root / "h" / "config.toml", std::format("[pools]\nheavy = {}\n", heavy));
-    }
+    configure(heavy != 0 ? std::format("[pools]\nheavy = {}\n", heavy) : std::string{});
     spill(work() / "step.sh", "echo \"$1 start\" >> log\nshift_tag=$1; shift\n\"$@\"\nstatus=$?\necho \"$shift_tag end\" >> log\n"
                               "exit $status\n");
     spill(work() / "hold.sh", "while [ ! -e \"$1\" ]; do sleep 0.05; done\n");
@@ -211,7 +209,14 @@ public:
     auto const folder = _root / "folder";
     write_step_bundle(folder / "pooled");
     spill(folder / "workflows.json", R"({"schema_version":1,"prefix":"acme"})");
-    spill(_root / "h" / "config.toml", std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string()));
+    configure(std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string()));
+  }
+
+  // The steps of these runs work in `work` and start the shell, which are listed so that no start waits for a person.
+  auto configure(std::string_view settings) const -> void {
+    spill(_root / "h" / "config.toml",
+          std::format("[grant_folder.\"work\"]\npath = \"{}\"\n[grant_program.\"sh\"]\npath = \"{}\"\n{}", work().string(),
+                      fs::canonical("/bin/sh").string(), settings));
   }
 
   auto write_step_bundle(fs::path const& bundle) const -> void {
@@ -478,7 +483,7 @@ TEST_CASE("a workflow installed from a workflow folder keeps its manifest's pool
 
 TEST_CASE("a pool run inside a pool run of another pool still uses the slots its outer holder has", "[pool][e2e]") {
   auto const at = home{};
-  spill(at.root() / "h" / "config.toml", "[pools]\ngpu = 1\n");
+  at.configure("[pools]\ngpu = 1\n");
   auto const out = at.spawn({"pool", "run", "--", CENTURION_BIN, "pool", "run", "--pool", "gpu", "--", CENTURION_BIN, "pool",
                              "run", "--", "echo", "inner"});
   CHECK(finish(out.child_) == 0);

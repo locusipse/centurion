@@ -34,6 +34,12 @@ import centurion.store;
 
 namespace {
 
+// These tests are about something else, so no start is held for the list of folders and programs.
+auto ungated(centurion::engine::runtime::runtime_options options) -> centurion::engine::runtime::runtime_options {
+  options.start_check_ = {};
+  return options;
+}
+
 // The command surface a tree declares, one line for each command path, positional and option, in the format of
 // command-surface.txt.
 template <auto& Tree> auto surface_of_tree() -> std::vector<std::string> {
@@ -313,7 +319,7 @@ struct colours_bench {
     auto extensions = centurion::host::make_extensions(executor_);
     REQUIRE(extensions.has_value());
     register_colours(**extensions, executor_, fixture_);
-    base_                = centurion::host::runtime_options(space_.path_ / "centurion.db", std::move(*extensions));
+    base_                = ungated(centurion::host::runtime_options(space_.path_ / "centurion.db", std::move(*extensions)));
     auto const bundles   = std::filesystem::path{CENTURION_TEST_BUNDLES} / "colours";
     auto const installed = cli({"bundle", "install", bundles.string()});
     INFO(installed.out_ << installed.err_);
@@ -359,7 +365,7 @@ auto owned_child(engine::store::workflow_repository const& store, std::string_vi
 TEST_CASE("centurion runs a bundle that calls a Centurion activity", "[centurion][commands]") {
   auto const space    = scratch{};
   auto       host     = echo_host{};
-  auto const base     = centurion::host::runtime_options(space.path_ / "unused.db", host.registry_);
+  auto const base     = ungated(centurion::host::runtime_options(space.path_ / "unused.db", host.registry_));
   auto const database = (space.path_ / "centurion.db").string();
 
   auto const installed = run_app(base, {"--database", database, "bundle", "install", CENTURION_TEST_BUNDLES});
@@ -375,7 +381,7 @@ TEST_CASE("centurion runs a bundle that calls a Centurion activity", "[centurion
 TEST_CASE("centurion runs a script that calls a Centurion activity", "[centurion][commands]") {
   auto const space  = scratch{};
   auto       host   = echo_host{};
-  auto const base   = centurion::host::runtime_options(space.path_ / "unused.db", host.registry_);
+  auto const base   = ungated(centurion::host::runtime_options(space.path_ / "unused.db", host.registry_));
   auto const script = std::filesystem::path(CENTURION_TEST_BUNDLES) / "echo" / "main.lua";
   auto const ran =
       run_app(base, {"--database", (space.path_ / "centurion.db").string(), "script", "run", script.string(), "--engine-version",
@@ -477,7 +483,7 @@ TEST_CASE("the terminal CLI lists and attaches to the local socket read-only", "
   REQUIRE(session->publish({80, 24, "visible terminal frame"}));
   auto endpoint = centurion::capabilities::live_terminal_socket::server::start(path, registry, "owner");
   REQUIRE(endpoint);
-  auto const base = centurion::host::runtime_options(":memory:", nullptr);
+  auto const base = ungated(centurion::host::runtime_options(":memory:", nullptr));
   auto const list = run_app(base, {"terminal", "list", path.string()});
   REQUIRE(list.code_ == 0);
   CHECK(list.out_.contains("attempt"));
@@ -526,7 +532,7 @@ TEST_CASE("the terminal CLI discovers two private runtimes and attaches by sessi
   REQUIRE(first_host);
   REQUIRE(second_host);
 
-  auto const base   = centurion::host::runtime_options(":memory:", nullptr);
+  auto const base   = ungated(centurion::host::runtime_options(":memory:", nullptr));
   auto       listed = run_app(base, {"--json", "terminal", "list", root.path_.string()});
   REQUIRE(listed.code_ == 0);
   auto parsed = engine::json::document::parse(listed.out_);
@@ -562,7 +568,7 @@ TEST_CASE("Colours refuses an unattested guest before creating evidence", "[cent
   auto const directory = scratch{};
   auto const socket    = directory.path_ / "missing.sock";
   auto const evidence  = directory.path_ / "evidence";
-  auto const result    = run_app(centurion::host::runtime_options(":memory:", nullptr),
+  auto const result    = run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)),
                                  {"colours", "claude-print", socket.string(), std::string(64, 'a'), evidence.string()});
   CHECK(result.code_ == 1);
   CHECK(result.err_.contains("could not be verified"));
@@ -594,7 +600,7 @@ TEST_CASE("run watch needs a daemon and never opens the database directly") {
 TEST_CASE("Colours inspection requires retained history before opening a socket", "[centurion][colours]") {
   auto const directory = scratch{};
   auto const result =
-      run_app(centurion::host::runtime_options(":memory:", nullptr), {"colours", "inspect", directory.path_.string()});
+      run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)), {"colours", "inspect", directory.path_.string()});
   CHECK(result.code_ == 1);
   CHECK(result.err_.contains("existing run.db"));
   CHECK_FALSE(std::filesystem::exists(directory.path_ / "run.db"));
@@ -749,7 +755,7 @@ return workflow.complete(json.encode(tasks))
 #ifdef CENTURION_IMPULSOR_SESSION
   if (launch != launch_case::replay) {
     auto const result = run_app(
-        centurion::host::runtime_options(":memory:", nullptr),
+        ungated(centurion::host::runtime_options(":memory:", nullptr)),
         {"colours", "run-reviewed", candidate_path.string(), (directory.path_ / "absent.sock").string(), std::string(64, 'a'),
          evidence.string(), "--parallel-count-guest", std::string(64, 'b'), "--parallel-green-guest", std::string(64, 'c'),
          "--sha256", engine::crypto::sha256_hex(*approved), "--estimated-cost-cents",
@@ -790,7 +796,7 @@ return workflow.complete(json.encode(tasks))
     return;
   }
 #endif
-  auto const result = run_app(centurion::host::runtime_options(":memory:", nullptr),
+  auto const result = run_app(ungated(centurion::host::runtime_options(":memory:", nullptr)),
                               {"colours", "preflight", candidate_path.string(), evidence.string(), "--sha256",
                                engine::crypto::sha256_hex(*approved), "--profile", std::string{profile}});
   INFO(result.err_);
@@ -931,7 +937,7 @@ struct agent_bench {
     REQUIRE(centurion::host::add_store_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_read_activity(*registry_).has_value());
     REQUIRE(centurion::host::add_store_document_activity(*registry_).has_value());
-    base_ = centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings());
+    base_ = ungated(centurion::host::runtime_options(space_.path_ / "centurion.db", registry_, settings()));
   }
 
   auto settings() const -> centurion::capabilities::agent_run::options {
@@ -3203,7 +3209,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   auto bench = agent_bench{};
   auto space = short_scratch{};
   // The database moves to a short path for the socket: the store moves with it, so the daemon and the commands name one file.
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_gate_test(bench);
 
   auto const& database = bench.base_.database_.path_;
@@ -3232,7 +3238,7 @@ TEST_CASE("gate list, approve and watch go through a daemon that serves the data
   REQUIRE(centurion::host::add_store_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(bench.base_.database_.path_, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", bench.base_.database_.path_});
     return run_app(client_base, std::move(words));
@@ -3377,7 +3383,7 @@ TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench  = agent_bench{};
   auto space  = short_scratch{};
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_vendors_test(bench);
   auto const& database = bench.base_.database_.path_;
   {
@@ -3398,7 +3404,7 @@ TEST_CASE("run watch prints the vendor of each agent call", "[centurion][agent][
   auto made    = centurion::host::make_extensions(clients);
   REQUIRE(made.has_value());
   REQUIRE(centurion::host::add_agent_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(database, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", database});
     return run_app(client_base, std::move(words));
@@ -3428,7 +3434,7 @@ TEST_CASE("known gap: --daemon never interaction answer still answers in-process
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench  = agent_bench{};
   auto space  = short_scratch{};
-  bench.base_ = centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings());
+  bench.base_ = ungated(centurion::host::runtime_options(space.path_ / "c.db", bench.registry_, bench.settings()));
   install_gate_test(bench);
   auto const& database = bench.base_.database_.path_;
   {
@@ -3453,7 +3459,7 @@ TEST_CASE("known gap: --daemon never interaction answer still answers in-process
   REQUIRE(centurion::host::add_store_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_read_activity(**made).has_value());
   REQUIRE(centurion::host::add_store_document_activity(**made).has_value());
-  auto const client_base = centurion::host::runtime_options(database, *made, bench.settings());
+  auto const client_base = ungated(centurion::host::runtime_options(database, *made, bench.settings()));
   auto const cli         = [&](std::vector<std::string> words) {
     words.insert(words.begin(), {"--database", database});
     return run_app(client_base, std::move(words));
@@ -4063,7 +4069,7 @@ TEST_CASE("the database main resolves before parsing is the one the parser gives
     }
     CAPTURE(row.words_, row.environment_.value_or("<unset>"), expected, row.config_);
     auto const environment = environment_variable{"CENTURION_DATABASE", row.environment_};
-    auto       base        = centurion::host::runtime_options(":memory:", nullptr);
+    auto       base        = ungated(centurion::host::runtime_options(":memory:", nullptr));
 
     // The global is accepted before the command word and after it; run both placements of the row's words.
     for (auto const after : {false, true}) {

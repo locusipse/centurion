@@ -269,6 +269,7 @@ positional gate answer <target>
 positional gate approve <target>
 positional gate list <run>
 positional gate reject <target>
+positional grant remove <label>
 positional interaction answer <answer>
 positional interaction answer <interaction>
 positional plan show <run>
