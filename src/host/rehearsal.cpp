@@ -1,0 +1,1144 @@
+/// @file
+/// @brief Implements the rehearsal.
+module;
+
+module centurion.host.rehearsal;
+
+import std;
+import centurion.engine.activity;
+import centurion.engine.async;
+import centurion.engine.crypto;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
+
+namespace centurion::host::rehearsal {
+
+namespace {
+
+namespace fs     = std::filesystem;
+namespace json   = engine::json;
+namespace rt     = engine::runtime;
+namespace st     = engine::store;
+namespace ext    = engine::extension;
+namespace crypto = engine::crypto;
+
+constexpr auto manifest_file = std::string_view{"bundle.json"};
+constexpr auto principal     = std::string_view{"rehearsal"};
+// The passes one case may take before it is called stuck: far more than the 64 children and 2^20 attempts a real tree
+// reaches in the workflows there are, and a bound on a script that loops for ever.
+constexpr auto max_passes = 20000;
+
+auto read_text(fs::path const& file) -> std::optional<std::string> {
+  auto status = std::error_code{};
+  if (!fs::is_regular_file(file, status)) {
+    return std::nullopt;
+  }
+  auto in = std::ifstream{file, std::ios::binary};
+  if (!in) {
+    return std::nullopt;
+  }
+  return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+auto json_string(std::string_view text) -> std::string {
+  auto out = json::writer{};
+  out.value(text);
+  return out.finish().value_or(R"("")");
+}
+
+auto text_at(json::value const& element, std::string_view key) -> std::optional<std::string> {
+  auto const member = element.at_key(key);
+  if (!member) {
+    return std::nullopt;
+  }
+  auto const text = member->get<std::string_view>();
+  if (!text) {
+    return std::nullopt;
+  }
+  return std::string{*text};
+}
+
+auto minified(json::value const& element) -> std::string {
+  return json::minify(element).value_or("null");
+}
+
+// ---------------------------------------------------------------------------
+// the script
+
+// What one activity call is answered with: a result laid over the default, or a failure.
+struct answer {
+  std::optional<std::string> result_;
+  std::optional<std::string> fail_code_;
+  std::string                fail_message_;
+};
+
+struct scripted_case {
+  std::string                                                  name_;
+  std::optional<std::string>                                   input_;
+  std::string                                                  ends_{"completed"};
+  std::map<std::string, std::vector<answer>, std::less<>>      answers_;
+  std::map<std::string, std::vector<std::string>, std::less<>> gates_;
+};
+
+auto parse_answer(json::value const& element, std::string_view where) -> std::expected<answer, std::string> {
+  auto const members = element.get_object();
+  auto       out     = answer{};
+  auto const shape   = std::format(R"({}: an answer is {{"result": {{...}}}} or {{"fail": {{"code", "message"}}}})", where);
+  if (!members || members->size() != 1) {
+    return std::unexpected(shape);
+  }
+  for (auto const [key, value] : *members) {
+    if (key == "result") {
+      out.result_ = minified(value);
+    } else if (key == "fail" && text_at(value, "code")) {
+      out.fail_code_    = text_at(value, "code");
+      out.fail_message_ = text_at(value, "message").value_or("scripted failure");
+    } else {
+      return std::unexpected(shape);
+    }
+  }
+  return out;
+}
+
+auto parse_case(json::value const& element, std::size_t index) -> std::expected<scripted_case, std::string> {
+  auto out     = scripted_case{};
+  auto where   = std::format("cases[{}]", index);
+  auto members = element.get_object();
+  auto broken  = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", where, why)); };
+  if (!members) {
+    return broken("a case is an object");
+  }
+  for (auto const [key, value] : *members) {
+    if (key == "name") {
+      out.name_ = value.get<std::string>().value_or("");
+    } else if (key == "input") {
+      if (value.type() != json::value_type::object) {
+        return broken("input must be an object");
+      }
+      out.input_ = minified(value);
+    } else if (key == "ends") {
+      out.ends_ = value.get<std::string>().value_or("");
+      if (out.ends_ != "completed" && out.ends_ != "failed") {
+        return broken("ends is \"completed\" or \"failed\"");
+      }
+    } else if (key == "answers" || key == "gates") {
+      auto const entries = value.get_object();
+      if (!entries) {
+        return broken(std::format("{} must be an object", key));
+      }
+      for (auto const [name, given] : *entries) {
+        // One answer, or a list of them for the successive calls; the last one repeats.
+        auto list = std::vector<json::value>{};
+        if (auto const array = given.get_array()) {
+          for (auto const each : *array) {
+            list.push_back(each);
+          }
+        } else {
+          list.push_back(given);
+        }
+        if (list.empty()) {
+          return broken(std::format("{}.{} is an empty list", key, name));
+        }
+        for (auto const& each : list) {
+          if (key == "gates") {
+            auto const text = each.get<std::string>();
+            if (!text) {
+              return broken(std::format("gates.{} is an answer as a string, or a list of them", name));
+            }
+            out.gates_[std::string{name}].push_back(*text);
+          } else {
+            auto parsed = parse_answer(each, std::format("{}.answers.{}", where, name));
+            if (!parsed) {
+              return std::unexpected(std::move(parsed.error()));
+            }
+            out.answers_[std::string{name}].push_back(std::move(*parsed));
+          }
+        }
+      }
+    } else {
+      return broken(std::format("unknown key '{}'", key));
+    }
+  }
+  if (out.name_.empty()) {
+    return broken("a case has a name");
+  }
+  return out;
+}
+
+auto parse_script(std::string_view text) -> std::expected<std::vector<scripted_case>, std::string> {
+  auto const document = json::document::parse(text);
+  auto const shape    = std::string{R"(rehearsal.json is {"schema_version":1,"cases":[...]})"};
+  if (!document) {
+    return std::unexpected(shape);
+  }
+  auto const root    = document->root();
+  auto const list    = root.at_key("cases").and_then([](json::value v) { return v.get_array(); });
+  auto const whole   = root.get_object();
+  auto const version = root.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); }).value_or(0);
+  if (!list || !whole || whole->size() != 2 || version != 1) {
+    return std::unexpected(shape);
+  }
+  auto cases = std::vector<scripted_case>{};
+  for (auto const element : *list) {
+    auto parsed = parse_case(element, cases.size());
+    if (!parsed) {
+      return std::unexpected(std::format("rehearsal.json: {}", parsed.error()));
+    }
+    cases.push_back(std::move(*parsed));
+  }
+  if (cases.empty()) {
+    return std::unexpected("rehearsal.json has no case");
+  }
+  return cases;
+}
+
+// `*` matches any run of characters.
+auto matches(std::string_view pattern, std::string_view key) -> bool {
+  auto const star = pattern.find('*');
+  if (star == std::string_view::npos) {
+    return pattern == key;
+  }
+  if (!key.starts_with(pattern.substr(0, star))) {
+    return false;
+  }
+  for (auto rest = star; rest <= key.size(); ++rest) {
+    if (matches(pattern.substr(star + 1), key.substr(rest))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The exact key first, else the longest pattern that matches.
+template <typename Map> auto find_for(Map const& map, std::string_view key) -> typename Map::const_iterator {
+  auto best = map.find(key);
+  if (best != map.end()) {
+    return best;
+  }
+  for (auto at = map.begin(); at != map.end(); ++at) {
+    if (matches(at->first, key) && (best == map.end() || at->first.size() > best->first.size())) {
+      best = at;
+    }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// default answers
+
+// The simplest value a JSON schema admits, as far as its structural keywords say.
+void instance(json::writer& out, json::value const& schema) {
+  if (auto const constant = schema.at_key("const")) {
+    out.value(*constant);
+    return;
+  }
+  if (auto const values = schema.at_key("enum").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const first : *values) {
+      out.value(first);
+      return;
+    }
+  }
+  for (auto const key : {"anyOf", "oneOf"}) {
+    if (auto const options = schema.at_key(key).and_then([](json::value v) { return v.get_array(); })) {
+      for (auto const first : *options) {
+        instance(out, first);
+        return;
+      }
+    }
+  }
+  auto type = text_at(schema, "type").value_or("");
+  if (auto const types = schema.at_key("type").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *types) {
+      auto const name = std::string{each.get<std::string_view>().value_or("")};
+      if (type.empty() || type == "null") {
+        type = name;
+      }
+    }
+  }
+  if (type == "object" || schema.at_key("properties")) {
+    out.begin_object();
+    if (auto const properties = schema.at_key("properties").and_then([](json::value v) { return v.get_object(); })) {
+      for (auto const [name, each] : *properties) {
+        out.key(name);
+        instance(out, each);
+      }
+    }
+    out.end_object();
+  } else if (type == "array") {
+    out.begin_array();
+    auto const least = schema.at_key("minItems").and_then([](json::value v) { return v.get<std::int64_t>(); });
+    if (auto const items = schema.at_key("items")) {
+      for (auto index = std::int64_t{0}; index < std::min(least.value_or(0), std::int64_t{16}); ++index) {
+        instance(out, *items);
+      }
+    }
+    out.end_array();
+  } else if (type == "string") {
+    auto const least = schema.at_key("minLength").and_then([](json::value v) { return v.get<std::int64_t>(); });
+    out.value(std::string(static_cast<std::size_t>(std::clamp(least.value_or(0), std::int64_t{0}, std::int64_t{256})), 'x'));
+  } else if (type == "integer" || type == "number") {
+    if (auto const least = schema.at_key("minimum")) {
+      out.value(*least);
+    } else {
+      out.value(std::int64_t{0});
+    }
+  } else if (type == "boolean") {
+    out.value(true);
+  } else {
+    out.null();
+  }
+}
+
+// The value of one field of an input contract's type.
+void field_value(json::writer& out, json::value const& declared) {
+  if (auto const fields = declared.at_key("fields")) {
+    out.begin_object();
+    if (auto const required = fields->at_key("required").and_then([](json::value v) { return v.get_object(); })) {
+      for (auto const [name, each] : *required) {
+        out.key(name);
+        field_value(out, each);
+      }
+    }
+    out.end_object();
+    return;
+  }
+  auto const type = declared.get<std::string_view>().value_or("");
+  if (type == "string") {
+    out.value(std::string_view{"x"});
+  } else if (type == "number") {
+    out.value(std::int64_t{1});
+  } else if (type == "boolean") {
+    out.value(true);
+  } else if (type == "array") {
+    out.begin_array().end_array();
+  } else if (type == "null") {
+    out.null();
+  } else {
+    out.begin_object().end_object();
+  }
+}
+
+auto default_input(std::string_view contract) -> std::string {
+  auto const document = json::document::parse(contract);
+  auto       out      = json::writer{};
+  out.begin_object();
+  if (document) {
+    if (auto const required = document->root().at_key("required").and_then([](json::value v) { return v.get_object(); })) {
+      for (auto const [name, declared] : *required) {
+        out.key(name);
+        field_value(out, declared);
+      }
+    }
+  }
+  out.end_object();
+  return out.finish().value_or("{}");
+}
+
+void empty_stream(json::writer& out, std::string_view name) {
+  out.key(name).begin_object();
+  out.key("text").value(std::string_view{}).key("truncated").value(false).key("lossy").value(false);
+  out.key("bytes").value(std::int64_t{0}).end_object();
+}
+
+auto default_result(std::string_view type, std::string_view input) -> std::string {
+  auto const document = json::document::parse(input);
+  auto const given    = [&](std::string_view key) -> std::optional<json::value> {
+    if (!document) {
+      return std::nullopt;
+    }
+    if (auto const member = document->root().at_key(key)) {
+      return *member;
+    }
+    return std::nullopt;
+  };
+  auto const commit = std::string(40, '0');
+  auto       out    = json::writer{};
+  out.begin_object();
+  if (type.starts_with("centurion.check@")) {
+    out.key("name").null().key("passed").value(true).key("exit_status").value(std::int64_t{0}).key("signal").null();
+    out.key("timed_out").value(false);
+    empty_stream(out, "stdout");
+    empty_stream(out, "stderr");
+  } else if (type.starts_with("centurion.commit@")) {
+    out.key("step_key").value(given("step_key") ? given("step_key")->get<std::string_view>().value_or("") : "");
+    out.key("commit").value(commit).key("branch").null().key("created").value(true);
+  } else if (type.starts_with("centurion.agent@")) {
+    out.key("outcome").value("completed").key("answer").value(std::string_view{}).key("cost_usd").value(std::int64_t{0});
+    out.key("vendor").value(given("vendor") ? given("vendor")->get<std::string_view>().value_or("claude") : "claude");
+    if (auto const schema = given("schema")) {
+      out.key("structured");
+      instance(out, *schema);
+    }
+  } else if (type.starts_with("centurion.turn@")) {
+    out.key("outcome").value("completed").key("stop_reason").value("end_turn");
+    out.key("content").begin_array().begin_object().key("type").value("text").key("text").value(std::string_view{});
+    out.end_object().end_array().key("model_calls").begin_array().end_array();
+    if (auto const schema = given("response_schema")) {
+      out.key("structured");
+      instance(out, *schema);
+    }
+  } else if (type.starts_with("centurion.publish-prepare@")) {
+    out.key("publication_id").value(std::string(64, '0')).key("block").value(std::string_view{}).key("head").value(commit);
+  } else if (type.starts_with("centurion.publish@")) {
+    out.key("publication_id").value(std::string(64, '0')).key("pr_number").value(std::int64_t{1}).key("head").value(commit);
+    out.key("node_id").value("x").key("url").value("x").key("branch").value("x").key("outcome").value("opened");
+  } else if (type.starts_with("centurion.workspace@")) {
+    out.key("files").begin_array().end_array();
+  } else if (type.starts_with("centurion.store-read@")) {
+    out.key("items").begin_array().end_array();
+  }
+  out.end_object();
+  return out.finish().value_or("{}");
+}
+
+// @p over laid on @p base: an object member by member, anything else replaced.
+void merged(json::writer& out, std::optional<json::value> base, json::value const& over) {
+  auto const above = over.get_object();
+  if (!base || !base->get_object() || !above) {
+    out.value(over);
+    return;
+  }
+  out.begin_object();
+  for (auto const [key, value] : *base->get_object()) {
+    if (!over.at_key(key)) {
+      out.key(key).value(value);
+    }
+  }
+  for (auto const [key, value] : *above) {
+    out.key(key);
+    auto const below = base->at_key(key);
+    merged(out, below ? std::optional<json::value>{*below} : std::nullopt, value);
+  }
+  out.end_object();
+}
+
+auto overlay(std::string_view base, std::string_view over) -> std::string {
+  auto const under = json::document::parse(base);
+  auto const above = json::document::parse(over);
+  if (!under || !above) {
+    return std::string{over};
+  }
+  auto out = json::writer{};
+  merged(out, under->root(), above->root());
+  return out.finish().value_or(std::string{over});
+}
+
+// ---------------------------------------------------------------------------
+// the stand-ins
+
+struct asked_gate {
+  std::string              name_;
+  std::vector<std::string> answers_;
+};
+
+// What the stand-ins of one case share. They run one at a time on the rehearsal's one thread, while the calling thread
+// waits in a pass; it reads and writes this only between passes, when nothing is in flight.
+struct stage {
+  scripted_case const*                                       case_{};
+  std::map<std::string, std::size_t, std::less<>>            used_;
+  std::map<std::pair<std::string, std::string>, asked_gate>  gates_;   // by run and key
+  std::map<std::pair<std::string, std::string>, std::string> rows_;    // the stored answer of a question
+  std::map<std::string, std::string, std::less<>>            records_; // a gate's name, by run and key
+
+  auto next(std::string_view family, std::string const& pattern, std::size_t count) -> std::size_t {
+    auto& used = used_[std::format("{}\n{}", family, pattern)];
+    return std::min(used++, count - 1);
+  }
+};
+
+class stand_in final : public ext::activity_handler {
+  std::shared_ptr<stage> _stage;
+
+public:
+  explicit stand_in(std::shared_ptr<stage> shared) : _stage(std::move(shared)) {
+  }
+
+  auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
+      -> engine::async::task<engine::activity::execution_result> override {
+    co_return answer_of(context.claim_.activity_);
+  }
+
+private:
+  auto answer_of(st::activity const& activity) -> engine::activity::execution_result {
+    auto&      shared   = *_stage;
+    auto const document = json::document::parse(activity.input_json_);
+    auto       result   = default_result(activity.activity_type_, activity.input_json_);
+    // The library records a gate before it asks it, and reads a question's answer back from the record.
+    if (document && activity.activity_type_.starts_with("centurion.store@") && text_at(document->root(), "record") == "gate") {
+      auto asked = asked_gate{};
+      if (auto const value = document->root().at_key("value")) {
+        asked.name_ = text_at(*value, "name").value_or("");
+        if (auto const list = value->at_key("answers").and_then([](json::value v) { return v.get_array(); })) {
+          for (auto const each : *list) {
+            asked.answers_.emplace_back(each.get<std::string_view>().value_or(""));
+          }
+        }
+      }
+      shared.gates_[{activity.run_id_, text_at(document->root(), "key").value_or("")}] = std::move(asked);
+    }
+    if (document && activity.activity_type_.starts_with("centurion.store-read@") &&
+        text_at(document->root(), "record") == "gate_answer") {
+      for (auto const& [at, row] : shared.rows_) {
+        if (at.first == activity.run_id_ && activity.command_key_ == at.second + ".answer") {
+          result = row;
+        }
+      }
+    }
+    if (shared.case_ != nullptr) {
+      auto const at = find_for(shared.case_->answers_, activity.command_key_);
+      if (at != shared.case_->answers_.end()) {
+        auto const& scripted = at->second[shared.next("answers", at->first, at->second.size())];
+        if (scripted.fail_code_) {
+          auto out = json::writer{};
+          out.begin_object().key("code").value(*scripted.fail_code_).key("message").value(scripted.fail_message_);
+          out.key("retryable").value(false).end_object();
+          return {.status_        = engine::activity::execution_status::failed,
+                  .result_json_   = std::nullopt,
+                  .error_class_   = *scripted.fail_code_,
+                  .error_message_ = scripted.fail_message_,
+                  .error_json_    = out.finish().value_or("{}"),
+                  .retry_after_   = std::nullopt};
+        }
+        result = overlay(result, *scripted.result_);
+      }
+    }
+    return {.status_        = engine::activity::execution_status::succeeded,
+            .result_json_   = std::move(result),
+            .error_class_   = {},
+            .error_message_ = {},
+            .error_json_    = std::nullopt,
+            .retry_after_   = std::nullopt};
+  }
+};
+
+auto capability_names(std::string_view list) -> std::vector<std::string> {
+  auto names = std::vector<std::string>{};
+  if (auto const document = json::document::parse(list)) {
+    if (auto const array = document->root().get_array()) {
+      for (auto const each : *array) {
+        names.emplace_back(each.get<std::string_view>().value_or(""));
+      }
+    }
+  }
+  return names;
+}
+
+auto stand_ins(served const& host, std::shared_ptr<stage> const& shared, engine::async::executor& on)
+    -> std::expected<std::shared_ptr<ext::registry>, std::string> {
+  auto registry = std::make_shared<ext::registry>();
+  for (auto const& each : host.activities_) {
+    auto const descriptor = ext::activity_descriptor{.namespace_             = each.namespace_,
+                                                     .name_                  = each.name_,
+                                                     .contract_version_      = each.version_,
+                                                     .input_schema_digest_   = each.input_schema_digest_,
+                                                     .result_schema_digest_  = each.result_schema_digest_,
+                                                     .result_nullable_       = true,
+                                                     .effect_                = st::activity_effect::pure,
+                                                     .required_capabilities_ = capability_names(each.required_capabilities_json_),
+                                                     .max_concurrent_attempts_ = 1024};
+    if (auto registered = registry->register_extension(
+            descriptor, [shared] { return std::make_unique<stand_in>(shared); }, on);
+        !registered) {
+      return std::unexpected(std::string{registered.error().message()});
+    }
+    if (auto authorized = registry->authorize(descriptor.qualified_name(), descriptor.required_capabilities_); !authorized) {
+      return std::unexpected(std::string{authorized.error().message()});
+    }
+  }
+  return registry;
+}
+
+// ---------------------------------------------------------------------------
+// the bundles
+
+struct candidate {
+  fs::path      directory_;
+  std::string   manifest_; // as written
+  std::string   name_;     // as it is installed: with its folder's prefix, when the folder declares one
+  std::uint64_t version_{};
+};
+
+// The prefix the folder that holds @p directory declares, if it declares one.
+auto prefix_of(fs::path const& directory) -> std::optional<std::string> {
+  auto const text = read_text(directory.parent_path() / "workflows.json");
+  if (!text) {
+    return std::nullopt;
+  }
+  auto const document = json::document::parse(*text);
+  if (!document) {
+    return std::nullopt;
+  }
+  return text_at(document->root(), "prefix");
+}
+
+auto read_candidate(fs::path const& directory) -> std::expected<candidate, std::string> {
+  auto const file = directory / manifest_file;
+  auto const text = read_text(file);
+  if (!text) {
+    return std::unexpected(std::format("{} cannot be read", file.string()));
+  }
+  auto const document = json::document::parse(*text);
+  if (!document) {
+    return std::unexpected(std::format("{} is not JSON", file.string()));
+  }
+  auto const name    = text_at(document->root(), "name");
+  auto const version = document->root().at_key("version").and_then([](json::value v) { return v.get<std::uint64_t>(); });
+  if (!name || !version) {
+    return std::unexpected(std::format("{} names no name and version", file.string()));
+  }
+  auto const prefix = prefix_of(directory);
+  return candidate{.directory_ = directory,
+                   .manifest_  = *text,
+                   .name_      = prefix ? std::format("{}/{}", *prefix, *name) : *name,
+                   .version_   = *version};
+}
+
+auto bundle_directories(fs::path const& directory) -> std::vector<fs::path> {
+  auto status = std::error_code{};
+  if (fs::exists(directory / manifest_file, status)) {
+    return {directory};
+  }
+  auto found = std::vector<fs::path>{};
+  for (auto walk = fs::directory_iterator{directory, status}; !status && walk != fs::directory_iterator{};
+       walk.increment(status)) {
+    auto ignored = std::error_code{};
+    if (walk->is_directory(ignored) && fs::exists(walk->path() / manifest_file, ignored)) {
+      found.push_back(walk->path());
+    }
+  }
+  std::ranges::sort(found);
+  return found;
+}
+
+// The manifest a bundle is rehearsed under: the current form whatever form it is written in, naming every bundle there is
+// as a child, so that the engine refuses none and the listed ones can be compared with those taken.
+auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> children) -> std::string {
+  auto const document = json::document::parse(bundle.manifest_);
+  auto const root     = document->root();
+  auto       out      = json::writer{};
+  auto const copy     = [&](std::string_view key, std::string_view from, std::string_view fallback,
+                            json::value_type type = json::value_type::object) {
+    out.key(key);
+    if (auto const member = root.at_key(from); member && member->type() == type) {
+      out.value(*member);
+    } else if (auto const written = json::document::parse(fallback)) {
+      out.value(written->root());
+    }
+  };
+  out.begin_object().key("schema_version").value(std::int64_t{2}).key("name").value(bundle.name_);
+  out.key("version").value(bundle.version_);
+  for (auto const key : {"entry", "lua_version", "engine_version"}) {
+    out.key(key).value(text_at(root, key).value_or(""));
+  }
+  copy("input_contract", "input_contract", "{}");
+  copy("output_contract", "output_contract", R"({"required":{}})");
+  copy("needs", root.at_key("needs") ? "needs" : "grants", "[]", json::value_type::array);
+  copy("pools", "pools", "{}");
+  copy("options", "options", "{}");
+  out.key("authorized_principals").begin_array().value(principal).end_array();
+  out.key("purpose").value("rehearsal").key("requires").begin_array().end_array();
+  out.key("steps").begin_array().end_array().key("gates").begin_array().end_array();
+  out.key("slots").begin_array().end_array();
+  out.key("effects").begin_object().key("writes").begin_array().end_array().key("never").begin_array().end_array();
+  out.end_object();
+  // A bare child name means the version the manifest lists, so where this one lists a name, only its versions of it are
+  // listed here; a name it does not list is listed at every version there is.
+  auto own = std::vector<std::string_view>{};
+  if (auto const list = root.at_key("children").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      own.push_back(each.get<std::string_view>().value_or(""));
+    }
+  }
+  auto const name_of = [](std::string_view reference) { return reference.substr(0, reference.rfind('@')); };
+  out.key("children").begin_array();
+  for (auto const& child : children) {
+    if (!std::ranges::contains(own, std::string_view{child}) &&
+        std::ranges::any_of(own, [&](std::string_view each) { return name_of(each) == name_of(child); })) {
+      continue;
+    }
+    out.value(child);
+  }
+  out.end_array().end_object();
+  return out.finish().value_or("{}");
+}
+
+auto install(rt::runtime& host, candidate const& bundle, std::span<std::string const> children)
+    -> std::expected<void, std::string> {
+  auto const failed = [&](std::string_view why) {
+    return std::unexpected(std::format("{}: {}", bundle.directory_.string(), why));
+  };
+  auto manifest = rt::parse_bundle_manifest(rehearsal_manifest(bundle, children));
+  if (!manifest) {
+    return failed(manifest.error().message());
+  }
+  auto       status   = std::error_code{};
+  auto const entry    = bundle.directory_ / manifest->entry_;
+  auto const relative = fs::canonical(entry, status).lexically_relative(fs::canonical(bundle.directory_, status));
+  auto const source   = read_text(entry);
+  if (status || !source || relative.empty() || *relative.begin() == "..") {
+    return failed(std::format("entry '{}' is not a file of the bundle", manifest->entry_));
+  }
+  manifest->source_                = *source;
+  manifest->source_sha256_         = crypto::sha256_hex(manifest->source_);
+  manifest->input_contract_sha256_ = crypto::sha256_hex(manifest->input_contract_json_);
+  if (rt::loads_modules(manifest->engine_version_)) {
+    auto modules = rt::read_lua_modules(bundle.directory_, entry);
+    if (!modules) {
+      return failed(modules.error().message());
+    }
+    manifest->modules_ = std::move(*modules);
+  }
+  auto const installed = rt::install_bundle(
+      host.bundles(), std::move(*manifest), [&host] { return host.new_identifier(); }, rt::utc_now(), host.lua_modules());
+  if (!installed) {
+    return failed(installed.error().message());
+  }
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// one case
+
+auto status_name(st::run_status status) -> std::string {
+  switch (status) {
+  case st::run_status::completed:
+    return "completed";
+  case st::run_status::failed:
+    return "failed";
+  case st::run_status::cancelled:
+    return "cancelled";
+  case st::run_status::nondeterministic:
+    return "nondeterministic";
+  default:
+    return "waiting";
+  }
+}
+
+// The answer a scripted word means to the gate that asked, as the engine is answered.
+auto gate_response(stage& shared, st::interaction const& pending) -> std::string {
+  auto const at       = shared.gates_.find({pending.run_id_, pending.command_key_});
+  auto const asked    = at == shared.gates_.end() ? asked_gate{.name_ = pending.command_key_, .answers_ = {}} : at->second;
+  auto const question = !asked.answers_.empty() && asked.answers_.front() == "answer";
+  auto       chosen   = std::optional<std::string>{};
+  if (shared.case_ != nullptr) {
+    auto const scripted = find_for(shared.case_->gates_, asked.name_);
+    if (scripted != shared.case_->gates_.end()) {
+      chosen = scripted->second[shared.next("gates", scripted->first, scripted->second.size())];
+    }
+  }
+  auto word = chosen.value_or(question && asked.answers_.size() > 1 ? asked.answers_[1] : question ? "yes" : "approve");
+  auto out  = json::writer{};
+  if (question) {
+    auto const free = asked.answers_.size() == 1;
+    out.begin_object().key("items").begin_array().begin_object();
+    out.key("key").value(pending.command_key_ + "/rehearsal").key("value").begin_object();
+    out.key("decision").value(free ? std::string{"answer"} : word).key("reason").value(free ? word : std::string{});
+    out.key("by").value(principal).key("interaction_id").value(pending.id_);
+    out.end_object().end_object().end_array().end_object();
+    shared.rows_[{pending.run_id_, pending.command_key_}] = out.finish().value_or("{}");
+    auto reply                                            = json::writer{};
+    reply.begin_object().key("decision").value("answer").key("interaction_id").value(pending.id_);
+    reply.key("answer_id").value("rehearsal").end_object();
+    return reply.finish().value_or("{}");
+  }
+  if (word == "revise") {
+    out.begin_object().key("decision").value("revise").key("batch").value(std::string(64, '0'));
+    out.end_object();
+    return out.finish().value_or("{}");
+  }
+  return word;
+}
+
+auto answer_pending(rt::runtime& host, stage& shared, st::interaction const& pending, st::timestamp now)
+    -> std::expected<void, std::string> {
+  auto const response = json_string(gate_response(shared, pending));
+  auto const digest   = crypto::sha256_hex(response);
+  auto const answered = host.interactions().answer(st::interaction_answer_request{
+      .lineage_ref_           = std::nullopt,
+      .interaction_id_        = pending.id_,
+      .response_json_         = response,
+      .response_sha256_       = digest,
+      .expected_run_sequence_ = std::nullopt,
+      .event_id_              = host.new_identifier(),
+      .correlation_id_        = pending.id_,
+      .answered_at_           = now,
+      .request_               = st::request_identity{.scope_            = std::string{principal},
+                                                     .key_              = host.new_identifier(),
+                                                     .operation_digest_ = crypto::sha256_hex(pending.id_ + digest)}});
+  if (!answered) {
+    return std::unexpected(std::string{answered.error().message()});
+  }
+  return {};
+}
+
+// The bundle a child run is, as `name@version`; the reference the script used when it resolved to none.
+auto bundle_of(rt::runtime& host, std::optional<std::string> const& definition, std::string const& reference) -> std::string {
+  if (definition) {
+    if (auto const found = host.workflows().definition(*definition); found && *found) {
+      return std::format("{}@{}", (**found).name_, (**found).version_);
+    }
+  }
+  return reference;
+}
+
+// What the root run took, in the order its history records it.
+auto collect(rt::runtime& host, stage const& shared, std::string_view run_id, case_record& out)
+    -> std::expected<void, std::string> {
+  auto const history = host.workflows().events(run_id);
+  if (!history) {
+    return std::unexpected(std::string{history.error().message()});
+  }
+  auto const root    = std::string{run_id};
+  auto const gate_at = [&](std::string const& key) { return shared.gates_.find({root, key}); };
+  auto const started = [&](std::string const& bundle) {
+    if (!std::ranges::contains(out.children_, bundle)) {
+      out.children_.push_back(bundle);
+    }
+  };
+  for (auto const& event : *history) {
+    auto const key = event.command_key_.value_or("");
+    if (event.event_type_ == "activity.scheduled" && event.activity_id_) {
+      auto const activity = host.activities().find(*event.activity_id_);
+      if (!activity || !*activity) {
+        return std::unexpected("a scheduled activity cannot be read");
+      }
+      // The calls the library makes to record a gate and its answer are the gate's, not steps of their own.
+      auto const dot = key.rfind('.');
+      if (dot != std::string::npos && gate_at(key.substr(0, dot)) != shared.gates_.end() &&
+          (key.ends_with(".record") || key.ends_with(".answer") || key.ends_with(".settled"))) {
+        continue;
+      }
+      if (key.ends_with(".notes") && key.starts_with("phase-") &&
+          (**activity).activity_type_.starts_with("centurion.store-read@")) {
+        continue;
+      }
+      auto       kind  = activity_kind;
+      auto const type  = (**activity).activity_type_;
+      auto const needs = shared.records_.find(type);
+      if (needs != shared.records_.end()) {
+        kind = needs->second == command_kind ? command_kind : needs->second == turn_kind ? turn_kind : activity_kind;
+      }
+      out.steps_.push_back({.key_ = key, .kind_ = std::string{kind}, .bundle_ = {}});
+    } else if (event.event_type_ == "interaction.requested") {
+      auto const asked = gate_at(key);
+      auto const name  = asked == shared.gates_.end() ? key : asked->second.name_;
+      auto const question =
+          asked != shared.gates_.end() && !asked->second.answers_.empty() && asked->second.answers_.front() == "answer";
+      out.steps_.push_back({.key_ = name, .kind_ = std::string{gate_kind}, .bundle_ = {}});
+      out.gates_.push_back({.name_ = name, .kind_ = question ? "question" : "approval"});
+    } else if (event.event_type_ == "children.requested") {
+      auto const items = host.workflows().child_items(run_id, key);
+      if (!items) {
+        return std::unexpected(std::string{items.error().message()});
+      }
+      auto first = std::string{};
+      for (auto const& item : *items) {
+        auto const bundle = bundle_of(host, item.definition_id_, item.workflow_ref_);
+        if (first.empty()) {
+          first = bundle;
+        }
+        started(bundle);
+        if (item.refusal_json_) {
+          out.failure_ += std::format("child {} was not started: {}\n", item.workflow_ref_, *item.refusal_json_);
+        }
+      }
+      out.steps_.push_back({.key_ = key, .kind_ = std::string{child_kind}, .bundle_ = first});
+    } else if (event.event_type_ == "child.started") {
+      auto const payload = json::document::parse(event.payload_json_);
+      if (!payload) {
+        return std::unexpected("a child start cannot be read");
+      }
+      auto const reference = text_at(payload->root(), "workflow").value_or("");
+      auto const bundle    = bundle_of(host, text_at(payload->root(), "definition_id"), reference);
+      started(bundle);
+      out.steps_.push_back({.key_ = key, .kind_ = std::string{child_kind}, .bundle_ = bundle});
+    }
+  }
+  return {};
+}
+
+auto run_case(rt::runtime& host, stage& shared, scripted_case const& each, candidate const& target,
+              std::string const& input_contract, std::size_t index) -> std::expected<case_record, std::string> {
+  shared.case_ = &each;
+  shared.used_.clear();
+  shared.gates_.clear();
+  shared.rows_.clear();
+  auto       out = case_record{.name_     = each.name_,
+                               .expected_ = each.ends_,
+                               .ended_    = "not started",
+                               .failure_  = {},
+                               .steps_    = {},
+                               .gates_    = {},
+                               .children_ = {}};
+  auto const run = rt::start_bundle_run(host, {.name_        = target.name_,
+                                               .version_     = target.version_,
+                                               .input_json_  = each.input_ ? *each.input_ : default_input(input_contract),
+                                               .principal_   = std::string{principal},
+                                               .request_key_ = std::format("case-{}", index),
+                                               .budget_      = {.input_bytes_          = std::uint64_t{1} << 28U,
+                                                                .result_bytes_         = std::uint64_t{1} << 28U,
+                                                                .evidence_bytes_       = std::uint64_t{1} << 28U,
+                                                                .activity_concurrency_ = 64U,
+                                                                .attempt_ceiling_      = 4096U,
+                                                                .run_deadline_         = std::chrono::hours{24}}});
+  if (!run) {
+    out.failure_ = std::string{run.error().message()};
+    return out;
+  }
+  // The clock stands still until only a timer is left, so a sleep or a retry's wait takes no time.
+  auto now = rt::utc_now();
+  auto end = std::optional<st::run_status>{};
+  for (auto pass = 0; pass < max_passes; ++pass) {
+    auto const report = host.drain([&now] { return now; });
+    if (!report) {
+      return std::unexpected(std::string{report.error().message()});
+    }
+    auto const current = host.workflows().run(run->id_);
+    if (!current || !*current) {
+      return std::unexpected("the rehearsal's run cannot be read");
+    }
+    auto const status = (**current).status_;
+    if (status_name(status) != "waiting") {
+      end = status;
+      out.failure_ += (**current).error_json_.value_or("");
+      break;
+    }
+    auto const pending = host.interactions().pending_for_recovery(100);
+    if (!pending) {
+      return std::unexpected(std::string{pending.error().message()});
+    }
+    if (!pending->empty()) {
+      for (auto const& waiting : *pending) {
+        if (auto answered = answer_pending(host, shared, waiting, now); !answered) {
+          return std::unexpected(std::move(answered.error()));
+        }
+      }
+      continue;
+    }
+    if (report->next_deadline_) {
+      now = std::max(now, *report->next_deadline_) + std::chrono::milliseconds{1};
+      continue;
+    }
+    break;
+  }
+  out.ended_ = end ? status_name(*end) : "waiting";
+  if (!end) {
+    out.failure_ += "nothing can move the run: it waits for a signal or does not finish";
+    // Left open, it would be answered by the next case's script.
+    if (auto const left = host.interactions().pending_for_recovery(1); left && !left->empty()) {
+      out.failure_ += "; a gate is still unanswered";
+    }
+  }
+  if (auto collected = collect(host, shared, run->id_, out); !collected) {
+    return std::unexpected(std::move(collected.error()));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// comparing
+
+auto covers(std::string_view listed, bool repeats, std::string_view taken) -> bool {
+  return taken == listed ||
+         (repeats && taken.size() > listed.size() + 1 && taken.starts_with(listed) && taken[listed.size()] == '-');
+}
+
+struct listed_entry {
+  std::string name_;
+  bool        repeats_{};
+  bool        reached_{};
+};
+
+auto entries(json::value const& root, std::string_view field, std::string_view name_key) -> std::vector<listed_entry> {
+  auto out = std::vector<listed_entry>{};
+  if (auto const list = root.at_key(field).and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      out.push_back({.name_ = text_at(each, name_key).value_or(""), .repeats_ = each.at_key("repeats").has_value()});
+    }
+  }
+  return out;
+}
+
+auto take(std::vector<listed_entry>& listed, std::string_view taken) -> bool {
+  auto found = false;
+  for (auto& each : listed) {
+    if (covers(each.name_, each.repeats_, taken)) {
+      each.reached_ = true;
+      found         = true;
+    }
+  }
+  return found;
+}
+
+void add_once(std::vector<std::string>& to, std::string line) {
+  if (!std::ranges::contains(to, line)) {
+    to.push_back(std::move(line));
+  }
+}
+
+} // namespace
+
+auto rehearse(std::filesystem::path const& folder, std::optional<std::string> const& script,
+              std::span<std::filesystem::path const> with, served const& host, std::filesystem::path const& scratch)
+    -> std::expected<record, std::string> {
+  auto status    = std::error_code{};
+  auto directory = fs::canonical(folder, status);
+  if (status) {
+    return std::unexpected(std::format("{} is not a bundle directory", folder.string()));
+  }
+  auto const target = read_candidate(directory);
+  if (!target) {
+    return std::unexpected(target.error());
+  }
+  auto cases = std::vector<scripted_case>{};
+  if (script) {
+    auto parsed = parse_script(*script);
+    if (!parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+    cases = std::move(*parsed);
+  } else {
+    cases.push_back({.name_ = "defaults", .input_ = {}, .ends_ = "completed", .answers_ = {}, .gates_ = {}});
+  }
+
+  // The bundles a child run may name: those beside this one, and those of each directory given.
+  auto others = std::vector<candidate>{};
+  auto places = bundle_directories(directory.parent_path());
+  for (auto const& each : with) {
+    auto const real = fs::canonical(each, status);
+    if (status || bundle_directories(real).empty()) {
+      return std::unexpected(std::format("{} holds no bundle", each.string()));
+    }
+    std::ranges::copy(bundle_directories(real), std::back_inserter(places));
+  }
+  auto names = std::vector<std::string>{std::format("{}@{}", target->name_, target->version_)};
+  for (auto const& place : places) {
+    auto found = read_candidate(place);
+    if (!found) {
+      continue;
+    }
+    auto const reference = std::format("{}@{}", found->name_, found->version_);
+    if (!std::ranges::contains(names, reference)) {
+      names.push_back(reference);
+      others.push_back(std::move(*found));
+    }
+  }
+
+  auto shared = std::make_shared<stage>();
+  // A thread of its own: a pass does not return while an attempt waits to run.
+  auto executor = engine::async::thread_executor{};
+  for (auto const& each : host.activities_) {
+    auto const needs                       = capability_names(each.required_capabilities_json_);
+    auto const has                         = [&](std::string_view name) { return std::ranges::contains(needs, name); };
+    shared->records_[each.qualified_name_] = std::string{has("process.exec")                    ? command_kind
+                                                         : has("agent.run") || has("turn.call") ? turn_kind
+                                                                                                : activity_kind};
+  }
+  auto registry = stand_ins(host, shared, executor);
+  if (!registry) {
+    return std::unexpected(std::move(registry.error()));
+  }
+  // Every pool a bundle names, at its largest: a rehearsal never waits for one.
+  auto       pools     = std::vector<st::pool_definition>{};
+  auto const add_pools = [&pools](std::string_view manifest) {
+    auto const document = json::document::parse(manifest);
+    if (!document) {
+      return;
+    }
+    if (auto const named = document->root().at_key("pools").and_then([](json::value v) { return v.get_object(); })) {
+      for (auto const [pool, slots] : *named) {
+        if (!std::ranges::contains(pools, std::string{pool}, &st::pool_definition::name_)) {
+          pools.push_back({.name_ = std::string{pool}, .capacity_ = st::max_pool_slots});
+        }
+      }
+    }
+  };
+  add_pools(target->manifest_);
+  for (auto const& each : others) {
+    add_pools(each.manifest_);
+  }
+  auto opened = rt::runtime::open(rt::runtime_options{.database_    = {.path_ = (scratch / "rehearsal.db").string()},
+                                                      .extensions_  = *registry,
+                                                      .worker_id_   = std::string{principal},
+                                                      .lua_modules_ = host.modules_,
+                                                      .pools_       = std::move(pools)});
+  if (!opened) {
+    return std::unexpected(std::string{opened.error().message()});
+  }
+  auto& runtime = *opened;
+  if (auto installed = install(runtime, *target, names); !installed) {
+    return std::unexpected(std::move(installed.error()));
+  }
+  // A neighbour that cannot be installed matters only to a case that starts it, which then says it was not found.
+  for (auto const& each : others) {
+    static_cast<void>(install(runtime, each, names));
+  }
+  auto const contract = [&] {
+    auto const document = json::document::parse(target->manifest_);
+    auto const member   = document->root().at_key("input_contract");
+    return member ? minified(*member) : std::string{"{}"};
+  }();
+  auto done = record{.cases_ = {}, .defaults_ = !script};
+  for (auto index = std::size_t{0}; index < cases.size(); ++index) {
+    auto one = run_case(runtime, *shared, cases[index], *target, contract, index);
+    if (!one) {
+      return std::unexpected(std::move(one.error()));
+    }
+    done.cases_.push_back(std::move(*one));
+  }
+  return done;
+}
+
+auto compare(std::string_view manifest, record const& done) -> differences {
+  auto out      = differences{};
+  auto document = json::document::parse(manifest);
+  if (!document) {
+    out.broken_.emplace_back("the manifest is not JSON");
+    return out;
+  }
+  auto const root     = document->root();
+  auto       steps    = entries(root, "steps", "id");
+  auto       gates    = entries(root, "gates", "name");
+  auto       children = std::vector<listed_entry>{};
+  if (auto const list = root.at_key("children").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      children.push_back({.name_ = std::string{each.get<std::string_view>().value_or("")}});
+    }
+  }
+  for (auto const& each : done.cases_) {
+    if (each.ended_ != each.expected_) {
+      out.broken_.push_back(std::format("case {} ended {}, not {}: {}", each.name_, each.ended_, each.expected_, each.failure_));
+    }
+    for (auto const& taken : each.steps_) {
+      // A gate is held to the list of gates; a manifest may list it among the steps too.
+      if (!take(steps, taken.key_) && taken.kind_ != gate_kind) {
+        add_once(out.unlisted_, std::format("step {} ({})", taken.key_, taken.kind_));
+      }
+    }
+    for (auto const& stopped : each.gates_) {
+      if (!take(gates, stopped.name_)) {
+        add_once(out.unlisted_, std::format("gate {}", stopped.name_));
+      }
+    }
+    for (auto const& child : each.children_) {
+      if (!take(children, child)) {
+        add_once(out.unlisted_, std::format("child {}", child));
+      }
+    }
+  }
+  auto const unreached = [&out](std::string_view what, std::vector<listed_entry> const& listed) {
+    for (auto const& each : listed) {
+      if (!each.reached_) {
+        out.unreached_.push_back(std::format("{} {}", what, each.name_));
+      }
+    }
+  };
+  unreached("step", steps);
+  unreached("gate", gates);
+  unreached("child", children);
+  return out;
+}
+
+} // namespace centurion::host::rehearsal
