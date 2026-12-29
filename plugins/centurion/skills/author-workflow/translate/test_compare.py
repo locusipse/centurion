@@ -5,6 +5,7 @@ against the fake claude and is skipped without the built binary, unless CENTURIO
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -268,6 +269,15 @@ class PrepareTest(unittest.TestCase):
             self.assertIn("pipeline: match, 0.30 USD", quiet(compare.main, ["summary", str(directory)])[1])
 
 
+def listed(root, *programs):
+    """A home's `config.toml` that lists the folder @p root and the programs the agents' command prefixes name, so
+    that no start of a test waits for a person."""
+    lines = ['[grant_folder."test"]\npath = %s\n' % json.dumps(str(Path(root).resolve()))]
+    for name in programs:
+        lines.append('[grant_program."%s"]\npath = %s\n' % (name, json.dumps(os.path.realpath(shutil.which(name, path="/usr/bin:/bin")))))
+    return "".join(lines)
+
+
 class RunTest(unittest.TestCase):
     """The Centurion side of one pair, run through `js2lua.py --run` against the fake claude."""
 
@@ -284,7 +294,7 @@ class RunTest(unittest.TestCase):
         with TemporaryDirectory() as root:
             root = Path(root).resolve()
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root))}\n')
+            (root / "config.toml").write_text(listed(root, "make", "cc"))
             env = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,
@@ -338,7 +348,7 @@ class SandboxTest(unittest.TestCase):
                                f"os.execv({str(FAKE_CLAUDE)!r}, [{str(FAKE_CLAUDE)!r}] + args)\n")
             wrapper.chmod(0o755)
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root))}\n')
+            (root / "config.toml").write_text(listed(root, "make", "cc"))
             env = dict(os.environ, CENTURION_CLAUDE=str(wrapper), CENTURION_HOME=str(root),
                        CENTURION_WORKTREES=str(root / "worktrees"), CENTURION_BIN=str(CENTURION))
             subprocess.run([str(CENTURION), "--database", database, "db", "migrate"], env=env, check=True,
