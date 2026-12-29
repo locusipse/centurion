@@ -125,11 +125,12 @@ public:
 
   /// The manifest of a bundle named @p name that takes the fixture's path as input, with @p grants.
   [[nodiscard]] static auto manifest(std::string const& name, std::string const& grants) -> std::string {
-    return std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                       R"("engine_version":"lua-5.5-v7","input_contract":{{"schema_version":1,)"
-                       R"("additional_properties":false,"required":{{"fixture":"string"}}}},)"
-                       R"("authorized_principals":["local"],"grants":{}}})",
-                       name, grants);
+    return std::format(
+        R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",)"
+        R"("engine_version":"lua-5.5-v7","input_contract":{{"schema_version":1,)"
+        R"("additional_properties":false,"required":{{"fixture":"string"}}}},)"
+        R"("authorized_principals":["local"],"needs":{}}})",
+        name, grants);
   }
 
   /// Writes the script that runs the fixture twice through `centurion.check@1`, and returns its path.
@@ -392,17 +393,19 @@ public:
   /// Installs the bundle: an agent call that edits the worktree, an optional gate, then a check in the same worktree.
   auto install_bundle() const -> void {
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"root-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
-                      R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
-                      R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
-                      R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
-                      R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}},)"
-                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
-                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
-                      quote(repository().string()), quote(repository().string())));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"root-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
+            R"("required":{{"mode":"string"}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],"models":["haiku"],)"
+            R"("efforts":["low"],"tools":["Read","Grep","Glob"],"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
+            R"({{"capability":"process.exec","limits":{{"worktree":{{"root_run":true,"repository":{}}},)"
+            R"("programs":["/bin/sh"],"max_deadline_ms":60000,"max_output_bytes":65536}}}},)"
+            R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+            R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+            quote(repository().string()), quote(repository().string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())

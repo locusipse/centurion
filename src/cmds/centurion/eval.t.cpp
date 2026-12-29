@@ -185,9 +185,9 @@ public:
 };
 
 constexpr auto ask_manifest = std::string_view{
-    R"({"schema_version":1,"name":"ask-colour","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+    R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":"ask-colour","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
     R"("input_contract":{"schema_version":1,"additional_properties":false,"required":{"scenario":"string","tag":"string"}},)"
-    R"("authorized_principals":["local"],"grants":[{"capability":"turn.call","limits":{"vendors":["claude"],)"
+    R"("authorized_principals":["local"],"needs":[{"capability":"turn.call","limits":{"vendors":["claude"],)"
     R"("models":{"claude":["sonnet"]},"efforts":{"claude":["low"]},"max_budget_usd":0.5,"max_deadline_ms":120000}}]})"};
 
 constexpr auto ask_main = std::string_view{R"lua(
@@ -234,7 +234,7 @@ auto write_ask(space const& tree, std::string_view directory = "ask", std::strin
 
 /// A bundle with no model: it doubles a number, and refuses anything else at its input contract.
 constexpr auto double_manifest = std::string_view{
-    R"({"schema_version":1,"name":"double-it","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+    R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"double-it","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
     R"("input_contract":{"schema_version":1,"additional_properties":false,"required":{"n":"number"}},)"
     R"("authorized_principals":["local"]})"};
 constexpr auto double_main = std::string_view{R"lua(
@@ -1329,7 +1329,7 @@ TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example
   SECTION("a contract with no required field gets an empty object, and the file loads") {
     tree.write(
         "bare/bundle.json",
-        R"({"schema_version":1,"name":"bare","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"bare","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
         R"("input_contract":{"schema_version":1,"additional_properties":false,"required":{}},"authorized_principals":["local"]})");
     tree.write("bare/main.lua", R"lua(return workflow.complete(json.encode({ ok = true })))lua");
     CHECK(tree.eval({"--new", "bare"}).code_ == 0);
@@ -1341,7 +1341,7 @@ TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example
   SECTION("each kind of required input gets a value of its type, and the file loads") {
     tree.write(
         "kinds/bundle.json",
-        R"({"schema_version":1,"name":"kinds","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"kinds","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11",)"
         R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"a":"string","b":"number","c":"boolean","d":"object","e":"array","end":"any"}},)"
         R"("authorized_principals":["local"]})");
     tree.write("kinds/main.lua", R"lua(return workflow.complete(json.encode({ ok = true })))lua");

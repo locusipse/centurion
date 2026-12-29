@@ -202,10 +202,10 @@ auto keys_at(std::string_view text, std::string_view pointer) -> std::vector<std
 
 /// A question with choices, one with free text, then an approval, then the result.
 constexpr auto manifest = std::string_view{
-    R"({"schema_version":1,"name":"contract-gates","version":1,"entry":"main.lua","lua_version":"5.5",)"
+    R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":"contract-gates","version":1,"entry":"main.lua","lua_version":"5.5",)"
     R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
     R"("authorized_principals":["local"],)"
-    R"("grants":[{"capability":"store.put","limits":{"records":["gate","gate_settlement"]}},)"
+    R"("needs":[{"capability":"store.put","limits":{"records":["gate","gate_settlement"]}},)"
     R"({"capability":"store.read","limits":{"records":["gate_answer"]}}]})"};
 
 constexpr auto script = std::string_view{R"lua(local wf = require("centurion.workflow")

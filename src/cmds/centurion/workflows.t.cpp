@@ -110,11 +110,13 @@ struct bench {
 
   // A workflow that completes with `{"said": <what>}` through `test.echo@1`.
   static void workflow(fs::path const& folder, std::string_view name, std::string_view said = "hi") {
-    write(folder / name / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",
+    write(
+        folder / name / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"needs":[],"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",
 "engine_version":"lua-5.5-v5","input_contract":{{"schema_version":1,"additional_properties":false,"required":{{}}}},
 "authorized_principals":["local"]}})",
-                      name));
+            name));
     write(folder / name / "main.lua",
           std::format(R"lua(local reply = json.decode(workflow.activity("echo", "test.echo@1", json.encode({{ text = "{}" }})))
 workflow.complete(json.encode({{ said = reply.text }})))lua",
@@ -241,8 +243,10 @@ TEST_CASE("workflow list reports each problem and hides no other workflow", "[ce
   bench::workflow(one, "twice");
   bench::workflow(two, "twice");
   bench::write(one / "broken" / "bundle.json", "{");
-  bench::write(one / "climbs" / "bundle.json", R"({"schema_version":1,"name":"../x","version":1,"entry":"main.lua",
-"lua_version":"5.5","engine_version":"lua-5.5-v5","input_contract":{}})");
+  bench::write(
+      one / "climbs" / "bundle.json",
+      R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"../x","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v5","input_contract":{"schema_version":1,"additional_properties":false,"required":{}}})");
   bench::workflow(none, "lost");
   fs::create_directory_symlink(one, space.root_ / "also-one");
   // A workflow directory that links out of its folder is not one of its workflows.
@@ -336,4 +340,223 @@ TEST_CASE("a workflow that cannot be reached is listed with its problem, and ins
     INFO(each);
     CHECK(installed.err_.contains((acme / each).string()));
   }
+}
+
+namespace {
+
+// A manifest of the current form for a workflow named @p name; @p purpose and @p pools are written as given.
+auto full_manifest(std::string_view name, std::string_view purpose = "Says hi.", std::string_view pools = "{}") -> std::string {
+  return std::format(R"({{"schema_version":2,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5",
+"engine_version":"lua-5.5-v5","input_contract":{{"schema_version":1,"additional_properties":false,"required":{{}}}},
+"authorized_principals":["local"],"purpose":"{}","requires":[],"output_contract":{{"required":{{}}}},"needs":[],"pools":{},
+"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[]}})",
+                     name, purpose, pools);
+}
+
+} // namespace
+
+TEST_CASE("a workflow installed from a folder keeps its manifest and its pools", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::write(acme / "heavy" / "bundle.json", full_manifest("heavy", "Says hi.", R"({"heavy":1})"));
+  bench::write(acme / "heavy" / "main.lua", "workflow.complete(json.encode({}))");
+  space.settings(bench::entry("acme", acme));
+  auto const installed = space.cli({"workflow", "install", "acme/heavy"});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+
+  auto host = engine::runtime::runtime::open(space.base_);
+  REQUIRE(host.has_value());
+  auto const found = host->bundles().find("acme/heavy", 1);
+  REQUIRE((found && *found));
+  CHECK((**found).identity_.manifest_json_.contains(R"("purpose":"Says hi.")"));
+  REQUIRE((**found).identity_.pools_.size() == 1);
+  CHECK((**found).identity_.pools_.front().pool_ == "heavy");
+}
+
+TEST_CASE("a bundle in the earlier form is refused with the command that converts it", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::write(acme / "old" / "bundle.json", R"({"schema_version":1,"name":"old","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v5","input_contract":{"schema_version":1,"additional_properties":false,
+"required":{}},"authorized_principals":["local"]})");
+  bench::write(acme / "old" / "main.lua", "workflow.complete(json.encode({}))");
+  space.settings(bench::entry("acme", acme));
+  for (auto const& words :
+       {std::vector<std::string>{"workflow", "list"}, std::vector<std::string>{"workflow", "install", "acme/old"},
+        std::vector<std::string>{"bundle", "install", (acme / "old").string()}}) {
+    auto const ran = space.cli(words);
+    INFO(ran.out_ << ran.err_);
+    auto const said = ran.out_ + ran.err_;
+    CHECK(said.contains("Missing: purpose"));
+    CHECK(said.contains("centurion workflow convert "));
+    CHECK(said.contains("acme/old"));
+  }
+}
+
+TEST_CASE("a field left as TODO is refused by every install", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::write(acme / "draft" / "bundle.json", full_manifest("draft", "TODO"));
+  bench::write(acme / "draft" / "main.lua", "workflow.complete(json.encode({}))");
+  space.settings(bench::entry("acme", acme));
+  for (auto const& words : {std::vector<std::string>{"workflow", "install", "acme/draft"},
+                            std::vector<std::string>{"bundle", "install", (acme / "draft").string()},
+                            std::vector<std::string>{"bundle", "install", acme.string()},
+                            std::vector<std::string>{"run", "start", "acme/draft", "--wait", "--timeout", "30"}}) {
+    auto const ran = space.cli(words);
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK((ran.out_ + ran.err_).contains("purpose still says TODO"));
+  }
+}
+
+TEST_CASE("a finished run that logged nothing still has a list of log lines", "[centurion][workflows]") {
+  auto const space = bench{};
+  auto const acme  = space.folder("acme", "acme");
+  bench::write(acme / "quiet" / "bundle.json", R"({"schema_version":2,"name":"quiet","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,
+"required":{}},"authorized_principals":["local"],"purpose":"Says nothing.","requires":[],
+"output_contract":{"required":{"result":"object","logs":"array"}},"needs":[],"pools":{},"options":{},"steps":[],"gates":[],
+"children":[],"effects":{"writes":[],"never":[]},"slots":[]})");
+  bench::write(acme / "quiet" / "main.lua", R"lua(local wf = require("centurion.workflow")
+assert(json.encode(wf.refusals()) == "[]")
+wf.finish({ ok = true }))lua");
+  space.settings(bench::entry("acme", acme));
+  auto const ran = space.start("acme/quiet");
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.contains(R"("logs":[])"));
+}
+
+namespace {
+
+// A bundle of the earlier form that stops at a gate, calls an agent and starts two child runs, with the child bundle in a
+// folder of its own.
+struct earlier_flow {
+  fs::path flow_;
+  fs::path library_;
+
+  explicit earlier_flow(fs::path const& root) : flow_(root / "flows" / "flow"), library_(root / "library") {
+    bench::write(flow_ / "bundle.json", R"({"schema_version":1,"name":"flow","version":1,"entry":"main.lua",
+"lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,
+"required":{"task":"string"}},"authorized_principals":["local"],"grants":[
+{"capability":"agent.run","limits":{"repository":"/nowhere","vendors":["claude"],"models":["haiku"],"efforts":["low"],
+"tools":["Read"],"max_budget_usd":1,"max_deadline_ms":600000}},
+{"capability":"store.put","limits":{"records":["gate","gate_settlement"]}},
+{"capability":"store.read","limits":{"records":["gate_answer","steering_note"]}}]})");
+    bench::write(flow_ / "main.lua", R"lua(local wf = require("centurion.workflow")
+wf.defaults({ model = "haiku", effort = "low" })
+if not wf.gate("start", "Start?") then
+  wf.fail("rejected", "not started")
+end
+wf.agent("Say hi")
+wf.parallel({ function() return "a" end, function() return "b" end })
+wf.finish({ ok = true }))lua");
+    bench::write(library_ / "agent-call" / "bundle.json", R"({"schema_version":1,"name":"centurion-agent-call","version":5,
+"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,
+"additional_properties":true,"required":{}},"authorized_principals":["local"]})");
+    bench::write(library_ / "agent-call" / "main.lua", R"lua(local wf = require("centurion.workflow")
+return wf.run_child(2))lua");
+  }
+
+  // The converted manifest with its placeholders filled in, as a person would.
+  void fill() const {
+    auto text = read(flow_ / "bundle.json");
+    for (auto const& [from, to] : std::vector<std::pair<std::string, std::string>>{
+             {R"("purpose": "TODO")", R"("purpose": "Greets after a gate.")"},
+             {R"("requires": "TODO")", R"("requires": [])"},
+             {R"("output_contract": "TODO")", R"("output_contract": {"required": {"logs": "array"}})"},
+             {R"("effects": "TODO")", R"("effects": {"writes": [], "never": []})"}}) {
+      auto const at = text.find(from);
+      REQUIRE(at != std::string::npos);
+      text.replace(at, from.size(), to);
+    }
+    bench::write(flow_ / "bundle.json", text);
+  }
+
+  static auto read(fs::path const& file) -> std::string {
+    auto in = std::ifstream{file, std::ios::binary};
+    return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  }
+};
+
+} // namespace
+
+TEST_CASE("workflow convert fills the lists from a rehearsal, and rehearse holds the bundle to them",
+          "[centurion][workflows][rehearsal]") {
+  auto const space = bench{};
+  auto const flow  = earlier_flow{space.root_};
+  auto const words = [&](std::string_view verb) {
+    return std::vector<std::string>{"workflow", std::string{verb}, flow.flow_.string(), "--with", flow.library_.string()};
+  };
+
+  auto const converted = space.cli(words("convert"));
+  INFO(converted.out_ << converted.err_);
+  REQUIRE(converted.code_ == 0);
+  CHECK(converted.out_.contains("fill in"));
+  CHECK(converted.out_.contains("there is no rehearsal.json"));
+  CHECK_FALSE(converted.err_.contains("warning"));
+  auto const text = earlier_flow::read(flow.flow_ / "bundle.json");
+  INFO(text);
+  CHECK(text.contains(R"("schema_version": 2)"));
+  CHECK(text.contains(R"("version": 2)"));
+  CHECK(text.contains(R"("needs": [)"));
+  CHECK_FALSE(text.contains("grants"));
+  CHECK(text.contains(R"("id": "start")"));
+  CHECK(text.contains(R"("id": "phase-0.agent")"));
+  CHECK(text.contains(R"("kind": "model turn")"));
+  CHECK(text.contains(R"("kind": "child run")"));
+  CHECK(text.contains(R"("bundle": "centurion-agent-call@5")"));
+  CHECK(text.contains(R"("children": ["centurion-agent-call@5"])"));
+  CHECK(text.contains(R"("kind": "approval")"));
+
+  CHECK(space.cli(words("convert")).code_ != 0); // only the earlier form is rewritten
+  CHECK(space.cli({"bundle", "install", flow.flow_.string()}).code_ != 0);
+  flow.fill();
+  // The child is still of the earlier form, which the rehearsal takes as it finds it.
+  bench::write(flow.flow_ / "rehearsal.json", R"({"schema_version":1,"cases":[
+{"name":"approved","input":{"task":"x"}},
+{"name":"rejected","input":{"task":"x"},"ends":"failed","gates":{"start":"reject"}}]})");
+  auto const agreed = space.cli(words("rehearse"));
+  INFO(agreed.out_ << agreed.err_);
+  CHECK(agreed.code_ == 0);
+  CHECK(agreed.out_.contains("case approved: completed"));
+  CHECK(agreed.out_.contains("case rejected: failed"));
+
+  auto const listed  = earlier_flow::read(flow.flow_ / "bundle.json");
+  auto const without = [&](std::string_view from, std::string_view to) {
+    auto       changed = listed;
+    auto const at      = changed.find(from);
+    REQUIRE(at != std::string::npos);
+    changed.replace(at, from.size(), to);
+    bench::write(flow.flow_ / "bundle.json", changed);
+    auto const ran = space.cli(words("rehearse"));
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    return ran.err_;
+  };
+  CHECK(without(R"("id": "phase-0.agent")", R"("id": "phase-9.agent")").contains("not listed: step phase-0.agent-"));
+  CHECK(without(R"("name": "start")", R"("name": "stop")").contains("not listed: gate start"));
+  CHECK(without(R"("children": ["centurion-agent-call@5"])", R"("children": [])")
+            .contains("not listed: child centurion-agent-call@5"));
+  auto       more = listed;
+  auto const at   = more.find(R"("children": ["centurion-agent-call@5"])");
+  REQUIRE(at != std::string::npos);
+  more.insert(at + std::string_view{R"("children": [)"}.size(), R"("other@1", )");
+  bench::write(flow.flow_ / "bundle.json", more);
+  auto const unreached = space.cli(words("rehearse"));
+  INFO(unreached.out_ << unreached.err_);
+  CHECK(unreached.code_ == 0);
+  CHECK(unreached.out_.contains("not reached: child other@1"));
+}
+
+TEST_CASE("workflow rehearse asks for the cases it walks", "[centurion][workflows][rehearsal]") {
+  auto const space = bench{};
+  bench::write(space.root_ / "one" / "bundle.json", full_manifest("one"));
+  bench::write(space.root_ / "one" / "main.lua", "workflow.complete(json.encode({}))");
+  auto const ran = space.cli({"workflow", "rehearse", (space.root_ / "one").string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK(ran.err_.contains("rehearsal.json"));
 }

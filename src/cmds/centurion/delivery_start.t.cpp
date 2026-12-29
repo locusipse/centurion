@@ -105,15 +105,17 @@ public:
   /// The bundle: it asks one gate, then runs `/bin/sh -c true` through `centurion.check@1` and completes.
   void install_bundle() const {
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"hold-then-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],)"
-                      R"("max_deadline_ms":60000,"max_output_bytes":4096}}}},)"
-                      R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
-                      R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
-                      (_root / "wt").string()));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"hold-then-check","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/sh"],)"
+            R"("max_deadline_ms":60000,"max_output_bytes":4096}}}},)"
+            R"({{"capability":"store.put","limits":{{"records":["gate","gate_settlement"]}}}},)"
+            R"({{"capability":"store.read","limits":{{"records":["gate_answer","steering_note"]}}}}]}})",
+            (_root / "wt").string()));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 wf.gate("hold", "wait here for as long as it takes")
@@ -131,15 +133,17 @@ return workflow.complete(json.encode({ passed = ran.passed }))
     auto const repository = (_root / "repo").string();
     REQUIRE(std::system(("git init -q -b main '" + repository + "'").c_str()) == 0);
     auto const bundle = _root / "models";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"models","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
-                      R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude","codex"],)"
-                      R"("models":{{"claude":["haiku","sonnet"],"codex":["gpt-5","gpt-5-mini"]}},)"
-                      R"("efforts":{{"claude":["low"],"codex":["low"]}},"tools":["Read"],"max_budget_usd":1,)"
-                      R"("max_deadline_ms":120000}}}}]}})",
-                      repository));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"models","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+            R"("required":{{}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude","codex"],)"
+            R"("models":{{"claude":["haiku","sonnet"],"codex":["gpt-5","gpt-5-mini"]}},)"
+            R"("efforts":{{"claude":["low"],"codex":["low"]}},"tools":["Read"],"max_budget_usd":1,)"
+            R"("max_deadline_ms":120000}}}}]}})",
+            repository));
     write(bundle / "main.lua", "return workflow.complete(json.encode({ done = true }))\n");
     auto const installed = cli({"bundle", "install", bundle.string()});
     INFO(installed.out_ << installed.err_);

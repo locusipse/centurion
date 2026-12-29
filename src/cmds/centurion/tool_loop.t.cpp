@@ -158,14 +158,16 @@ public:
 
   auto install() const -> void {
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(R"({{"schema_version":1,"name":"tool-loop","version":1,"entry":"main.lua","lua_version":"5.5",)"
-                      R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
-                      R"("required":{{"scenario":"string","max_turns":"number"}}}},"authorized_principals":["local"],"grants":[)"
-                      R"({{"capability":"turn.call","limits":{{"vendors":["claude"],"models":{{"claude":["sonnet"]}},)"
-                      R"("efforts":{{"claude":["low"]}},"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
-                      R"({{"capability":"workspace.read","limits":{{"repository":{}}}}}]}})",
-                      quote(repository().string())));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"tool-loop","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
+            R"("required":{{"scenario":"string","max_turns":"number"}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"turn.call","limits":{{"vendors":["claude"],"models":{{"claude":["sonnet"]}},)"
+            R"("efforts":{{"claude":["low"]}},"max_budget_usd":0.5,"max_deadline_ms":120000}}}},)"
+            R"({{"capability":"workspace.read","limits":{{"repository":{}}}}}]}})",
+            quote(repository().string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local input = json.decode(workflow.input())
@@ -191,11 +193,12 @@ return workflow.complete(json.encode(result))
 
     // Two Codex turns in one run: an answer, then one in which Codex ran a command of its own.
     auto const codex = _root / "codex-bundle";
-    write(codex / "bundle.json",
-          R"({"schema_version":1,"name":"codex-turns","version":1,"entry":"main.lua","lua_version":"5.5",)"
-          R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
-          R"("authorized_principals":["local"],"grants":[{"capability":"turn.call","limits":{"vendors":["codex"],)"
-          R"("models":{"codex":["gpt-6.2-astra"]},"efforts":{"codex":["low"]},"max_deadline_ms":120000}}]})");
+    write(
+        codex / "bundle.json",
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":"codex-turns","version":1,"entry":"main.lua","lua_version":"5.5",)"
+        R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},)"
+        R"("authorized_principals":["local"],"needs":[{"capability":"turn.call","limits":{"vendors":["codex"],)"
+        R"("models":{"codex":["gpt-6.2-astra"]},"efforts":{"codex":["low"]},"max_deadline_ms":120000}}]})");
     write(codex / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local outcomes = {}
@@ -210,7 +213,7 @@ for index, scenario in ipairs({ "turn-answer", "turn-shell" }) do
   })
   outcomes[index] = reply.outcome
 end
-return workflow.complete(json.encode(outcomes))
+return workflow.complete(json.encode({ outcomes = outcomes }))
 )lua");
     auto const codex_installed = cli({"bundle", "install", codex.string()});
     INFO(codex_installed.out_ << codex_installed.err_);
@@ -368,15 +371,16 @@ public:
         _root / "centurion.db", _registry, settings, {},
         centurion::capabilities::anthropic_turn::settings{.api_key_ = "sk-ant-test-0000", .base_url_ = base_url});
     auto const bundle = _root / "bundle";
-    write(bundle / "bundle.json",
-          std::format(
-              R"({{"schema_version":1,"name":"api-loop","version":1,"entry":"main.lua","lua_version":"5.5",)"
-              R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
-              R"("required":{{}}}},"authorized_principals":["local"],"grants":[)"
-              R"({{"capability":"turn.call","limits":{{"vendors":["anthropic"],"models":{{"anthropic":["claude-opus-5-5"]}},)"
-              R"("efforts":{{"anthropic":["low"]}},"max_budget_usd":1,"max_deadline_ms":120000}}}},)"
-              R"({{"capability":"workspace.read","limits":{{"repository":{}}}}}]}})",
-              quote((_root / "repo").string())));
+    write(
+        bundle / "bundle.json",
+        std::format(
+            R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"api-loop","version":1,"entry":"main.lua","lua_version":"5.5",)"
+            R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":false,)"
+            R"("required":{{}}}},"authorized_principals":["local"],"needs":[)"
+            R"({{"capability":"turn.call","limits":{{"vendors":["anthropic"],"models":{{"anthropic":["claude-opus-5-5"]}},)"
+            R"("efforts":{{"anthropic":["low"]}},"max_budget_usd":1,"max_deadline_ms":120000}}}},)"
+            R"({{"capability":"workspace.read","limits":{{"repository":{}}}}}]}})",
+            quote((_root / "repo").string())));
     write(bundle / "main.lua", R"lua(
 local wf = require("centurion.workflow")
 local result = wf.tool_loop({
@@ -683,7 +687,7 @@ TEST_CASE("a Codex turn, and one that ran a command of its own, each write one r
   REQUIRE(ran.code_ == 0);
   auto const result = parse(ran.out_);
   CHECK(text_at(result, "/status") == "completed");
-  CHECK(text_at(result, "/result") == R"(["completed","vendor_action_used"])");
+  CHECK(text_at(result, "/result") == R"({"outcomes":["completed","vendor_action_used"]})");
   auto const rows = stored_calls(space.database(), text_at(result, "/id"));
   REQUIRE(rows.size() == 2);
   for (auto const& row : rows) {

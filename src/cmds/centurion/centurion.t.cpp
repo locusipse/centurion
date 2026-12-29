@@ -607,7 +607,7 @@ TEST_CASE("Colours preflight grades approved submissions and preserves their rep
   auto const evidence       = directory.path_ / "preflight";
   auto const manifest       = [](std::string_view name, std::string_view required) {
     return std::format(R"({{
-      "schema_version":1,"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
+      "schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":["colours-branch@1"],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"needs":[],"name":"{}","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",
       "input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}}
     }})",
                        name, required);
@@ -960,14 +960,16 @@ struct agent_bench {
     return R"([{"capability":"agent.run","limits":)" + limits() + "}" + std::string{extra} + "]";
   }
 
-  // Writes a bundle named `name`. `granted` is its manifest's `grants` array, or empty for none.
+  // Writes a bundle named `name`. `granted` is its manifest's `needs` array, or empty for none.
   auto bundle(std::string const& name, std::string_view main, std::string const& granted) const -> void {
-    write_file(bundles_ / name / "bundle.json",
-               R"({"schema_version":1,"name":")" + name +
-                   R"(","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",)"
-                   R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"prompt":"string"}},)"
-                   R"("authorized_principals":["local"])" +
-                   (granted.empty() ? std::string{} : R"(,"grants":)" + granted) + "}");
+    write_file(
+        bundles_ / name / "bundle.json",
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":["agent-ask@1","codex-call@1","mixed-call@1","centurion-agent-call@5","centurion-agent-call@6"],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":")" +
+            name +
+            R"(","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",)"
+            R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"prompt":"string"}},)"
+            R"("authorized_principals":["local"])" +
+            (R"(,"needs":)" + (granted.empty() ? std::string{"[]"} : granted)) + "}");
     write_file(bundles_ / name / "main.lua", main);
   }
 
@@ -1288,7 +1290,7 @@ for index = 1, 3 do
     { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
   outcomes[index] = body and json.decode(body).outcome or json.decode(failure).code
 end
-return workflow.complete(json.encode(outcomes))
+return workflow.complete(json.encode({ outcomes = outcomes }))
 )lua";
   static constexpr std::string_view child = R"lua(
 local body, failure = workflow.try_activity("call", "centurion.agent@2", workflow.input(),
@@ -1315,7 +1317,7 @@ local after = json.encode({ vendor = "codex", model = "gpt-6.2-astra", effort = 
 local body, failure = workflow.try_activity("after", "centurion.agent@2", after,
   { attempt_timeout_ms = 180000, retry = { max_attempts = 1 } })
 outcomes[#outcomes + 1] = body and json.decode(body).outcome or json.decode(failure).code
-return workflow.complete(json.encode(outcomes))
+return workflow.complete(json.encode({ outcomes = outcomes }))
 )lua";
   auto                              bench = agent_bench{};
   auto const                        grant = [&bench](std::string_view tokens) {
@@ -1434,7 +1436,7 @@ TEST_CASE("the review example fans out child reviewers and verifies through the 
   REQUIRE(at != std::string::npos);
   manifest.replace(at, placeholder.size(), bench.repository_.string());
   // A second grant, so the children's narrowing to agent.run shows.
-  constexpr auto opening = std::string_view{R"("grants": [)"};
+  constexpr auto opening = std::string_view{R"("needs": [)"};
   auto const     where   = manifest.find(opening);
   REQUIRE(where != std::string::npos);
   manifest.insert(where + opening.size(), R"({"capability": "clock"},)");
@@ -1726,7 +1728,7 @@ TEST_CASE("a parallel of 17 items stops at the tree's 16 attempts", "[centurion]
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The library's vendors: `vendor` and `commands` options, wf.defaults,
-// every call through `centurion.agent@2` and every parallel item a child run of `centurion-agent-call@2`.
+// every call through `centurion.agent@2` and every parallel item a child run of `centurion-agent-call@5`.
 // ---------------------------------------------------------------------------------------------------------------------
 
 // Installs the workflow-vendors test bundle, whose grant names Claude and Codex, with its repository placeholder replaced,
@@ -1843,7 +1845,7 @@ TEST_CASE("an agent call's effect row names the implementation that answered it"
 #endif
 }
 
-// A parallel's items may name either vendor: each is a child run of centurion-agent-call@2, and a Codex item's cost is 0.
+// A parallel's items may name either vendor: each is a child run of centurion-agent-call@5, and a Codex item's cost is 0.
 TEST_CASE("a parallel of one Claude and one Codex item completes with both", "[centurion][agent][library][mixed]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
@@ -2088,9 +2090,9 @@ TEST_CASE("the build-then-review example builds on Claude with make test and rev
 #endif
 }
 
-// centurion-agent-call@1, installed before version 2 of the agent activity, keeps its meaning: a parent that starts it with a
-// version 1 request gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@2.
-TEST_CASE("centurion-agent-call@1 still makes a centurion.agent@1 call", "[centurion][agent][library]") {
+// centurion-agent-call@4, installed before version 2 of the agent activity, keeps its meaning: a parent that starts it with a
+// version 1 request gets a centurion.agent@1 call and version 1's child result, beside the library's centurion-agent-call@5.
+TEST_CASE("centurion-agent-call@4 still makes a centurion.agent@1 call", "[centurion][agent][library]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto bench = agent_bench{};
   for (auto const& [from, to] :
@@ -2101,16 +2103,17 @@ TEST_CASE("centurion-agent-call@1 still makes a centurion.agent@1 call", "[centu
       std::filesystem::copy_file(from / file, bench.bundles_ / to / file);
     }
   }
-  write_file(bench.bundles_ / "parent" / "bundle.json",
-             R"({"schema_version":1,"name":"v1-parent","version":1,"entry":"main.lua","lua_version":"5.5",)"
-             R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
-             R"("required":{}},"authorized_principals":["local"],"grants":)" +
-                 bench.grants() + "}");
+  write_file(
+      bench.bundles_ / "parent" / "bundle.json",
+      R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":["centurion-agent-call@4"],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":"v1-parent","version":1,"entry":"main.lua","lua_version":"5.5",)"
+      R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+      R"("required":{}},"authorized_principals":["local"],"needs":)" +
+          bench.grants() + "}");
   write_file(bench.bundles_ / "parent" / "main.lua", R"lua(
 local request = json.encode({ vendor = "claude", model = "haiku", effort = "low", max_budget_usd = 0.2,
                               deadline_ms = 60000, prompt = "ok-text" })
 workflow.children("old", {
-  workflow = "centurion-agent-call@1", concurrency = 1, on_failure = "collect_all", grants = { "agent.run" },
+  workflow = "centurion-agent-call@4", concurrency = 1, on_failure = "collect_all", grants = { "agent.run" },
   items = { { key = "one", input = request } },
 })
 local status, body = workflow.child_result("old", "one")
@@ -4831,10 +4834,11 @@ return workflow.complete(json.encode({ answer = delivery.answer() }))
 )lua";
 
 auto write_needs_module(agent_bench const& bench) -> void {
-  write_file(bench.bundles_ / "needs-module" / "bundle.json",
-             R"({"schema_version":1,"name":"needs-module","version":1,"entry":"main.lua","lua_version":"5.5",)"
-             R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
-             R"("required":{}},"authorized_principals":["local"]})");
+  write_file(
+      bench.bundles_ / "needs-module" / "bundle.json",
+      R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"needs":[],"name":"needs-module","version":1,"entry":"main.lua","lua_version":"5.5",)"
+      R"("engine_version":"lua-5.5-v11","input_contract":{"schema_version":1,"additional_properties":true,)"
+      R"("required":{}},"authorized_principals":["local"]})");
   write_file(bench.bundles_ / "needs-module" / "main.lua", needs_module);
 }
 
