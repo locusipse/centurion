@@ -5126,7 +5126,7 @@ TEST_CASE("a start with a missing child is refused, and another child under its 
   at.install("top");
   auto const without = at.bench_.start("top", "{}");
   CHECK(without.code_ != 0);
-  CHECK(without.err_.contains("step@1, which is not installed"));
+  CHECK(without.err_.contains("step@1, which is not installed, or is retired"));
 
   at.reader("step", 1, "");
   at.install("step");
@@ -5231,6 +5231,24 @@ struct released_bench {
     at_.approve(text_field(held, "/id"));
   }
 
+  // Writes one more workflow into the folder `release`, under the prefix `prefix`, and returns the folder.
+  auto put(std::string const& release, std::string const& name, int version, std::string_view main = "",
+           std::string_view children = "", std::string_view prefix = "acme") const -> std::filesystem::path {
+    auto const root = at_.bench_.space_.path_ / release;
+    at_.reader(name, version, children, main);
+    std::filesystem::create_directories(root);
+    std::filesystem::remove_all(root / name);
+    std::filesystem::rename(at_.bench_.bundles_ / name, root / name);
+    write_file(root / "workflows.json", std::format(R"({{"schema_version":1,"prefix":"{}"}})", prefix));
+    return std::filesystem::canonical(root);
+  }
+
+  auto approve(std::string const& name) const -> void {
+    auto const held = at_.begin(name);
+    REQUIRE(text_field(held, "/status") == "waiting_user");
+    at_.approve(text_field(held, "/id"));
+  }
+
   auto carry(std::filesystem::path const& from, std::filesystem::path const& to) const -> outcome {
     return at_.bench_.cli({"grant", "carry", "--from", from.string(), "--to", to.string()});
   }
@@ -5307,14 +5325,14 @@ TEST_CASE("grant carry refuses a target that no listed folder holds", "[centurio
 
   // A program approved for one workflow names a folder of its own.
   auto const from_outside = at.carry(old, own);
-  CHECK(from_outside.code_ == 1);
-  CHECK(from_outside.err_.contains("acme/reads@2 is not what a folder listed in"));
+  CHECK(from_outside.code_ == 0);
+  CHECK(from_outside.out_.starts_with("not carried: acme/reads@1 -> acme/reads@2: "));
   CHECK(file_text(at.config_) == before);
 
   // The listed copy was edited, and the checked one passed.
   at.use(own);
   auto const edited = file_text(at.config_);
-  CHECK(at.carry(old, checked).code_ == 1);
+  CHECK(at.carry(old, checked).out_.starts_with("not carried: acme/reads@1 -> acme/reads@2: "));
   CHECK(file_text(at.config_) == edited);
 
   // A folder that only claims the name is not the one that was approved.
@@ -5325,4 +5343,123 @@ TEST_CASE("grant carry refuses a target that no listed folder holds", "[centurio
   CHECK(nothing.code_ == 0);
   CHECK(nothing.out_ == "nothing to carry\n");
   CHECK(file_text(at.config_) == claimed);
+}
+
+TEST_CASE("a yes still counts when only Centurion's own modules changed while it waited", "[centurion][grant_list]") {
+  auto at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run = text_field(held, "/id");
+  CHECK_FALSE(at.question(run).contains("older copy"));
+  REQUIRE_FALSE(at.bench_.base_.lua_modules_.empty());
+  at.bench_.base_.lua_modules_.front().source_ += "\n-- a later release";
+  at.approve(run);
+}
+
+TEST_CASE("a yes counts for a workflow that already kept older modules when it was asked, with its child",
+          "[centurion][grant_list]") {
+  auto at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  REQUIRE_FALSE(at.bench_.base_.lua_modules_.empty());
+  at.bench_.base_.lua_modules_.front().source_ += "\n-- a later release";
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run      = text_field(held, "/id");
+  auto const question = at.question(run);
+  CHECK(question.contains("top@1 runs with an older copy"));
+  CHECK(question.contains("step@1 runs with an older copy"));
+  at.approve(run);
+}
+
+TEST_CASE("a start whose child was retired says that it may be retired", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  REQUIRE(at.bench_.cli({"bundle", "retire", "step@1"}).code_ == 0);
+  auto const refused = at.bench_.start("top", "{}");
+  CHECK(refused.code_ != 0);
+  CHECK(refused.err_.contains("step@1, which is not installed, or is retired (a retired version cannot be installed again)"));
+}
+
+TEST_CASE("grant carry carries each workflow by itself and names what it did not", "[centurion][grant_list]") {
+  auto const at = released_bench{};
+  static_cast<void>(at.put("old", "a", 1));
+  auto const old = at.put("old", "b", 1);
+  static_cast<void>(at.put("new", "a", 2, second_release));
+  auto const now = at.put("new", "b", 2, second_release);
+  static_cast<void>(at.put("live", "a", 2, second_release));
+  auto const live = at.put("live", "b", 2, "return workflow.complete(json.encode({ done = 'edited' }))");
+  at.use(old);
+  at.approve("acme/a");
+  at.approve("acme/b");
+  at.use(live);
+  auto const json = at.at_.bench_.cli({"--json", "grant", "carry", "--from", old.string(), "--to", now.string()});
+  INFO(json.out_ << json.err_);
+  REQUIRE(json.code_ == 0);
+  auto const doc = parsed(json);
+  CHECK(text_field(doc, "/format") == "centurion.grant-carry.v1");
+  CHECK(text_field(doc, "/added/0/workflow") == "acme/a@2");
+  CHECK(text_field(doc, "/not_carried/0/workflow") == "acme/b@1");
+  CHECK(text_field(doc, "/not_carried/0/to") == "acme/b@2");
+  CHECK(text_field(doc, "/not_carried/0/reason") == "not_listed");
+  CHECK_FALSE(file_text(at.config_).contains("workflow = \"acme/b@2\""));
+  CHECK(text_field(at.at_.begin("acme/a"), "/status") == "completed");
+  auto const plain = at.carry(old, now);
+  CHECK(plain.code_ == 0);
+  CHECK(plain.out_.starts_with("not carried: acme/b@1 -> acme/b@2: "));
+}
+
+TEST_CASE("grant carry names a workflow whose child is in another folder, and the child", "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const lib = at.put("lib", "kid", 1, "", "", "lib");
+  auto const old = at.put("old", "top", 1, "", R"("lib/kid@1")");
+  static_cast<void>(at.put("old", "solo", 1));
+  auto const now = at.put("new", "top", 2, second_release, R"("lib/kid@1")");
+  // `solo` had no child and takes one that is elsewhere.
+  static_cast<void>(at.put("new", "solo", 2, second_release, R"("lib/kid@1")"));
+  write_file(at.config_, std::format("[workflow_folder.\"lib\"]\npath = \"{}\"\n", lib.string()));
+  at.use(old);
+  REQUIRE(at.at_.bench_.cli({"workflow", "install", "lib/kid"}).code_ == 0);
+  at.approve("acme/top");
+  at.approve("acme/solo");
+  at.use(now);
+  auto const before = file_text(at.config_);
+  auto const json   = at.at_.bench_.cli({"--json", "grant", "carry", "--from", old.string(), "--to", now.string()});
+  INFO(json.out_ << json.err_);
+  REQUIRE(json.code_ == 0);
+  auto const doc = parsed(json);
+  // In name order: `solo`, then `top`.
+  CHECK(text_field(doc, "/not_carried/0/workflow") == "acme/solo@1");
+  CHECK(text_field(doc, "/not_carried/0/to") == "acme/solo@2");
+  CHECK(text_field(doc, "/not_carried/0/reason") == "child_missing");
+  CHECK(text_field(doc, "/not_carried/0/missing/0") == "lib/kid@1");
+  CHECK(text_field(doc, "/not_carried/1/workflow") == "acme/top@1");
+  CHECK(text_field(doc, "/not_carried/1/reason") == "child_missing");
+  CHECK(text_field(doc, "/not_carried/1/missing/0") == "lib/kid@1");
+  CHECK(at.carry(old, now).out_.contains("starts lib/kid@1, which is not in the --from folder"));
+  CHECK(file_text(at.config_) == before);
+}
+
+TEST_CASE("grant list does not call an approval another form when only a child is in no listed folder",
+          "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const old = at.put("old", "top", 1, "", R"("kid@1")");
+  at.at_.reader("kid", 1, "");
+  at.at_.install("kid");
+  at.use(old);
+  at.approve("acme/top");
+  auto const listed = at.at_.bench_.cli({"grant", "list"});
+  INFO(listed.out_);
+  CHECK(listed.out_.contains("  child not in a listed folder\n"));
+  CHECK_FALSE(listed.out_.contains("other form"));
+  CHECK(text_field(at.at_.begin("acme/top"), "/status") == "completed");
 }

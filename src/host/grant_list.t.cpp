@@ -782,3 +782,36 @@ TEST_CASE("the question says which workflow runs with an older copy of Centurion
   auto const current = grants::question(grants::workflow_of("flow", 1, digest, {}), items, needs, at.config());
   CHECK_FALSE(current.contains("older copy"));
 }
+
+TEST_CASE("an approval a person takes out while a carry waits for the file does not come back", "[grant_list]") {
+  auto const at     = place{};
+  auto const config = at.config();
+  auto const item   = grants::allowed_item(grants::kind::folder, at.work()).value();
+  auto const old    = grants::workflow{.name_ = "flow", .version_ = 1, .digest_ = std::string(64, 'a'), .children_ = {}};
+  auto const next   = grants::workflow{.name_ = "flow", .version_ = 2, .digest_ = std::string(64, 'b'), .children_ = {}};
+  REQUIRE(grants::add(config, old, std::vector{item}, std::chrono::seconds{5}).has_value());
+  auto const before = grants::load(config);
+  REQUIRE(before.has_value());
+  REQUIRE(before->size() == 1);
+
+  // The removal holds the file while the carry is begun; it is taken out before the carry gets the file.
+  auto       carrier = std::thread{};
+  auto       carried = false;
+  auto const removal =
+      [&](centurion::config::document const&) -> std::expected<std::vector<centurion::config::change>, std::string> {
+    if (!carrier.joinable()) {
+      carrier = std::thread{[&] {
+        auto const from = std::vector{old};
+        auto const to   = std::vector{next};
+        carried         = grants::carry(config, from, to, to, std::chrono::seconds{20}).has_value();
+      }};
+      std::this_thread::sleep_for(std::chrono::milliseconds{500});
+    }
+    return std::vector<centurion::config::change>{{.kind_  = centurion::config::change_kind::remove_table,
+                                                   .table_ = {.bare_ = "grant_folder", .quoted_ = before->front().label_}}};
+  };
+  REQUIRE(centurion::config::edit(config, removal, {}, std::chrono::seconds{5}).has_value());
+  carrier.join();
+  CHECK(carried);
+  CHECK(grants::load(config).value().empty());
+}
