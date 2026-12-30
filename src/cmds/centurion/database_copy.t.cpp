@@ -2,6 +2,12 @@
 // are tested in `centurion.host.database_copy`. Every case works in a temporary folder of its own.
 #include <catch2/catch_test_macros.hpp>
 
+#include <csignal>
+#include <spawn.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 import centurion.cmd.centurion.application;
@@ -11,6 +17,8 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.host;
 import std;
+
+extern char** environ;
 
 namespace {
 
@@ -118,7 +126,14 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
            {"run", "list"},
            {"serve", "--idle-exit", "0"},
            {"--json", "grant", "list"},
-           {"db", "migrate"}}) {
+           {"db", "migrate"},
+           // Where an option stands, and what its value is, change nothing.
+           {"db", "--json", "migrate"},
+           {"db", "status"},
+           {"db", "copy", "--to", "x", "--of", "1.0"},
+           {"db", "copy", "--to", "--help", "--of", "1.0"},
+           {"run", "start", "first", "--key", "--help"},
+           {"run", "start", "first", "--key", "-h", "--local"}}) {
     auto const refused = at.cli(words);
     INFO(refused.out_ << refused.err_);
     CHECK(refused.code_ == 1);
@@ -127,7 +142,8 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
     CHECK(refused.err_.contains("db restore --from /a/aside --for 2.0"));
   }
   for (auto const& words : std::vector<std::vector<std::string>>{
-           {"version"}, {"db", "status"}, {"serve", "status"}, {"serve", "stop"}, {"bundle", "list", "--help"}}) {
+           {"version"}, {"serve", "status"}, {"serve", "--json", "status"}, {"serve", "stop"}, {"bundle", "list", "--help"},
+           {"db", "migrate", "-h"}}) {
     auto const allowed = at.cli(words);
     INFO(allowed.out_ << allowed.err_);
     CHECK(allowed.code_ == 0);
@@ -151,4 +167,68 @@ TEST_CASE("db copy and db restore say which options they miss", "[centurion][dat
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 2);
   }
+}
+
+TEST_CASE("a daemon serving the database refuses a restore by any of its names", "[centurion][database_copy]") {
+  auto const at     = installed{};
+  auto const real   = at.root_ / "centurion.db";
+  auto const folder = at.root_ / "kept";
+  REQUIRE(at.cli({"db", "copy", "--to", folder.string(), "--of", "1.0"}).code_ == 0);
+  fs::create_directory(at.root_ / "one");
+  fs::create_directory(at.root_ / "two");
+  fs::create_symlink(real, at.root_ / "one" / "link.db");
+  fs::create_symlink(real, at.root_ / "two" / "link.db");
+  auto const inode = [&] {
+    struct ::stat found{};
+    REQUIRE(::stat(real.c_str(), &found) == 0);
+    return found.st_ino;
+  };
+  // The store is beside the database's own name, which a link in another folder does not say.
+  REQUIRE(::setenv("CENTURION_STORE", (at.root_ / "centurion-store.db").c_str(), 1) == 0);
+  for (auto const& served : {real, at.root_ / "two" / "link.db"}) {
+    INFO(served);
+    auto const output = (at.root_ / "daemon.log").string();
+    auto       words  = std::vector<std::string>{CENTURIOND_BIN, "--database", served.string(), "--idle-exit", "60s"};
+    auto       argv   = std::vector<char*>{};
+    for (auto& word : words) {
+      argv.push_back(word.data());
+    }
+    argv.push_back(nullptr);
+    auto actions = ::posix_spawn_file_actions_t{};
+    REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+    REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600) == 0);
+    REQUIRE(::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0);
+    auto child = ::pid_t{};
+    REQUIRE(::posix_spawn(&child, CENTURIOND_BIN, &actions, nullptr, argv.data(), environ) == 0);
+    ::posix_spawn_file_actions_destroy(&actions);
+    struct ended {
+      ::pid_t pid_;
+      ~ended() {
+        ::kill(pid_, SIGTERM);
+        auto status = 0;
+        ::waitpid(pid_, &status, 0);
+      }
+    } const stop{child};
+    auto up = false;
+    for (auto tries = 0; tries < 200 && !up; ++tries) {
+      std::this_thread::sleep_for(std::chrono::milliseconds{50});
+      up = at.cli({"--database", served.string(), "serve", "status"}).out_.contains("pid ");
+    }
+    REQUIRE(up);
+    auto const before = inode();
+    for (auto const& name : {real, at.root_ / "one" / "link.db", at.root_ / "two" / "link.db"}) {
+      INFO(name);
+      auto const put = at.cli({"--database", name.string(), "db", "restore", "--from", folder.string(), "--for", "1.0",
+                               "--standing", "2.0", "--keep-aside", (at.root_ / "aside").string()});
+      INFO(put.out_ << put.err_);
+      CHECK(put.code_ == 1);
+      CHECK(put.err_.starts_with("error: busy: "));
+      auto const copied = at.cli({"--database", name.string(), "db", "copy", "--to", (at.root_ / "other").string(), "--of", "1.0"});
+      CHECK(copied.err_.starts_with("error: busy: "));
+    }
+    CHECK(inode() == before);
+    CHECK_FALSE(fs::exists(at.root_ / "aside"));
+    CHECK(at.cli({"--database", served.string(), "bundle", "list"}).code_ == 0);
+  }
+  ::unsetenv("CENTURION_STORE");
 }

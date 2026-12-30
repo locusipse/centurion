@@ -138,12 +138,36 @@ export [[nodiscard]] auto choose_database(std::span<char const* const> argv) -> 
 /// @return The database path as given.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
 
-/// Why a command may not run while a restore of its database is unfinished: the database and the store may then be of
-/// different times, so nothing but `db restore`, `db copy`, `db status`, `version`, `serve status`, `serve stop` and help
-/// runs.
-/// @param argv The arguments, including the program name.
-/// @return The message, or nothing when the command may run.
-export [[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string>;
+/// Why the command @p command cannot run beside an unfinished restore of the database the command line selects. Only
+/// `db restore`, `version`, `serve status` and `serve stop` may, and help.
+/// @param argv The command line.
+/// @param command The command's path as parsed, such as `db restore`; empty when none was named.
+/// @return The message to write, or nothing when the command may run.
+export [[nodiscard]] auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
+
+/// `refusal_of` for a command line of @p Tree, parsed as the command itself will parse it, so that an option's value is never
+/// taken for a word of the command and the place of an option changes nothing.
+/// @tparam Tree The command tree.
+/// @param argv The command line.
+/// @return The message to write, or nothing when the command may run.
+export template <auto const& Tree> [[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv)
+    -> std::optional<std::string> {
+  auto const parsed =
+      etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
+  if (parsed.help_requested()) {
+    return std::nullopt;
+  }
+  auto        command = std::string{};
+  auto const& path    = parsed.selection().path();
+  // The path begins with the program's own name.
+  for (auto at = std::size_t{1}; at < path.size(); ++at) {
+    if (!command.empty()) {
+      command += ' ';
+    }
+    command += path[at].view();
+  }
+  return refusal_of(argv, command);
+}
 
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
 /// `config.toml` or is the default, creates its directory. A directory that cannot be created is not

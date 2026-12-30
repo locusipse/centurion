@@ -64,18 +64,40 @@ auto status(engine::commands::context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto report(engine::commands::context& invocation, bool done, std::string_view from, std::string_view aside) -> exit_code {
+auto report_check(engine::commands::context& invocation, copies::checked const& found) -> exit_code {
+  auto const folder = found.copy_.folder_.string();
   if (invocation.json_) {
     auto out = engine::json::writer{};
-    out.begin_object().key("format").value(restore_format).key("done").value(done);
+    out.begin_object().key("format").value(restore_format).key("done").value(false);
+    out.key("restored").value(folder).key("set_aside").value("").key("sound").value(true);
+    out.key("room").value(found.no_room_.empty()).key("standing").value(found.standing_).end_object();
+    invocation.out_ << out.finish().value_or("{}") << '\n';
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("{} is a sound copy of these files\n", folder);
+  if (!found.no_room_.empty()) {
+    invocation.out_ << std::format("there is no room to put it back now: {}\n", found.no_room_);
+  }
+  if (found.standing_ == "damaged") {
+    invocation.out_ << "the database that stands is damaged, and a restore will refuse to replace it\n";
+  }
+  return exit_code::ok;
+}
+
+auto report(engine::commands::context& invocation, std::string_view from, std::string_view aside) -> exit_code {
+  auto error = std::error_code{};
+  if (invocation.json_) {
+    auto out = engine::json::writer{};
+    out.begin_object().key("format").value(restore_format).key("done").value(true);
     out.key("restored").value(from).key("set_aside").value(aside).end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
-  } else if (!done) {
-    invocation.out_ << std::format("{} can be put back\n", from);
   } else if (aside.empty()) {
     invocation.out_ << std::format("restored {}; nothing stood there\n", from);
   } else {
     invocation.out_ << std::format("restored {}; what stood is in {}\n", from, aside);
+    if (!std::filesystem::exists(std::filesystem::path{aside} / "copy.json", error)) {
+      invocation.out_ << "what stood was damaged: its files are kept as they were and are not a copy\n";
+    }
   }
   return exit_code::ok;
 }
@@ -128,8 +150,8 @@ auto database_restore(engine::commands::context& invocation, database_restore_ar
     return refused(invocation, files.error());
   }
   if (args.check_) {
-    auto const copied = copies::check(*files, args.from_, args.for_);
-    return copied ? report(invocation, false, copied->folder_.string(), {}) : refused(invocation, copied.error());
+    auto const found = copies::check(*files, args.from_, args.for_);
+    return found ? report_check(invocation, *found) : refused(invocation, found.error());
   }
   auto const aside = copies::restore(*files,
                                      {.from_       = args.from_,
@@ -141,7 +163,7 @@ auto database_restore(engine::commands::context& invocation, database_restore_ar
   if (!aside) {
     return refused(invocation, aside.error());
   }
-  return report(invocation, true, std::filesystem::weakly_canonical(args.from_).string(), aside->string());
+  return report(invocation, std::filesystem::weakly_canonical(args.from_).string(), aside->string());
 }
 /// @endcond
 

@@ -754,7 +754,7 @@ application::application(engine::runtime::runtime_options base, engine::commands
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
-  if (auto const refused = daemon::refused_beside_restore(argv)) {
+  if (auto const refused = daemon::refused_beside_restore<tree>(argv)) {
     err << *refused << '\n';
     return 1;
   }

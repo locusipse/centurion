@@ -313,7 +313,7 @@ consteval auto database_restore() -> subtree {
               text("--from", "a folder that db copy wrote"), text("--for", "the version of Centurion the copy is for"),
               text("--standing", "the version of Centurion that has been using what stands"),
               text("--keep-aside", "a folder that does not exist yet, for what stands"),
-              flag("--check", "say whether the copy can be put back, and change nothing"),
+              flag("--check", "say whether the copy is sound, and change nothing"),
               flag("--status", "say whether a restore is unfinished, and change nothing"),
               number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
               number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));

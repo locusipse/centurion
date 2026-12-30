@@ -15,8 +15,9 @@ centurion db restore --status
 Both commands work on two files at once: the engine's database, chosen as every
 command chooses it (`--database`, `CENTURION_DATABASE`, `config.toml`, the
 default), and Centurion's store (`CENTURION_STORE`, else beside it). Links are
-followed, so the files are replaced and not the links. They read and write the
-files only: no migration is applied.
+followed, so the files are replaced and not the links; a link that leads
+nowhere, as to a disk that is not mounted, is an error and never "no database".
+They read and write the files only: no migration is applied.
 
 **Use the newer of the two programs for every `db` command.** An older
 `centurion` may not have them: run the newer one from where it is, before the
@@ -42,31 +43,52 @@ which is refused.
           {"name":"store.db","from":"/…/centurion-store.db","bytes":4096,"sha256":"…"}]}
 ```
 
-A file that did not exist has `bytes` 0 and an empty `sha256`.
+A file that did not exist has `bytes` 0 and an empty `sha256`. A copy set aside
+while a restore was unfinished has `"half": true`: its two files may be of
+different times, so `--check` and a restore refuse it.
 
 ## A restore
 
 It changes nothing and refuses when the folder is not a finished copy, a file is
 not what `copy.json` records or fails SQLite's check, `--for` is another version,
-the copy was made of other files, a daemon or run is at work, there is too little
-room, or `--keep-aside` exists. Otherwise it first copies what stands into
-`--keep-aside`, then writes the new files beside the old, notes in
-`<database>.restore.json` what it is doing, and replaces them. A file the copy
-does not hold is removed, after it was set aside.
+the copy was made of other files, a daemon or run is at work, another program has
+the database open, there is too little room, or `--keep-aside` exists. Otherwise
+it first copies what stands into `--keep-aside`, then writes the new files beside
+the old, notes in `<database>.restore.json` what it is doing, writes each old
+file's log into it and replaces it. A file the copy does not hold is removed,
+after it was set aside. The note is kept beside the file a link leads to, so
+every name of the database finds it.
 
-`--check` answers without changing anything, and needs no quiet: a daemon may
-run. `--json` (`centurion.db-restore.v1`) gives `done`, `restored` and
-`set_aside`, which is empty when nothing stood; `--status --json` gives
-`unfinished`, `null` or `from`, `for`, `set_aside` and `standing`.
+`--check` changes nothing and needs no quiet: a daemon may run. Exit 0 says that
+the folder is a sound copy of these files for that version. Whether it can be put
+back now is said beside that, so read it before you act on it. `--json`
+(`centurion.db-restore.v1`) gives `sound`, `room` (false when there is too little
+free space) and `standing`: `sound`, `damaged`, `unknown` or `none`.
+
+A restore with `--json` gives `done`, `restored` and `set_aside`, which is empty
+when nothing stood; `--status --json` gives `unfinished`, `null` or `from`, `for`,
+`set_aside` and `standing`.
+
+### A damaged database
+
+A restore refuses to replace a database that fails SQLite's check, because it
+cannot keep a checked copy of it. To go back anyway, stop everything that uses
+it, move the database and the store, each with its `-wal`, `-shm` and
+`-journal` files, into a folder of your own, keep them, make an empty file in the
+place of each, and run the restore again.
 
 ### When it is interrupted
 
-Until the restore ends, every command but `db restore`, `db copy` (which
-refuses), `db status`, `version`, `serve status`, `serve stop` and `--help`
-refuses, because the two files may be of different
-times. The message names both ways out: run the restore again from the same copy
-to finish it, or from the folder in `set_aside` (with `--for` the version that
-was standing) to undo it. Each takes a new `--keep-aside`.
+Until the restore ends, only these run: `db restore`, `version`, `serve status`,
+`serve stop` and help. Every other command refuses, because the two files may be
+of different times. The message names both ways out: run the restore again from
+the same copy to finish it, or from the folder in `set_aside` (with `--for` the
+version that was standing) to undo it. Each takes a new `--keep-aside`.
+
+What stands half way is kept there too, and is not put back by itself. When it is
+damaged, its files are kept as they are, with no `copy.json`, and the restore
+goes on: the copy and the first set-aside folder are whole. A nearly full disk
+can stop the way out; the message says how much free space is needed.
 
 An earlier `centurion` without these commands does not know the note and is not
 stopped by it.
@@ -74,14 +96,18 @@ stopped by it.
 ## Daemons and runs
 
 Both commands refuse while a daemon or a run is at work, and stop neither: use
-`centurion serve stop` first. Waiting runs stay in the database. A program that
+`centurion serve stop` first. They take the locks of the name given and of the
+file it leads to, and they also refuse when another program has a database open,
+so a daemon started under a third name is found too. A hard link to the database
+is not followed to the note of an unfinished restore: give the database one name. Waiting runs stay in the database. A program that
 has to keep daemons off across a step of its own locks
 `<database>.serve.lock` and `<database>.centuriond.lock` with `flock` and passes
 the open descriptors with `--serve-lock-fd` and `--work-lock-fd`; the locks stay
 with it when the command ends.
 
-A command that opened the database without a daemon and without a run, such as
-a listing, is not kept out.
+A program that opens the database while the files are being replaced is kept out
+of the old file, but the moment of the replacement itself is not guarded: do not
+start one during a restore.
 
 ## Exit codes
 
@@ -105,8 +131,7 @@ centurion db restore --from <the copy you keep> --for <its version> --check
 ```
 
 Exit 0 says that the folder is a finished copy, that each file is what
-`copy.json` records and passes SQLite's check, that it was made of the files
-selected now, and that there is room to put it back. It changes nothing and may
-run beside a daemon. On any other exit, delete nothing. A folder without
-`copy.json` is not a copy. `db copy` exiting 0 has made the same checks of the
-files it wrote.
+`copy.json` records and passes SQLite's check, and that it was made of the files
+selected now. It holds on a full disk too. It changes nothing and may run beside
+a daemon. On any other exit, delete nothing. A folder without `copy.json` is not
+a copy. `db copy` exiting 0 has made the same checks of the files it wrote.

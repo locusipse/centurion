@@ -208,6 +208,13 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (!starting) {
     return failed(invocation, starting.error());
   }
+  // Asked again under the lock: a restore may have been killed since the command line was looked at.
+  if (database != ":memory:") {
+    auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
+    if (!owed || *owed) {
+      return failed(invocation, "unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_));
+    }
+  }
   // The store first: a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
   if (auto prepared = host::migrate_store(database); !prepared) {
@@ -403,34 +410,13 @@ auto global_option(std::string_view word) -> std::optional<bool> {
 
 } // namespace
 
-auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
-  auto const database = resolve_database(argv);
-  if (database == ":memory:") {
+auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  if (command.empty() || command == "db restore" || command == "version" || command == "serve status" ||
+      command == "serve stop") {
     return std::nullopt;
   }
-  auto words = std::vector<std::string_view>{};
-  for (auto index = std::size_t{1}; index < argv.size();) {
-    auto const word = std::string_view{argv[index]};
-    if (word == "--") {
-      break;
-    }
-    if (word == "--help" || word == "-h") {
-      return std::nullopt;
-    }
-    if (words.empty()) {
-      if (auto const valued = global_option(word)) {
-        index += *valued ? 2 : 1;
-        continue;
-      }
-    }
-    words.push_back(word);
-    ++index;
-  }
-  auto const first  = words.empty() ? std::string_view{} : words.front();
-  auto const second = words.size() > 1 ? words[1] : std::string_view{};
-  // `db restore` ends it, `db copy` refuses by itself and `db status` only reads; `db migrate` would change the files.
-  if (first.empty() || first == "version" || (first == "db" && second != "migrate") ||
-      (first == "serve" && (second == "status" || second == "stop"))) {
+  auto const database = resolve_database(argv);
+  if (database == ":memory:") {
     return std::nullopt;
   }
   auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
@@ -859,7 +845,7 @@ application::application(engine::runtime::runtime_options base) : _base(std::mov
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
-  if (auto const refused = refused_beside_restore(argv)) {
+  if (auto const refused = refused_beside_restore<command_tree>(argv)) {
     err << *refused << '\n';
     return 1;
   }
