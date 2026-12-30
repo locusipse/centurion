@@ -480,7 +480,10 @@ TEST_CASE("a fixed program and a project's own are one list the caller gives", "
   spec.needs_      = "[" + grant(R"(["/bin/sh",{"from_input":"programs"}])") + "]";
   auto const mixed = space.cli({"bundle", "install", write_bundle(space.root() / "mixed", spec).string()});
   CHECK(mixed.code_ != 0);
+  // The way out: the whole list is the caller's.
   CHECK(mixed.err_.contains("can't be an item of an array"));
+  CHECK(mixed.err_.contains(R"({"from_input":"programs"})"));
+  CHECK(mixed.err_.contains("let the caller put the fixed programs in that list"));
   spec.needs_      = "[" + grant(R"(["/bin/sh"])") + "," + grant(R"({"from_input":"programs"})") + "]";
   auto const twice = space.cli({"bundle", "install", write_bundle(space.root() / "twice", spec).string()});
   CHECK(twice.code_ != 0);
@@ -578,7 +581,8 @@ TEST_CASE("an installed bundle with a blank that nothing shows is refused at its
   auto const started = space.start("stored", R"({"given":"LANG"})");
   INFO(started.out_ << started.err_);
   CHECK(started.code_ != 0);
-  CHECK((started.out_ + started.err_).contains("limits.env.pass[0]"));
+  // The stored grants are not in the manifest's order, so a start names the capability and no number.
+  CHECK((started.out_ + started.err_).contains("process.exec limits.env.pass[0]"));
 }
 
 namespace {
@@ -656,6 +660,7 @@ auto swap_refused(std::string const& needs, std::string const& contract, std::st
   INFO(begun.out_ << begun.err_);
   CHECK_FALSE(asked);
   CHECK((begun.out_ + begun.err_).contains("is not started"));
+  CHECK_FALSE((begun.out_ + begun.err_).contains("needs["));
   if (asked) {
     space.approve(text_at(begun.out_, "/id"));
   }
