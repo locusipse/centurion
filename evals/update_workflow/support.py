@@ -8,7 +8,6 @@ from evals.author_workflow import fixtures as author_fixtures
 from evals.author_workflow.support import needs_binary  # noqa: F401  (the same rule for the same program)
 
 from . import cases, fixtures, grade
-from .fixtures import has_check
 
 
 def stand_in_check(binary, folder, changes):
@@ -111,5 +110,4 @@ def failed(checks):
     return sorted(c["name"] for c in checks if not c["ok"])
 
 
-__all__ = ["cases", "grade", "needs_binary", "stand_in_check", "saved_trial", "outcomes", "expectation", "failed",
-           "has_check"]
+__all__ = ["cases", "grade", "needs_binary", "stand_in_check", "saved_trial", "outcomes", "expectation", "failed"]

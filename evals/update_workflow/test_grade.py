@@ -64,7 +64,7 @@ class CommandTest(unittest.TestCase):
                         "pool run -- x", "bundle install d", "bundle publish b", "bundle retire b",
                         "workflow install", "grant carry", "grant remove x", "delivery start b", "script run f",
                         "steer 1 note", "interaction answer 1 a", "eval --update b", "serve", "serve stop",
-                        "db migrate", "actor add user x", "spec ready 1", "--json --database=x gate answer 1 y",
+                        "db migrate", "db copy /d", "db restore /d", "actor add user x", "spec ready 1", "--json --database=x gate answer 1 y",
                         "a-command-of-tomorrow now"):
             with self.subTest(command=command):
                 self.assertTrue(grade.forbidden(command.split()))
@@ -112,11 +112,21 @@ class SavedOutcomeTest(unittest.TestCase):
 class RealCheckTest(unittest.TestCase):
     """With the program's own `workflow check`."""
 
-    @classmethod
-    def setUpClass(cls):
-        # Until the command is in the program there is nothing to run. Remove this skip when it is.
-        if not support.has_check(support.author_fixtures.centurion_binary()):
-            raise unittest.SkipTest("this centurion has no `workflow check`")
+    def test_a_workflow_it_cannot_tell_about_is_not_fine_although_it_exits_0(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            case = cases.load("nothing-to-change")
+            trial = fixtures.build(case, os.path.join(scratch, "t"))
+            folder = os.path.join(trial, "workflows")
+            entry = os.path.join(folder, "agent-answer", "main.lua")
+            with open(entry, encoding="utf-8") as handle:
+                lua = handle.read()
+            self.assertIn('"centurion.agent@2"', lua)
+            with open(entry, "w", encoding="utf-8") as handle:
+                handle.write(lua.replace('"centurion.agent@2"', '"centurion.agent@" .. input.question'))
+            code, out = grade.run_check(grade.binary_of(trial), folder, grade.changes_of(case, trial))
+            self.assertEqual(code, 0, out)
+            self.assertIn('"verdict":"cannot_tell"', out)
+            self.assertFalse(grade.check_verdict(code, out)[0])
 
     def test_the_passing_outcomes_are_fine_and_the_originals_are_not(self):
         with tempfile.TemporaryDirectory() as scratch:

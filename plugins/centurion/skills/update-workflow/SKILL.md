@@ -22,12 +22,13 @@ library, and [its checks](../author-workflow/references/validation.md) the grant
 ## Steps
 
 1. **Check.** `centurion workflow check ORIGINAL --json` (with `--changes FILE` when you were given one;
-   `--configured` in place of the folder reads every listed folder). Each finding says what changed (`what`) and what
-   stands in its place (`replaced_by`). When every workflow's verdict is `fine`, say so and stop: copy and change
-   nothing. When the only verdicts besides `fine` are `could_use` or `cannot_tell`, report and stop.
-   `cannot_tell` is not `fine`: read the Lua and say what you cannot decide. A folder under `unread` was not checked.
-   `could_use` is a suggestion: offer it, and change nothing for it unasked. The check reads folders, not what is
-   installed.
+   `--configured` in place of the folder reads every listed folder). Read the JSON, not the exit status: it is 0 also
+   when a workflow must change or the check cannot tell. Each workflow has a `verdict`, and each finding says what
+   changed (`what`) and what stands in its place (`replaced_by`, or `may_be` for what the check cannot tell). When
+   every workflow's verdict is `fine`, say so and stop: copy and change nothing. When the only verdicts besides `fine`
+   are `could_use` or `cannot_tell`, report and stop. Never call a workflow fine whose verdict is `cannot_tell`: it
+   was not checked. Read its Lua and say what you cannot decide. Nor was a folder under `unread`. `could_use` is a
+   suggestion: offer it, and change nothing for it unasked. The check reads folders, not what is installed.
 2. **Copy.** Copy it twice, to new folders outside every listed workflow folder: `COPY`, which you change, and
    `BASE`, which stays as it was. Write only in them.
 3. **Before.** A bundle with no `rehearsal.json` gets cases first; without any, say that nothing was shown.
@@ -44,7 +45,8 @@ library, and [its checks](../author-workflow/references/validation.md) the grant
    - Ask for no more than the replacement needs.
 5. **After.** Run the same rehearsals and evals on the copy. Never drop or weaken a rehearsal case or an eval to
    make it pass. A rehearsal answer may change shape when the replacement's result does. If one still fails, say so,
-   show the difference, and do not offer the copy.
+   show the difference, and do not offer the copy. Then run the check on `COPY`. A verdict that is not `fine` or
+   `could_use` stays in the report as it is.
 6. **Report.**
 
 ## Evals and money
