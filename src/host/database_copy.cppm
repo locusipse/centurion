@@ -13,7 +13,8 @@ export namespace centurion::host::database_copy {
 struct selection {
   std::filesystem::path database_{}; ///< The engine database, links followed.
   std::filesystem::path store_{};    ///< Centurion's store, links followed.
-  std::filesystem::path named_{};    ///< The database as named, absolute: what the lock and journal files go by.
+  std::filesystem::path named_{};    ///< The database as named, absolute: what a caller's lock files go by.
+  std::filesystem::path named_store_{}; ///< The store as named.
 };
 
 /// Why a command was refused or failed.
@@ -51,6 +52,14 @@ struct manifest {
   std::string           written_by_{}; ///< The Centurion that wrote the copy.
   std::string           made_{};       ///< When, in UTC.
   std::vector<record>   files_{};      ///< The database, then the store.
+  bool                  half_{};       ///< Set aside from an unfinished restore: it is never put back by itself.
+};
+
+/// What a check of a sound copy found beside it.
+struct checked {
+  manifest    copy_{};     ///< The copy.
+  std::string no_room_{};  ///< What is short when there is no room to put it back now; empty when there is.
+  std::string standing_{}; ///< `sound`, `damaged`, `unknown` or `none`: what stands, which a restore must copy first.
 };
 
 /// A restore that was begun and not finished.
@@ -71,7 +80,8 @@ struct caller_locks {
 struct probes {
   /// The bytes free for a new file in a folder; the filesystem's own figure when unset.
   std::function<std::uint64_t(std::filesystem::path const&)> free_{};
-  /// Told each step of a restore (`set-aside`, `staged`, `journal`, `replaced`); `false` stops there, as a kill would.
+  /// Told each step of a restore (`set-aside`, `staged`, `journal`, `checkpointed`,
+  /// `cleared`, `replaced`); `false` stops there, as a kill would.
   std::function<bool(std::string_view)> reached_{};
 };
 
@@ -105,14 +115,14 @@ struct request {
 [[nodiscard]] auto copy(selection const& files, std::filesystem::path const& to, std::string_view of, std::string_view written_by,
                         caller_locks const& locks = {}, probes const& probe = {}) -> std::expected<manifest, failure>;
 
-/// Whether a copy can be put back, without changing anything.
+/// Whether a copy is sound and belongs to these files, without changing anything.
 /// @param files The files.
 /// @param from The copy.
 /// @param for_version The Centurion it is to be given to.
 /// @param probe For tests.
-/// @return The copy; or why it cannot.
+/// @return The copy, with the room and what stands; or why it cannot be put back.
 [[nodiscard]] auto check(selection const& files, std::filesystem::path const& from, std::string_view for_version,
-                         probes const& probe = {}) -> std::expected<manifest, failure>;
+                         probes const& probe = {}) -> std::expected<checked, failure>;
 
 /// Puts a copy back, after copying what stands into `keep_aside_`.
 /// @param files The files.
@@ -125,7 +135,7 @@ struct request {
 
 /// The journal file of a database.
 /// @param database The database as named.
-/// @return `<database>.restore.json`.
+/// @return `<database>.restore.json`, beside the file the name leads to, so that every name of it finds it.
 [[nodiscard]] auto journal_file(std::filesystem::path const& database) -> std::filesystem::path;
 
 /// The restore that is unfinished.

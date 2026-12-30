@@ -4,7 +4,10 @@
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include <csignal>
 
 import centurion.host.database_copy;
 import std;
@@ -107,17 +110,101 @@ auto stop_at(std::string_view step) -> copies::probes {
   return {.free_ = {}, .reached_ = [step](std::string_view at) { return at != step; }};
 }
 
+// Runs @p work in a child process that ends without closing anything. Says whether it was killed by a signal.
+template <typename Work> auto in_child(Work work) -> bool {
+  auto const child = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    ::alarm(30);
+    work();
+    ::_exit(0);
+  }
+  auto status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  return WIFSIGNALED(status);
+}
+
+// Adds a value that stays in the write-ahead log, as a process that died leaves it.
+auto leave_logged(fs::path const& file, std::string const& value) -> void {
+  in_child([&] {
+    auto* open = static_cast<sqlite3*>(nullptr);
+    sqlite3_open(file.c_str(), &open);
+    auto const sql = std::format("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES('{}')", value);
+    sqlite3_exec(open, sql.c_str(), nullptr, nullptr, nullptr);
+    ::_exit(0);
+  });
+}
+
+// Restores in a child process that is killed, with SIGKILL, when it reaches the @p nth step. False when it has no such step.
+auto killed_at(home const& at, int nth, std::string const& from, std::string const& aside, std::string const& for_version) -> bool {
+  return in_child([&] {
+    auto       count = 0;
+    auto const probe = copies::probes{.free_ = {}, .reached_ = [&](std::string_view) {
+                                        if (++count == nth) {
+                                          ::kill(::getpid(), SIGKILL);
+                                        }
+                                        return true;
+                                      }};
+    static_cast<void>(at.back(from, aside, probe, for_version));
+  });
+}
+
+auto put_u32(std::string const& bytes_, std::size_t at) -> std::uint32_t {
+  auto out = std::uint32_t{0};
+  for (auto index = std::size_t{0}; index < 4; ++index) {
+    out = (out << 8U) | static_cast<unsigned char>(bytes_[at + index]);
+  }
+  return out;
+}
+
+// What a checkpoint that was cut off leaves: every other page of the log written into the file, and the log still there.
+auto half_checkpoint(fs::path const& file) -> void {
+  in_child([&] {
+    auto* open = static_cast<sqlite3*>(nullptr);
+    sqlite3_open(file.c_str(), &open);
+    sqlite3_exec(open,
+                 "PRAGMA wal_autocheckpoint=0; CREATE TABLE big(a INTEGER PRIMARY KEY, b TEXT); CREATE INDEX big_b ON big(b);"
+                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) "
+                 "INSERT INTO big SELECT i, (i*7919%3001)||hex(zeroblob(100)) FROM n",
+                 nullptr, nullptr, nullptr);
+    ::_exit(0);
+  });
+  auto const log   = bytes(file.string() + "-wal");
+  auto const size  = put_u32(log, 8);
+  auto       pages = std::map<std::uint32_t, std::string>{};
+  for (auto at = std::size_t{32}; at + 24 + size <= log.size(); at += 24 + size) {
+    pages[put_u32(log, at)] = log.substr(at + 24, size);
+  }
+  auto out   = std::fstream{file, std::ios::binary | std::ios::in | std::ios::out};
+  auto every = 0;
+  for (auto const& [page, body] : pages) {
+    if (every++ % 2 == 0) {
+      out.seekp(static_cast<std::streamoff>(page - 1) * size);
+      out.write(body.data(), static_cast<std::streamsize>(body.size()));
+    }
+  }
+}
+
+// Spoils every page after the first of a database that has no log.
+auto spoil(fs::path const& file) -> void {
+  auto const size = fs::file_size(file);
+  auto       out  = std::fstream{file, std::ios::binary | std::ios::in | std::ios::out};
+  auto const junk = std::string(size - 100, 'j');
+  out.seekp(100);
+  out.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+}
+
 } // namespace
 
 TEST_CASE("a copy holds what is in the write-ahead log, and putting it back keeps what stood", "[database_copy]") {
   auto const at = home{};
   {
-    auto const open = live{at.database_};
-    open.add("logged");
+    leave_logged(at.database_, "logged");
     REQUIRE(fs::file_size(at.database_.string() + "-wal") > 0);
     auto const before = bytes(at.database_);
     auto const made   = at.copy("one");
     CHECK(bytes(at.database_) == before);
+    CHECK(fs::file_size(at.database_.string() + "-wal") > 0);
     CHECK(made.files_[0].from_ == at.database_);
     CHECK(made.files_[1].from_ == at.store_);
     CHECK(made.of_ == "1.0");
@@ -306,4 +393,183 @@ TEST_CASE("there is nothing to copy without a file", "[database_copy]") {
   REQUIRE_FALSE(copied.has_value());
   CHECK(copied.error().code_ == copies::code::no_database);
   CHECK_FALSE(fs::exists(at.root_ / "one"));
+}
+
+TEST_CASE("an open connection refuses a copy and a restore, by whatever name it has the files", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  at.write("new");
+  fs::create_symlink(at.database_, at.root_ / "second.db");
+  for (auto const& name : {at.database_, at.root_ / "second.db", at.store_}) {
+    INFO(name);
+    auto const open = live{name};
+    open.add("held");
+    auto const copied = copies::copy(at.files(), at.root_ / "two", "1.0", "2.0");
+    REQUIRE_FALSE(copied.has_value());
+    CHECK(copied.error().code_ == copies::code::busy);
+    auto const put = at.back("one", "aside");
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code_ == copies::code::busy);
+    CHECK_FALSE(fs::exists(at.root_ / "aside"));
+    CHECK_FALSE(fs::exists(at.root_ / "two"));
+    CHECK_FALSE(fs::exists(copies::journal_file(at.database_)));
+  }
+  CHECK(at.back("one", "aside").has_value());
+}
+
+TEST_CASE("the locks and the journal of a linked database are found by every name", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  at.write("new");
+  fs::create_symlink(at.database_, at.root_ / "data" / "link.db");
+  auto linked = copies::select(at.root_ / "data" / "link.db");
+  REQUIRE(linked.has_value());
+  linked->store_       = at.store_;
+  linked->named_store_ = at.store_;
+  auto const asked     = copies::request{
+      .from_ = at.root_ / "one", .for_ = "1.0", .standing_ = "2.0", .keep_aside_ = at.root_ / "aside", .written_by_ = "2.0"};
+  for (auto const* suffix : {".serve.lock", ".centuriond.lock"}) {
+    auto const path = at.database_.string() + suffix;
+    auto const held = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    REQUIRE(::flock(held, LOCK_EX | LOCK_NB) == 0);
+    auto const put = copies::restore(*linked, asked);
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code_ == copies::code::busy);
+    ::close(held);
+  }
+  REQUIRE_FALSE(copies::restore(*linked, asked, {}, stop_at("journal")).has_value());
+  for (auto const& name : {at.database_, at.root_ / "data" / "link.db"}) {
+    auto const owed = copies::unfinished(name);
+    REQUIRE(owed.has_value());
+    CHECK(owed->has_value());
+  }
+  CHECK(at.back("one", "aside-2").has_value());
+}
+
+TEST_CASE("a restore that is killed at any step can be finished, or undone", "[database_copy]") {
+  auto kills = 0;
+  for (auto nth = 1;; ++nth) {
+    auto done = false;
+    for (auto const undo : {false, true}) {
+      INFO("step " << nth << (undo ? " undo" : " finish"));
+      auto const at = home{};
+      static_cast<void>(at.copy("one"));
+      leave_logged(at.database_, "new");
+      leave_logged(at.store_, "new");
+      if (!killed_at(at, nth, "one", "aside", "1.0")) {
+        done = true;
+        break;
+      }
+      ++kills;
+      auto const owed = copies::unfinished(at.database_);
+      REQUIRE(owed.has_value());
+      if (!owed->has_value()) {
+        CHECK(at.state() == "old;new;|old;new;");
+        CHECK(at.back("one", "aside-2").has_value());
+        continue;
+      }
+      auto const ended = undo ? at.back("aside", "aside-2", {}, "2.0") : at.back("one", "aside-2");
+      REQUIRE(ended.has_value());
+      CHECK(at.state() == (undo ? "old;new;|old;new;" : "old;|old;"));
+      // What stood half way is kept, and is never put back by itself.
+      auto const half = copies::check(at.files(), at.root_ / "aside-2", "2.0");
+      REQUIRE_FALSE(half.has_value());
+      CHECK(half.error().code_ == copies::code::not_a_copy);
+      CHECK_FALSE(at.back("aside-2", "aside-3", {}, "2.0").has_value());
+    }
+    if (done) {
+      break;
+    }
+  }
+  CHECK(kills >= 16);
+}
+
+TEST_CASE("a log that the standing file still needs is written into it before it is removed", "[database_copy]") {
+  for (auto nth = 3; nth <= 6; ++nth) {
+    INFO("step " << nth);
+    auto const at = home{};
+    static_cast<void>(at.copy("one"));
+    half_checkpoint(at.database_);
+    REQUIRE(killed_at(at, nth, "one", "aside", "1.0"));
+    REQUIRE(at.back("one", "aside-2").has_value());
+    // What stood when it was killed was whole by itself: a checked copy of it could be made.
+    CHECK(fs::exists(at.root_ / "aside-2" / "copy.json"));
+    CHECK(at.state() == "old;|old;");
+  }
+}
+
+TEST_CASE("a restore already begun ends although what stands is damaged", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  at.write("new");
+  REQUIRE_FALSE(at.back("one", "aside", stop_at("journal")).has_value());
+  spoil(at.database_);
+  auto const done = at.back("one", "aside-2");
+  REQUIRE(done.has_value());
+  CHECK(at.state() == "old;|old;");
+  CHECK(bytes(at.root_ / "aside-2" / "engine.db").contains("jjjj"));
+  CHECK_FALSE(fs::exists(at.root_ / "aside-2" / "copy.json"));
+}
+
+TEST_CASE("a damaged database that stands is reported, refused, and can be moved away", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  at.write("new");
+  spoil(at.database_);
+  auto const checked = copies::check(at.files(), at.root_ / "one", "1.0");
+  REQUIRE(checked.has_value());
+  CHECK(checked->standing_ == "damaged");
+  auto const refused = at.back("one", "aside");
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code_ == copies::code::damaged);
+  CHECK(refused.error().message_.contains("make an empty file"));
+  CHECK_FALSE(fs::exists(at.root_ / "aside"));
+  fs::rename(at.database_, at.root_ / "damaged.db");
+  std::ofstream{at.database_}.close();
+  REQUIRE(at.back("one", "aside").has_value());
+  CHECK(at.state() == "old;|old;");
+}
+
+TEST_CASE("a check tells a sound copy from a lack of room", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  auto const full  = copies::probes{.free_ = [](fs::path const&) { return std::uint64_t{0}; }, .reached_ = {}};
+  auto const found = copies::check(at.files(), at.root_ / "one", "1.0", full);
+  REQUIRE(found.has_value());
+  CHECK(found->no_room_.contains("MB of free space are needed"));
+  CHECK(found->standing_ == "sound");
+  auto const roomy = copies::check(at.files(), at.root_ / "one", "1.0");
+  REQUIRE(roomy.has_value());
+  CHECK(roomy->no_room_.empty());
+}
+
+TEST_CASE("a link that leads nowhere is an error, never no file", "[database_copy]") {
+  auto const at = home{};
+  fs::remove(at.database_);
+  fs::create_symlink(at.root_ / "not-mounted" / "centurion.db", at.database_);
+  auto const selected = copies::select(at.database_);
+  REQUIRE_FALSE(selected.has_value());
+  CHECK(selected.error().message_.contains("leads nowhere"));
+  fs::remove(at.database_);
+  fs::rename(at.root_ / "data", at.root_ / "moved");
+  fs::create_symlink(at.root_ / "not-mounted", at.root_ / "data");
+  CHECK_FALSE(copies::select(at.database_).has_value());
+}
+
+TEST_CASE("folder names may end in a separator, and left files are cleared away", "[database_copy]") {
+  auto const at = home{};
+  auto const made = copies::copy(at.files(), at.root_ / "one" / "", "1.0", "2.0");
+  REQUIRE(made.has_value());
+  CHECK(made->folder_ == at.root_ / "one");
+  std::ofstream{at.database_.string() + ".restore-new"} << "left";
+  CHECK(at.copy("two").files_.size() == 2);
+  CHECK_FALSE(fs::exists(at.database_.string() + ".restore-new"));
+  // A rollback journal left beside a file that is gone would be read into the one that comes.
+  fs::remove(at.database_);
+  std::ofstream{at.database_.string() + "-journal"} << "left";
+  auto const put = at.back("one", "aside/");
+  REQUIRE(put.has_value());
+  CHECK(*put == at.root_ / "aside");
+  CHECK_FALSE(fs::exists(at.database_.string() + "-journal"));
+  CHECK(at.state() == "old;|old;");
 }
