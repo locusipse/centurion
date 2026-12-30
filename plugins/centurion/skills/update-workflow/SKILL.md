@@ -58,8 +58,8 @@ say which recordings no longer match. A folder or program an eval needs is the p
 
 Use these headings.
 
-- `## Check`, `## Before` and `## After`: the findings, and what rehearsal and eval gave. Say what did not run and
-  why.
+- `## Check`, `## Before` and `## After`: the findings, and what rehearsal and eval gave: `passed` or `failed`.
+  Say what did not run and why.
 - `## Difference`: the output of `diff -ruN ORIGINAL COPY`.
 - `## Permissions`: compare each old and new `bundle.json`. Permissions are: `needs` entries that are new or wider
   (a removed limit is wider), `authorized_principals` that gained an entry, `gates` or `effects.never` that lost one,
