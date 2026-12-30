@@ -363,47 +363,74 @@ auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {
 
 namespace {
 
-auto under(std::string_view path, std::string_view member) -> bool {
-  auto const at = path.find(member);
-  if (at == std::string_view::npos) {
-    return false;
-  }
-  auto const rest = path.substr(at + member.size());
-  return rest.empty() || rest.starts_with('[') || rest.starts_with('.');
-}
+// The places of a grant's limits where a blank may stand: those whose value the approval question shows, each program and
+// folder by itself (`grant_list` reads them so). Everywhere else it is refused, in a capability or a field added later too,
+// so that no start gives what a person was not shown. `[]` is any item; `[0]` is the first, the program of a command.
+constexpr auto shown_places = std::to_array<std::pair<std::string_view, std::string_view>>({
+    {"process.exec", "worktree"},
+    {"process.exec", "worktree.repository"},
+    {"process.exec", "programs"},
+    {"process.exec", "programs[]"},
+    {"agent.run", "repository"},
+    {"agent.run", "read_dirs[]"},
+    {"agent.run", "commands.claude.prefixes[][0]"},
+    {"workspace.read", "repository"},
+    {"workspace.changes", "repository"},
+    {"workspace.take", "repository"},
+    {"store.document", "repository"},
+    {"git.publish", "repository"},
+    {"git.publish", "git"},
+    {"git.publish", "gh"},
+});
 
-// The refusal of a blank at or below @p element, at @p path of the manifest, that would fill what the approval question
-// does not show. The question names folders and programs, one by one; a start could otherwise pass more variables, give
-// an agent more tools, or widen another limit than a person approved. A list is taken only as a grant's programs, and a
-// string nowhere among the variables passed or an agent's tools.
-auto unshown_blank(engine::json::value element, engine::json::value required, std::string_view capability,
-                   std::string const& path) -> std::optional<std::string> {
+// The one place a whole list is taken: each of its programs is shown.
+constexpr auto listed_place = std::pair<std::string_view, std::string_view>{"process.exec", "programs"};
+
+// Where a value stands, twice: as a refusal writes it, and as `shown_places` does.
+struct place {
+  std::string written_;
+  std::string shape_;
+};
+
+auto blank_at(engine::json::value element, engine::json::value required, std::string_view capability, place const& at)
+    -> std::optional<std::string> {
   if (auto const members = element.get_object()) {
     if (auto const named = element.at_key("from_input")) {
       auto const field = named->get<std::string_view>().value_or("");
-      auto const type =
-          required.at_key(field).and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
-      if (type == "array" && !(capability == "process.exec" && path.ends_with(".limits.programs"))) {
+      auto const list =
+          required.at_key(field).and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("") ==
+          "array";
+      auto const here = std::pair{capability, std::string_view{at.shape_}};
+      if (list && here != listed_place) {
         return std::format("{}: from_input takes the list {}, which is not taken here: Centurion takes a list from the "
                            "start's input only as the programs of process.exec, which the approval question shows one by one",
-                           path, field);
+                           at.written_, field);
       }
-      if (under(path, ".env.pass") || under(path, ".tools")) {
-        return std::format("{}: from_input takes {}, which is not taken here: the approval question does not show which "
-                           "variables are passed or which tools an agent has, so a start could widen them unasked",
-                           path, field);
+      if (!list && !std::ranges::contains(shown_places, here)) {
+        return std::format("{}: from_input takes {}, which is not taken here: the approval question does not show this "
+                           "value, and a blank stands only for a program or a folder that it names",
+                           at.written_, field);
       }
       return std::nullopt;
     }
     for (auto const [key, value] : *members) {
-      if (auto broken = unshown_blank(value, required, capability, std::format("{}.{}", path, key))) {
+      // A name with the marks of a path in it is no place that is shown.
+      auto const mark = key.find_first_of(".[") == std::string_view::npos ? "" : "?";
+      auto const next = place{.written_ = std::format("{}.{}", at.written_, key),
+                              .shape_   = std::format("{}{}{}{}", at.shape_, at.shape_.empty() ? "" : ".", key, mark)};
+      if (auto broken = blank_at(value, required, capability, next)) {
         return broken;
       }
     }
   } else if (auto const list = element.get_array()) {
     auto index = std::size_t{0};
     for (auto const item : *list) {
-      if (auto broken = unshown_blank(item, required, capability, std::format("{}[{}]", path, index++))) {
+      // Which item it is matters in a command, whose first word is its program.
+      auto const word = at.shape_.ends_with("prefixes[]");
+      auto const next = place{.written_ = std::format("{}[{}]", at.written_, index),
+                              .shape_   = at.shape_ + (word ? std::format("[{}]", index) : std::string{"[]"})};
+      ++index;
+      if (auto broken = blank_at(item, required, capability, next)) {
         return broken;
       }
     }
@@ -411,7 +438,28 @@ auto unshown_blank(engine::json::value element, engine::json::value required, st
   return std::nullopt;
 }
 
-auto unshown_blank(std::string_view manifest) -> std::optional<std::string> {
+} // namespace
+
+auto unshown_blank(std::string_view capability, std::string_view limits_json, std::string_view input_contract_json)
+    -> std::optional<std::string> {
+  auto const limits   = engine::json::document::parse(limits_json);
+  auto const contract = engine::json::document::parse(input_contract_json);
+  if (!limits) {
+    return std::nullopt;
+  }
+  auto const none     = engine::json::document::parse("{}");
+  auto       required = none->root();
+  if (contract) {
+    if (auto const declared = contract->root().at_key("required")) {
+      required = *declared;
+    }
+  }
+  return blank_at(limits->root(), required, capability, {.written_ = "limits", .shape_ = ""});
+}
+
+namespace {
+
+auto unshown_blanks(std::string_view manifest) -> std::optional<std::string> {
   auto const document = engine::json::document::parse(manifest);
   if (!document) {
     return std::nullopt;
@@ -424,11 +472,11 @@ auto unshown_blank(std::string_view manifest) -> std::optional<std::string> {
   }
   auto index = std::size_t{0};
   for (auto const need : *needs) {
-    auto const path = std::format("needs[{}].limits", index++);
+    auto const path = std::format("needs[{}].", index++);
     auto const name =
         need.at_key("capability").and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
     if (auto const limits = need.at_key("limits")) {
-      if (auto broken = unshown_blank(*limits, *required, name, path)) {
+      if (auto broken = blank_at(*limits, *required, name, {.written_ = path + "limits", .shape_ = ""})) {
         return broken;
       }
     }
@@ -455,7 +503,7 @@ auto install_problem(std::filesystem::path const& path) -> std::optional<std::st
     if (auto const text = read_text(file)) {
       if (auto const fields = unfilled_fields(*text); !fields.empty()) {
         lines += std::format("{}{}", lines.empty() ? "" : "\n", todo_line(file, fields));
-      } else if (auto const blank = unshown_blank(*text)) {
+      } else if (auto const blank = unshown_blanks(*text)) {
         lines += std::format("{}{}: {}", lines.empty() ? "" : "\n", file.string(), *blank);
       }
     }

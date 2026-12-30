@@ -65,6 +65,15 @@ export inline constexpr std::string_view convert_command = "centurion workflow c
 /// @return Their names; none for text that is not a JSON object.
 export [[nodiscard]] auto unfilled_fields(std::string_view manifest) -> std::vector<std::string>;
 
+/// Why a grant's blank is refused: it stands where the approval question does not show what a start gives. A blank is
+/// taken only as a program or a folder that the question names.
+/// @param capability The grant's capability.
+/// @param limits_json The grant's limits, blanks unfilled.
+/// @param input_contract_json The bundle's input contract, which says what a blank's field holds.
+/// @return The place and the reason, or nothing.
+export [[nodiscard]] auto unshown_blank(std::string_view capability, std::string_view limits_json,
+                                        std::string_view input_contract_json) -> std::optional<std::string>;
+
 /// Why an install of the bundle at @p path, or of the bundles in it, is refused here: a manifest that still holds the
 /// converter's placeholders, or one in which a start's input fills what the approval question does not show.
 /// @param path A bundle's folder, or a folder of them.

@@ -668,6 +668,36 @@ auto limits_of(agents const& agent) -> std::string {
   return out;
 }
 
+// Why the installed bundle @p name at @p version may not be started for a blank of its grants, or nothing.
+auto stored_blank(fs::path const& engine_database, std::string_view name, std::uint64_t version) -> std::optional<std::string> {
+  // A database that is not there, or is in memory, holds no bundle from an earlier build.
+  auto missing = std::error_code{};
+  if (!fs::exists(engine_database, missing) && !missing) {
+    return std::nullopt;
+  }
+  auto const unread = [&](std::string_view why) {
+    return std::format("grant list: the installed bundle {}@{} cannot be read: {}", name, version, why);
+  };
+  auto database = engine::store::database::open(engine::store::options{.path_ = engine_database, .create_ = false});
+  if (!database) {
+    return unread(database.error().message());
+  }
+  auto const bundle = engine::store::bundle_repository{*database}.find(name, version);
+  if (!bundle) {
+    return unread(bundle.error().message());
+  }
+  if (!*bundle) {
+    return std::nullopt;
+  }
+  for (auto const& grant : (**bundle).identity_.grants_) {
+    if (auto const refused =
+            workflow_folders::unshown_blank(grant.capability_, grant.limits_json_, (**bundle).identity_.input_contract_json_)) {
+      return std::format("grant list: {}@{} is not started: {}. Install a version without it", name, version, *refused);
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 auto question(workflow const& asking, std::span<item const> items, std::span<engine::store::capability_grant const> grants,
@@ -1098,11 +1128,15 @@ auto state_of(entry const& listed, std::span<workflow const> folders) -> state {
   return unsure ? state::unseen_child : found;
 }
 
-auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity)
-    -> engine::runtime::start_check {
-  return [config = std::move(config), store_file = std::move(store_file),
-          identity = std::move(identity)](engine::runtime::start_subject const& subject)
+auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity,
+                 std::filesystem::path engine_database) -> engine::runtime::start_check {
+  return [config = std::move(config), store_file = std::move(store_file), identity = std::move(identity),
+          engine_database = std::move(engine_database)](engine::runtime::start_subject const& subject)
              -> std::expected<std::optional<engine::runtime::start_question>, std::string> {
+    // Asked first: a bundle installed by a build that judged no blank is held to the same rule as an install.
+    if (auto const refused = stored_blank(engine_database, subject.bundle_name_, subject.bundle_version_)) {
+      return std::unexpected(*refused);
+    }
     auto const needed = asks(subject.grants_);
     if (!needed) {
       return std::unexpected(needed.error());

@@ -3,6 +3,15 @@
 // that calls it completes with its result.
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.host.workflow_folders;
+import centurion.capabilities.workspace_read;
+import centurion.capabilities.workspace_changes;
+import centurion.capabilities.turn_contract;
+import centurion.capabilities.store_read_capability;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.git_publish;
+import centurion.capabilities.agent_contract;
 import std;
 import centurion.engine.activity;
 import centurion.engine.async;
@@ -285,4 +294,103 @@ TEST_CASE("a bundle's own step may not call a model or publish", "[host][bundle_
     }
     CHECK(seen == 3);
   }
+}
+
+// A blank is taken only where the approval question shows what a start gives, in every field of every capability there
+// is. A new capability or a new field of a grant is refused until it is named here and in the rule.
+TEST_CASE("a blank stands only for a program or a folder that the approval shows", "[host][blanks]") {
+  namespace capabilities = centurion::capabilities;
+  auto const schemas     = std::map<std::string, std::string, std::less<>>{
+      {"agent.run", std::string{capabilities::agent_contract::capability_limits_schema_json()}},
+      {"git.publish", std::string{capabilities::git_publish::limits_schema_json()}},
+      {"spec.review", std::string{capabilities::spec_annotations::limits_schema_json()}},
+      {"store.document", std::string{capabilities::spec_annotations::limits_schema_json()}},
+      {"store.put", std::string{capabilities::store_capability::limits_schema_json()}},
+      {"store.read", std::string{capabilities::store_read_capability::limits_schema_json()}},
+      {"turn.call", std::string{capabilities::turn_contract::limits_schema_json()}},
+      {"workspace.changes", std::string{capabilities::workspace_changes::limits_schema_json()}},
+      {"workspace.read", std::string{capabilities::workspace_read::limits_schema_json()}},
+      {"workspace.take", std::string{capabilities::workspace_changes::limits_schema_json()}},
+      // These two have no schema as JSON: their members, as their grants read them.
+      {"process.exec", R"({"properties":{"worktree":{"properties":{"root_run":{},"repository":{}}},"programs":{"items":{}},)"
+                       R"("env":{"properties":{"allow":{"items":{}},"pass":{"items":{}},"secret":{"items":{}}}},)"
+                       R"("max_deadline_ms":{},"max_output_bytes":{}}})"},
+      {"clock", R"({"properties":{}})"},
+  };
+
+  auto executor = centurion::engine::async::thread_executor{};
+  auto made     = centurion::host::make_extensions(executor);
+  REQUIRE(made.has_value());
+  auto const options =
+      centurion::host::runtime_options(std::filesystem::temp_directory_path() / "centurion-host-unused.db", *made);
+  for (auto const& each : options.capabilities_) {
+    INFO(each->descriptor().name_);
+    CHECK(schemas.contains(each->descriptor().name_));
+  }
+
+  // Every place of a schema, as the limits that hold a blank there and nothing else.
+  auto found = std::set<std::string>{};
+  for (auto const& [capability, schema] : schemas) {
+    auto const document = centurion::engine::json::document::parse(schema);
+    REQUIRE(document.has_value());
+    auto const walk = [&](this auto const& self, centurion::engine::json::value node, std::string const& open,
+                          std::string const& close, std::string const& path) -> void {
+      if (auto const any = node.at_key("anyOf").and_then([](centurion::engine::json::value v) { return v.get_array(); })) {
+        for (auto const each : *any) {
+          self(each, open, close, path);
+        }
+        return;
+      }
+      if (!path.empty()) {
+        for (std::string_view const type : {"string", "array"}) {
+          auto const refused = centurion::host::workflow_folders::unshown_blank(
+              capability, open + R"({"from_input":"given"})" + close, std::format(R"({{"required":{{"given":"{}"}}}})", type));
+          if (!refused) {
+            found.insert(std::format("{} {} {}", capability, path, type));
+          }
+        }
+      }
+      auto members = 0;
+      if (auto const list = node.at_key("properties").and_then([](centurion::engine::json::value v) { return v.get_object(); })) {
+        for (auto const [key, value] : *list) {
+          ++members;
+          self(value, std::format(R"({}{{"{}":)", open, key), "}" + close,
+               path.empty() ? std::string{key} : std::format("{}.{}", path, key));
+        }
+      }
+      if (auto const items = node.at_key("items")) {
+        // The first and the second item: in a command they are not the same.
+        self(*items, open + "[", "]" + close, path + "[0]");
+        self(*items, open + R"([0,)", "]" + close, path + "[1]");
+      } else if (members == 0 && node.at_key("type")
+                                         .and_then([](centurion::engine::json::value v) { return v.get<std::string_view>(); })
+                                         .value_or("") == "object") {
+        // An object whose members the schema does not name.
+        self(centurion::engine::json::document::parse("{}")->root(), open + R"({"any":)", "}" + close, path + ".any");
+      }
+    };
+    walk(document->root(), "", "", "");
+  }
+
+  auto const shown = std::set<std::string>{
+      "agent.run commands.claude.prefixes[0][0] string",
+      "agent.run commands.claude.prefixes[1][0] string",
+      "agent.run read_dirs[0] string",
+      "agent.run read_dirs[1] string",
+      "agent.run repository string",
+      "git.publish gh string",
+      "git.publish git string",
+      "git.publish repository string",
+      "process.exec programs array",
+      "process.exec programs string",
+      "process.exec programs[0] string",
+      "process.exec programs[1] string",
+      "process.exec worktree string",
+      "process.exec worktree.repository string",
+      "store.document repository string",
+      "workspace.changes repository string",
+      "workspace.read repository string",
+      "workspace.take repository string",
+  };
+  CHECK(found == shown);
 }
