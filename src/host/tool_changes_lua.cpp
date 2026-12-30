@@ -1,11 +1,12 @@
 /// @file
-/// @brief Reads what a bundle's text uses: the manifest, and the Lua files as tokens, never run.
+/// @brief Reads what a bundle's text uses: the manifest, and the Lua the entry and its modules hold, parsed and never run.
 module;
 
 module centurion.host.tool_changes;
 
 import std;
 import centurion.engine.json;
+import centurion.host.lua_syntax;
 
 namespace centurion::host::tool_changes {
 
@@ -13,159 +14,882 @@ namespace {
 
 namespace json = engine::json;
 
+using lua_syntax::token;
+using lua_syntax::token_kind;
+
 constexpr auto library_module = std::string_view{"centurion.workflow"};
 
-// ---------------------------------------------------------------------------
-// tokens
+// The most one Lua file may hold.
+constexpr auto largest_source = std::size_t{1} << 20U;
 
-enum class token_kind { name, string, number, symbol };
+// The newest workflow surface this program serves.
+constexpr auto newest_surface = 13;
 
-struct token {
-  token_kind  kind_;
-  std::string text_; // a string's value, else the source text
-  int         line_;
+// Globals through which code reaches what its text does not show.
+constexpr auto reaching =
+    std::to_array<std::string_view>({"_G", "_ENV", "load", "loadstring", "loadfile", "dofile", "package", "debug"});
+
+// An argument or a value that is not there, and one that is made at run time.
+constexpr auto absent = -1;
+constexpr auto hidden = -2;
+
+auto names_a_version(std::string_view text) -> bool {
+  auto const at = text.rfind('@');
+  if (at == std::string_view::npos || at == 0 || at + 1 == text.size()) {
+    return false;
+  }
+  return std::ranges::all_of(text.substr(at + 1), [](char c) { return c >= '0' && c <= '9'; }) &&
+         std::ranges::all_of(text.substr(0, at), [](char c) {
+           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '.' || c == '_' || c == '-' || c == '/';
+         });
+}
+
+// A constant of the library, as `AGENT_ACTIVITY`.
+auto is_constant(std::string_view name) -> bool {
+  return std::ranges::all_of(name, [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; });
+}
+
+// A number literal as the list writes it: `2.0` and `0x2` are `2`.
+auto whole(std::string_view text) -> std::optional<std::string> {
+  auto const hexadecimal = text.starts_with("0x") || text.starts_with("0X");
+  auto const digits      = hexadecimal ? text.substr(2) : text;
+  auto       value       = 0.0;
+  auto const done        = std::from_chars(digits.data(), digits.data() + digits.size(), value,
+                                           hexadecimal ? std::chars_format::hex : std::chars_format::general);
+  if (done.ec != std::errc{} || done.ptr != digits.data() + digits.size() || value != std::floor(value) || value > 1e9) {
+    return std::nullopt;
+  }
+  return std::to_string(static_cast<long long>(value));
+}
+
+// What is read of one bundle, over its files.
+class reader {
+  change_list const&                            _list;
+  reading                                       _out;
+  std::set<std::string, std::less<>>            _used;
+  std::set<std::pair<std::string, std::string>> _doubted;
+
+public:
+  explicit reader(change_list const& list) : _list(list) {
+  }
+
+  [[nodiscard]] auto list() const -> change_list const& {
+    return _list;
+  }
+  auto take() -> reading {
+    return std::move(_out);
+  }
+  void child(std::string name) {
+    _out.children_.push_back(std::move(name));
+  }
+
+  void used(std::string tool, std::string const& where) {
+    if (_used.insert(tool).second) {
+      _out.uses_.push_back({.tool_ = std::move(tool), .where_ = where});
+    }
+  }
+
+  void doubted(std::string why, std::string where, std::vector<std::string> kinds, std::vector<std::string> tools = {}) {
+    if (_doubted.emplace(where, why).second) {
+      _out.doubts_.push_back(
+          {.why_ = std::move(why), .where_ = std::move(where), .kinds_ = std::move(kinds), .tools_ = std::move(tools)});
+    }
+  }
 };
 
-auto is_digit(char c) -> bool {
-  return c >= '0' && c <= '9';
-}
+enum class option_state { set, unset, unknown };
 
-auto is_word(char c) -> bool {
-  return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
+// One file's tree, read in the forms the guide lists; anything else is a doubt.
+class file_reader {
+  using node_kind = lua_syntax::node_kind;
 
-// The level of a long bracket `[==[` at @p at, or -1.
-auto long_level(std::string_view text, std::size_t at) -> int {
-  if (at >= text.size() || text[at] != '[') {
-    return -1;
-  }
-  auto end = at + 1;
-  while (end < text.size() && text[end] == '=') {
-    ++end;
-  }
-  return end < text.size() && text[end] == '[' ? static_cast<int>(end - at - 1) : -1;
-}
-
-void append_utf8(std::string& out, std::uint32_t code) {
-  if (code < 0x80U) {
-    out += static_cast<char>(code);
-  } else if (code < 0x800U) {
-    out += static_cast<char>(0xC0U | (code >> 6U));
-    out += static_cast<char>(0x80U | (code & 0x3FU));
-  } else {
-    out += static_cast<char>(0xE0U | (code >> 12U));
-    out += static_cast<char>(0x80U | ((code >> 6U) & 0x3FU));
-    out += static_cast<char>(0x80U | (code & 0x3FU));
-  }
-}
-
-auto hex_value(char c) -> std::uint32_t {
-  if (is_digit(c)) {
-    return static_cast<std::uint32_t>(c - '0');
-  }
-  return static_cast<std::uint32_t>((c | 0x20) - 'a' + 10) & 0xFU;
-}
-
-// The value of a quoted string that starts at @p at, which is left after its closing quote.
-auto quoted(std::string_view text, std::size_t& at, int& line) -> std::string {
-  auto const quote = text[at++];
-  auto       out   = std::string{};
-  while (at < text.size() && text[at] != quote && text[at] != '\n') {
-    if (text[at] != '\\' || at + 1 >= text.size()) {
-      out += text[at++];
-      continue;
-    }
-    auto const next = text[at + 1];
-    at += 2;
-    if (is_digit(next)) {
-      auto code = static_cast<std::uint32_t>(next - '0');
-      for (auto count = 1; count < 3 && at < text.size() && is_digit(text[at]); ++count) {
-        code = code * 10U + static_cast<std::uint32_t>(text[at++] - '0');
-      }
-      out += static_cast<char>(code & 0xFFU);
-    } else if (next == 'x' && at + 1 < text.size()) {
-      out += static_cast<char>((hex_value(text[at]) << 4U) | hex_value(text[at + 1]));
-      at += 2;
-    } else if (next == 'u' && at < text.size() && text[at] == '{') {
-      auto code = std::uint32_t{0};
-      for (++at; at < text.size() && text[at] != '}'; ++at) {
-        code = (code << 4U) | hex_value(text[at]);
-      }
-      ++at;
-      append_utf8(out, code);
-    } else if (next == 'z') {
-      while (at < text.size() && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n')) {
-        line += text[at++] == '\n' ? 1 : 0;
-      }
-    } else {
-      line += next == '\n' ? 1 : 0;
-      out += next == 'n' ? '\n' : next == 't' ? '\t' : next;
-    }
-  }
-  ++at;
-  return out;
-}
-
-auto tokens_of(std::string_view text) -> std::vector<token> {
-  auto out  = std::vector<token>{};
-  auto line = 1;
-  auto at   = std::size_t{0};
-  // The body of a long bracket that starts at `at`, which is left after its end.
-  auto const long_body = [&](int level) {
-    auto const closing = "]" + std::string(static_cast<std::size_t>(level), '=') + "]";
-    auto       from    = at + static_cast<std::size_t>(level) + 2;
-    auto const found   = text.find(closing, from);
-    auto const end     = found == std::string_view::npos ? text.size() : found;
-    if (from < end && text[from] == '\n') {
-      ++from;
-      ++line;
-    }
-    auto body = std::string{text.substr(from, end - from)};
-    line += static_cast<int>(std::ranges::count(body, '\n'));
-    at = found == std::string_view::npos ? text.size() : found + closing.size();
-    return body;
+  struct write {
+    int key_;   // the key's node, or `absent` for a positional one
+    int value_; // the value's node, or `hidden`
   };
-  while (at < text.size()) {
-    auto const c = text[at];
-    if (c == '\n') {
-      ++line;
-      ++at;
-    } else if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') {
-      ++at;
-    } else if (text.substr(at).starts_with("--")) {
-      at += 2;
-      if (auto const level = long_level(text, at); level >= 0) {
-        static_cast<void>(long_body(level));
-      } else {
-        at = std::min(text.find('\n', at), text.size());
+  // A table held in a local: what is written into it, and where else its name stands.
+  struct table_of {
+    std::vector<write> writes_;
+    std::vector<int>   others_;
+  };
+  struct pending {
+    int                      decl_;
+    bool                     frozen_; // nothing may be written into it
+    std::string              where_;
+    std::vector<std::string> kinds_;
+    std::vector<std::string> tools_;
+  };
+  struct thunks_say {
+    bool set_{};
+    bool unset_{};
+    bool unknown_{};
+  };
+
+  reader&                                             _into;
+  lua_syntax::tree const&                             _tree;
+  std::string                                         _path;
+  std::vector<int>                                    _parent;
+  std::map<int, std::vector<int>>                     _refs;     // by declaration
+  std::map<int, int>                                  _init;     // the value a local is declared with
+  std::set<int>                                       _aliases;  // declarations that hold the library
+  std::set<int>                                       _bound;    // the `require` calls of those
+  std::set<int>                                       _followed; // names that stand in a form that is read
+  std::map<int, table_of>                             _tables;
+  std::map<std::pair<int, std::string>, option_state> _states;
+  std::map<int, thunks_say>                           _thunks;
+  std::vector<pending>                                _pending;
+  std::set<int>                                       _asked;
+
+  [[nodiscard]] auto at(int id) const -> lua_syntax::node const& {
+    return _tree.nodes_[static_cast<std::size_t>(id)];
+  }
+  [[nodiscard]] auto kid(int id, std::size_t index) const -> int {
+    return at(id).kids_[index];
+  }
+  [[nodiscard]] auto parent(int id) const -> int {
+    return _parent[static_cast<std::size_t>(id)];
+  }
+  [[nodiscard]] auto is(int id, node_kind kind) const -> bool {
+    return id >= 0 && at(id).kind_ == kind;
+  }
+  [[nodiscard]] auto where(int id) const -> std::string {
+    return std::format("{}:{}", _path, id < 0 ? 1 : at(id).line_);
+  }
+  [[nodiscard]] auto multiple(int id) const -> bool {
+    return is(id, node_kind::call) || is(id, node_kind::vararg);
+  }
+  [[nodiscard]] auto plain(int id) const -> int {
+    while (is(id, node_kind::paren)) {
+      id = kid(id, 0);
+    }
+    return id;
+  }
+
+  // Whether @p id is given a value.
+  [[nodiscard]] auto target(int id) const -> bool {
+    auto const up = parent(id);
+    if (is(up, node_kind::list)) {
+      auto const statement = parent(up);
+      return is(statement, node_kind::assign) && kid(statement, 0) == up;
+    }
+    return is(up, node_kind::function_decl) && kid(up, 0) == id;
+  }
+  // Whether something is written at @p id or at a field below it.
+  [[nodiscard]] auto written(int id) const -> bool {
+    while (is(parent(id), node_kind::index) && kid(parent(id), 0) == id) {
+      id = parent(id);
+    }
+    return target(id);
+  }
+  [[nodiscard]] auto reassigned(int decl) const -> bool {
+    auto const found = _refs.find(decl);
+    return found != _refs.end() && std::ranges::any_of(found->second, [&](int ref) { return target(ref); });
+  }
+  [[nodiscard]] auto declared_as(int decl) const -> int {
+    auto const found = _init.find(decl);
+    return found == _init.end() ? hidden : found->second;
+  }
+  // The object of `object.name` when @p id is one, else `absent`.
+  [[nodiscard]] auto member_of(int id, std::string_view name) const -> int {
+    if (!is(id, node_kind::index) || !at(id).flag_ || at(kid(id, 1)).text_ != name) {
+      return absent;
+    }
+    return kid(id, 0);
+  }
+  [[nodiscard]] auto is_alias(int id) const -> bool {
+    return is(id, node_kind::name) && _aliases.contains(at(id).decl_);
+  }
+  [[nodiscard]] auto own_tool(int id) const -> bool {
+    return is(id, node_kind::index) && at(id).flag_ && member_of(kid(id, 0), "tools") >= 0 &&
+           is_alias(member_of(kid(id, 0), "tools"));
+  }
+  [[nodiscard]] auto built_tool(int id) const -> bool {
+    return is(id, node_kind::call) && !at(id).flag_ && is_alias(member_of(kid(id, 0), "tool"));
+  }
+
+  [[nodiscard]] auto library_tools() const -> std::vector<std::string> {
+    auto out = std::set<std::string, std::less<>>{};
+    for (auto const& [name, rules] : _into.list().library_) {
+      for (auto const& rule : rules) {
+        out.insert(rule.tool_);
       }
-    } else if (c == '"' || c == '\'') {
-      auto const begun = line;
-      auto       value = quoted(text, at, line);
-      out.push_back({.kind_ = token_kind::string, .text_ = std::move(value), .line_ = begun});
-    } else if (auto const level = long_level(text, at); level >= 0) {
-      auto const begun = line;
-      auto       value = long_body(level);
-      out.push_back({.kind_ = token_kind::string, .text_ = std::move(value), .line_ = begun});
-    } else if (is_word(c)) {
-      auto end = at;
-      while (end < text.size() && (is_word(text[end]) || (is_digit(c) && text[end] == '.'))) {
-        ++end;
+      out.insert("wf." + name);
+    }
+    return {out.begin(), out.end()};
+  }
+  // The library goes where the text does not follow it: any of its functions may be called.
+  void lost(std::string why, int id) {
+    _into.doubted(std::move(why), where(id), {"library"}, library_tools());
+  }
+  void anything(std::string why, int id) {
+    _into.doubted(std::move(why), where(id), {"activity", "bundle", "library", "capability"});
+  }
+  void unnamed(std::string why, int id, std::string kind) {
+    _into.doubted(std::move(why), where(id), {std::move(kind)});
+  }
+
+  void index_tree() {
+    _parent.assign(_tree.nodes_.size(), -1);
+    for (auto id = 0; id < static_cast<int>(_tree.nodes_.size()); ++id) {
+      auto const& each = at(id);
+      for (auto const child : each.kids_) {
+        _parent[static_cast<std::size_t>(child)] = id;
       }
-      out.push_back({.kind_ = is_digit(c) ? token_kind::number : token_kind::name,
-                     .text_ = std::string{text.substr(at, end - at)},
-                     .line_ = line});
-      at = end;
-    } else {
-      auto length = std::size_t{1};
-      for (auto const each : {"...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>"}) {
-        if (text.substr(at).starts_with(each)) {
-          length = std::string_view{each}.size();
-          break;
+      if (each.kind_ == node_kind::name && each.decl_ >= 0) {
+        _refs[each.decl_].push_back(id);
+      }
+    }
+    for (auto id = 0; id < static_cast<int>(_tree.nodes_.size()); ++id) {
+      if (at(id).kind_ == node_kind::local_function) {
+        _init[kid(id, 0)] = kid(id, 1);
+      }
+      if (at(id).kind_ != node_kind::local) {
+        continue;
+      }
+      auto const& names  = at(kid(id, 0)).kids_;
+      auto const& values = at(kid(id, 1)).kids_;
+      for (auto i = std::size_t{0}; i < names.size(); ++i) {
+        _init[names[i]] = i < values.size() ? values[i] : !values.empty() && multiple(values.back()) ? hidden : absent;
+      }
+      // The one form the library is held in: `local name = require("centurion.workflow")`.
+      if (names.size() == 1 && values.size() == 1 && required(values[0]) == library_module) {
+        _aliases.insert(names[0]);
+        _bound.insert(values[0]);
+      }
+    }
+  }
+
+  // The module of `require("module")`, else empty.
+  [[nodiscard]] auto required(int id) const -> std::string_view {
+    if (!is(id, node_kind::call) || at(id).flag_ || at(id).kids_.size() != 2 || !is(kid(id, 1), node_kind::string)) {
+      return {};
+    }
+    auto const function = kid(id, 0);
+    if (!is(function, node_kind::name) || at(function).decl_ >= 0 || at(function).text_ != "require") {
+      return {};
+    }
+    return at(kid(id, 1)).text_;
+  }
+
+  // Argument @p number of a call, from 1.
+  [[nodiscard]] auto argument(int call, int number) const -> int {
+    auto const& kids  = at(call).kids_;
+    auto const  count = static_cast<int>(kids.size()) - 1;
+    if (number <= count) {
+      return kids[static_cast<std::size_t>(number)];
+    }
+    return count > 0 && multiple(kids.back()) ? hidden : absent;
+  }
+
+  // ---- tables ---------------------------------------------------------------------------------------------------
+
+  // What the local @p decl holds is written into, as far as its own name shows.
+  auto table_at(int decl) -> table_of const& {
+    if (auto const found = _tables.find(decl); found != _tables.end()) {
+      return found->second;
+    }
+    auto out = table_of{};
+    if (auto const made = declared_as(decl); is(made, node_kind::table)) {
+      fields_of(made, out.writes_);
+    }
+    if (auto const refs = _refs.find(decl); refs != _refs.end()) {
+      for (auto const ref : refs->second) {
+        auto const up = parent(ref);
+        if (is(up, node_kind::index) && kid(up, 0) == ref && target(up)) {
+          auto const  left   = parent(up);
+          auto const& names  = at(left).kids_;
+          auto const& values = at(kid(parent(left), 1)).kids_;
+          auto const  place  = static_cast<std::size_t>(std::ranges::find(names, up) - names.begin());
+          out.writes_.push_back({.key_ = kid(up, 1), .value_ = place < values.size() ? values[place] : hidden});
+        } else if (is(up, node_kind::operation) && at(up).text_ == "#") {
+          continue;
+        } else if (is(up, node_kind::call) && !at(up).flag_ && at(up).kids_.size() >= 3 && kid(up, 1) == ref &&
+                   inserts(kid(up, 0))) {
+          out.writes_.push_back({.key_ = absent, .value_ = at(up).kids_.back()});
+        } else {
+          out.others_.push_back(ref);
         }
       }
-      out.push_back({.kind_ = token_kind::symbol, .text_ = std::string{text.substr(at, length)}, .line_ = line});
-      at += length;
+    }
+    return _tables.emplace(decl, std::move(out)).first->second;
+  }
+  [[nodiscard]] auto inserts(int function) const -> bool {
+    auto const object = member_of(function, "insert");
+    return is(object, node_kind::name) && at(object).decl_ < 0 && at(object).text_ == "table";
+  }
+  void fields_of(int table, std::vector<write>& out) const {
+    for (auto const field : at(table).kids_) {
+      out.push_back(at(field).flag_ ? write{.key_ = kid(field, 0), .value_ = kid(field, 1)}
+                                    : write{.key_ = absent, .value_ = kid(field, 0)});
+    }
+  }
+
+  // What is written into the table @p id names, when it is one written here or held in a local that is not given another
+  // value. Where else that local's name stands is looked at once every form has been read.
+  auto writes_of(int id, std::vector<write>& made, std::vector<std::string> const& kinds, std::vector<std::string> const& tools,
+                 bool frozen = false) -> std::vector<write> const* {
+    id = plain(id);
+    if (is(id, node_kind::table)) {
+      fields_of(id, made);
+      return &made;
+    }
+    if (!is(id, node_kind::name) || at(id).decl_ < 0 || reassigned(at(id).decl_)) {
+      return nullptr;
+    }
+    auto const decl = at(id).decl_;
+    auto const init = declared_as(decl);
+    if (!frozen && !is(init, node_kind::table)) {
+      return nullptr;
+    }
+    _followed.insert(id);
+    if (_asked.insert(decl).second) {
+      _pending.push_back({.decl_ = decl, .frozen_ = frozen, .where_ = where(id), .kinds_ = kinds, .tools_ = tools});
+    }
+    return &table_at(decl).writes_;
+  }
+
+  // Whether the options @p id set @p field.
+  auto state(int id, std::string const& field, std::vector<std::string> const& tools) -> option_state {
+    if (id == absent || is(plain(id), node_kind::nil)) {
+      return option_state::unset;
+    }
+    if (id == hidden) {
+      return option_state::unknown;
+    }
+    auto const decl = is(plain(id), node_kind::name) ? at(plain(id)).decl_ : -1;
+    if (decl >= 0) {
+      if (auto const found = _states.find({decl, field}); found != _states.end()) {
+        _followed.insert(plain(id));
+        return found->second;
+      }
+    }
+    auto       made   = std::vector<write>{};
+    auto const writes = writes_of(id, made, {}, tools);
+    auto       out    = option_state::unknown;
+    if (writes != nullptr) {
+      out = option_state::unset;
+      // A field the constructor writes is there; one written later may be written on one path only.
+      auto const source = is(plain(id), node_kind::table) ? plain(id) : declared_as(decl);
+      auto       first  = std::vector<write>{};
+      fields_of(source, first);
+      auto const count = first.size();
+      for (auto i = std::size_t{0}; i < writes->size() && out != option_state::unknown; ++i) {
+        auto const [key, value] = (*writes)[i];
+        if (key == absent || is(key, node_kind::number)) {
+          continue;
+        }
+        if (!is(key, node_kind::string)) {
+          out = option_state::unknown;
+        } else if (at(key).text_ == field) {
+          if (i < count && is(value, node_kind::string)) {
+            out = option_state::set;
+          } else if (!is(value, node_kind::nil) || out == option_state::set) {
+            out = option_state::unknown;
+          }
+        }
+      }
+    }
+    if (decl >= 0) {
+      _states.emplace(std::pair{decl, field}, out);
+    }
+    return out;
+  }
+
+  // ---- names ----------------------------------------------------------------------------------------------------
+
+  // Whether the value @p id is a tool's name the text shows: a string, a constant of the library, or a local of one of them.
+  [[nodiscard]] auto shown(int id) const -> bool {
+    id = plain(id);
+    if (is(id, node_kind::name) && at(id).decl_ >= 0 && !reassigned(at(id).decl_)) {
+      id = declared_as(at(id).decl_);
+    }
+    if (is(id, node_kind::string)) {
+      return true;
+    }
+    if (!is(id, node_kind::index) || !at(id).flag_ || !is_alias(kid(id, 0))) {
+      return false;
+    }
+    auto const& name = at(kid(id, 1)).text_;
+    return is_constant(name) && _into.list().library_.contains(name);
+  }
+
+  // The writes of a table that describes a tool or a child, keyed @p key.
+  void named_in(std::vector<write> const& writes, std::string_view key, int call, std::string const& kind) {
+    for (auto const& each : writes) {
+      if (each.key_ == absent || is(each.key_, node_kind::number)) {
+        continue;
+      }
+      if (!is(each.key_, node_kind::string)) {
+        unnamed("a table's key is made at run time", call, kind);
+      } else if (at(each.key_).text_ == key &&
+                 (each.value_ == hidden || (!shown(each.value_) && !is(each.value_, node_kind::nil)))) {
+        unnamed(std::format("the {} a table names is made at run time", key), call, kind);
+      }
+    }
+  }
+
+  void definition(int id, int call) {
+    auto made = std::vector<write>{};
+    if (id >= 0) {
+      if (auto const writes = writes_of(id, made, {"activity"}, {})) {
+        named_in(*writes, "activity", call, "activity");
+        return;
+      }
+    }
+    unnamed("what a tool definition names is not written where it is read", call, "activity");
+  }
+
+  void tools_of_loop(int list, int call) {
+    if (list >= 0 && is(plain(list), node_kind::nil)) {
+      return;
+    }
+    auto made   = std::vector<write>{};
+    auto writes = list >= 0 ? writes_of(list, made, {"activity"}, {}) : nullptr;
+    if (writes == nullptr) {
+      unnamed("the tools of a loop are not written where they are read", call, "activity");
+      return;
+    }
+    for (auto const& each : *writes) {
+      auto const value = each.value_ >= 0 ? plain(each.value_) : each.value_;
+      if (value >= 0 && (own_tool(value) || built_tool(value))) {
+        continue;
+      }
+      if (is(value, node_kind::name) && at(value).decl_ >= 0) {
+        auto const init = declared_as(at(value).decl_);
+        if (init >= 0 && (own_tool(init) || built_tool(init))) {
+          auto none = std::vector<write>{};
+          if (writes_of(value, none, {"activity"}, {}, true) != nullptr) {
+            continue;
+          }
+        }
+      }
+      definition(value, call);
+    }
+  }
+
+  void request_of_loop(int id, int call) {
+    auto made   = std::vector<write>{};
+    auto writes = id >= 0 ? writes_of(id, made, {"activity"}, {}) : nullptr;
+    if (writes == nullptr) {
+      unnamed("what a tool loop is given is not written where it is read", call, "activity");
+      return;
+    }
+    for (auto const& each : *writes) {
+      if (each.key_ == absent || is(each.key_, node_kind::number)) {
+        continue;
+      }
+      if (!is(each.key_, node_kind::string)) {
+        unnamed("a table's key is made at run time", call, "activity");
+      } else if (at(each.key_).text_ == "tools") {
+        tools_of_loop(each.value_, call);
+      }
+    }
+  }
+
+  void items_of(int id, int call) {
+    auto made   = std::vector<write>{};
+    auto writes = id >= 0 ? writes_of(id, made, {"bundle"}, {}) : nullptr;
+    if (writes == nullptr) {
+      unnamed("the items of workflow.children are described at run time", call, "bundle");
+      return;
+    }
+    for (auto const& each : *writes) {
+      auto item   = std::vector<write>{};
+      auto fields = each.value_ >= 0 ? writes_of(each.value_, item, {"bundle"}, {}) : nullptr;
+      if (fields == nullptr) {
+        unnamed("an item of workflow.children is described at run time", call, "bundle");
+      } else {
+        named_in(*fields, "workflow", call, "bundle");
+      }
+    }
+  }
+
+  void engine_call(int call, std::string_view member) {
+    auto const activity = member == "activity" || member == "try_activity";
+    auto const kind     = std::string{activity ? "activity" : "bundle"};
+    auto const second   = argument(call, 2);
+    if (member != "children") {
+      if (second == hidden || (second >= 0 && !shown(second))) {
+        unnamed(std::format("the name workflow.{} takes is put together at run time", member), call, kind);
+      }
+      return;
+    }
+    auto made   = std::vector<write>{};
+    auto writes = second >= 0 ? writes_of(second, made, {"bundle"}, {}) : nullptr;
+    if (writes == nullptr) {
+      unnamed("the children of workflow.children are described at run time", call, kind);
+      return;
+    }
+    named_in(*writes, "workflow", call, kind);
+    for (auto const& each : *writes) {
+      if (is(each.key_, node_kind::string) && at(each.key_).text_ == "items") {
+        items_of(each.value_, call);
+      }
+    }
+  }
+
+  // ---- the library ----------------------------------------------------------------------------------------------
+
+  // What the options the functions in @p list return set.
+  auto thunks_of(int list, std::string const& field, std::vector<std::string> const& tools) -> thunks_say {
+    auto const decl = list >= 0 && is(plain(list), node_kind::name) ? at(plain(list)).decl_ : -1;
+    if (decl >= 0) {
+      if (auto const found = _thunks.find(decl); found != _thunks.end()) {
+        _followed.insert(plain(list));
+        return found->second;
+      }
+    }
+    auto out     = thunks_say{};
+    auto made    = std::vector<write>{};
+    auto writes  = list >= 0 ? writes_of(list, made, {}, tools) : nullptr;
+    out.unknown_ = writes == nullptr;
+    for (auto i = std::size_t{0}; writes != nullptr && i < writes->size(); ++i) {
+      auto function = (*writes)[i].value_;
+      if (is(function, node_kind::name) && at(function).decl_ >= 0 && !reassigned(at(function).decl_)) {
+        function = declared_as(at(function).decl_);
+      }
+      if (!is(function, node_kind::function)) {
+        out.unknown_ = true;
+        continue;
+      }
+      // Its own returns; those of a function inside it are not.
+      auto next = std::vector<int>{at(function).kids_.back()};
+      while (!next.empty()) {
+        auto const id = next.back();
+        next.pop_back();
+        if (at(id).kind_ == node_kind::return_) {
+          auto const& values = at(id).kids_;
+          if (values.empty()) {
+            continue;
+          }
+          auto const options = values.size() > 1 ? values[1] : multiple(values[0]) ? hidden : absent;
+          auto const said    = state(options, field, tools);
+          out.set_           = out.set_ || said == option_state::set;
+          out.unset_         = out.unset_ || said == option_state::unset;
+          out.unknown_       = out.unknown_ || said == option_state::unknown;
+        } else if (at(id).kind_ != node_kind::function) {
+          next.insert(next.end(), at(id).kids_.begin(), at(id).kids_.end());
+        }
+      }
+    }
+    if (decl >= 0) {
+      _thunks.emplace(decl, out);
+    }
+    return out;
+  }
+
+  // A call of `wf.name`.
+  void library_call(std::string const& name, int call) {
+    if (name == "tool") {
+      definition(argument(call, 1), call);
+    } else if (name == "tool_loop") {
+      request_of_loop(argument(call, 1), call);
+    }
+    auto const found = _into.list().library_.find(name);
+    if (found == _into.list().library_.end()) {
+      return;
+    }
+    auto tools = std::vector<std::string>{"wf." + name};
+    for (auto const& rule : found->second) {
+      tools.push_back(rule.tool_);
+    }
+    auto unread = std::vector<std::string>{};
+    for (auto const& rule : found->second) {
+      if (rule.thunks_) {
+        auto const said = thunks_of(argument(call, 1), rule.field_, tools);
+        if (rule.is_ == "set" ? said.set_ : said.unset_) {
+          _into.used(rule.tool_, where(call));
+        }
+        if (said.unknown_) {
+          unread.push_back(rule.tool_);
+        }
+      } else if (rule.argument_ == 0) {
+        _into.used(rule.tool_, where(call));
+      } else if (!rule.field_.empty()) {
+        auto const said = state(argument(call, rule.argument_), rule.field_, tools);
+        if (said == option_state::unknown) {
+          unread.push_back(rule.tool_);
+        } else if ((said == option_state::set) == (rule.is_ == "set")) {
+          _into.used(rule.tool_, where(call));
+        }
+      } else {
+        auto const value = argument(call, rule.argument_);
+        auto       text  = std::optional<std::string>{};
+        if (value == absent || is(value, node_kind::nil)) {
+          text = "nil";
+        } else if (is(value, node_kind::number)) {
+          text = whole(at(value).text_);
+        }
+        if (!text) {
+          unread.push_back(rule.tool_);
+        } else if (*text == rule.is_) {
+          _into.used(rule.tool_, where(call));
+        }
+      }
+    }
+    if (!unread.empty()) {
+      unread.push_back("wf." + name);
+      _into.doubted(std::format("the argument that decides what wf.{} calls is made at run time", name), where(call), {},
+                    std::move(unread));
+    }
+  }
+
+  // A name that holds the library.
+  void library_name(int ref) {
+    auto const up = parent(ref);
+    if (target(ref)) {
+      lost("the library's name is given another value", ref);
+      return;
+    }
+    if (!is(up, node_kind::index) || kid(up, 0) != ref || !at(up).flag_) {
+      lost("the library is passed around", ref);
+      return;
+    }
+    if (written(up)) {
+      lost("the library is changed", ref);
+      return;
+    }
+    auto name   = at(kid(up, 1)).text_;
+    auto member = up;
+    if (name == "tools") {
+      member = parent(up);
+      if (!is(member, node_kind::index) || kid(member, 0) != up || !at(member).flag_) {
+        lost("the library's tools are passed around", ref);
+        return;
+      }
+      name += "." + at(kid(member, 1)).text_;
+    }
+    _into.used("wf." + name, where(ref));
+    if (is_constant(name) || name.starts_with("tools.")) {
+      // A value that is read, wherever it goes.
+      if (auto const found = _into.list().library_.find(name); found != _into.list().library_.end()) {
+        for (auto const& rule : found->second) {
+          _into.used(rule.tool_, where(ref));
+        }
+      }
+      return;
+    }
+    auto const call = parent(member);
+    if (!is(call, node_kind::call) || at(call).flag_ || kid(call, 0) != member) {
+      lost(std::format("wf.{} is held or passed on", name), ref);
+      return;
+    }
+    library_call(name, call);
+  }
+
+  // ---- globals --------------------------------------------------------------------------------------------------
+
+  void engine_table(int ref) {
+    auto const up = parent(ref);
+    if (!is(up, node_kind::index) || kid(up, 0) != ref || !at(up).flag_) {
+      _into.doubted("the engine's workflow table is passed around", where(ref), {"activity", "bundle"});
+      return;
+    }
+    if (written(up)) {
+      _into.doubted("the engine's workflow table is changed", where(ref), {"activity", "bundle"});
+      return;
+    }
+    auto const& member = at(kid(up, 1)).text_;
+    if (member != "activity" && member != "try_activity" && member != "child" && member != "start" && member != "children") {
+      return;
+    }
+    auto const call = parent(up);
+    if (!is(call, node_kind::call) || at(call).flag_ || kid(call, 0) != up) {
+      _into.doubted(std::format("workflow.{} is held or passed on", member), where(ref),
+                    {member.ends_with("activity") ? "activity" : "bundle"});
+      return;
+    }
+    engine_call(call, member);
+  }
+
+  void capability_table(int ref) {
+    auto const up   = parent(ref);
+    auto const call = is(up, node_kind::index) && member_of(up, "call") == ref ? parent(up) : absent;
+    if (is(call, node_kind::call) && !at(call).flag_ && kid(call, 0) == up && is(argument(call, 1), node_kind::string)) {
+      _into.used(at(argument(call, 1)).text_, where(ref));
+      return;
+    }
+    unnamed("a capability is called by a name made at run time", ref, "capability");
+  }
+
+public:
+  std::vector<std::pair<std::string, std::string>> modules_; // what is required, and where
+  bool                                             all_{};   // a module may be required that the text does not name
+
+  file_reader(reader& into, lua_syntax::tree const& tree, std::string path) : _into(into), _tree(tree), _path(std::move(path)) {
+  }
+
+  void global(int id) {
+    auto const& name = at(id).text_;
+    if (name == "require") {
+      auto const module = required(parent(id));
+      if (module.empty() || kid(parent(id), 0) != id) {
+        all_ = true;
+        anything("require is passed around, or given a name made at run time", id);
+      } else if (module == library_module) {
+        _into.used(std::string{library_module}, where(id));
+        if (!_bound.contains(parent(id))) {
+          lost("the library is not held in a local of its own", id);
+        }
+      } else if (module == "centurion.eval") {
+        anything("centurion.eval is required", id);
+      } else {
+        modules_.emplace_back(module, where(id));
+      }
+    } else if (std::ranges::contains(reaching, name)) {
+      all_ = true;
+      anything(std::format("`{}` reaches what the check does not follow", name), id);
+    } else if (name == "workflow") {
+      engine_table(id);
+    } else if (name == "capability") {
+      capability_table(id);
+    } else if (name == "table" && written(id)) {
+      anything("`table` is changed", id);
+    }
+  }
+
+  void read() {
+    index_tree();
+    for (auto id = 0; id < static_cast<int>(_tree.nodes_.size()); ++id) {
+      auto const& each = at(id);
+      if (each.kind_ == node_kind::string && names_a_version(each.text_)) {
+        _into.used(each.text_, where(id));
+      } else if (each.kind_ == node_kind::name && each.decl_ < 0 && parent(id) >= 0) {
+        global(id);
+      } else if (is_alias(id)) {
+        library_name(id);
+      }
+    }
+    // A table followed by its local must stand nowhere else.
+    for (auto const& each : _pending) {
+      auto const& table = table_at(each.decl_);
+      auto const  loose = std::ranges::any_of(table.others_, [&](int ref) { return !_followed.contains(ref); });
+      auto const  grown = each.frozen_ && !table.writes_.empty();
+      if (loose || grown) {
+        _into.doubted("a table the check follows is also used in another way", each.where_, each.kinds_, each.tools_);
+      }
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------
+// the manifest
+
+struct manifest_of {
+  std::string entry_;
+};
+
+auto surface_known(std::string_view surface) -> bool {
+  if (surface == "lua-5.5") {
+    return true;
+  }
+  constexpr auto prefix = std::string_view{"lua-5.5-v"};
+  if (!surface.starts_with(prefix)) {
+    return false;
+  }
+  auto const digits = surface.substr(prefix.size());
+  auto       number = 0;
+  auto const done   = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+  return done.ec == std::errc{} && done.ptr == digits.data() + digits.size() && number >= 1 && number <= newest_surface &&
+         !digits.starts_with("0");
+}
+
+// The members written in the outermost object of a valid JSON text, repeated keys counted each time.
+auto members_written(std::string_view text) -> std::size_t {
+  auto count  = std::size_t{0};
+  auto depth  = 0;
+  auto quoted = false;
+  for (auto at = std::size_t{0}; at < text.size(); ++at) {
+    auto const c = text[at];
+    if (quoted) {
+      at += c == '\\' ? 1U : 0U;
+      quoted = c != '"';
+    } else if (c == '"') {
+      quoted = true;
+    } else if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      --depth;
+    } else if (c == ':' && depth == 1) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+// Reads the manifest's part in the check; a form it does not know is an error, not an empty answer.
+auto read_manifest(std::string_view text, reader& into) -> std::expected<manifest_of, std::string> {
+  auto const broken   = [](std::string_view why) { return std::unexpected(std::format("bundle.json: {}", why)); };
+  auto const document = json::document::parse(text);
+  if (!document || !document->root().get_object()) {
+    return std::unexpected("bundle.json is not a JSON object");
+  }
+  auto const root = document->root();
+  // The reader keeps the last of two values; which one was meant cannot be told.
+  if (members_written(text) != root.get_object()->size()) {
+    return broken("a key is written twice");
+  }
+  auto const string_of = [&](std::string_view key) {
+    return root.at_key(key).and_then([](json::value v) { return v.get<std::string_view>(); });
+  };
+  auto const where = std::string{"bundle.json"};
+  auto const form  = root.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); });
+  if (!form || (*form != 1 && *form != 2)) {
+    return broken("schema_version is not 1 or 2, so it cannot be read");
+  }
+  into.used(std::format("manifest@{}", *form), where);
+  auto const surface = string_of("engine_version");
+  if (!surface || !surface_known(*surface)) {
+    return broken("engine_version names no surface this program serves");
+  }
+  into.used(std::string{*surface}, where);
+  auto const entry = string_of("entry");
+  if (!entry || entry->empty() || entry->starts_with('/')) {
+    return broken("entry names no file of the folder");
+  }
+  auto out = manifest_of{.entry_ = std::filesystem::path{*entry}.lexically_normal().generic_string()};
+  if (out.entry_ == ".." || out.entry_.starts_with("../")) {
+    return broken("entry names no file of the folder");
+  }
+  for (auto const key : {"needs", "grants"}) {
+    auto const member = root.at_key(key);
+    if (!member) {
+      continue;
+    }
+    auto const entries = member->get_array();
+    if (!entries) {
+      return broken(std::format("{} is not a list", key));
+    }
+    for (auto const each : *entries) {
+      auto const name = each.at_key("capability").and_then([](json::value v) { return v.get<std::string_view>(); });
+      if (!name) {
+        return broken(std::format("an entry of {} names no capability", key));
+      }
+      into.used(std::string{*name}, where);
+    }
+  }
+  if (auto const member = root.at_key("children")) {
+    auto const children = member->get_array();
+    if (!children) {
+      return broken("children is not a list");
+    }
+    for (auto const each : *children) {
+      auto const name = each.get<std::string_view>();
+      if (!name) {
+        return broken("an entry of children is not a name");
+      }
+      into.child(std::string{*name});
+      if (name->contains('@')) {
+        into.used(std::string{*name}, where);
+        continue;
+      }
+      auto tools = std::vector<std::string>{};
+      for (auto const& listed : into.list().entries_) {
+        if (listed.kind_ == "bundle" && listed.tool_.starts_with(std::string{*name} + "@")) {
+          tools.push_back(listed.tool_);
+        }
+      }
+      into.doubted(std::format("children names {} without a version", *name), where, {}, std::move(tools));
     }
   }
   return out;
@@ -187,7 +911,7 @@ class source {
   std::vector<token> _tokens;
 
 public:
-  explicit source(std::string_view text) : _tokens(tokens_of(text)) {
+  explicit source(std::string_view text) : _tokens(lua_syntax::tokens_of(text).value_or(std::vector<token>{})) {
   }
 
   [[nodiscard]] auto size() const -> std::size_t {
@@ -261,575 +985,6 @@ public:
     }
     return out;
   }
-
-  // Whether @p at is the key of a table field written `name =`.
-  [[nodiscard]] auto is_key(std::size_t at) const -> bool {
-    if (!is_name(at) || !is(at + 1, "=") || at == 0 || !(is(at - 1, "{") || is(at - 1, ",") || is(at - 1, ";"))) {
-      return false;
-    }
-    auto depth = 0;
-    for (auto i = at; i-- > 0;) {
-      if (closes(i) || ends_block(i)) {
-        ++depth;
-      } else if (opens(i) || starts_block(i)) {
-        if (depth == 0) {
-          return is(i, "{");
-        }
-        --depth;
-      }
-    }
-    return false;
-  }
-};
-
-// What a file does to the names it gives values to.
-struct bindings {
-  std::map<std::string, std::vector<std::size_t>, std::less<>> locals_; // where a `local name =` value begins
-  std::set<std::string, std::less<>>                           other_;  // assigned otherwise, a parameter, a loop variable
-  std::map<std::string, std::vector<std::size_t>, std::less<>> fields_; // where a `name.x =` or `name[x] =` has its `=`
-};
-
-auto bindings_of(source const& code) -> bindings {
-  auto out = bindings{};
-  for (auto i = std::size_t{0}; i < code.size(); ++i) {
-    if (code.is(i, "function")) {
-      auto at = i + 1;
-      while (at < code.size() && !code.is(at, "(")) {
-        ++at;
-      }
-      for (++at; at < code.size() && !code.is(at, ")"); ++at) {
-        if (code.is_name(at)) {
-          out.other_.emplace(code.text(at));
-        }
-      }
-    } else if (code.is(i, "for")) {
-      for (auto at = i + 1; at < code.size() && !code.is(at, "=") && !code.is(at, "in"); ++at) {
-        if (code.is_name(at)) {
-          out.other_.emplace(code.text(at));
-        }
-      }
-    } else if (code.is(i, "=") && i > 0 && !code.is_key(i - 1) && !(i >= 2 && code.is(i - 2, "for"))) {
-      // The list of what is assigned, read leftwards.
-      auto const plain_local = i >= 2 && code.is_name(i - 1) && code.is(i - 2, "local");
-      auto       at          = i - 1;
-      while (true) {
-        auto field = false;
-        while (true) {
-          if (code.is(at, "]")) {
-            auto depth = 0;
-            for (;; --at) {
-              depth += code.is(at, "]") ? 1 : code.is(at, "[") ? -1 : 0;
-              if (depth == 0 || at == 0) {
-                break;
-              }
-            }
-            field = true;
-            if (at == 0) {
-              break;
-            }
-            --at;
-          } else if (code.is_name(at) && at >= 2 && code.is(at - 1, ".")) {
-            field = true;
-            at -= 2;
-          } else {
-            break;
-          }
-        }
-        if (!code.is_name(at)) {
-          break;
-        }
-        auto const name = std::string{code.text(at)};
-        if (field) {
-          out.fields_[name].push_back(i);
-        } else if (plain_local) {
-          out.locals_[name].push_back(i + 1);
-        } else {
-          out.other_.insert(name);
-        }
-        if (at < 2 || !code.is(at - 1, ",")) {
-          break;
-        }
-        at -= 2;
-      }
-    }
-  }
-  return out;
-}
-
-struct file {
-  std::string path_;
-  source      code_;
-  bindings    bound_;
-
-  [[nodiscard]] auto where(std::size_t at) const -> std::string {
-    return std::format("{}:{}", path_, code_.line(at));
-  }
-};
-
-// Whether a call's options hold a field.
-enum class field_state { unset, set, unknown };
-
-// The state of @p field in the table constructor at @p at.
-auto field_of_table(file const& in, std::size_t at, std::string_view field) -> field_state {
-  auto const& code   = in.code_;
-  auto const  end    = code.match(at);
-  auto        result = field_state::unset;
-  for (auto const entry : code.split({at + 1, end})) {
-    auto value = std::optional<range>{};
-    if (code.is_name(entry.begin_) && code.is(entry.begin_ + 1, "=")) {
-      if (code.text(entry.begin_) == field) {
-        value = range{entry.begin_ + 2, entry.end_};
-      }
-    } else if (code.is(entry.begin_, "[")) {
-      auto const close = code.match(entry.begin_);
-      if (code.is(close + 1, "=")) {
-        if (!code.is_string(entry.begin_ + 1) || close != entry.begin_ + 2) {
-          return field_state::unknown;
-        }
-        if (code.text(entry.begin_ + 1) == field) {
-          value = range{close + 2, entry.end_};
-        }
-      }
-    }
-    if (value) {
-      if (value->size() == 1 && code.is(value->begin_, "nil")) {
-        result = field_state::unset;
-      } else if (value->size() == 1 && code.is_string(value->begin_)) {
-        result = field_state::set;
-      } else {
-        return field_state::unknown;
-      }
-    }
-  }
-  return result;
-}
-
-// Whether a binary operator or a suffix goes on from @p at, so what ends before it is not the whole value.
-auto goes_on(source const& code, std::size_t at) -> bool {
-  for (auto const each : {"or", "and", "..", ".", ":", "[", "(", "+", "-", "*", "/"}) {
-    if (code.is(at, each)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// The state of @p field in the options written as @p given.
-auto field_in(file const& in, range given, std::string_view field) -> field_state {
-  auto const& code = in.code_;
-  if (given.size() == 0 || (given.size() == 1 && code.is(given.begin_, "nil"))) {
-    return field_state::unset;
-  }
-  if (code.is(given.begin_, "{") && code.match(given.begin_) + 1 == given.end_) {
-    return field_of_table(in, given.begin_, field);
-  }
-  if (given.size() != 1 || !code.is_name(given.begin_)) {
-    return field_state::unknown;
-  }
-  // A name: every value the file gives it must be a table, written there.
-  auto const name  = code.text(given.begin_);
-  auto const found = in.bound_.locals_.find(name);
-  if (found == in.bound_.locals_.end() || in.bound_.other_.contains(name)) {
-    return field_state::unknown;
-  }
-  if (auto const changed = in.bound_.fields_.find(name); changed != in.bound_.fields_.end()) {
-    for (auto const equals : changed->second) {
-      auto const last = equals - 1;
-      // `name.other =` changes another field; anything else may change this one.
-      if (!(code.is_name(last) && code.text(last) != field && code.is(last - 1, ".") && code.text(last - 2) == name)) {
-        return field_state::unknown;
-      }
-    }
-  }
-  auto result = std::optional<field_state>{};
-  for (auto const value : found->second) {
-    if (!code.is(value, "{") || goes_on(code, code.match(value) + 1)) {
-      return field_state::unknown;
-    }
-    auto const each = field_of_table(in, value, field);
-    if (result && *result != each) {
-      return field_state::unknown;
-    }
-    result = each;
-  }
-  return result.value_or(field_state::unknown);
-}
-
-// What the thunks of a parallel may return as options: a thunk is a function of no parameters.
-struct thunk_options {
-  bool found_{};
-  bool set_{};
-  bool unknown_{};
-};
-
-void read_thunks(file const& in, std::string_view field, thunk_options& out) {
-  auto const& code  = in.code_;
-  auto        stack = std::vector<std::size_t>{};
-  for (auto i = std::size_t{0}; i < code.size(); ++i) {
-    if (code.starts_block(i)) {
-      stack.push_back(i);
-      out.found_ = out.found_ || (code.is(i, "function") && code.is(i + 1, "(") && code.is(i + 2, ")"));
-    } else if (code.ends_block(i) && !stack.empty()) {
-      stack.pop_back();
-    } else if (code.is(i, "return")) {
-      auto const inner =
-          std::ranges::find_if(stack.rbegin(), stack.rend(), [&](std::size_t at) { return code.is(at, "function"); });
-      if (inner == stack.rend() || !code.is(*inner + 1, "(") || !code.is(*inner + 2, ")")) {
-        continue;
-      }
-      auto end   = i + 1;
-      auto depth = 0;
-      for (; end < code.size(); ++end) {
-        if (code.opens(end) || code.starts_block(end)) {
-          ++depth;
-        } else if (depth > 0 && (code.closes(end) || code.ends_block(end))) {
-          --depth;
-        } else if (depth == 0 && (code.is(end, "end") || code.is(end, "else") || code.is(end, "elseif") ||
-                                  code.is(end, "until") || code.is(end, ";"))) {
-          break;
-        }
-      }
-      auto const values = code.split({i + 1, end});
-      if (values.size() >= 2) {
-        auto const state = field_in(in, values[1], field);
-        out.set_         = out.set_ || state == field_state::set;
-        out.unknown_     = out.unknown_ || state == field_state::unknown;
-      } else if (values.size() == 1 && code.is(values[0].end_ - 1, ")") && !code.is(values[0].begin_, "(")) {
-        out.unknown_ = true; // a call may return the options too
-      }
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// the reader
-
-auto names_a_version(std::string_view text) -> bool {
-  auto const at = text.rfind('@');
-  if (at == std::string_view::npos || at == 0 || at + 1 == text.size()) {
-    return false;
-  }
-  return std::ranges::all_of(text.substr(at + 1), is_digit) && std::ranges::all_of(text.substr(0, at), [](char c) {
-           return is_digit(c) || (c >= 'a' && c <= 'z') || c == '.' || c == '_' || c == '-' || c == '/';
-         });
-}
-
-class reader {
-  change_list const& _list;
-  reading            _out;
-  std::vector<std::pair<std::string, std::string>>
-      _thunked; // parallel-like calls, decided once every file is read: function, where
-
-  void used(std::string tool, std::string where) {
-    if (!std::ranges::contains(_out.uses_, tool, &use::tool_)) {
-      _out.uses_.push_back({.tool_ = std::move(tool), .where_ = std::move(where)});
-    }
-  }
-
-  void doubted(std::string why, std::string where, std::vector<std::string> kinds, std::vector<std::string> tools = {}) {
-    _out.doubts_.push_back(
-        {.why_ = std::move(why), .where_ = std::move(where), .kinds_ = std::move(kinds), .tools_ = std::move(tools)});
-  }
-
-  // The library is used in a way the text does not follow: any of its functions may be called.
-  void lost(std::string why, std::string where) {
-    auto tools = std::vector<std::string>{};
-    for (auto const& [name, rules] : _list.library_) {
-      for (auto const& rule : rules) {
-        if (!std::ranges::contains(tools, rule.tool_)) {
-          tools.push_back(rule.tool_);
-        }
-      }
-    }
-    doubted(std::move(why), std::move(where), {"library"}, std::move(tools));
-  }
-
-  // The arguments of a call whose function's name ends before @p at, or none when it is not a call.
-  static auto arguments(source const& code, std::size_t at) -> std::optional<std::vector<range>> {
-    if (code.is(at, "(")) {
-      return code.split({at + 1, code.match(at)});
-    }
-    if (code.is(at, "{")) {
-      return std::vector<range>{{at, code.match(at) + 1}};
-    }
-    if (code.is_string(at)) {
-      return std::vector<range>{{at, at + 1}};
-    }
-    return std::nullopt;
-  }
-
-  // A member of the library named at @p at.
-  void member(file const& in, std::size_t at) {
-    auto const& code = in.code_;
-    auto        name = std::string{code.text(at)};
-    auto        next = at + 1;
-    if (name == "tools") {
-      if (!code.is(next, ".") || !code.is_name(next + 1)) {
-        lost("the library's tools are passed around", in.where(at));
-        return;
-      }
-      name += std::format(".{}", code.text(next + 1));
-      next += 2;
-    }
-    if (code.is(next, "=")) {
-      lost(std::format("wf.{} is replaced", name), in.where(at));
-      return;
-    }
-    used("wf." + name, in.where(at));
-    auto const found = _list.library_.find(name);
-    if (found == _list.library_.end()) {
-      return;
-    }
-    auto const given   = arguments(code, next);
-    auto       thunked = false;
-    auto       unread  = std::vector<std::string>{};
-    for (auto const& rule : found->second) {
-      if (rule.thunks_) {
-        thunked = true;
-      } else if (rule.argument_ == 0) {
-        used(rule.tool_, in.where(at));
-      } else if (!given) {
-        unread.push_back(rule.tool_);
-      } else {
-        auto const index = static_cast<std::size_t>(rule.argument_ - 1);
-        auto const value = index < given->size() ? (*given)[index] : range{0, 0};
-        if (!rule.field_.empty()) {
-          auto const state = field_in(in, value, rule.field_);
-          if (state == field_state::unknown) {
-            unread.push_back(rule.tool_);
-          } else if ((state == field_state::set) == (rule.is_ == "set")) {
-            used(rule.tool_, in.where(at));
-          }
-        } else if (value.size() == 0) {
-          if (rule.is_ == "nil") {
-            used(rule.tool_, in.where(at));
-          }
-        } else if (value.size() == 1 && (code.is_number(value.begin_) || code.is(value.begin_, "nil"))) {
-          if (rule.is_ == code.text(value.begin_)) {
-            used(rule.tool_, in.where(at));
-          }
-        } else {
-          unread.push_back(rule.tool_);
-        }
-      }
-    }
-    if (thunked) {
-      _thunked.emplace_back(name, in.where(at));
-    }
-    if (!unread.empty()) {
-      doubted(std::format("the argument that decides what wf.{} calls is made at run time", name), in.where(at), {},
-              std::move(unread));
-    }
-  }
-
-  // Whether @p value names a tool where the text can be read: a string, a constant of the library, or a local name of one
-  // string.
-  static auto readable(file const& in, range value, std::set<std::string, std::less<>> const& aliases) -> bool {
-    auto const& code = in.code_;
-    if (value.size() == 1 && code.is_string(value.begin_)) {
-      return true;
-    }
-    if (value.size() == 3 && aliases.contains(code.text(value.begin_)) && code.is(value.begin_ + 1, ".")) {
-      return true;
-    }
-    if (value.size() != 1 || !code.is_name(value.begin_)) {
-      return false;
-    }
-    auto const name  = code.text(value.begin_);
-    auto const found = in.bound_.locals_.find(name);
-    return found != in.bound_.locals_.end() && !in.bound_.other_.contains(name) &&
-           std::ranges::all_of(found->second, [&](std::size_t at) { return code.is_string(at) && !goes_on(code, at + 1); });
-  }
-
-  // The names a file holds the library under; what else is done with `require` of it is read here.
-  auto aliases_of(file const& in) -> std::set<std::string, std::less<>> {
-    auto const& code    = in.code_;
-    auto        aliases = std::set<std::string, std::less<>>{};
-    for (auto i = std::size_t{0}; i < code.size(); ++i) {
-      if (!code.is(i, "require") || (i > 0 && code.is(i - 1, "."))) {
-        continue;
-      }
-      auto const bracket = code.is(i + 1, "(");
-      auto const named   = bracket ? i + 2 : i + 1;
-      auto const after   = bracket ? i + 4 : i + 2;
-      if (!code.is_string(named) || (bracket && !code.is(i + 3, ")"))) {
-        lost("require is given a name made at run time, or is passed around", in.where(i));
-        continue;
-      }
-      if (code.text(named) != library_module) {
-        continue;
-      }
-      used(std::string{library_module}, in.where(i));
-      if (code.is(after, ".") && code.is_name(after + 1)) {
-        member(in, after + 1);
-      } else if (i >= 2 && code.is(i - 1, "=") && code.is_name(i - 2) && (i < 3 || !code.is(i - 3, ".")) && !code.is_key(i - 2) &&
-                 !goes_on(code, after)) {
-        aliases.emplace(code.text(i - 2));
-      } else {
-        lost("the library is passed around", in.where(i));
-      }
-    }
-    return aliases;
-  }
-
-  void read(file const& in) {
-    auto const& code    = in.code_;
-    auto const  aliases = aliases_of(in);
-    for (auto i = std::size_t{0}; i < code.size(); ++i) {
-      if (code.is_string(i)) {
-        if (names_a_version(code.text(i))) {
-          used(std::string{code.text(i)}, in.where(i));
-        }
-        continue;
-      }
-      if (!code.is_name(i) || (i > 0 && (code.is(i - 1, ".") || code.is(i - 1, ":")))) {
-        continue;
-      }
-      if (code.is_key(i)) {
-        if (code.text(i) == "activity" || code.text(i) == "workflow") {
-          auto depth = 0;
-          auto end   = i + 2;
-          for (; end < code.size(); ++end) {
-            if (code.opens(end) || code.starts_block(end)) {
-              ++depth;
-            } else if (code.closes(end) || code.ends_block(end)) {
-              if (depth-- == 0) {
-                break;
-              }
-            } else if (depth == 0 && (code.is(end, ",") || code.is(end, ";"))) {
-              break;
-            }
-          }
-          if (!readable(in, {i + 2, end}, aliases)) {
-            doubted(std::format("the {} a table names is made at run time", code.text(i)), in.where(i),
-                    {code.text(i) == "activity" ? "activity" : "bundle"});
-          }
-        }
-        continue;
-      }
-      if (aliases.contains(code.text(i))) {
-        if (code.is(i + 1, "=") && code.is(i + 2, "require")) {
-          continue;
-        }
-        if (code.is(i + 1, ".") && code.is_name(i + 2)) {
-          member(in, i + 2);
-        } else {
-          lost("the library is passed around", in.where(i));
-        }
-      } else if (code.text(i) == "workflow") {
-        engine_call(in, i, aliases);
-      }
-    }
-  }
-
-  // `workflow.…` at @p at.
-  void engine_call(file const& in, std::size_t at, std::set<std::string, std::less<>> const& aliases) {
-    auto const& code = in.code_;
-    if (!code.is(at + 1, ".") || !code.is_name(at + 2)) {
-      doubted("the engine's workflow table is passed around", in.where(at), {"activity", "bundle"});
-      return;
-    }
-    auto const name     = code.text(at + 2);
-    auto const activity = name == "activity" || name == "try_activity";
-    auto const child    = name == "child" || name == "start" || name == "children";
-    if (!activity && !child) {
-      return;
-    }
-    auto const kind  = std::string{activity ? "activity" : "bundle"};
-    auto const given = arguments(code, at + 3);
-    if (!given || given->size() < 2) {
-      doubted(std::format("workflow.{} is passed around", name), in.where(at), {kind});
-      return;
-    }
-    auto const second = (*given)[1];
-    if (name != "children") {
-      if (!readable(in, second, aliases)) {
-        doubted(std::format("the name workflow.{} takes is put together at run time", name), in.where(at), {kind});
-      }
-    } else if (!code.is(second.begin_, "{")) {
-      // A table written here is read field by field; one held in a name is not.
-      doubted("the children of workflow.children are described at run time", in.where(at), {kind});
-    }
-  }
-
-public:
-  explicit reader(change_list const& list) : _list(list) {
-  }
-
-  auto manifest(std::string_view text) -> std::expected<void, std::string> {
-    auto const document = json::document::parse(text);
-    if (!document || !document->root().get_object()) {
-      return std::unexpected("bundle.json is not a JSON object");
-    }
-    auto const root  = document->root();
-    auto const where = std::string{"bundle.json"};
-    if (auto const form = root.at_key("schema_version").and_then([](json::value v) { return v.get<std::int64_t>(); })) {
-      used(std::format("manifest@{}", *form), where);
-    }
-    if (auto const surface = root.at_key("engine_version").and_then([](json::value v) { return v.get<std::string_view>(); })) {
-      used(std::string{*surface}, where);
-    }
-    for (auto const key : {"needs", "grants"}) {
-      if (auto const list = root.at_key(key).and_then([](json::value v) { return v.get_array(); })) {
-        for (auto const each : *list) {
-          if (auto const name = each.at_key("capability").and_then([](json::value v) { return v.get<std::string_view>(); })) {
-            used(std::string{*name}, where);
-          }
-        }
-      }
-    }
-    if (auto const list = root.at_key("children").and_then([](json::value v) { return v.get_array(); })) {
-      for (auto const each : *list) {
-        auto const name = std::string{each.get<std::string_view>().value_or("")};
-        _out.children_.push_back(name);
-        if (name.contains('@')) {
-          used(name, where);
-          continue;
-        }
-        auto tools = std::vector<std::string>{};
-        for (auto const& entry : _list.entries_) {
-          if (entry.kind_ == "bundle" && entry.tool_.starts_with(name + "@")) {
-            tools.push_back(entry.tool_);
-          }
-        }
-        doubted(std::format("children names {} without a version", name), where, {}, std::move(tools));
-      }
-    }
-    return {};
-  }
-
-  auto lua(std::span<lua_file const> files) -> reading {
-    auto parsed = std::vector<file>{};
-    for (auto const& each : files) {
-      auto code  = source{each.text_};
-      auto bound = bindings_of(code);
-      parsed.push_back({.path_ = each.path_, .code_ = std::move(code), .bound_ = std::move(bound)});
-    }
-    for (auto const& each : parsed) {
-      read(each);
-    }
-    for (auto const& [name, where] : _thunked) {
-      auto unread = std::vector<std::string>{};
-      for (auto const& rule : _list.library_.find(name)->second) {
-        if (!rule.thunks_) {
-          continue;
-        }
-        auto options = thunk_options{};
-        for (auto const& each : parsed) {
-          read_thunks(each, rule.field_, options);
-        }
-        if (options.unknown_ || !options.found_) {
-          unread.push_back(rule.tool_);
-        } else if (options.set_ == (rule.is_ == "set")) {
-          used(rule.tool_, where);
-        }
-      }
-      if (!unread.empty()) {
-        doubted(std::format("the options of wf.{}'s calls are made at run time", name), where, {}, std::move(unread));
-      }
-    }
-    return std::move(_out);
-  }
 };
 
 // ---------------------------------------------------------------------------
@@ -869,11 +1024,59 @@ auto functions_of(source const& code) -> std::map<std::string, std::pair<bool, r
 
 auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list)
     -> std::expected<reading, std::string> {
-  auto read = reader{list};
-  if (auto done = read.manifest(manifest); !done) {
-    return std::unexpected(std::move(done.error()));
+  auto into = reader{list};
+  auto said = read_manifest(manifest, into);
+  if (!said) {
+    return std::unexpected(std::move(said.error()));
   }
-  return read.lua(files);
+  // Every `.lua` file but the entry is a module named after its path.
+  auto by_path = std::map<std::string, lua_file const*, std::less<>>{};
+  auto modules = std::map<std::string, std::string, std::less<>>{};
+  for (auto const& each : files) {
+    by_path.emplace(each.path_, &each);
+    if (each.path_ != said->entry_ && each.path_.ends_with(".lua")) {
+      auto name = each.path_.substr(0, each.path_.size() - 4);
+      std::ranges::replace(name, '/', '.');
+      modules.emplace(std::move(name), each.path_);
+    }
+  }
+  if (!by_path.contains(said->entry_)) {
+    return std::unexpected(std::format("the entry {} is not there", said->entry_));
+  }
+  auto next   = std::vector<std::string>{said->entry_};
+  auto queued = std::set<std::string, std::less<>>{said->entry_};
+  auto every  = false;
+  for (auto at = std::size_t{0}; at < next.size(); ++at) {
+    auto const  path = next[at];
+    auto const& file = *by_path.at(path);
+    if (file.text_.size() > largest_source) {
+      return std::unexpected(std::format("{} is larger than 1 MiB, which the check does not read", path));
+    }
+    auto const tree = lua_syntax::parse(file.text_);
+    if (!tree) {
+      return std::unexpected(std::format("{} is not Lua the check can read: {}", path, tree.error()));
+    }
+    auto one = file_reader{into, *tree, path};
+    one.read();
+    for (auto const& [module, where] : one.modules_) {
+      auto const found = modules.find(module);
+      if (found == modules.end()) {
+        return std::unexpected(std::format("{} requires {}, which is not in the folder", where, module));
+      }
+      if (queued.insert(found->second).second) {
+        next.push_back(found->second);
+      }
+    }
+    if (one.all_ && !every) {
+      every = true;
+      for (auto const& [name, module] : modules) {
+        if (queued.insert(module).second) {
+          next.push_back(module);
+        }
+      }
+    }
+  }
+  return into.take();
 }
 
 auto library_functions(std::string_view source_text) -> std::vector<std::string> {

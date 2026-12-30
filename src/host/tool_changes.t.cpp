@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import std;
+import centurion.engine.json;
 import centurion.host.tool_changes;
 
 namespace {
@@ -21,13 +22,29 @@ auto removed(std::string_view tool, std::string_view kind = "activity") -> chang
   return *list;
 }
 
-auto judged(changes::change_list const& list, std::string_view lua, std::string_view manifest = "{}")
-    -> std::vector<changes::finding> {
+// A manifest a workflow can be installed with; @p more adds or replaces fields, as `"children":[]`.
+auto manifest_of(std::string_view more = "") -> std::string {
+  auto out = std::string{R"({"name":"x","version":1,"entry":"main.lua")"};
+  if (!more.contains("\"schema_version\"")) {
+    out += R"(,"schema_version":2)";
+  }
+  if (!more.contains("\"engine_version\"")) {
+    out += R"(,"engine_version":"lua-5.5-v12")";
+  }
+  return out + (more.empty() ? "" : ",") + std::string{more} + "}";
+}
+
+auto judged(changes::change_list const& list, std::string_view lua, std::string_view more = "") -> std::vector<changes::finding> {
   auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = std::string{lua}}};
-  auto const read  = changes::read_uses(manifest, files, list);
+  auto const read  = changes::read_uses(manifest_of(more), files, list);
+  INFO(lua);
   REQUIRE(read.has_value());
   return changes::judge(*read, list, "9.0.0");
 }
+
+// What a bundle of these files is said to be, or "unread".
+auto of_files(changes::change_list const& list, std::vector<changes::lua_file> const& files, std::string_view manifest)
+    -> std::string;
 
 auto says(std::vector<changes::finding> const& found) -> std::string {
   auto out = std::string{};
@@ -43,6 +60,12 @@ auto with_library(std::string_view rest) -> std::string {
   return std::string{head} + std::string{rest};
 }
 
+auto of_files(changes::change_list const& list, std::vector<changes::lua_file> const& files, std::string_view manifest)
+    -> std::string {
+  auto const read = changes::read_uses(manifest, files, list);
+  return read ? says(changes::judge(*read, list, "9.0.0")) : std::string{"unread"};
+}
+
 } // namespace
 
 TEST_CASE("a tool named in a manifest or in a string of the Lua is a use", "[tool_changes]") {
@@ -55,11 +78,12 @@ TEST_CASE("a tool named in a manifest or in a string of the Lua is a use", "[too
   CHECK(found[0].where_ == "main.lua:3");
   CHECK(found[0].before_ == "9.0.0");
   CHECK(found[0].stops_);
-  CHECK(says(judged(removed("agent.run", "capability"), "", R"({"needs":[{"capability":"agent.run"}]})")) == "must_change");
-  CHECK(says(judged(removed("agent.run", "capability"), "", R"({"grants":[{"capability":"agent.run"}]})")) == "must_change");
-  CHECK(says(judged(removed("lua-5.5-v7", "surface"), "", R"({"engine_version":"lua-5.5-v7"})")) == "must_change");
-  CHECK(says(judged(removed("manifest@1", "manifest"), "", R"({"schema_version":1})")) == "must_change");
-  CHECK(says(judged(removed("c@1", "bundle"), "", R"({"children":["c@1"]})")) == "must_change");
+  CHECK(says(judged(removed("agent.run", "capability"), "", R"("needs":[{"capability":"agent.run"}])")) == "must_change");
+  CHECK(says(judged(removed("agent.run", "capability"), "", R"("schema_version":1,"grants":[{"capability":"agent.run"}])")) ==
+        "must_change");
+  CHECK(says(judged(removed("lua-5.5-v7", "surface"), "", R"("engine_version":"lua-5.5-v7")")) == "must_change");
+  CHECK(says(judged(removed("manifest@1", "manifest"), "", R"("schema_version":1)")) == "must_change");
+  CHECK(says(judged(removed("c@1", "bundle"), "", R"("children":["c@1"])")) == "must_change");
 }
 
 TEST_CASE("a name in a comment, a longer string or another field of the manifest is not a use", "[tool_changes]") {
@@ -71,7 +95,7 @@ TEST_CASE("a name in a comment, a longer string or another field of the manifest
   CHECK(says(judged(list, R"(local x = "it used to call centurion.agent@1")")) == "fine");
   CHECK(says(judged(list, R"(local x = "centurion.agent@10")")) == "fine");
   CHECK(says(judged(list, "",
-                    R"({"purpose":"centurion.agent@1","requires":["centurion.agent@1"],"options":{"x":"centurion.agent@1"}})")) ==
+                    R"("purpose":"centurion.agent@1","requires":["centurion.agent@1"],"options":{"x":"centurion.agent@1"})")) ==
         "fine");
 }
 
@@ -88,7 +112,7 @@ TEST_CASE("the tools behind a function of the library are uses of the workflow t
   CHECK(says(judged(one, with_library("return wf.run_child()"))) == "must_change");
   CHECK(says(judged(one, with_library("return wf.run_child(2)"))) == "fine");
   CHECK(says(judged(two, with_library("return wf.run_child(2)"))) == "must_change");
-  CHECK(says(judged(two, "require('centurion.workflow').agent('p')")) == "must_change");
+  CHECK(says(judged(two, "require('centurion.workflow').agent('p')")) == "cannot_tell");
   CHECK(says(judged(two, "local w = require 'centurion.workflow'\nw.agent{}")) == "must_change");
   auto const read_file = removed("centurion.read_file@1");
   CHECK(says(judged(read_file, with_library("wf.tool_loop({ tools = { wf.tools.read_file } })"))) == "must_change");
@@ -123,26 +147,30 @@ TEST_CASE("what is put together at run time is never fine", "[tool_changes]") {
   CHECK(says(judged(removed("b@1", "bundle"), "workflow.child('k', ref, '{}')")) == "cannot_tell");
   CHECK(says(judged(removed("b@1", "bundle"), "workflow.children('k', spec)")) == "cannot_tell");
   CHECK(says(judged(removed("b@1", "bundle"), "workflow.children('k', { workflow = ref, items = {} })")) == "cannot_tell");
-  CHECK(says(judged(removed("b@1", "bundle"), "", R"({"children":["b"]})")) == "cannot_tell");
-  // Nothing listed could be what is called, so there is nothing it has to say.
-  CHECK(says(judged(removed("manifest@1", "manifest"), "workflow.activity('a', name, '{}')")) == "fine");
+  CHECK(says(judged(removed("b@1", "bundle"), "", R"("children":["b"])")) == "cannot_tell");
+  // No listed tool could be what is called, and it is still not fine.
+  CHECK(says(judged(removed("manifest@1", "manifest"), "workflow.activity('a', name, '{}')")) == "cannot_tell");
   // A name held in a local of one string is read.
   CHECK(says(judged(one, "local name = 'centurion.check@1'\nworkflow.activity('a', name, '{}')")) == "fine");
 }
 
 TEST_CASE("an entry says how a workflow stands: announced, listed already or able to use a new tool", "[tool_changes]") {
+  auto const built = changes::built_in();
+  REQUIRE(built.has_value());
   auto const list = changes::parse_list(R"({"schema_version":1,"entries":[
     {"tool":"a@1","kind":"activity","change":"announced","in":"9.1.0","announced_in":"9.0.0","must_change":true,"what":"goes"},
-    {"tool":"wf.parallel","kind":"library","change":"changed","in":"9.0.0","unless_listed":["c@5"],"must_change":true,"what":"list"},
+    {"tool":"wf.parallel","kind":"library","change":"changed","in":"9.0.0","unless_listed":["centurion-agent-call@5","centurion-agent-call@6"],"must_change":true,"what":"list"},
     {"tool":"d@1","kind":"activity","change":"changed","in":"9.0.0","must_change":false,"what":"same"},
-    {"tool":"e@2","kind":"activity","change":"added","in":"9.0.0","instead_of":["e@1"],"must_change":false,"what":"better"}]})");
+    {"tool":"e@2","kind":"activity","change":"added","in":"9.0.0","instead_of":["e@1"],"must_change":false,"what":"better"}]})",
+                                        &*built);
   REQUIRE(list.has_value());
   auto const announced = judged(*list, "local x = 'a@1'");
   REQUIRE(says(announced) == "must_change");
   CHECK_FALSE(announced[0].stops_);
   CHECK(announced[0].before_ == "9.1.0");
-  CHECK(says(judged(*list, with_library("wf.parallel({})"))) == "must_change");
-  CHECK(says(judged(*list, with_library("wf.parallel({})"), R"({"children":["c@5"]})")) == "fine");
+  auto const one = with_library("wf.parallel({ function() return 'a' end })");
+  CHECK(says(judged(*list, one)) == "must_change");
+  CHECK(says(judged(*list, one, R"("children":["centurion-agent-call@5"])")) == "fine");
   CHECK(says(judged(*list, "local x = 'd@1'")) == "fine");
   CHECK(says(judged(*list, "local x = 'e@1'")) == "could_use");
   CHECK(says(judged(*list, "local x, y = 'e@1', 'e@2'")) == "fine");
@@ -163,15 +191,155 @@ TEST_CASE("a list that does not follow its form is refused", "[tool_changes]") {
   CHECK_FALSE(changes::reached("0.10.0", "0.9.0"));
 }
 
-TEST_CASE("a bundle is read without its evals and test data", "[tool_changes]") {
+TEST_CASE("each workflow of the review that uses a removed tool is named or cannot be told", "[tool_changes]") {
+  auto       in   = std::ifstream{fs::path{CENTURION_TOOL_CHANGES_DATA} / "uses.json"};
+  auto const text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  auto const all  = centurion::engine::json::document::parse(text);
+  REQUIRE(all.has_value());
+  auto const cases = all->root().get_array();
+  REQUIRE(cases.has_value());
+  auto users = 0;
+  for (auto const each : *cases) {
+    auto const of = [&](std::string_view key) {
+      return std::string{
+          each.at_key(key).and_then([](auto v) { return v.template get<std::string_view>(); }).value_or(std::string_view{})};
+    };
+    // One case requires a module of its own folder.
+    auto files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = of("lua")}};
+    if (of("lua").contains("require(\"mk\")")) {
+      files.push_back({.path_ = "mk.lua", .text_ = "return function(p) return function() return p end end"});
+    }
+    auto const found = of_files(removed(of("tool"), of("kind")), files, manifest_of());
+    INFO(of("name") << ": " << found);
+    if (of("want") == "use") {
+      ++users;
+      CHECK((found.contains("must_change") || found.contains("cannot_tell")));
+    } else if (of("want") == "no") {
+      CHECK(found == "fine");
+    } else {
+      // A tool's name kept as data is taken for a use: more is named, never less.
+      CHECK(found == "must_change");
+    }
+  }
+  CHECK(users == 66);
+}
+
+TEST_CASE("a parallel needs the child it really starts", "[tool_changes]") {
+  auto const built = changes::built_in();
+  REQUIRE(built.has_value());
+  auto const plain    = with_library("wf.parallel({ function() return 'a', { model = 'm' } end })");
+  auto const isolated = with_library("wf.parallel({ function() return 'a', { isolation = 'worktree' } end })");
+  auto const five     = R"("children":["centurion-agent-call@5"])";
+  auto const six      = R"("children":["centurion-agent-call@6"])";
+  CHECK(says(judged(*built, plain, five)) == "fine");
+  CHECK(says(judged(*built, isolated, six)) == "fine");
+  CHECK(says(judged(*built, plain, six)) == "must_change");
+  CHECK(says(judged(*built, isolated, five)) == "must_change");
+  CHECK(says(judged(*built, plain)) == "must_change");
+  auto const both =
+      with_library("wf.parallel({ function() return 'a' end, function() return 'b', { isolation = 'worktree' } end })");
+  CHECK(says(judged(*built, both, R"("children":["centurion-agent-call@5","centurion-agent-call@6"])")) == "fine");
+  CHECK(says(judged(*built, both, five)) == "must_change");
+}
+
+TEST_CASE("a name or an argument passed on in a form the check does not follow is never fine", "[tool_changes]") {
+  // Nothing in this list concerns an activity: the answer is still not fine.
+  auto const built = changes::built_in();
+  REQUIRE(built.has_value());
+  for (auto const* lua : {
+           "local t = {}\nt.activity = 'centurion.agent@' .. v\nlocal wf = require('centurion.workflow')\nwf.tool(t)",
+           "local wf = require('centurion.workflow')\nwf.tool(input.definition)",
+           "local wf = require('centurion.workflow')\nwf.tool({ ['activity'] = name })",
+           "workflow.activity('a', name, '{}')",
+           "workflow.activity(table.unpack(input.call))",
+           "local x = _G",
+           "local x = _ENV.workflow",
+           "load('return 1')()",
+           "local f = require\nf('x')",
+           "capability.call(input.name, {})",
+           "workflow.children('k', { workflow = 'b@1', items = input.items })",
+           "local items = {}\nfill(items)\nworkflow.children('k', { workflow = 'b@1', items = items })",
+       }) {
+    INFO(lua);
+    CHECK(says(judged(*built, lua)).contains("cannot_tell"));
+  }
+}
+
+TEST_CASE("what is missing, not read or of an unknown form is never fine", "[tool_changes]") {
+  auto const list = removed("centurion.agent@2");
+  auto const use  = std::string{"return workflow.activity('k', 'centurion.agent@2', '{}')"};
+  auto const one  = [](std::string_view path, std::string text) {
+    return std::vector<changes::lua_file>{{.path_ = std::string{path}, .text_ = std::move(text)}};
+  };
+  CHECK(of_files(list, one("main.lua", "return 1"), manifest_of()) == "fine");
+  for (auto const* form : {R"("schema_version":3)", R"("schema_version":"2")", R"("schema_version":1.5)",
+                           R"("schema_version":null)", R"("engine_version":"lua-9.9")", R"("needs":"agent.run")",
+                           R"("needs":[{"capability":7}])", R"("children":{"a":1})", R"("children":[1])"}) {
+    INFO(form);
+    CHECK(of_files(list, one("main.lua", "return 1"), manifest_of(form)) == "unread");
+  }
+  CHECK(of_files(list, one("main.lua", "return 1"), R"({"name":"x","version":1,"entry":"main.lua"})") == "unread");
+  CHECK(of_files(list, one("main.lua", "return 1"), manifest_of(R"("schema_version":2,"schema_version":1)")) == "unread");
+  CHECK(of_files(list, {}, manifest_of()) == "unread");
+  CHECK(of_files(list, one("other.lua", "return 1"), manifest_of()) == "unread");
+  CHECK(of_files(list, one("main.lua", "this is ( not lua"), manifest_of()) == "unread");
+  CHECK(of_files(list, one("main.lua", "x = \"unterminated\n"), manifest_of()) == "unread");
+  CHECK(of_files(list, one("main.lua", "return require('gone')"), manifest_of()) == "unread");
+  // The entry is what the manifest names, whatever it is called.
+  auto const named = [](std::string_view entry) {
+    return std::format(R"({{"schema_version":2,"name":"x","version":1,"engine_version":"lua-5.5-v12","entry":"{}"}})", entry);
+  };
+  CHECK(of_files(list, one("main.txt", use), named("main.txt")) == "must_change");
+  CHECK(of_files(list, one("main_eval.lua", use), named("main_eval.lua")) == "must_change");
+  CHECK(of_files(list, one("main.lua", "return 1"), named("../out.lua")) == "unread");
+  // A module is read when the workflow requires it, wherever it lies, and only then.
+  for (auto const& [module, path] : {std::pair{"helper_eval", "helper_eval.lua"}, {"testdata.h", "testdata/h.lua"}}) {
+    auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = std::format("return require('{}')", module)},
+                                                      {.path_ = path, .text_ = use}};
+    CHECK(of_files(list, files, manifest_of()) == "must_change");
+    CHECK(of_files(list, {{.path_ = "main.lua", .text_ = "return 1"}, {.path_ = path, .text_ = use}}, manifest_of()) == "fine");
+  }
+  auto const global =
+      std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = "W = require('centurion.workflow')\nrequire('b')"},
+                                     {.path_ = "b.lua", .text_ = "return W.agent('p')"}};
+  CHECK(of_files(list, global, manifest_of()).contains("cannot_tell"));
+}
+
+TEST_CASE("a large or deeply nested file ends the check of its workflow at once", "[tool_changes]") {
+  auto const list  = removed("centurion.agent@3");
+  auto const begun = std::chrono::steady_clock::now();
+  auto const main  = [&](std::string text) {
+    return of_files(list, {{.path_ = "main.lua", .text_ = std::move(text)}}, manifest_of());
+  };
+  auto table = std::string{"return {"};
+  for (auto i = 0; i < 40'000; ++i) {
+    table += std::format("k{}='v',", i);
+  }
+  CHECK(main(table + "}") == "fine");
+  auto calls = std::string{head} + "local o = {}\n";
+  for (auto i = 0; i < 20'000; ++i) {
+    calls += "wf.agent('p', o)\n";
+  }
+  CHECK(main(calls) == "fine");
+  auto nested = std::string{head};
+  for (auto i = 0; i < 20'000; ++i) {
+    nested += "wf.agent(";
+  }
+  CHECK(main(nested + std::string(20'000, ')')) == "unread");
+  CHECK(main("return " + std::string(200'000, '(') + "1" + std::string(200'000, ')')) == "unread");
+  CHECK(main(std::string((1U << 20U) + 1U, ' ')) == "unread");
+  CHECK(std::chrono::steady_clock::now() - begun < std::chrono::seconds{30});
+}
+
+TEST_CASE("a bundle's folder is read whole, within limits", "[tool_changes]") {
   auto const root  = fs::temp_directory_path() /
                      std::format("centurion-changes-{}", std::chrono::steady_clock::now().time_since_epoch().count());
   auto const write = [&](std::string_view file, std::string_view text) {
     fs::create_directories((root / file).parent_path());
     std::ofstream{root / file} << text;
   };
-  write("one/bundle.json", R"({"name":"one","version":3})");
-  write("one/main.lua", "");
+  write("one/bundle.json", R"({"name":"one","version":3,"entry":"main.txt"})");
+  write("one/main.txt", "");
   write("one/lib/more.lua", "");
   write("one/main_eval.lua", "");
   write("one/testdata/repo/x.lua", "");
@@ -182,11 +350,24 @@ TEST_CASE("a bundle is read without its evals and test data", "[tool_changes]") 
   REQUIRE(read.has_value());
   CHECK(read->name_ == "one");
   CHECK(read->version_ == 3);
-  REQUIRE(read->files_.size() == 2);
-  CHECK(read->files_[0].path_ == "lib/more.lua");
-  CHECK(read->files_[1].path_ == "main.lua");
+  auto paths = std::vector<std::string>{};
+  for (auto const& file : read->files_) {
+    paths.push_back(file.path_);
+  }
+  CHECK(paths == std::vector<std::string>{"lib/more.lua", "main.txt", "main_eval.lua", "testdata/repo/x.lua"});
   CHECK_FALSE(changes::bundle_folders(root / "one" / "lib").has_value());
   CHECK_FALSE(changes::bundle_folders(root / "nowhere").has_value());
+  fs::resize_file(root / "one" / "lib" / "more.lua", 1U << 30U);
+  auto const large = changes::read_bundle(folders->front());
+  REQUIRE_FALSE(large.has_value());
+  CHECK(large.error().contains("lib/more.lua"));
+  CHECK(large.error().contains("larger than"));
+  fs::resize_file(root / "one" / "lib" / "more.lua", 0);
+  fs::create_symlink(root / "out.lua", root / "one" / "out.lua");
+  write("out.lua", "");
+  auto const linked = changes::read_bundle(folders->front());
+  REQUIRE_FALSE(linked.has_value());
+  CHECK(linked.error().contains("outside"));
   auto ignored = std::error_code{};
   fs::remove_all(root, ignored);
 }

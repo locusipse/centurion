@@ -84,11 +84,11 @@ export struct reading {
   std::vector<std::string> children_; ///< The manifest's `children`.
 };
 
-/// Reads a bundle's uses.
+/// Reads a bundle's uses: its manifest, its entry and the modules they require.
 /// @param manifest The text of `bundle.json`.
-/// @param files Its Lua files.
+/// @param files Its files, as `read_bundle` gives them.
 /// @param list Gives the tools behind each function of the library.
-/// @return What the text shows, or why the manifest cannot be read.
+/// @return What the text shows, or why it cannot be read: an unknown form, a missing file or one that is not Lua.
 export [[nodiscard]] auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list)
     -> std::expected<reading, std::string>;
 
@@ -122,7 +122,7 @@ export struct bundle_text {
   std::string           name_;      ///< The manifest's name, or the folder's.
   std::uint64_t         version_{}; ///< The manifest's version, or zero.
   std::string           manifest_;  ///< The text of `bundle.json`.
-  std::vector<lua_file> files_;     ///< Every `.lua` file but evals (`*_eval.lua`) and what is under `testdata`.
+  std::vector<lua_file> files_;     ///< Every `.lua` file of the folder, and the entry whatever its name.
 };
 
 /// Reads one bundle's folder.

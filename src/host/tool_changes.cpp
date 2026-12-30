@@ -31,14 +31,24 @@ auto text_of(json::value const& element, std::string_view key) -> std::string {
   return member ? std::string{member->get<std::string_view>().value_or("")} : std::string{};
 }
 
-auto read_text(std::filesystem::path const& file) -> std::optional<std::string> {
+// The most one file, one bundle's Lua and one bundle's folder may hold.
+constexpr auto largest_file   = std::uintmax_t{1} << 20U;
+constexpr auto largest_bundle = std::size_t{8} << 20U;
+constexpr auto most_entries   = std::size_t{10'000};
+
+// The text of a regular file of at most 1 MiB, or why it is not read; @p name is what the message calls it.
+auto read_limited(std::filesystem::path const& file, std::string_view name) -> std::expected<std::string, std::string> {
   auto status = std::error_code{};
   if (!fs::is_regular_file(file, status)) {
-    return std::nullopt;
+    return std::unexpected(std::format("{} cannot be read", name));
+  }
+  auto const size = fs::file_size(file, status);
+  if (!status && size > largest_file) {
+    return std::unexpected(std::format("{} is larger than 1 MiB, which the check does not read", name));
   }
   auto in = std::ifstream{file, std::ios::binary};
-  if (!in) {
-    return std::nullopt;
+  if (status || !in) {
+    return std::unexpected(std::format("{} cannot be read", name));
   }
   return std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
 }
@@ -198,10 +208,23 @@ auto judge(reading const& read, change_list const& list, std::string_view curren
     auto const found = std::ranges::find(read.uses_, tool, &use::tool_);
     return found == read.uses_.end() ? nullptr : &*found;
   };
-  auto const needed = [&](entry const& each) {
-    return each.change_ != "added" && each.must_change_ &&
-           std::ranges::none_of(each.unless_listed_,
-                                [&](std::string const& child) { return std::ranges::contains(read.children_, child); });
+  // Of the children an entry names, those the workflow starts and does not list.
+  auto const unlisted = [&](entry const& each) {
+    auto out = std::vector<std::string>{};
+    for (auto const& child : each.unless_listed_) {
+      if (use_of(child) != nullptr && !std::ranges::contains(read.children_, child)) {
+        out.push_back(child);
+      }
+    }
+    return out;
+  };
+  auto const asks   = [](entry const& each) { return each.change_ != "added" && each.must_change_; };
+  auto const needed = [&](entry const& each) { return asks(each) && (each.unless_listed_.empty() || !unlisted(each).empty()); };
+  // What could not be read may start any of them.
+  auto const could = [&](entry const& each) {
+    return asks(each) && (each.unless_listed_.empty() || std::ranges::any_of(each.unless_listed_, [&](std::string const& child) {
+                            return !std::ranges::contains(read.children_, child);
+                          }));
   };
   auto const reported = [&](std::string_view tool, std::string_view what) {
     return std::ranges::any_of(out, [&](finding const& each) { return each.tool_ == tool && each.finding_ == what; });
@@ -222,72 +245,86 @@ auto judge(reading const& read, change_list const& list, std::string_view curren
       }
     } else if (needed(each) && !reported(each.tool_, "must_change")) {
       if (auto const* found = use_of(each.tool_)) {
+        auto missing = unlisted(each);
         out.push_back({.finding_     = "must_change",
                        .tool_        = each.tool_,
                        .before_      = each.in_,
                        .stops_       = reached(each.in_, current),
                        .what_        = each.what_,
                        .where_       = found->where_,
-                       .replaced_by_ = each.replaced_by_});
+                       .replaced_by_ = missing.empty() ? each.replaced_by_ : std::move(missing)});
       }
     }
   }
   for (auto const& unclear : read.doubts_) {
     auto may = std::vector<std::string>{};
     for (auto const& each : list.entries_) {
-      if (needed(each) && !reported(each.tool_, "must_change") &&
+      if (could(each) && !reported(each.tool_, "must_change") &&
           (std::ranges::contains(unclear.kinds_, each.kind_) || std::ranges::contains(unclear.tools_, each.tool_)) &&
           !std::ranges::contains(may, each.tool_)) {
         may.push_back(each.tool_);
       }
     }
-    if (!may.empty()) {
-      auto const first = may.front();
-      out.push_back({.finding_     = "cannot_tell",
-                     .tool_        = first,
-                     .before_      = {},
-                     .stops_       = false,
-                     .what_        = unclear.why_,
-                     .where_       = unclear.where_,
-                     .replaced_by_ = std::move(may)});
-    }
+    // Said also when no listed tool could be behind it: what is not read is never fine.
+    auto first = may.empty() ? std::string{} : may.front();
+    out.push_back({.finding_     = "cannot_tell",
+                   .tool_        = std::move(first),
+                   .before_      = {},
+                   .stops_       = false,
+                   .what_        = unclear.why_,
+                   .where_       = unclear.where_,
+                   .replaced_by_ = std::move(may)});
   }
   return out;
 }
 
 auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_text, std::string> {
-  auto const manifest = read_text(directory / "bundle.json");
+  auto const manifest = read_limited(directory / "bundle.json", "bundle.json");
   if (!manifest) {
-    return std::unexpected("bundle.json cannot be read");
+    return std::unexpected(manifest.error());
   }
   auto out = bundle_text{
       .directory_ = directory, .name_ = directory.filename().string(), .version_ = 0, .manifest_ = *manifest, .files_ = {}};
+  auto entry = std::string{};
   if (auto const document = json::document::parse(*manifest)) {
     auto const root = document->root();
     if (auto name = text_of(root, "name"); !name.empty()) {
       out.name_ = std::move(name);
     }
     out.version_ = root.at_key("version").and_then([](json::value v) { return v.get<std::uint64_t>(); }).value_or(0);
+    entry        = fs::path{text_of(root, "entry")}.lexically_normal().generic_string();
   }
-  auto status = std::error_code{};
+  auto       status = std::error_code{};
+  auto const root   = fs::weakly_canonical(directory, status);
+  auto       total  = std::size_t{0};
+  auto       seen   = std::size_t{0};
   for (auto walk = fs::recursive_directory_iterator{directory, status}; !status && walk != fs::recursive_directory_iterator{};
        walk.increment(status)) {
+    if (++seen > most_entries) {
+      return std::unexpected(
+          std::format("the folder holds more than {} files and folders, which the check does not read", most_entries));
+    }
     auto       ignored = std::error_code{};
-    auto const name    = walk->path().filename().string();
-    if (walk->is_directory(ignored)) {
-      if (name == "testdata") {
-        walk.disable_recursion_pending();
+    auto const name    = walk->path().lexically_relative(directory).generic_string();
+    if (walk->is_directory(ignored) || (!name.ends_with(".lua") && name != entry)) {
+      continue;
+    }
+    // As the engine does at install: what a link leads to stays in the folder.
+    if (walk->is_symlink(ignored)) {
+      auto const real = fs::weakly_canonical(walk->path(), ignored);
+      if (!ignored && *real.lexically_relative(root).begin() == "..") {
+        return std::unexpected(std::format("{} resolves outside the bundle's folder", name));
       }
-      continue;
     }
-    if (!name.ends_with(".lua") || name.ends_with("_eval.lua")) {
-      continue;
-    }
-    auto text = read_text(walk->path());
+    auto text = read_limited(walk->path(), name);
     if (!text) {
-      return std::unexpected(std::format("{} cannot be read", walk->path().lexically_relative(directory).string()));
+      return std::unexpected(text.error());
     }
-    out.files_.push_back({.path_ = walk->path().lexically_relative(directory).generic_string(), .text_ = std::move(*text)});
+    total += text->size();
+    if (total > largest_bundle) {
+      return std::unexpected("its Lua files hold more than 8 MiB together, which the check does not read");
+    }
+    out.files_.push_back({.path_ = name, .text_ = std::move(*text)});
   }
   if (status) {
     return std::unexpected(std::format("the folder cannot be read: {}", status.message()));
