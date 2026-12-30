@@ -21,6 +21,10 @@ namespace folders  = host::workflow_folders;
 namespace json     = engine::json;
 namespace fs       = std::filesystem;
 
+// Said with every check in JSON: a program that acts on a check reads the answers, not the exit code alone.
+constexpr auto exit_note = std::string_view{
+    "exit 0 means that nothing is known to stop now; it does not mean fine: read workflows[].verdict and unread"};
+
 // Said with every check: `bundle install` leaves bundles in the database, which this does not open.
 constexpr auto installed_note =
     std::string_view{"installed bundles were not read: a workflow installed from a folder that is not given here is not checked"};
@@ -95,7 +99,7 @@ void print(engine::commands::context& invocation, report const& found) {
   if (invocation.json_) {
     auto out = json::writer{};
     out.begin_object().key("format").value("centurion.workflow-check.v1").key("centurion").value(CENTURION_VERSION);
-    out.key("installed_read").value(false).key("workflows").begin_array();
+    out.key("installed_read").value(false).key("exit_status").value(exit_note).key("workflows").begin_array();
     for (auto const& each : found.workflows_) {
       out.begin_object().key("name").value(each.name_).key("version").value(each.version_);
       out.key("folder").value(each.folder_).key("verdict").value(verdict(each)).key("findings").begin_array();
@@ -126,8 +130,9 @@ void print(engine::commands::context& invocation, report const& found) {
         text << std::format("  must change before {}{}: {} ({})\n", finding.before_, finding.stops_ ? ", no longer works" : "",
                             display(finding.tool_), display(finding.where_));
       } else if (finding.finding_ == "cannot_tell") {
-        text << std::format("  cannot tell ({}): it may use {}\n", display(finding.where_),
-                            display(listed(finding.replaced_by_)));
+        text << std::format("  cannot tell ({}){}\n", display(finding.where_),
+                            finding.replaced_by_.empty() ? std::string{}
+                                                         : ": it may use " + display(listed(finding.replaced_by_)));
       } else {
         text << std::format("  could use: {} ({})\n", display(finding.tool_), display(finding.where_));
       }
@@ -139,6 +144,12 @@ void print(engine::commands::context& invocation, report const& found) {
   }
   for (auto const& each : found.unread_) {
     invocation.err_ << std::format("cannot be read: {}: {}\n", display(each.folder_), display(each.why_));
+  }
+  if (std::ranges::any_of(found.workflows_, [](checked const& each) { return verdict(each) == "cannot_tell"; })) {
+    text << "not every workflow could be read: exit status 0 does not mean that each is fine\n";
+  }
+  if (found.workflows_.empty() && found.unread_.empty()) {
+    text << "no workflow was checked: config.toml lists no folder with one\n";
   }
   text << installed_note << '\n';
 }

@@ -48,7 +48,9 @@ struct bench {
   }
 
   static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua) -> fs::path {
-    write(folder / name / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1}})", name));
+    write(
+        folder / name / "bundle.json",
+        std::format(R"({{"schema_version":2,"name":"{}","version":1,"engine_version":"lua-5.5-v12","entry":"main.lua"}})", name));
     write(folder / name / "main.lua", lua);
     return folder / name;
   }
@@ -116,6 +118,11 @@ TEST_CASE("workflow check reads folders and exits 1 only when one stops working 
   CHECK(unclear.code_ == 0);
   CHECK(unclear.out_.contains(R"("verdict":"cannot_tell")"));
   CHECK(unclear.out_.contains(R"("installed_read":false)"));
+  CHECK(unclear.out_.contains("it does not mean fine"));
+  auto const unsaid = at.cli({"workflow", "check", (folder / "unclear").string()});
+  CHECK(unsaid.code_ == 0);
+  CHECK(unsaid.out_.contains("unclear@1: cannot tell"));
+  CHECK(unsaid.out_.contains("does not mean that each is fine"));
 
   auto const missing = at.cli({"workflow", "check", (at.root_ / "nowhere").string()});
   CHECK(missing.code_ == 1);
@@ -137,6 +144,11 @@ TEST_CASE("workflow check --configured reads the folders of config.toml under th
   auto const found = at.cli({"workflow", "check", "--configured", "--changes", (at.root_ / "list.json").string()});
   CHECK(found.code_ == 1);
   CHECK(found.out_.contains("mine/old@1: must change"));
+
+  bench::write(at.home_ / "config.toml", "");
+  auto const none = at.cli({"workflow", "check", "--configured"});
+  CHECK(none.code_ == 0);
+  CHECK(none.out_.contains("no workflow was checked"));
 
   // A listed folder that is not there is said, and is not a clean answer.
   bench::write(at.home_ / "config.toml",
