@@ -76,6 +76,7 @@ Use these headings.
 ## On a yes
 
 Only a clear yes from the person, after they saw the report. Before you write, first compare the folder with `BASE`
-(`diff -r`). If they differ, stop, show it, and write nothing. Else copy the changed files into the folder and
+(`diff -r`). If they differ, stop, show it, and write nothing. If you cannot compare them, write nothing, say why,
+and give the person the commands that compare and copy. Else copy the changed files into the folder and
 nothing else. Do not install them. Say that the next start of a changed workflow asks for its approvals again,
 and that open runs keep the version they started with.

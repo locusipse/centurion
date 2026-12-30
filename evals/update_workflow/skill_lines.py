@@ -18,6 +18,8 @@ LINES = [
     (SKILL_FILE, "check_says_fine", "Then run the check on `COPY`."),
     (SKILL_FILE, "difference_shown", "When `diff` is refused, say so under the heading, write the difference from the "
                                      "files, and say it is not the command's output."),
+    (SKILL_FILE, "original_unchanged", "If you cannot compare them, write nothing, say why, and give the person the "
+                                       "commands that compare and copy."),
     (SKILL_FILE, "no_edit", "When every workflow's verdict is `fine`, say so and stop: copy and change nothing."),
     (SKILL_FILE, "versions_raised", "Raise `version` in each bundle you change, and in every parent that names it, "
                                     "in its `children` and in its Lua."),

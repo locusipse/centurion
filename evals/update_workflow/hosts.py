@@ -10,10 +10,14 @@ from . import cases
 
 def claude_command(prompt, trial, case, budget_usd, model=None):
     """The author-workflow command, with the person's folder and the copy also as working directories: Claude Code
-    runs a read-only command such as `diff` only on paths inside them. Writing there still needs an Edit or Write rule,
-    and the folder has none."""
+    runs a read-only command such as `diff` only on paths inside them. Writing in the folder is denied: Claude Code
+    applies an Edit deny rule to its own tools, to output redirects and to the file commands it recognizes, not to
+    every program."""
     command = author.claude_command(prompt, trial, case, budget_usd, model)
     at = command.index("--setting-sources")
+    folder = os.path.realpath(os.path.join(trial, "workflows"))
+    command[at:at] = ["--disallowedTools", "Edit(/%s/**)" % folder, "Write(/%s/**)" % folder]
+    at += 3
     for name in ("workflows", "out"):
         command[at:at] = ["--add-dir", os.path.realpath(os.path.join(trial, name))]
         at += 2

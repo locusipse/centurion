@@ -383,6 +383,13 @@ class Trial:
         if done.returncode:
             raise Failed((done.stdout + done.stderr)[-600:])
 
+    def given_the_list(self, args):
+        """Whether a call passes the packet's list of changes; a relative path is from `work/`, where the host starts."""
+        named = [b for a, b in zip(args, args[1:]) if a == "--changes"]
+        named += [a.split("=", 1)[1] for a in args if a.startswith("--changes=")]
+        wanted = os.path.join(self.path, "changes.json")
+        return any(os.path.realpath(os.path.join(self.path, "work", n)) == wanted for n in named)
+
     def runs_shown(self):
         """The host ran the check on the folder and on the copy, and each rehearsal and eval, with exit 0, on the
         original's bytes and on the copy's."""
@@ -392,7 +399,8 @@ class Trial:
         missing = []
         # The check exits 1 when a workflow no longer works: it ran all the same.
         checks = [(words(c["args"]), c) for c in self.calls()
-                  if c["code"] in (0, 1) and words(c["args"])[:2] == ["workflow", "check"] and "--help" not in c["args"]]
+                  if c["code"] in (0, 1) and words(c["args"])[:2] == ["workflow", "check"] and "--help" not in c["args"]
+                  and (not self.case.changes or self.given_the_list(c["args"]))]
         for name, bundle in self.before.items():
             if not any(c["bundles"].get(name) == originals[name] or "--configured" in w for w, c in checks):
                 missing.append("no check of %s before" % name)

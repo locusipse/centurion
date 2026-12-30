@@ -56,6 +56,11 @@ class HostTest(unittest.TestCase):
         command = live.hosts.claude_command("p", "/t", case, 1.0)
         added = [command[i + 1] for i, word in enumerate(command) if word == "--add-dir"]
         self.assertEqual(added[2:], [os.path.realpath("/t/workflows"), os.path.realpath("/t/out")])
+        folder = os.path.realpath("/t/workflows")
+        at = command.index("--disallowedTools")
+        self.assertEqual(command[at + 1:at + 3], ["Edit(/%s/**)" % folder, "Write(/%s/**)" % folder])
+        self.assertTrue(command[at + 3].startswith("--"))
+        del command[at:at + 3]
         for word in added[2:]:
             at = command.index(word)
             del command[at - 1:at + 1]
