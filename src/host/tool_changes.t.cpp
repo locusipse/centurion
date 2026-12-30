@@ -523,3 +523,28 @@ TEST_CASE("tables nest as deep as Lua lets them", "[tool_changes]") {
   CHECK(read(190) == "fine");
   CHECK(read(400) == "unread");
 }
+
+TEST_CASE("the strings' metatable changes what a call gives, so asking for it is never fine", "[tool_changes]") {
+  auto const iso = removed("centurion.agent@3");
+  for (auto const* lua : {"getmetatable('').__index.format = f\nwf.agent(string.format('x'))",
+                          "local m = getmetatable(x)\nwf.agent('p')", "local g = getmetatable\nwf.agent('p')"}) {
+    INFO(lua);
+    CHECK(says(judged(iso, with_library(lua))).contains("cannot_tell"));
+  }
+  CHECK(says(judged(iso, with_library("local t = {}\ngetmetatable(t)\nwf.agent('p')"))) == "fine");
+}
+
+TEST_CASE("a child named without a version that the manifest does not list cannot be told", "[tool_changes]") {
+  auto const five = removed("centurion-agent-call@5", "bundle");
+  for (auto const* lua :
+       {"workflow.child('k', 'centurion-agent-call', '{}')", "workflow.start('k', 'centurion-agent-call', '{}')",
+        "local n = 'centurion-agent-call'\nworkflow.child('k', n, '{}')",
+        "workflow.children('k', { workflow = 'centurion-agent-call', items = {} })",
+        "workflow.children('k', { workflow = 'a@1', items = { { workflow = 'centurion-agent-call' } } })"}) {
+    INFO(lua);
+    auto const found = judged(five, lua);
+    CHECK(says(found) == "cannot_tell");
+    CHECK(found[0].replaced_by_ == std::vector<std::string>{"centurion-agent-call@5"});
+  }
+  CHECK(says(judged(five, "workflow.child('k', 'mine', '{}')", R"("children":["mine@2"])")) == "fine");
+}

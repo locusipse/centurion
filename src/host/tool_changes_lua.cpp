@@ -83,6 +83,19 @@ public:
     _out.children_.push_back(std::move(name));
   }
 
+  // A bundle's name without a version is whichever version is installed: it may be any the list names.
+  void versionless(std::string_view name, std::string const& who, std::string const& where) {
+    auto tools = std::vector<std::string>{};
+    for (auto const& listed : list().entries_) {
+      if (listed.kind_ == "bundle" && listed.tool_.starts_with(std::string{name} + "@")) {
+        tools.push_back(listed.tool_);
+      }
+    }
+    if (!tools.empty()) {
+      doubted(std::format("{} names {} without a version", who, name), where, {}, std::move(tools));
+    }
+  }
+
   void used(std::string tool, std::string const& where) {
     if (_used.insert(tool).second) {
       _out.uses_.push_back({.tool_ = std::move(tool), .where_ = where});
@@ -489,6 +502,17 @@ class file_reader {
     return is_constant(name) && _into.list().library_.contains(name);
   }
 
+  // A child that a shown string names without a version.
+  void child_named(int id, int call) {
+    id = plain(id);
+    if (is(id, node_kind::name) && at(id).decl_ >= 0 && !reassigned(at(id).decl_)) {
+      id = declared_as(at(id).decl_);
+    }
+    if (is(id, node_kind::string) && !at(id).text_.contains('@')) {
+      _into.versionless(at(id).text_, "the Lua", where(call));
+    }
+  }
+
   // The writes of a table that describes a tool or a child, keyed @p key.
   void named_in(std::vector<write> const& writes, std::string_view key, int call, std::string const& kind) {
     for (auto const& each : writes) {
@@ -500,6 +524,8 @@ class file_reader {
       } else if (at(each.key_).text_ == key &&
                  (each.value_ == hidden || (!shown(each.value_) && !is(each.value_, node_kind::nil)))) {
         unnamed(std::format("the {} a table names is made at run time", key), call, kind);
+      } else if (at(each.key_).text_ == key && key == "workflow" && each.value_ >= 0) {
+        child_named(each.value_, call);
       }
     }
   }
@@ -601,6 +627,8 @@ class file_reader {
     if (member != "children") {
       if (second == hidden || (second >= 0 && !shown(second))) {
         unnamed(std::format("the name workflow.{} takes is put together at run time", member), call, kind);
+      } else if (!activity && second >= 0) {
+        child_named(second, call);
       }
       return;
     }
@@ -883,6 +911,23 @@ class file_reader {
     unnamed("a capability is called by a name made at run time", ref, "capability");
   }
 
+  // Whether the name @p ref is called on a table that the file writes itself.
+  [[nodiscard]] auto of_a_table(int ref) const -> bool {
+    auto const call = parent(ref);
+    if (!is(call, node_kind::call) || at(call).flag_ || kid(call, 0) != ref) {
+      return false;
+    }
+    auto value = argument(call, 1);
+    if (value < 0) {
+      return false;
+    }
+    value = plain(value);
+    if (is(value, node_kind::name) && at(value).decl_ >= 0 && !reassigned(at(value).decl_)) {
+      value = declared_as(at(value).decl_);
+    }
+    return is(value, node_kind::table);
+  }
+
 public:
   std::vector<std::pair<std::string, std::string>> modules_; // what is required, and where
   bool                                             all_{};   // a module may be required that the text does not name
@@ -914,6 +959,9 @@ public:
       engine_table(id);
     } else if (name == "capability") {
       capability_table(id);
+    } else if (name == "getmetatable" && !of_a_table(id)) {
+      // The metatable of a string is the string library itself: through it, what string.format gives can be changed.
+      anything("`getmetatable` reaches the functions of strings, unless it is given a table the file writes", id);
     } else if (name == "table" || name == "string" || name == "json") {
       auto const up = parent(id);
       if (!is(up, node_kind::index) || kid(up, 0) != id || !at(up).flag_ || written(up)) {
@@ -1071,13 +1119,7 @@ auto read_manifest(std::string_view text, reader& into) -> std::expected<manifes
         into.used(std::string{*name}, where);
         continue;
       }
-      auto tools = std::vector<std::string>{};
-      for (auto const& listed : into.list().entries_) {
-        if (listed.kind_ == "bundle" && listed.tool_.starts_with(std::string{*name} + "@")) {
-          tools.push_back(listed.tool_);
-        }
-      }
-      into.doubted(std::format("children names {} without a version", *name), where, {}, std::move(tools));
+      into.versionless(*name, "children", where);
     }
   }
   return out;
