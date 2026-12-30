@@ -62,7 +62,8 @@ cannot be read; 2 for a wrong command line.
 The list is [`src/tools/changes.json`](../../src/tools/changes.json), built into
 the program. Beside it, [`src/tools/released.json`](../../src/tools/released.json)
 holds what the last release served. A test fails unless every difference between
-this build and that release has an entry, and every entry shows in a difference.
+this build and that release has an entry, and every entry shows in a difference
+(an `announced` or `unseen` entry has none to show).
 
 | The test sees | It does not see |
 |---|---|
@@ -81,8 +82,9 @@ An entry:
 - `kind`: `activity`, `capability`, `library`, `bundle`, `surface` or
   `manifest`. `change`: `added`, `changed`, `split`, `announced` or `removed`.
 - **A tool that goes is announced one release before**: an `announced` entry in
-  one release, then `removed` with `announced_in`. The test refuses a removal
-  after 0.5.0 without it.
+  one release, then `removed` with `announced_in`. `released.json` records what
+  the release announced, and the test refuses a removal after 0.5.0 that it did
+  not.
 - `must_change: false` for a change that asks nothing of a workflow, such as a
   Lua edit without effect.
 - A `changed` entry for code carries `digest`, the new digest, which the failing
