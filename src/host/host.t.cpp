@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.host.workflow_folders;
+import centurion.host.grant_list;
 import centurion.capabilities.workspace_read;
 import centurion.capabilities.workspace_changes;
 import centurion.capabilities.turn_contract;
@@ -393,4 +394,82 @@ TEST_CASE("a blank stands only for a program or a folder that the approval shows
       "workspace.take repository string",
   };
   CHECK(found == shown);
+
+  // Each of those places shows its value in the question. A place added to the list needs its case here.
+  auto const root = std::filesystem::temp_directory_path() /
+                    std::format("centurion-shown-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(root / "other" / ".git");
+  auto const other = std::filesystem::canonical(root / "other").string();
+  struct shown_case {
+    std::string place_;
+    std::string capability_;
+    std::string limits_; // `@` stands where the value goes
+    bool        program_;
+  };
+  auto const exec = [&](std::string const& worktree, std::string const& programs) {
+    return std::format(R"({{"worktree":{},"programs":[{}],"max_deadline_ms":1000,"max_output_bytes":1024}})", worktree, programs);
+  };
+  auto const agent = [&](std::string const& repository, std::string const& more) {
+    return std::format(R"({{"repository":{},"vendors":["claude"],"models":{{"claude":["haiku"]}},)"
+                       R"("efforts":{{"claude":["low"]}},"tools":["Read"],"max_budget_usd":0.5,"max_deadline_ms":20000{}}})",
+                       repository, more);
+  };
+  auto const publish = [&](std::string const& repository, std::string const& git, std::string const& gh) {
+    return std::format(R"({{"repository":{},"remote_url":"https://github.com/me/one.git","github":{{"owner":"me","name":"one"}},)"
+                       R"("base":"main","branch_prefix":"bot/","draft":true,"git":{},"gh":{},"max_title_bytes":100,)"
+                       R"("max_body_bytes":1000}})",
+                       repository, git, gh);
+  };
+  auto const dir   = std::format(R"("{}")", other);
+  auto const bin   = std::string{R"("/bin/ls")"};
+  auto const only  = std::string{R"({"repository":@})"};
+  auto const cases = std::vector<shown_case>{
+      {"process.exec worktree", "process.exec", exec("@", bin), false},
+      {"process.exec worktree.repository", "process.exec", exec(R"({"root_run":"fresh","repository":@})", bin), false},
+      {"process.exec programs", "process.exec", exec(dir, "@"), true},
+      {"process.exec programs[0]", "process.exec", exec(dir, R"(@,"/bin/ls")"), true},
+      {"process.exec programs[1]", "process.exec", exec(dir, R"("/bin/ls",@)"), true},
+      {"agent.run repository", "agent.run", agent("@", ""), false},
+      {"agent.run read_dirs[0]", "agent.run", agent(dir, R"(,"read_dirs":[@])"), false},
+      {"agent.run read_dirs[1]", "agent.run", agent(dir, std::format(R"(,"read_dirs":[{},@])", dir)), false},
+      {"agent.run commands.claude.prefixes[0][0]", "agent.run",
+       agent(dir, R"(,"commands":{"claude":{"prefixes":[[@,"status"]],"max_command_ms":1000}})"), true},
+      {"agent.run commands.claude.prefixes[1][0]", "agent.run",
+       agent(dir, R"(,"commands":{"claude":{"prefixes":[["ls"],[@,"status"]],"max_command_ms":1000}})"), true},
+      {"workspace.read repository", "workspace.read", only, false},
+      {"workspace.changes repository", "workspace.changes", only, false},
+      {"workspace.take repository", "workspace.take", only, false},
+      {"store.document repository", "store.document", only, false},
+      {"git.publish repository", "git.publish", publish("@", bin, bin), false},
+      {"git.publish git", "git.publish", publish(dir, "@", bin), true},
+      {"git.publish gh", "git.publish", publish(dir, bin, "@"), true},
+  };
+  auto named = std::set<std::string>{};
+  for (auto const& each : cases) {
+    named.insert(each.place_);
+    INFO(each.place_);
+    auto const own   = root / std::format("value-{}", named.size());
+    auto const value = std::filesystem::path{other}.parent_path() / own.filename();
+    if (each.program_) {
+      std::ofstream{value} << "#!/bin/sh\n";
+      std::filesystem::permissions(value, std::filesystem::perms::owner_all);
+    } else {
+      std::filesystem::create_directories(value / ".git");
+    }
+    auto limits = each.limits_;
+    limits.replace(limits.find('@'), 1, std::format(R"("{}")", value.string()));
+    auto const grants = std::vector{centurion::engine::store::capability_grant{each.capability_, limits}};
+    auto const items  = centurion::host::grant_list::asks(grants);
+    INFO((items ? std::string{} : items.error()));
+    REQUIRE(items.has_value());
+    auto const question = centurion::host::grant_list::question(
+        {.name_ = "flow", .version_ = 1, .digest_ = std::string(64, 'a'), .children_ = {}}, *items, grants, root / "config.toml");
+    CHECK(question.contains(value.string()));
+  }
+  auto listed = std::set<std::string>{};
+  for (auto const& each : shown) {
+    listed.insert(each.substr(0, each.rfind(' ')));
+  }
+  CHECK(named == listed);
+  std::filesystem::remove_all(root);
 }

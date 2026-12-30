@@ -152,17 +152,18 @@ struct bundle_spec {
   std::string steps_{R"([{"id":"rank","kind":"activity"}])"};
   std::string main_{rank_main};
   std::string step_{rank_step};
+  std::string children_{"[]"};
 };
 
 auto manifest_of(bundle_spec const& spec) -> std::string {
   return std::format(
       R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},)"
-      R"("options":{{}},"steps":{},"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},)"
+      R"("options":{{}},"steps":{},"gates":[],"children":{},"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},)"
       R"("name":"{}","version":{},"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v15",)"
       R"("input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}},)"
       R"("authorized_principals":["local"],"needs":{},)"
       R"("activities":[{{"name":"rank","module":"steps.rank","surface":"lua-5.5-activity-v2"}}]}})",
-      spec.steps_, spec.name_, spec.version_, spec.input_, spec.needs_);
+      spec.steps_, spec.children_, spec.name_, spec.version_, spec.input_, spec.needs_);
 }
 
 auto write_bundle(fs::path const& folder, bundle_spec const& spec = {}) -> fs::path {
@@ -578,4 +579,199 @@ TEST_CASE("an installed bundle with a blank that nothing shows is refused at its
   INFO(started.out_ << started.err_);
   CHECK(started.code_ != 0);
   CHECK((started.out_ + started.err_).contains("limits.env.pass[0]"));
+}
+
+namespace {
+
+constexpr auto idle_main = std::string_view{R"lua(return workflow.complete(json.encode({ done = true })))lua"};
+
+// Grants that the cases below put together, in the bench's folders.
+auto exec_need(std::string const& worktree, std::string const& programs_json) -> std::string {
+  return std::format(R"({{"capability":"process.exec","limits":{{"worktree":{},"programs":{},)"
+                     R"("max_deadline_ms":60000,"max_output_bytes":65536}}}})",
+                     worktree, programs_json);
+}
+
+auto agent_need(std::string const& repository, std::string const& more) -> std::string {
+  return std::format(R"({{"capability":"agent.run","limits":{{"repository":{},"vendors":["claude"],)"
+                     R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read"],)"
+                     R"("max_budget_usd":0.5,"max_deadline_ms":20000{}}}}})",
+                     repository, more);
+}
+
+auto commands(std::string const& first_word) -> std::string {
+  return std::format(R"(,"commands":{{"claude":{{"prefixes":[[{},"status"]],"max_command_ms":1000}}}})", first_word);
+}
+
+auto publish_need(std::string const& repository, std::string const& git, std::string const& gh) -> std::string {
+  return std::format(R"({{"capability":"git.publish","limits":{{"repository":{},"remote_url":"https://github.com/me/one.git",)"
+                     R"("github":{{"owner":"me","name":"one"}},"base":"main","branch_prefix":"bot/","draft":true,"git":{},)"
+                     R"("gh":{},"max_title_bytes":100,"max_body_bytes":1000}}}})",
+                     repository, git, gh);
+}
+
+auto text(std::string_view value) -> std::string {
+  return std::format(R"("{}")", value);
+}
+
+auto blank(std::string_view name) -> std::string {
+  return std::format(R"({{"from_input":"{}"}})", name);
+}
+
+auto folder(bench const& space, std::string_view name) -> std::string {
+  auto const at = space.root() / name;
+  fs::create_directories(at / ".git");
+  return at.string();
+}
+
+// Refused by an install, which names both places. The same bundle in the database already is then started twice, the
+// second time with the value of the other place: neither start runs.
+auto swap_refused(std::string const& needs, std::string const& contract, std::string const& first, std::string const& second,
+                  std::string_view one, std::string_view other) -> void {
+  auto       space = bench{};
+  auto const fill  = [&](std::string out) {
+    for (auto const* name : {"A", "B", "work"}) {
+      auto const mark = std::format("@{}@", name);
+      for (auto at = out.find(mark); at != std::string::npos; at = out.find(mark)) {
+        out.replace(at, mark.size(), folder(space, name));
+      }
+    }
+    return out;
+  };
+  auto const spec =
+      bundle_spec{.name_ = "swap", .needs_ = fill(needs), .input_ = contract, .steps_ = "[]", .main_ = std::string{idle_main}};
+  auto const at        = write_bundle(space.root() / "flows", spec);
+  auto const installed = space.cli({"bundle", "install", at.string()});
+  INFO(installed.out_ << installed.err_);
+  CHECK(installed.code_ != 0);
+  CHECK(installed.err_.contains(one));
+  CHECK(installed.err_.contains(other));
+  CHECK(installed.err_.contains("two workflows"));
+
+  if (installed.code_ != 0) {
+    space.install_unchecked(at);
+  }
+  auto const begun = space.start("swap", fill(first));
+  auto const asked = begun.out_.contains("waiting_user");
+  INFO(begun.out_ << begun.err_);
+  CHECK_FALSE(asked);
+  CHECK((begun.out_ + begun.err_).contains("is not started"));
+  if (asked) {
+    space.approve(text_at(begun.out_, "/id"));
+  }
+  auto const swapped = space.start("swap", fill(second));
+  INFO(swapped.out_ << swapped.err_);
+  CHECK_FALSE(swapped.out_.contains(R"("completed")"));
+  CHECK((swapped.out_ + swapped.err_).contains("is not started"));
+}
+
+} // namespace
+
+// An approval holds for a program's file wherever the workflow names it. A start's input could so use a program that was
+// approved in one place in another one, so a blank stands only where no other place names a program.
+TEST_CASE("a blank for a program beside another program is refused", "[centurion][grant_list][blanks][swap]") {
+  auto const work     = text("@work@");
+  auto const one_list = std::string{R"({"p":"string"})"};
+  auto const two      = std::string{R"({"p":"string","c":"string"})"};
+  SECTION("a fixed command of an agent") {
+    swap_refused("[" + exec_need(work, "[" + blank("p") + "]") + "," + agent_need(work, commands(text("git"))) + "]", one_list,
+                 R"({"p":"/bin/ls"})", R"({"p":"/usr/bin/git"})", "needs[0].limits.programs[0]",
+                 "needs[1].limits.commands.claude.prefixes[0][0]");
+  }
+  SECTION("the whole list, beside a fixed command") {
+    swap_refused("[" + exec_need(work, blank("p")) + "," + agent_need(work, commands(text("git"))) + "]", R"({"p":"array"})",
+                 R"({"p":["/bin/ls"]})", R"({"p":["/usr/bin/git"]})", "needs[0].limits.programs",
+                 "needs[1].limits.commands.claude.prefixes[0][0]");
+  }
+  SECTION("a fixed gh") {
+    swap_refused("[" + exec_need(work, "[" + blank("p") + "]") + "," +
+                     publish_need(work, text("/usr/bin/git"), text("/bin/cat")) + "]",
+                 one_list, R"({"p":"/bin/ls"})", R"({"p":"/bin/cat"})", "needs[0].limits.programs[0]", "needs[1].limits.git");
+  }
+  SECTION("a command's first word that is a blank too") {
+    swap_refused("[" + exec_need(work, "[" + blank("p") + "]") + "," + agent_need(work, commands(blank("c"))) + "]", two,
+                 R"({"p":"/bin/ls","c":"git"})", R"({"p":"/usr/bin/git","c":"ls"})", "needs[0].limits.programs[0]",
+                 "needs[1].limits.commands.claude.prefixes[0][0]");
+  }
+  SECTION("a blank gh beside a fixed program") {
+    swap_refused("[" + exec_need(work, R"(["/bin/ls"])") + "," + publish_need(work, text("/usr/bin/git"), blank("p")) + "]",
+                 one_list, R"({"p":"/bin/cat"})", R"({"p":"/bin/ls"})", "needs[1].limits.gh", "needs[0].limits.programs[0]");
+  }
+}
+
+// The same for folders: a yes to read one must not let a later start write in it.
+TEST_CASE("a blank for a folder to write in beside another use of a folder is refused", "[centurion][grant_list][blanks][swap]") {
+  auto const two = std::string{R"({"r":"string","w":"string"})"};
+  auto const one = std::string{R"({"w":"string"})"};
+  SECTION("both blanks") {
+    swap_refused(std::format(R"([{{"capability":"workspace.read","limits":{{"repository":{}}}}},{}])", blank("r"),
+                             agent_need(blank("w"), "")),
+                 two, R"({"r":"@A@","w":"@B@"})", R"({"r":"@B@","w":"@A@"})", "needs[1].limits.repository",
+                 "needs[0].limits.repository");
+  }
+  SECTION("a fixed folder that is read") {
+    swap_refused(
+        std::format(R"([{{"capability":"workspace.read","limits":{{"repository":"@A@"}}}},{}])", agent_need(blank("w"), "")), one,
+        R"({"w":"@B@"})", R"({"w":"@A@"})", "needs[1].limits.repository", "needs[0].limits.repository");
+  }
+  SECTION("a folder an agent also reads") {
+    swap_refused("[" + agent_need(blank("w"), R"(,"read_dirs":["@A@"])") + "]", one, R"({"w":"@B@"})", R"({"w":"@A@"})",
+                 "needs[0].limits.repository", "needs[0].limits.read_dirs[0]");
+  }
+  SECTION("two folders that are written") {
+    swap_refused("[" + exec_need(blank("w"), R"(["/bin/ls"])") + "," + agent_need(blank("r"), "") + "]", two,
+                 R"({"w":"@A@","r":"@B@"})", R"({"w":"@B@","r":"@A@"})", "needs[0].limits.worktree",
+                 "needs[1].limits.repository");
+  }
+}
+
+TEST_CASE("a blank that only reads, or one value in several places, installs", "[centurion][grant_list][blanks][swap]") {
+  auto const space = bench{};
+  auto const work  = folder(space, "work");
+  auto       made  = 0;
+  auto const check = [&](std::string const& needs) {
+    auto const spec = bundle_spec{.name_  = std::format("fine{}", ++made),
+                                  .needs_ = needs,
+                                  .input_ = R"({"w":"string","p":"string"})",
+                                  .steps_ = "[]",
+                                  .main_  = std::string{idle_main}};
+    auto const done = space.cli({"bundle", "install", write_bundle(space.root() / spec.name_, spec).string()});
+    INFO(needs << done.err_);
+    CHECK(done.code_ == 0);
+  };
+  // One input fills every place, so nothing can be swapped.
+  check("[" + exec_need(blank("w"), R"(["/bin/ls"])") + "," + agent_need(blank("w"), "") + "]");
+  // A read folder beside one that is written.
+  check(std::format(R"([{{"capability":"workspace.read","limits":{{"repository":{}}}}},{}])", blank("w"),
+                    agent_need(text(work), "")));
+  // Two programs of one list: the same use.
+  check("[" + exec_need(text(work), "[" + blank("p") + R"(,"/bin/ls"])") + "]");
+}
+
+// A child holds at most what its parent holds: its own manifest gets it no program its parent was not approved for.
+TEST_CASE("a child's place takes no program its parent's blank did not give", "[centurion][grant_list][blanks][swap]") {
+  auto const space = bench{};
+  auto const work  = text(folder(space, "work"));
+  auto const child =
+      bundle_spec{.name_  = "child",
+                  .needs_ = "[" + exec_need(work, R"(["/usr/bin/git"])") + "]",
+                  .steps_ = R"([{"id":"rank","kind":"activity"}])",
+                  .main_  = std::string{rank_main},
+                  .step_  = R"lua(local done = capability.call("process.exec", { argv = { "/usr/bin/git", "--version" } })
+return { code = done.exit_code })lua"};
+  space.install(write_bundle(space.root() / "child-flow", child));
+  auto const parent = bundle_spec{.name_     = "parent",
+                                  .needs_    = "[" + exec_need(work, "[" + blank("p") + "]") + "]",
+                                  .input_    = R"({"p":"string"})",
+                                  .steps_    = "[]",
+                                  .main_     = R"lua(return workflow.complete(workflow.child("one", "child@1", "{\"n\":1}")))lua",
+                                  .children_ = R"(["child@1"])"};
+  space.install(write_bundle(space.root() / "parent-flow", parent));
+  auto const held = space.start("parent", R"({"p":"/bin/ls"})");
+  INFO(held.out_ << held.err_);
+  REQUIRE(text_at(held.out_, "/status") == "waiting_user");
+  space.approve(text_at(held.out_, "/id"));
+  auto const done = space.start("parent", R"({"p":"/bin/ls"})");
+  INFO(done.out_ << done.err_);
+  CHECK((done.out_ + done.err_).contains("program_not_granted"));
 }
