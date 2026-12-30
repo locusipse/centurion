@@ -153,8 +153,9 @@ export [[nodiscard]] auto library_reaches(std::string_view source) -> std::map<s
 
 /// Writes a release's tools, and the tools its list announced as going later, as `released.json`.
 /// @param release The release.
-/// @param tools Its tools.
-/// @return The text.
+/// @param tools What it serves.
+/// @param list Its list of changes, for what it announces.
+/// @return The file's text.
 export [[nodiscard]] auto write_released(std::string_view release, served_tools const& tools, change_list const& list)
     -> std::string;
 

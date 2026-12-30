@@ -7,12 +7,14 @@ module centurion.host.tool_changes;
 import std;
 import centurion.engine.json;
 
-extern "C" char const          centurion_host_changes_json[];
-extern "C" unsigned long const centurion_host_changes_json_size;
-
 namespace centurion::host::tool_changes {
 
 namespace {
+
+// The text of src/tools/changes.json, written into a generated source by CMake.
+extern "C" char const centurion_host_changes_json[];
+// And its length in bytes.
+extern "C" unsigned long const centurion_host_changes_json_size;
 
 namespace fs   = std::filesystem;
 namespace json = engine::json;
@@ -29,7 +31,7 @@ auto text_of(json::value const& element, std::string_view key) -> std::string {
   return member ? std::string{member->get<std::string_view>().value_or("")} : std::string{};
 }
 
-auto read_text(fs::path const& file) -> std::optional<std::string> {
+auto read_text(std::filesystem::path const& file) -> std::optional<std::string> {
   auto status = std::error_code{};
   if (!fs::is_regular_file(file, status)) {
     return std::nullopt;
@@ -253,7 +255,7 @@ auto judge(reading const& read, change_list const& list, std::string_view curren
   return out;
 }
 
-auto read_bundle(fs::path const& directory) -> std::expected<bundle_text, std::string> {
+auto read_bundle(std::filesystem::path const& directory) -> std::expected<bundle_text, std::string> {
   auto const manifest = read_text(directory / "bundle.json");
   if (!manifest) {
     return std::unexpected("bundle.json cannot be read");
@@ -294,7 +296,7 @@ auto read_bundle(fs::path const& directory) -> std::expected<bundle_text, std::s
   return out;
 }
 
-auto bundle_folders(fs::path const& folder) -> std::expected<std::vector<fs::path>, std::string> {
+auto bundle_folders(std::filesystem::path const& folder) -> std::expected<std::vector<std::filesystem::path>, std::string> {
   auto status = std::error_code{};
   if (fs::exists(folder / "bundle.json", status)) {
     return std::vector<fs::path>{folder};
