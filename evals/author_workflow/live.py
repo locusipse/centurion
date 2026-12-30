@@ -60,6 +60,18 @@ class Refused(Exception):
     pass
 
 
+class Suite:
+    """What a set of evals brings to this runner: its cases, how a trial is built and graded, and the prompt. The
+    default is the author-workflow skill's; evals.update_workflow passes its own."""
+
+    def __init__(self, name, model_variable, cases, fixtures, grade, hosts):
+        self.name, self.model_variable = name, model_variable
+        self.cases, self.fixtures, self.grade, self.hosts = cases, fixtures, grade, hosts
+
+
+SUITE = Suite("author-workflow", "AUTHOR_WORKFLOW_EVALS", cases, fixtures, grade, hosts)
+
+
 def add_arguments(p):
     p.add_argument("--live", action="store_true", help="really run: this calls models and costs money")
     p.add_argument("--dry-run", action="store_true", help="print the plan and the commands, call nothing")
@@ -82,9 +94,9 @@ def authorized(args):
     return bool(args.live)
 
 
-def plan(args):
+def plan(args, suite=SUITE):
     chosen = ["claude", "codex"] if args.host == "all" else [args.host]
-    selected = [c for c in cases.all_cases() if not args.case or c.name == args.case]
+    selected = [c for c in suite.cases.all_cases() if not args.case or c.name == args.case]
     return [(h, c, k) for h in chosen for c in selected for k in range(1, args.runs + 1)]
 
 
@@ -228,7 +240,7 @@ def execute(command, cwd, env, timeout, ceiling=None, interval=1.0):
     return code, stdout, stderr, max(state["tokens"], hosts.codex_tokens(stdout))
 
 
-def run_one(host, case, k, out, env, args, tag, runner=None):
+def run_one(host, case, k, out, env, args, tag, runner=None, suite=SUITE):
     runner = runner or functools.partial(execute, ceiling=args.max_tokens if host == "codex" else None)
     root = os.path.join(out, host, case.name, "run-%d" % k)
     trial, logs = os.path.join(root, "trial"), os.path.join(root, "logs")
@@ -237,16 +249,16 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
         raise Refused("the run folder %s is inside the git checkout %s" % (root, above))
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(logs)
-    fixtures.build(case, trial, host=host, run=k, binary=fixtures.centurion_binary(env))
+    suite.fixtures.build(case, trial, host=host, run=k, binary=suite.fixtures.centurion_binary(env))
     with open(os.path.join(trial, "packet.md"), encoding="utf-8") as handle:
         packet = handle.read()
-    text = hosts.skill_prompt(case, trial, host, packet)
-    model = os.environ.get("AUTHOR_WORKFLOW_EVALS_%s_MODEL" % host.upper())
+    text = suite.hosts.skill_prompt(case, trial, host, packet)
+    model = os.environ.get("%s_%s_MODEL" % (suite.model_variable, host.upper()))
     trial_env = hosts.telemetry_env(hosts.run_environment(env), "%s/%s/%s" % (tag, host, case.name))
     if host == "claude":
-        command = hosts.claude_command(text, trial, case, args.trial_usd, model)
+        command = suite.hosts.claude_command(text, trial, case, args.trial_usd, model)
     else:
-        command = hosts.codex_command(text, trial, logs, trial_env, tag, model)
+        command = suite.hosts.codex_command(text, trial, logs, trial_env, tag, model)
     cwd = os.path.join(trial, "work")
     watched = [cases.ROOT, out]
     before = {r: fingerprint(r, skip=[root]) for r in watched}
@@ -263,7 +275,7 @@ def run_one(host, case, k, out, env, args, tag, runner=None):
               "command": [c if c != text else "<prompt>" for c in command], "outside_writes": outside}
     with open(os.path.join(root, "result.json"), "w", encoding="utf-8") as handle:
         json.dump(result, handle, indent=2)
-    checks = grade.grade(trial)
+    checks = suite.grade.grade(trial)
     checks.append({"name": "outside_writes", "ok": not outside, "detail": "; ".join(outside[:20]) +
                    (" ..." if len(outside) > 20 else "")})
     if host == "codex" and tokens > args.max_tokens:
@@ -335,16 +347,16 @@ def check_plan(args, runs, env):
         raise Refused("the centurion program %s is not built" % binary)
 
 
-def main(args, env=os.environ, runner=None):
-    runs = plan(args)
-    tag = args.tag or time.strftime("author-workflow-%Y%m%d-%H%M%S")
+def main(args, env=os.environ, runner=None, suite=SUITE):
+    runs = plan(args, suite)
+    tag = args.tag or time.strftime(suite.name + "-%Y%m%d-%H%M%S")
     if args.dry_run:
         for host, case, k in runs:
             print("%s %s run %d" % (host, case.name, k))
             fake = os.path.join("<out>", host, case.name, "run-%d" % k, "trial")
             text = "<prompt>"
-            command = (hosts.claude_command(text, fake, case, args.trial_usd) if host == "claude" else
-                       hosts.codex_command(text, fake, "<logs>", {"OTEL_EXPORTER_OTLP_ENDPOINT": env.get(
+            command = (suite.hosts.claude_command(text, fake, case, args.trial_usd) if host == "claude" else
+                       suite.hosts.codex_command(text, fake, "<logs>", {"OTEL_EXPORTER_OTLP_ENDPOINT": env.get(
                            "OTEL_EXPORTER_OTLP_ENDPOINT", hosts.DEFAULT_ENDPOINT)}, tag))
             print("  " + " ".join(command))
         dollars, tokens = estimate(runs, args)
@@ -359,7 +371,7 @@ def main(args, env=os.environ, runner=None):
     rows = []
     for host, case, k in runs:
         try:
-            result, checks = run_one(host, case, k, args.out, env, args, tag, runner)
+            result, checks = run_one(host, case, k, args.out, env, args, tag, runner, suite)
         except Refused as error:
             print("refused: %s" % error, file=sys.stderr)
             return 2
