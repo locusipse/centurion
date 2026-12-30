@@ -47,10 +47,15 @@ struct bench {
     std::ofstream{file, std::ios::binary | std::ios::trunc} << text;
   }
 
-  static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua) -> fs::path {
-    write(
-        folder / name / "bundle.json",
-        std::format(R"({{"schema_version":2,"name":"{}","version":1,"engine_version":"lua-5.5-v12","entry":"main.lua"}})", name));
+  static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua, std::string_view needs = {})
+      -> fs::path {
+    write(folder / name / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1,"purpose":"p",
+            "requires":["r"],"effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5",
+            "engine_version":"lua-5.5-v13",
+            "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
+            "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[{}],"pools":{{}},"options":{{}},
+            "steps":[],"gates":[],"children":[],"slots":[]}})",
+                                                     name, needs));
     write(folder / name / "main.lua", lua);
     return folder / name;
   }
@@ -131,6 +136,35 @@ TEST_CASE("workflow check reads folders and exits 1 only when one stops working 
   CHECK(at.cli({"workflow", "check"}).code_ == 2);
   CHECK(at.cli({"workflow", "check", "--configured", folder.string()}).code_ == 2);
   CHECK(at.cli({"workflow", "check", folder.string(), "--changes", (at.root_ / "none.json").string()}).code_ == 1);
+  CHECK_FALSE(fs::exists(at.root_ / "centurion.db"));
+}
+
+TEST_CASE("workflow check says what an install or a start of a folder would refuse", "[tool_changes]") {
+  auto const at     = bench{};
+  auto const folder = at.root_ / "workflows";
+  bench::bundle(folder, "good", "return 1", R"({"capability":"workspace.changes","limits":{}})");
+  // Refused by the install: a module of the folder's own under the library's name.
+  bench::write(bench::bundle(folder, "copied", "return 1") / "centurion" / "workflow.lua", "return {}");
+  // Refused by the start: a limit that the capability does not take.
+  bench::bundle(folder, "limited", "return 1", R"({"capability":"workspace.changes","limits":{"nonsense":1}})");
+
+  auto const good = at.cli({"workflow", "check", (folder / "good").string()});
+  INFO(good.out_ << good.err_);
+  CHECK(good.code_ == 0);
+  CHECK(good.out_.contains("good@1: fine"));
+
+  auto const copied = at.cli({"workflow", "check", (folder / "copied").string()});
+  INFO(copied.out_ << copied.err_);
+  CHECK(copied.code_ == 1);
+  CHECK(copied.out_.contains("copied@1: must change"));
+  CHECK(copied.out_.contains("both the workflow's own and a host module"));
+
+  auto const limited = at.cli({"--json", "workflow", "check", (folder / "limited").string()});
+  INFO(limited.out_ << limited.err_);
+  CHECK(limited.code_ == 1);
+  CHECK(limited.out_.contains(R"("verdict":"must_change")"));
+  CHECK(limited.out_.contains(R"("tool":"run start")"));
+  CHECK(limited.out_.contains("grant_refused"));
   CHECK_FALSE(fs::exists(at.root_ / "centurion.db"));
 }
 

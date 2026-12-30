@@ -75,14 +75,14 @@ struct bench {
   }
 
   // Installs a bundle whose entry is @p lua.
-  void install(std::string_view name, std::string_view lua) const {
+  void install(std::string_view name, std::string_view lua, std::string_view needs = {}) const {
     auto const folder = root_ / "bundles" / name;
     write(folder / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1,"purpose":"p","requires":["r"],
             "effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v13",
             "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
-            "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[],"pools":{{}},"options":{{}},
+            "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[{}],"pools":{{}},"options":{{}},
             "steps":[],"gates":[],"children":[],"slots":[]}})",
-                                              name));
+                                              name, needs));
     write(folder / "main.lua", lua);
     auto const done = cli({"bundle", "install", folder.string()});
     INFO(done.out_ << done.err_);
@@ -178,6 +178,38 @@ TEST_CASE("workflow check --installed reads the database's bundles, names the ru
   auto const beside = at.check();
   CHECK(beside.out_.contains(R"("state":"read")"));
   sqlite3_close(writer);
+}
+
+TEST_CASE("workflow check --installed says what a start of a bundle would refuse", "[tool_changes]") {
+  auto const at = bench{};
+  at.install("good", "return 1", R"({"capability":"workspace.changes","limits":{}})");
+  auto const good = at.check();
+  INFO(good.out_ << good.err_);
+  CHECK(good.code_ == 0);
+  CHECK(good.out_.contains(R"("verdict":"fine")"));
+
+  // A folder that no person has approved yet: a start asks, and nothing has to change.
+  fs::create_directories(at.root_ / "repository" / ".git");
+  at.install(
+      "unapproved", "return 1",
+      std::format(R"({{"capability":"workspace.read","limits":{{"repository":"{}"}}}})", (at.root_ / "repository").string()));
+  auto const unapproved = at.check();
+  INFO(unapproved.out_ << unapproved.err_);
+  CHECK(unapproved.code_ == 0);
+  CHECK_FALSE(unapproved.out_.contains("must_change"));
+  CHECK_FALSE(unapproved.out_.contains("cannot_tell"));
+  CHECK_FALSE(fs::exists(at.root_ / "home" / "config.toml"));
+
+  // `bundle install` takes it, and every start of it is refused.
+  at.install("limited", "return 1", R"({"capability":"workspace.changes","limits":{"nonsense":1}})");
+  auto const before  = at.bytes();
+  auto const limited = at.check();
+  INFO(limited.out_ << limited.err_);
+  CHECK(limited.code_ == 1);
+  CHECK(limited.out_.contains(R"("tool":"run start")"));
+  CHECK(limited.out_.contains("grant_refused"));
+  CHECK(at.bytes() == before);
+  CHECK(fs::is_empty(at.temporary()));
 }
 
 // `testdata/database-0.4.0.sql` has the rows that the released 0.4.0 program left for a bundle installed and published and

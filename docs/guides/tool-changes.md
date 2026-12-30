@@ -69,7 +69,19 @@ function of the copy calls, or what a constant of a copy it cannot read holds, i
 says `cannot tell`, and why. A copy is followed by the tools its functions name:
 a change only to which argument chooses among them is not seen. A child that the
 copy's `wf.parallel` starts has to be listed, as for this program's. A folder with
-a file `centurion/workflow.lua` is read the same way, though an install refuses it.
+a file `centurion/workflow.lua` is `must change`: an install refuses it.
+
+## What an install or a start would refuse
+
+For each folder the check also runs what `bundle install` runs, over a database of
+its own that it removes, and for each folder and installed bundle what a start
+checks of its grants. A refusal is a finding `must_change` with `stops`, its
+`tool` `bundle install` or `run start`, and its `what` the refusal as those
+commands give it. `fine` means that this program would install and start the
+workflow, as far as that can be known without running it. Not asked: whether the
+host has the pools a bundle names, what a start's input makes of a grant with a
+blank, and whether the folders and programs a grant names are there. A retired
+bundle is not asked.
 
 A daemon that stops during a check may leave its `-wal` and `-shm` files, which
 the check was still reading; the next command that opens the database removes

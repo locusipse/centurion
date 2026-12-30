@@ -6,9 +6,13 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.daemon;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.host.installed_bundles;
 import centurion.host.tool_changes;
 import centurion.host.workflow_folders;
@@ -64,7 +68,184 @@ struct report {
   std::optional<installed_report> installed_;
 };
 
-auto check_installed(held::inventory inventory, std::string_view library, changes::change_list const& list) -> installed_report {
+// What `bundle install` and then a start would refuse, asked of the same functions over a database in a private folder of
+// the check's own. No person is asked and none of their files is written.
+class dry_run {
+  using attempt = std::expected<std::string, engine::runtime::error>; // the qualified name installed
+
+  held::private_folder                            _folder;
+  std::expected<daemon::composition, std::string> _program{std::unexpected(std::string{"no temporary folder can be made"})};
+  std::optional<engine::store::database>          _database;
+  engine::crypto::uuid_v7_source                  _identifiers;
+
+  static auto refusal(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
+    return {.finding_     = "must_change",
+            .tool_        = std::string{tool},
+            .before_      = CENTURION_VERSION,
+            .stops_       = true,
+            .what_        = std::move(why),
+            .where_       = std::string{where},
+            .replaced_by_ = {}};
+  }
+
+  // The check itself failed, so nothing is known: never `fine`.
+  static auto unasked(std::string_view why, std::string_view where) -> changes::finding {
+    auto out = refusal("bundle install", std::format("could not check what an install or a start would refuse: {}", why), where);
+    out.finding_ = "cannot_tell";
+    out.stops_   = false;
+    return out;
+  }
+
+  // The check's database: the one in use, or an empty one in its place.
+  auto database(bool anew) -> std::expected<engine::store::database*, std::string> {
+    if (!_program) {
+      return std::unexpected(_program.error());
+    }
+    if (_database && !anew) {
+      return &*_database;
+    }
+    _database.reset();
+    auto const file    = _folder.path() / "engine.db";
+    auto       ignored = std::error_code{};
+    for (auto const* suffix : {"", "-wal", "-shm"}) {
+      fs::remove(file.string() + suffix, ignored);
+    }
+    auto opened = engine::store::database::open({.path_ = file});
+    if (!opened) {
+      return std::unexpected(std::string{opened.error().message()});
+    }
+    if (auto const migrated = engine::store::migrate(*opened); !migrated) {
+      return std::unexpected(std::string{migrated.error().message()});
+    }
+    return &_database.emplace(std::move(*opened));
+  }
+
+  // The start's check of a bundle: its grants against the program's policy, and what the host asks of every start. A grant
+  // with a blank holds what a start gives, so it is not judged here.
+  auto started(engine::store::bundle_repository& bundles, std::string_view qualified)
+      -> std::expected<std::optional<std::string>, std::string> {
+    auto const at      = qualified.rfind('@');
+    auto       version = std::uint64_t{};
+    std::from_chars(qualified.data() + at + 1, qualified.data() + qualified.size(), version);
+    auto const bundle = bundles.find(qualified.substr(0, at), version);
+    if (!bundle || !*bundle) {
+      return std::unexpected("the bundle installed for the check cannot be read");
+    }
+    auto grants = std::vector<engine::store::capability_grant>{};
+    std::ranges::copy_if((**bundle).identity_.grants_, std::back_inserter(grants),
+                         [](auto const& grant) { return !grant.limits_json_.contains(R"("from_input")"); });
+    if (auto const& policy = _program->options_.grant_policy_) {
+      if (auto const allowed = policy("local", grants); !allowed) {
+        return std::format("grant_refused\n{}", allowed.error());
+      }
+    }
+    if (auto const& check = _program->options_.start_check_) {
+      // With no grant here the host asks no person: it only refuses what it starts for nobody.
+      auto subject            = engine::runtime::start_subject{};
+      subject.principal_      = "local";
+      subject.bundle_name_    = qualified.substr(0, at);
+      subject.bundle_version_ = version;
+      if (auto const asked = check(subject); !asked) {
+        return std::format("grant_refused\n{}", asked.error());
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Installs and asks the start's check. What an earlier bundle left under the same name is no reason, so a refused install
+  // is tried again in an empty database. `judged` says whether the install is itself a question.
+  auto ask(std::function<attempt(engine::store::bundle_repository&)> const& install, bool judged, std::string_view where)
+      -> std::optional<changes::finding> {
+    for (auto const anew : {false, true}) {
+      auto const opened = database(anew);
+      if (!opened) {
+        return unasked(opened.error(), where);
+      }
+      auto       bundles = engine::store::bundle_repository{**opened};
+      auto const done    = install(bundles);
+      if (!done) {
+        if (!anew) {
+          continue;
+        }
+        auto const why = std::string{done.error().message()};
+        return judged && done.error().code() != engine::runtime::error_code::store ? refusal("bundle install", why, where)
+                                                                                   : unasked(why, where);
+      }
+      auto why = started(bundles, *done);
+      if (!why) {
+        return unasked(why.error(), where);
+      }
+      return *why ? std::optional{refusal("run start", std::move(**why), where)} : std::nullopt;
+    }
+    return std::nullopt;
+  }
+
+public:
+  // Composed as for an eval, so that Centurion's store is a file of the folder too.
+  dry_run() {
+    if (!_folder.path().empty()) {
+      _program = daemon::compose_eval(
+          _folder.path() / "engine.db",
+          {.replay_ = false, .recordings_ = {}, .store_file_ = _folder.path() / "store.db", .models_ = {}, .children_ = {}});
+    }
+  }
+
+  // A folder; `listed` is its entry of config.toml, when it was given as one.
+  auto folder(fs::path const& directory, folders::workflow const* listed) -> std::optional<changes::finding> {
+    constexpr auto where = std::string_view{"bundle.json"};
+    if (listed != nullptr && !listed->ready()) {
+      return refusal("bundle install", listed->problems_.back(), where);
+    }
+    if (auto const unfilled = folders::unfilled_problem(directory)) {
+      return refusal("bundle install", *unfilled, where);
+    }
+    return ask(
+        [&](engine::store::bundle_repository& bundles) -> attempt {
+          auto done = engine::runtime::install_bundles(
+              bundles, directory, [this] { return _identifiers(); }, engine::runtime::utc_now(), _program->options_.lua_modules_,
+              folders::convert_command);
+          if (!done) {
+            return std::unexpected(std::move(done.error()));
+          }
+          if (done->empty()) {
+            return std::unexpected(engine::runtime::error(engine::runtime::error_code::invalid, "nothing is installed from it"));
+          }
+          return done->front().qualified_name_;
+        },
+        true, where);
+  }
+
+  // An installed bundle, from its stored manifest. One stored without a manifest is refused as `manifest@1` says.
+  auto installed(held::bundle const& stored) -> std::optional<changes::finding> {
+    constexpr auto where = std::string_view{"the stored manifest"};
+    if (!stored.stored_manifest_) {
+      return std::nullopt;
+    }
+    auto const read = engine::runtime::parse_bundle_manifest(stored.manifest_, folders::convert_command);
+    if (!read) {
+      return unasked(read.error().message(), where);
+    }
+    return ask(
+        [&](engine::store::bundle_repository& bundles) -> attempt {
+          // No start check reads the Lua.
+          auto manifest                   = *read;
+          manifest.name_                  = stored.name_;
+          manifest.source_                = "return 1";
+          manifest.source_sha256_         = engine::crypto::sha256_hex(manifest.source_);
+          manifest.input_contract_sha256_ = engine::crypto::sha256_hex(manifest.input_contract_json_);
+          auto done                       = engine::runtime::install_bundle(
+              bundles, std::move(manifest), [this] { return _identifiers(); }, engine::runtime::utc_now());
+          if (!done) {
+            return std::unexpected(std::move(done.error()));
+          }
+          return done->qualified_name_;
+        },
+        false, where);
+  }
+};
+
+auto check_installed(held::inventory inventory, std::string_view library, changes::change_list const& list, dry_run& would)
+    -> installed_report {
   auto out = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
   for (auto& bundle : out.held_.bundles_) {
     auto each = checked_installed{.bundle_ = std::move(bundle), .children_ = {}, .findings_ = {}, .why_ = {}};
@@ -77,14 +258,20 @@ auto check_installed(held::inventory inventory, std::string_view library, change
     } else {
       each.children_ = read->children_;
       each.findings_ = changes::judge(*read, list, CENTURION_VERSION);
+      // A retired bundle starts no more.
+      if (each.bundle_.state_ != "retired") {
+        if (auto refused = would.installed(each.bundle_)) {
+          each.findings_.push_back(std::move(*refused));
+        }
+      }
     }
     out.workflows_.push_back(std::move(each));
   }
   return out;
 }
 
-void check_folder(fs::path const& directory, std::string_view name, changes::change_list const& list, std::string_view library,
-                  report& into) {
+void check_folder(fs::path const& directory, folders::workflow const* configured, changes::change_list const& list,
+                  std::string_view library, dry_run& would, report& into) {
   auto const bundle = changes::read_bundle(directory);
   if (!bundle) {
     into.unread_.push_back({.folder_ = directory.string(), .why_ = bundle.error()});
@@ -95,10 +282,14 @@ void check_folder(fs::path const& directory, std::string_view name, changes::cha
     into.unread_.push_back({.folder_ = directory.string(), .why_ = read.error()});
     return;
   }
-  into.workflows_.push_back({.name_     = name.empty() ? bundle->name_ : std::string{name},
+  auto findings = changes::judge(*read, list, CENTURION_VERSION);
+  if (auto refused = would.folder(directory, configured)) {
+    findings.push_back(std::move(*refused));
+  }
+  into.workflows_.push_back({.name_     = configured == nullptr ? bundle->name_ : configured->name_,
                              .version_  = bundle->version_,
                              .folder_   = directory.string(),
-                             .findings_ = changes::judge(*read, list, CENTURION_VERSION)});
+                             .findings_ = std::move(findings)});
 }
 
 auto verdict(std::span<changes::finding const> findings) -> std::string_view {
@@ -360,6 +551,12 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
     }
   }
   auto found = report{};
+  // Read before the check's own folder is made: one private folder at a time, as a signal removes only one.
+  auto inventory = std::optional<held::inventory>{};
+  if (args.installed_) {
+    inventory = held::read(invocation.options_.database_.path_);
+  }
+  auto would = dry_run{};
   if (args.configured_) {
     auto const catalogue = folders::load_configured();
     if (!catalogue) {
@@ -373,7 +570,7 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
       }
     }
     for (auto const& each : catalogue->workflows_) {
-      check_folder(each.directory_, each.name_, *list, library, found);
+      check_folder(each.directory_, &each, *list, library, would, found);
     }
   } else {
     for (auto const folder : args.folders_) {
@@ -383,12 +580,12 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
         continue;
       }
       for (auto const& each : *bundles) {
-        check_folder(each, {}, *list, library, found);
+        check_folder(each, nullptr, *list, library, would, found);
       }
     }
   }
-  if (args.installed_) {
-    found.installed_ = check_installed(held::read(invocation.options_.database_.path_), library, *list);
+  if (inventory) {
+    found.installed_ = check_installed(std::move(*inventory), library, *list, would);
   }
   print(invocation, found);
   auto const stopping = [](auto const& each) { return std::ranges::any_of(each.findings_, &changes::finding::stops_); };
