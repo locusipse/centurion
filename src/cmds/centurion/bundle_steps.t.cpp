@@ -164,6 +164,29 @@ auto write_bundle(fs::path const& folder, bundle_spec const& spec = {}) -> fs::p
   return at;
 }
 
+// A `process.exec` grant in the bench's folder whose programs the start's input gives.
+auto programs_needs(bench const& space) -> std::string {
+  return std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":{{"from_input":"programs"}},)"
+                     R"("max_deadline_ms":60000,"max_output_bytes":65536}}}}])",
+                     (space.root() / "work").string());
+}
+
+auto listing(bench const& space) -> bundle_spec {
+  return {.name_  = "listing",
+          .needs_ = programs_needs(space),
+          .input_ = R"({"programs":"array"})",
+          .steps_ = "[]",
+          .main_  = R"lua(return workflow.complete(json.encode({ done = true })))lua"};
+}
+
+auto programs(std::vector<std::string> const& paths) -> std::string {
+  auto out = std::string{};
+  for (auto const& path : paths) {
+    out += std::format(R"({}"{}")", out.empty() ? "" : ",", path);
+  }
+  return std::format(R"({{"programs":[{}]}})", out);
+}
+
 } // namespace
 
 TEST_CASE("a bundle's own step runs when Centurion runs the bundle", "[centurion][bundle_step]") {
@@ -272,4 +295,102 @@ TEST_CASE("one byte changed in a step's file asks for approval again", "[centuri
   auto const again = other.start("ranked", R"({"n":1})");
   INFO(again.out_ << again.err_);
   CHECK(text_at(again.out_, "/status") == "waiting_user");
+}
+
+TEST_CASE("each program a start's input lists is approved", "[centurion][grant_list][blanks]") {
+  auto const space = bench{};
+  auto const at    = write_bundle(space.root() / "flows", listing(space));
+  // The unfilled manifest has a digest and installs.
+  auto const read = space.cli({"--json", "workflow", "digest", at.string()});
+  INFO(read.out_ << read.err_);
+  CHECK(read.code_ == 0);
+  CHECK_FALSE(text_at(read.out_, "/workflows/0/content_sha256").empty());
+  space.install(at);
+
+  auto const begin  = [&](std::vector<std::string> const& paths) { return space.start("listing", programs(paths)); };
+  auto const status = [&](std::vector<std::string> const& paths) { return text_at(begin(paths).out_, "/status"); };
+
+  auto const one = begin({"/bin/ls"});
+  REQUIRE(text_at(one.out_, "/status") == "waiting_user");
+  auto const asked = space.question(text_at(one.out_, "/id"));
+  CHECK(asked.contains("/bin/ls"));
+  space.approve(text_at(one.out_, "/id"));
+  CHECK(status({"/bin/ls"}) == "completed");
+
+  // A program named twice is refused, as it is in a written list.
+  auto const twice = begin({"/bin/cat", "/bin/cat"});
+  CHECK(twice.code_ != 0);
+  CHECK(twice.err_.contains("is listed twice"));
+
+  // Several: only what the list lacks is asked for.
+  auto const several = begin({"/bin/ls", "/bin/cat", "/bin/echo"});
+  INFO(several.out_ << several.err_);
+  REQUIRE(text_at(several.out_, "/status") == "waiting_user");
+  auto const more = space.question(text_at(several.out_, "/id"));
+  CHECK_FALSE(more.contains("/bin/ls"));
+  CHECK(more.contains("/bin/cat"));
+  CHECK(more.contains("/bin/echo"));
+  space.approve(text_at(several.out_, "/id"));
+
+  // The order changed: nothing is asked.
+  CHECK(status({"/bin/echo", "/bin/cat", "/bin/ls"}) == "completed");
+
+  // One program more: asked for that one only.
+  auto const added = begin({"/bin/echo", "/bin/cat", "/bin/ls", "/bin/pwd"});
+  REQUIRE(text_at(added.out_, "/status") == "waiting_user");
+  auto const last = space.question(text_at(added.out_, "/id"));
+  CHECK(last.contains("/bin/pwd"));
+  CHECK_FALSE(last.contains("/bin/cat"));
+
+  // The question shows the file a path leads to, and the path as it was given.
+  fs::create_symlink("/bin/date", space.root() / "now");
+  auto const linked = begin({(space.root() / "now").string()});
+  REQUIRE(text_at(linked.out_, "/status") == "waiting_user");
+  auto const through = space.question(text_at(linked.out_, "/id"));
+  CHECK(through.contains("to run the program     /bin/date"));
+  CHECK(through.contains(std::format("the grant names it {}", (space.root() / "now").string())));
+
+  // More than one question holds is added to the list by hand.
+  auto many = std::vector<std::string>{};
+  for (auto const& each : fs::directory_iterator{"/usr/bin"}) {
+    if (each.is_regular_file() && !each.is_symlink() && many.size() < 33) {
+      many.push_back(each.path().string());
+    }
+  }
+  REQUIRE(many.size() == 33);
+  auto const crowd = begin(many);
+  INFO(crowd.out_ << crowd.err_);
+  CHECK((crowd.out_ + crowd.err_).contains("by hand"));
+
+  auto const missing = begin({"/bin/ls", (space.root() / "absent").string()});
+  INFO(missing.out_ << missing.err_);
+  CHECK(missing.code_ != 0);
+  CHECK((missing.out_ + missing.err_).contains("does not exist"));
+}
+
+// A list can't be an item of a list, and a manifest grants a capability once: a bundle that always runs one program and
+// also a project's own takes the whole list from its caller, which puts that program in it. A project without programs of
+// its own then gives a list of that one, not an empty list.
+TEST_CASE("a fixed program and a project's own are one list the caller gives", "[centurion][grant_list][blanks]") {
+  auto const space = bench{};
+  auto const grant = [&](std::string_view programs_json) {
+    return std::format(R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":{},)"
+                       R"("max_deadline_ms":60000,"max_output_bytes":65536}}}})",
+                       (space.root() / "work").string(), programs_json);
+  };
+  auto spec        = listing(space);
+  spec.needs_      = "[" + grant(R"(["/bin/sh",{"from_input":"programs"}])") + "]";
+  auto const mixed = space.cli({"bundle", "install", write_bundle(space.root() / "mixed", spec).string()});
+  CHECK(mixed.code_ != 0);
+  CHECK(mixed.err_.contains("can't be an item of an array"));
+  spec.needs_      = "[" + grant(R"(["/bin/sh"])") + "," + grant(R"({"from_input":"programs"})") + "]";
+  auto const twice = space.cli({"bundle", "install", write_bundle(space.root() / "twice", spec).string()});
+  CHECK(twice.code_ != 0);
+  CHECK(twice.err_.contains("granted twice"));
+
+  space.install(write_bundle(space.root() / "flows", listing(space)));
+  auto const alone = space.start("listing", programs({"/bin/sh"}));
+  INFO(alone.out_ << alone.err_);
+  CHECK(text_at(alone.out_, "/status") == "waiting_user");
+  CHECK(space.start("listing", programs({})).code_ != 0);
 }
