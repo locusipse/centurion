@@ -64,6 +64,7 @@ centurion workflow list            # names, folders and problems; --json for cen
 centurion workflow install         # every workflow that can run
 centurion workflow install acme/extract
 centurion workflow rehearse /opt/acme/workflows/extract   # see the manifest guide
+centurion workflow check --configured   # what changed tools ask of them; see tool-changes.md
 centurion workflow convert /opt/acme/workflows/extract    # an earlier manifest
 centurion run start acme/extract --input '{}' --wait
 centurion delivery start acme/extract --input '{}'

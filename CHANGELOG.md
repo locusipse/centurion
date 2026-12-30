@@ -7,6 +7,11 @@ What changed in each tagged release of this repository, newest first.
 - `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
   one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
   See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
+- `centurion workflow changes` lists what changed in the tools a workflow can use, and `centurion workflow check
+  <folder>... | --configured` reads workflows against that list and says of each: fine, must change before a version,
+  could use something new, or cannot tell. It reads text, runs nothing and opens no database; installed bundles are not
+  read. Exit status 0 does not mean fine: a workflow it cannot tell about leaves it 0. A tool that goes after 0.5.0 is announced one release before. See
+  [docs/guides/tool-changes.md](docs/guides/tool-changes.md).
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
   it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant

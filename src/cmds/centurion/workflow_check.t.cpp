@@ -1,0 +1,159 @@
+// `workflow changes` and `workflow check`: folders and configured folders, the answers and the exit codes.
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdlib.h>
+
+import std;
+import centurion.cmd.centurion.application;
+import centurion.engine.commands;
+import centurion.engine.runtime;
+
+namespace {
+
+namespace app    = centurion::cmd::centurion;
+namespace engine = centurion::engine;
+namespace fs     = std::filesystem;
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+// A home of its own, with folders beside it.
+struct bench {
+  fs::path root_ =
+      fs::temp_directory_path() / std::format("centurion-check-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  fs::path                   home_ = root_ / "home";
+  std::optional<std::string> before_;
+
+  bench() {
+    fs::create_directories(home_);
+    if (auto const* value = std::getenv("CENTURION_HOME")) {
+      before_ = value;
+    }
+    ::setenv("CENTURION_HOME", home_.c_str(), 1);
+  }
+  bench(bench const&)                    = delete;
+  auto operator=(bench const&) -> bench& = delete;
+  ~bench() {
+    before_ ? ::setenv("CENTURION_HOME", before_->c_str(), 1) : ::unsetenv("CENTURION_HOME");
+    auto ignored = std::error_code{};
+    fs::remove_all(root_, ignored);
+  }
+
+  static void write(fs::path const& file, std::string_view text) {
+    fs::create_directories(file.parent_path());
+    std::ofstream{file, std::ios::binary | std::ios::trunc} << text;
+  }
+
+  static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua) -> fs::path {
+    write(
+        folder / name / "bundle.json",
+        std::format(R"({{"schema_version":2,"name":"{}","version":1,"engine_version":"lua-5.5-v12","entry":"main.lua"}})", name));
+    write(folder / name / "main.lua", lua);
+    return folder / name;
+  }
+
+  auto cli(std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), "centurion");
+    auto base        = engine::runtime::runtime_options{};
+    base.database_   = {.path_ = (root_ / "centurion.db").string()};
+    auto application = app::make_application(base, engine::commands::daemon_mode::join);
+    REQUIRE(application.has_value());
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+};
+
+constexpr auto uses_one = R"(return workflow.activity("a", "centurion.agent@1", "{}"))";
+constexpr auto removal  = R"({"schema_version":1,"entries":[
+  {"tool":"centurion.agent@1","kind":"activity","change":"removed","in":"0.1.0","replaced_by":["centurion.agent@2"],
+   "must_change":true,"what":"Version 1 is gone."}]})";
+
+} // namespace
+
+TEST_CASE("workflow changes prints the list this program was built with and opens no database", "[tool_changes]") {
+  auto const at   = bench{};
+  auto const text = at.cli({"workflow", "changes"});
+  CHECK(text.code_ == 0);
+  CHECK(text.out_.contains("manifest@1"));
+  auto const json = at.cli({"--json", "workflow", "changes"});
+  CHECK(json.code_ == 0);
+  CHECK(json.out_.contains(R"("format":"centurion.workflow-changes.v1")"));
+  CHECK(json.out_.contains(R"("tool":"wf.parallel")"));
+  CHECK_FALSE(fs::exists(at.root_ / "centurion.db"));
+}
+
+TEST_CASE("workflow check reads folders and exits 1 only when one stops working or cannot be read", "[tool_changes]") {
+  auto const at     = bench{};
+  auto const folder = at.root_ / "workflows";
+  bench::bundle(folder, "old", uses_one);
+  bench::bundle(folder, "good", "return 1");
+  bench::bundle(folder, "unclear", "return workflow.activity('a', name, '{}')");
+  bench::write(at.root_ / "list.json", removal);
+  auto const list = (at.root_ / "list.json").string();
+
+  auto const builtin = at.cli({"workflow", "check", folder.string()});
+  CHECK(builtin.code_ == 0);
+  CHECK(builtin.out_.contains("good@1: fine"));
+  CHECK(builtin.out_.contains("installed bundles were not read"));
+
+  auto const found = at.cli({"workflow", "check", folder.string(), "--changes", list});
+  CHECK(found.code_ == 1);
+  CHECK(found.out_.contains("old@1: must change"));
+  CHECK(found.out_.contains("must change before 0.1.0, no longer works: centurion.agent@1 (main.lua:1)"));
+  CHECK(found.out_.contains("in its place: centurion.agent@2"));
+  CHECK(found.out_.contains("unclear@1: cannot tell"));
+  CHECK(found.out_.contains("good@1: fine"));
+
+  // Cannot tell alone stops nothing, and is not fine.
+  auto const unclear = at.cli({"--json", "workflow", "check", (folder / "unclear").string(), "--changes", list});
+  CHECK(unclear.code_ == 0);
+  CHECK(unclear.out_.contains(R"("verdict":"cannot_tell")"));
+  CHECK(unclear.out_.contains(R"("installed_read":false)"));
+  CHECK(unclear.out_.contains("it does not mean fine"));
+  auto const unsaid = at.cli({"workflow", "check", (folder / "unclear").string()});
+  CHECK(unsaid.code_ == 0);
+  CHECK(unsaid.out_.contains("unclear@1: cannot tell"));
+  CHECK(unsaid.out_.contains("does not mean that each is fine"));
+
+  auto const missing = at.cli({"workflow", "check", (at.root_ / "nowhere").string()});
+  CHECK(missing.code_ == 1);
+  CHECK(missing.err_.contains("cannot be read"));
+
+  CHECK(at.cli({"workflow", "check"}).code_ == 2);
+  CHECK(at.cli({"workflow", "check", "--configured", folder.string()}).code_ == 2);
+  CHECK(at.cli({"workflow", "check", folder.string(), "--changes", (at.root_ / "none.json").string()}).code_ == 1);
+  CHECK_FALSE(fs::exists(at.root_ / "centurion.db"));
+}
+
+TEST_CASE("workflow check --configured reads the folders of config.toml under their prefixed names", "[tool_changes]") {
+  auto const at     = bench{};
+  auto const folder = at.root_ / "mine";
+  bench::bundle(folder, "old", uses_one);
+  bench::write(folder / "workflows.json", R"({"schema_version":1,"prefix":"mine"})");
+  bench::write(at.home_ / "config.toml", std::format("[workflow_folder.\"mine\"]\npath = \"{}\"\n", folder.string()));
+  bench::write(at.root_ / "list.json", removal);
+  auto const found = at.cli({"workflow", "check", "--configured", "--changes", (at.root_ / "list.json").string()});
+  CHECK(found.code_ == 1);
+  CHECK(found.out_.contains("mine/old@1: must change"));
+
+  bench::write(at.home_ / "config.toml", "");
+  auto const none = at.cli({"workflow", "check", "--configured"});
+  CHECK(none.code_ == 0);
+  CHECK(none.out_.contains("no workflow was checked"));
+
+  // A listed folder that is not there is said, and is not a clean answer.
+  bench::write(at.home_ / "config.toml",
+               std::format("[workflow_folder.\"gone\"]\npath = \"{}\"\n", (at.root_ / "gone").string()));
+  auto const gone = at.cli({"workflow", "check", "--configured"});
+  CHECK(gone.code_ == 1);
+  CHECK(gone.err_.contains("cannot be read"));
+}
