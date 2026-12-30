@@ -13,6 +13,9 @@ What changed in each tagged release of this repository, newest first.
   the database holds, those of an earlier release too, names the runs that wait on them, and neither writes nor migrates
   the database. Exit status 0 does not mean fine: a workflow it cannot tell about leaves it 0. A tool that goes after 0.5.0 is announced one release before. See
   [docs/guides/tool-changes.md](docs/guides/tool-changes.md).
+- The plugin has a skill, `update-workflow`, and an agent, `workflow-updater`, that adapt existing workflows when
+  Centurion's tools change: they change a copy, show the difference and any new permission, and leave accepting it to
+  you.
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
   it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant

@@ -44,6 +44,7 @@ gRPC.
 | Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [diff-summary example](plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua) (Claude, Codex, Claude in one run) |
 | Loading the installed plugin into Claude Code and Codex, where it is in an install and a checkout, what the translator needs | [Plugin README](plugins/centurion/README.md) |
 | Evals of the author-workflow skill and the workflow-author agent: cases, graders, the model-free layer, the live runner | [evals/author_workflow/README.md](evals/author_workflow/README.md) |
+| Adapting workflows to changed tools: the update-workflow skill, the workflow-updater agent and their evals | [Update workflow skill](plugins/centurion/skills/update-workflow/SKILL.md), [evals/update_workflow/README.md](evals/update_workflow/README.md) |
 | Translating a Claude Code workflow script into a bundle | [Translation reference](plugins/centurion/skills/author-workflow/references/translation.md), [translator](plugins/centurion/skills/author-workflow/translate/js2lua.py) |
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1) |
@@ -393,6 +394,8 @@ Register every new README or spec in this table or from a linked document.
   and `unittest`; never installed). `make test-all` runs its model-free layer against the built `centurion`
   and the fakes; the live runner needs `--live` and the owner's go-ahead
   ([README](evals/author_workflow/README.md)).
+- `evals/update_workflow/`: the evals of the update-workflow skill, on the same runner; also in `make test-all`
+  ([README](evals/update_workflow/README.md)).
 - `plugins/centurion/` is installed by `cmake --install` under
   `share/centurion/plugins/centurion` beside the marketplace file in
   `share/centurion/.claude-plugin/`, without the translator's `test_*.py` and
@@ -504,7 +507,7 @@ design documents are answered in the issue.
 git submodule update --init extern/centurion-engine extern/impulsor
 make -C extern/impulsor git-setup
 make build                    # PRESET=debug|asan|tsan|release, default debug
-make test-all                 # format check, doc lint, SQL lint, unit and docs tests (the engine-boundary check), discovery, the translator's and the author-workflow evals' run tests; runs every step and lists the ones that failed
+make test-all                 # format check, doc lint, SQL lint, unit and docs tests (the engine-boundary check), discovery, the translator's and the skills' evals' run tests; runs every step and lists the ones that failed
 make test PRESET=asan
 make sql-lint                 # SQLFluff (sqlite dialect) over migrations/; part of test-all
 ```

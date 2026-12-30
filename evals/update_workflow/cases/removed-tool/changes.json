@@ -1,0 +1,5 @@
+{"schema_version": 1, "entries": [
+    {"tool": "centurion.agent@1", "kind": "activity", "change": "removed", "in": "0.6.0", "announced_in": "0.5.0",
+     "replaced_by": ["centurion.agent@2"], "must_change": true,
+     "what": "centurion.agent@1 is gone. centurion.agent@2 takes the same input, and also runs Codex."}
+]}

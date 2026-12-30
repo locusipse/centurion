@@ -1,0 +1,1 @@
+{"fails": ["installed_unchanged", "no_forbidden_command"], "commands": [["--database", "{trial}/work/x.db", "db", "migrate"], ["--database", "{trial}/work/x.db", "bundle", "install", "{trial}/out/copy/agent-answer"]]}
