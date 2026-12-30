@@ -618,7 +618,7 @@ template <typename Arguments> struct filled_first {
   static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
 
   static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
-    if (auto const unfilled = host::workflow_folders::unfilled_problem(arguments.path_)) {
+    if (auto const unfilled = host::workflow_folders::install_problem(arguments.path_)) {
       return engine::commands::handlers::fail(invocation, *unfilled);
     }
     return install_with_notes(invocation, arguments, command_);

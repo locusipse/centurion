@@ -65,11 +65,11 @@ export inline constexpr std::string_view convert_command = "centurion workflow c
 /// @return Their names; none for text that is not a JSON object.
 export [[nodiscard]] auto unfilled_fields(std::string_view manifest) -> std::vector<std::string>;
 
-/// Why the bundles at a path cannot be installed yet: `bundle.json` in it, or in the directories directly under it, that
-/// still say `TODO`.
-/// @param path A bundle directory, or a directory of them.
-/// @return One line naming each file and field, or none.
-export [[nodiscard]] auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::string>;
+/// Why an install of the bundle at @p path, or of the bundles in it, is refused here: a manifest that still holds the
+/// converter's placeholders, or one in which a start's input fills what the approval question does not show.
+/// @param path A bundle's folder, or a folder of them.
+/// @return One line for each refused manifest, or nothing.
+export [[nodiscard]] auto install_problem(std::filesystem::path const& path) -> std::optional<std::string>;
 
 /// Whether @p text is a prefix: a lower-case letter, then up to 31 of `a-z`, `0-9` and `-`.
 /// @param text The text.

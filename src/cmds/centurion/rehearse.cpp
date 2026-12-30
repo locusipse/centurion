@@ -226,7 +226,7 @@ auto workflow_rehearse(engine::commands::context& invocation, workflow_folder_ar
     invocation.err_ << std::format("failed: {}\n", display(line));
   }
   // The cases run under a manifest of the rehearsal's own, so what an install would refuse in this one is said here.
-  if (auto const unfilled = host::workflow_folders::unfilled_problem(folder)) {
+  if (auto const unfilled = host::workflow_folders::install_problem(folder)) {
     return handlers::fail(invocation, display(*unfilled));
   }
   if (!manifest) {

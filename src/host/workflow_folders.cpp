@@ -287,7 +287,7 @@ auto install(engine::store::bundle_repository& bundles, workflow const& found, s
              engine::store::timestamp installed_at, std::span<engine::runtime::lua_module const> host_modules)
     -> std::expected<installed, std::string> {
   auto const failed = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", found.name_, why)); };
-  if (auto const unfilled = unfilled_problem(found.directory_)) {
+  if (auto const unfilled = install_problem(found.directory_)) {
     return failed(*unfilled);
   }
   auto manifest = engine::runtime::read_bundle(found.directory_, convert_command);
@@ -361,7 +361,84 @@ auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {
   return fields;
 }
 
-auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::string> {
+namespace {
+
+auto under(std::string_view path, std::string_view member) -> bool {
+  auto const at = path.find(member);
+  if (at == std::string_view::npos) {
+    return false;
+  }
+  auto const rest = path.substr(at + member.size());
+  return rest.empty() || rest.starts_with('[') || rest.starts_with('.');
+}
+
+// The refusal of a blank at or below @p element, at @p path of the manifest, that would fill what the approval question
+// does not show. The question names folders and programs, one by one; a start could otherwise pass more variables, give
+// an agent more tools, or widen another limit than a person approved. A list is taken only as a grant's programs, and a
+// string nowhere among the variables passed or an agent's tools.
+auto unshown_blank(engine::json::value element, engine::json::value required, std::string_view capability,
+                   std::string const& path) -> std::optional<std::string> {
+  if (auto const members = element.get_object()) {
+    if (auto const named = element.at_key("from_input")) {
+      auto const field = named->get<std::string_view>().value_or("");
+      auto const type =
+          required.at_key(field).and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
+      if (type == "array" && !(capability == "process.exec" && path.ends_with(".limits.programs"))) {
+        return std::format("{}: from_input takes the list {}, which is not taken here: Centurion takes a list from the "
+                           "start's input only as the programs of process.exec, which the approval question shows one by one",
+                           path, field);
+      }
+      if (under(path, ".env.pass") || under(path, ".tools")) {
+        return std::format("{}: from_input takes {}, which is not taken here: the approval question does not show which "
+                           "variables are passed or which tools an agent has, so a start could widen them unasked",
+                           path, field);
+      }
+      return std::nullopt;
+    }
+    for (auto const [key, value] : *members) {
+      if (auto broken = unshown_blank(value, required, capability, std::format("{}.{}", path, key))) {
+        return broken;
+      }
+    }
+  } else if (auto const list = element.get_array()) {
+    auto index = std::size_t{0};
+    for (auto const item : *list) {
+      if (auto broken = unshown_blank(item, required, capability, std::format("{}[{}]", path, index++))) {
+        return broken;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto unshown_blank(std::string_view manifest) -> std::optional<std::string> {
+  auto const document = engine::json::document::parse(manifest);
+  if (!document) {
+    return std::nullopt;
+  }
+  auto const root     = document->root();
+  auto const required = root.at_key("input_contract").and_then([](engine::json::value v) { return v.at_key("required"); });
+  auto const needs    = root.at_key("needs").and_then([](engine::json::value v) { return v.get_array(); });
+  if (!required || !needs) {
+    return std::nullopt;
+  }
+  auto index = std::size_t{0};
+  for (auto const need : *needs) {
+    auto const path = std::format("needs[{}].limits", index++);
+    auto const name =
+        need.at_key("capability").and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
+    if (auto const limits = need.at_key("limits")) {
+      if (auto broken = unshown_blank(*limits, *required, name, path)) {
+        return broken;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+auto install_problem(std::filesystem::path const& path) -> std::optional<std::string> {
   auto status      = std::error_code{};
   auto directories = std::vector<fs::path>{};
   if (fs::exists(path / manifest_file, status)) {
@@ -378,6 +455,8 @@ auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::s
     if (auto const text = read_text(file)) {
       if (auto const fields = unfilled_fields(*text); !fields.empty()) {
         lines += std::format("{}{}", lines.empty() ? "" : "\n", todo_line(file, fields));
+      } else if (auto const blank = unshown_blank(*text)) {
+        lines += std::format("{}{}: {}", lines.empty() ? "" : "\n", file.string(), *blank);
       }
     }
   }
