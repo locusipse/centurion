@@ -222,6 +222,25 @@ TEST_CASE("workflow convert keeps the activities of an earlier manifest", "[cent
   CHECK(text.contains(R"("kind": "activity")"));
 }
 
+TEST_CASE("script check reads a bundle's step as a step", "[centurion][bundle_step][script_check]") {
+  auto const space = bench{};
+  auto const at    = write_bundle(space.root() / "flows");
+  auto const step  = (at / "steps" / "rank.lua").string();
+  auto const check = [&] { return space.cli({"script", "check", step, "--engine-version", "lua-5.5-v15"}); };
+  auto const good  = check();
+  INFO(good.out_ << good.err_);
+  CHECK(good.code_ == 0);
+  CHECK(good.out_.contains("step rank of ranked: parses"));
+  write(step, "local x = 1\nreturn {");
+  auto const broken = check();
+  INFO(broken.out_ << broken.err_);
+  CHECK(broken.code_ != 0);
+  CHECK(broken.err_.contains("steps.rank:2:"));
+  // The entry is still checked as a workflow.
+  auto const entry = space.cli({"script", "check", (at / "main.lua").string(), "--engine-version", "lua-5.5-v15"});
+  CHECK(entry.out_.contains("first evaluation"));
+}
+
 TEST_CASE("one byte changed in a step's file asks for approval again", "[centurion][bundle_step][grant_list]") {
   auto const space  = bench{};
   auto const needs  = std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/ls"],)"

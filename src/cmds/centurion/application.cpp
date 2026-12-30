@@ -510,6 +510,38 @@ template <typename Arguments> struct telling_held {
   }
 };
 
+// `script check` of a file that a bundle names as a step of its own reads it as one: a step is no workflow, and the
+// engine's command would evaluate it as one.
+template <typename Arguments> struct reading_step {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
+
+  static auto run(cmd::context& invocation, Arguments const& arguments) -> cmd::exit_code {
+    if (auto const checked = check_step_file(invocation, arguments.file_)) {
+      return *checked;
+    }
+    return command_(invocation, arguments);
+  }
+};
+
+// @p entries with `reading_step` in front of `script check`.
+auto read_steps(auto entries) {
+  std::apply(
+      [](auto&... entry) {
+        (
+            []<typename Entry>(Entry& each) {
+              if constexpr (std::remove_cvref_t<Entry>::path() == std::string_view{"script check"}) {
+                []<typename Arguments, typename Reader>(cmd::reading_handler<Arguments, Reader>& handler) {
+                  reading_step<Arguments>::command_ = handler.run_;
+                  handler.run_                      = &reading_step<Arguments>::run;
+                }(each.handler_);
+              }
+            }(entry),
+            ...);
+      },
+      entries);
+  return entries;
+}
+
 // Puts `loading_workflow` in front of `run start`, and `telling_held` behind it.
 template <typename Arguments, typename Reader> auto load_first(cmd::reading_handler<Arguments, Reader>& handler) -> void {
   loading_workflow<Arguments>::command_ = handler.run_;
@@ -745,7 +777,7 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   auto const table =
       cmd::handlers_of<tree>(cmd::pool_entries(host), pool_run_entry(host, command, status), etcli::on<"">(cmd::group(host)),
                              cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
-                             hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
+                             read_steps(hold_work<script_run_path>(cmd::script_entries(host))), cmd::definition_entries(host),
                              load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
                              daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   auto const code =

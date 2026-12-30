@@ -6,8 +6,10 @@ import std;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
 import centurion.engine.json;
+import centurion.engine.lua;
 import centurion.engine.runtime;
 import centurion.host.grant_list;
+import centurion.host.rehearsal;
 import centurion.host.workflow_folders;
 
 namespace centurion::cmd::centurion {
@@ -186,6 +188,50 @@ auto is_named(std::string_view reference, folders::workflow const& sibling) -> b
 }
 
 } // namespace
+
+auto check_step_file(engine::commands::context& invocation, std::string_view file) -> std::optional<engine::commands::exit_code> {
+  auto       failure = std::error_code{};
+  auto const at      = std::filesystem::canonical(file, failure);
+  if (failure) {
+    return std::nullopt;
+  }
+  for (auto folder = at.parent_path(); folder != folder.root_path(); folder = folder.parent_path()) {
+    auto in = std::ifstream{folder / "bundle.json", std::ios::binary};
+    if (!in) {
+      continue;
+    }
+    auto const text   = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    auto       module = at.lexically_relative(folder).replace_extension().generic_string();
+    std::ranges::replace(module, '/', '.');
+    for (auto const& [name, declared] : host::rehearsal::own_steps(text)) {
+      if (declared != module) {
+        continue;
+      }
+      auto       source_in = std::ifstream{at, std::ios::binary};
+      auto const source    = std::string{std::istreambuf_iterator<char>{source_in}, std::istreambuf_iterator<char>{}};
+      if (auto const broken = engine::lua::check_activity_source(source, module)) {
+        return handlers::fail(invocation, display(*broken));
+      }
+      auto bundle = std::string{};
+      if (auto const document = engine::json::document::parse(text)) {
+        if (auto const given = document->root().at_key("name")) {
+          bundle = given->get<std::string_view>().value_or("");
+        }
+      }
+      if (invocation.json_) {
+        auto out = engine::json::writer{};
+        out.begin_object().key("status").value("parses").key("step").value(name).key("bundle").value(bundle).end_object();
+        invocation.out_ << out.finish().value_or("{}") << '\n';
+      } else {
+        invocation.out_ << std::format("step {} of {}: parses; a step is run by the workflow that calls it\n", display(name),
+                                       display(bundle));
+      }
+      return engine::commands::exit_code::ok;
+    }
+    break;
+  }
+  return std::nullopt;
+}
 
 auto workflow_digest(engine::commands::context& invocation, workflow_digest_arguments const& args)
     -> engine::commands::exit_code {
