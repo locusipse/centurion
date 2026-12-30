@@ -31,10 +31,24 @@ export inline constexpr std::string_view gate_kind     = "gate";     ///< A stop
 export inline constexpr std::string_view child_kind    = "child";    ///< One or more child runs under one key.
 export inline constexpr std::string_view activity_kind = "activity"; ///< Any other activity.
 
-/// A bundle's own Lua activities, as its manifest lists them under `activities`.
-/// @param manifest The text of `bundle.json`; one that does not read lists none.
-/// @return Each entry's name and module.
-export [[nodiscard]] auto own_steps(std::string_view manifest) -> std::vector<std::pair<std::string, std::string>>;
+/// A step of a bundle's own, a Lua activity its manifest lists under `activities`, and what its source shows.
+export struct own_step {
+  std::string name_;    ///< The name the manifest gives it.
+  std::string module_;  ///< The module that holds its code.
+  bool        calls_{}; ///< Its module, or one it names, mentions `capability`.
+  std::string refused_; ///< A capability no step may call today that it names beside that, or empty.
+};
+
+/// The steps of the bundle in @p directory, read from the source: what a step does is not certain from it.
+/// @param directory The bundle's folder.
+/// @param manifest The text of its `bundle.json`; one that does not read lists none.
+/// @return Each step.
+export [[nodiscard]] auto own_steps(std::filesystem::path const& directory, std::string_view manifest) -> std::vector<own_step>;
+
+/// Why a call of @p capability from a step fails, as a real run and a rehearsal say it.
+/// @param capability The capability's name.
+/// @return The words.
+export [[nodiscard]] auto refused_to_steps(std::string_view capability) -> std::string;
 
 /// What the host serves, which a rehearsal stands in for.
 export struct served {

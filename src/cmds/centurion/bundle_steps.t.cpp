@@ -230,12 +230,11 @@ return { doubled = seen })lua"});
 TEST_CASE("workflow rehearse finds a step's capability call by itself", "[centurion][bundle_step][rehearsal]") {
   auto const space = bench{};
   // The call is in a module the step requires, and the script answers nothing: the default, an empty object, is given.
-  auto const at = write_bundle(
-      space.root() / "flows",
-      {.main_ = R"lua(local ranked = workflow.activity("rank", "rank", workflow.input())
+  auto const at =
+      write_bundle(space.root() / "flows", {.main_ = R"lua(local ranked = workflow.activity("rank", "rank", workflow.input())
 assert(ranked == "{}", ranked)
 return workflow.complete(ranked))lua",
-       .step_ = R"lua(return require("steps.look")())lua"});
+                                            .step_ = R"lua(return require("steps.look")())lua"});
   write(at / "steps" / "look.lua",
         R"lua(return function() return { seen = capability.call("look", "workspace.read", { path = "a" }) } end)lua");
   write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"unscripted","input":{"n":5}}]})");
@@ -263,9 +262,8 @@ TEST_CASE("a step that asks for a model or publishes fails its rehearsal, and sc
   auto const space = bench{};
   for (auto const* name : {"turn.call", "agent.run", "git.publish"}) {
     INFO(name);
-    auto const at = write_bundle(
-        space.root() / name,
-        {.step_ = std::format(R"lua(return {{ got = capability.call("ask", "{}", {{}}) }})lua", name)});
+    auto const at = write_bundle(space.root() / name,
+                                 {.step_ = std::format(R"lua(return {{ got = capability.call("ask", "{}", {{}}) }})lua", name)});
     // A scripted answer would hide what a real run does.
     write(at / "rehearsal.json",
           R"({"schema_version":1,"cases":[{"name":"asks","input":{"n":5},"answers":{"rank":{"result":{"got":1}}}}]})");
@@ -274,16 +272,14 @@ TEST_CASE("a step that asks for a model or publishes fails its rehearsal, and sc
     CHECK(ran.code_ != 0);
     CHECK(ran.err_.contains("not_in_bundle_step"));
     CHECK(ran.err_.contains(std::format("{} can't be called from a bundle's own step today", name)));
-    auto const checked =
-        space.cli({"script", "check", (at / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
+    auto const checked = space.cli({"script", "check", (at / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
     INFO(checked.out_ << checked.err_);
     CHECK(checked.code_ == 0);
     CHECK(checked.err_.contains(std::format("warning: it names {}", name)));
   }
   // A comment that names one says nothing.
-  auto const quiet = write_bundle(space.root() / "quiet", {.step_ = "-- not \"turn.call\"\nreturn { doubled = input.n * 2 }"});
-  auto const checked =
-      space.cli({"script", "check", (quiet / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
+  auto const quiet   = write_bundle(space.root() / "quiet", {.step_ = "-- not \"turn.call\"\nreturn { doubled = input.n * 2 }"});
+  auto const checked = space.cli({"script", "check", (quiet / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
   CHECK_FALSE(checked.err_.contains("warning"));
 }
 
@@ -456,9 +452,9 @@ TEST_CASE("a fixed program and a project's own are one list the caller gives", "
 }
 
 TEST_CASE("a start's input fills no part of a grant that its approval does not show", "[centurion][grant_list][blanks]") {
-  auto const space = bench{};
-  auto const work  = (space.root() / "work").string();
-  auto       made  = 0;
+  auto const space   = bench{};
+  auto const work    = (space.root() / "work").string();
+  auto       made    = 0;
   auto const install = [&](std::string const& needs, std::string const& type) {
     auto const spec = bundle_spec{.name_  = std::format("blank{}", ++made),
                                   .needs_ = needs,

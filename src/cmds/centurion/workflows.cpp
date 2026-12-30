@@ -203,8 +203,8 @@ auto check_step_file(engine::commands::context& invocation, std::string_view fil
     auto const text   = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
     auto       module = at.lexically_relative(folder).replace_extension().generic_string();
     std::ranges::replace(module, '/', '.');
-    for (auto const& [name, declared] : host::rehearsal::own_steps(text)) {
-      if (declared != module) {
+    for (auto const& step : host::rehearsal::own_steps(folder, text)) {
+      if (step.module_ != module) {
         continue;
       }
       auto       source_in = std::ifstream{at, std::ios::binary};
@@ -218,13 +218,23 @@ auto check_step_file(engine::commands::context& invocation, std::string_view fil
           bundle = given->get<std::string_view>().value_or("");
         }
       }
+      auto const warning = step.refused_.empty() ? std::string{}
+                                                 : std::format("it names {}: {} (not_in_bundle_step)", step.refused_,
+                                                               host::rehearsal::refused_to_steps(step.refused_));
+      if (!warning.empty()) {
+        invocation.err_ << std::format("warning: {}\n", display(warning));
+      }
       if (invocation.json_) {
         auto out = engine::json::writer{};
-        out.begin_object().key("status").value("parses").key("step").value(name).key("bundle").value(bundle).end_object();
+        out.begin_object().key("status").value("parses").key("step").value(step.name_).key("bundle").value(bundle);
+        if (!warning.empty()) {
+          out.key("warning").value(warning);
+        }
+        out.end_object();
         invocation.out_ << out.finish().value_or("{}") << '\n';
       } else {
-        invocation.out_ << std::format("step {} of {}: parses; a step is run by the workflow that calls it\n", display(name),
-                                       display(bundle));
+        invocation.out_ << std::format("step {} of {}: parses; a step is run by the workflow that calls it\n",
+                                       display(step.name_), display(bundle));
       }
       return engine::commands::exit_code::ok;
     }

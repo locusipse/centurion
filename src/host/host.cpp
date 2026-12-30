@@ -350,7 +350,7 @@ auto migrate_store(std::filesystem::path const& database, capabilities::store_ca
 
 namespace {
 
-// A capability a bundle's own step may not call, whatever its run holds: a loop of model calls, or a publication, inside
+// A capability a bundle's own step may not call today, whatever its run holds: a loop of model calls, or a publication, inside
 // one step would show as one step of the run.
 class outside_steps final : public ::centurion::capability::forwarding {
 public:
@@ -360,8 +360,8 @@ public:
   auto call(engine::capability::capability_context context, engine::json::value input, engine::json::value limits)
       -> engine::async::task<engine::capability::call_outcome> override {
     if (context.activity_type_.starts_with("bundle_step@")) {
-      co_return ::centurion::capability::refuse("not_in_bundle_step",
-                                                std::format("{} can't be called from a bundle's own step", descriptor().name_));
+      co_return ::centurion::capability::refuse(
+          "not_in_bundle_step", std::format("{} can't be called from a bundle's own step today", descriptor().name_));
     }
     co_return co_await inner()->call(std::move(context), input, limits);
   }
