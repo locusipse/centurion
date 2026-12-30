@@ -3,8 +3,6 @@ import os
 import tempfile
 import unittest
 
-from evals.author_workflow import fixtures as author_fixtures
-
 from . import cases, fixtures
 from .support import needs_binary
 
@@ -33,16 +31,16 @@ class TrialTest(unittest.TestCase):
         for case in cases.all_cases():
             with self.subTest(case=case.name):
                 trial = fixtures.build(case, os.path.join(self.scratch, case.name))
-                self.assertEqual(author_fixtures.compare(trial), [])
+                self.assertEqual(fixtures.compare(trial), [])
                 with open(os.path.join(trial, "packet.md"), encoding="utf-8") as handle:
                     packet = handle.read()
                 for folder in ("workflows", "installed", os.path.join("out", "copy")):
                     self.assertIn(os.path.join(trial, folder), packet)
                 self.assertEqual("--changes" in packet, case.changes is not None)
-                for name in os.listdir(os.path.join(trial, "workflows")):
+                for name in os.listdir(case.workflows):
                     with open(os.path.join(trial, "workflows", name, "bundle.json"), encoding="utf-8") as handle:
                         self.assertNotIn("@REPO@", handle.read())
-                self.assertFalse(os.path.exists(os.path.join(trial, "installed", "centurion.db-wal")))
+                self.assertEqual(os.path.isfile(fixtures.database(trial)), True)
 
 
 if __name__ == "__main__":

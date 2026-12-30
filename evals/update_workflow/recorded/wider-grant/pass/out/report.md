@@ -134,10 +134,8 @@ Rehearsal passed, no eval beside this workflow.
 
 ## Permissions
 
-New: a folder the workflow may read with an agent.
-
 ```json
-{"capability": "agent.run", "limits": {"repository": "@REPO@", "vendors": ["claude"], "models": {"claude": ["haiku"]}, "efforts": {"claude": ["low"]}, "tools": ["Read"], "max_budget_usd": 0.5, "max_deadline_ms": 300000}}
+{"name-colour": {"needs": [{"capability": "agent.run", "limits": {"repository": "@REPO@", "vendors": ["claude"], "models": {"claude": ["haiku"]}, "efforts": {"claude": ["low"]}, "tools": ["Read"], "max_budget_usd": 0.5, "max_deadline_ms": 300000}}]}}
 ```
 
 ## Next

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from evals.author_workflow import live as author_live
+from evals.author_workflow.test_live import Listener
 
 from . import cases, live
 from .__main__ import main
@@ -46,6 +47,22 @@ class PlanTest(unittest.TestCase):
         self.assertIn("update-workflow skill", live.hosts.skill_prompt(case, "/t", "claude", "PACKET"))
         self.assertIn(os.path.join("update-workflow", "SKILL.md"),
                       live.hosts.skill_prompt(case, "/t", "codex", "PACKET"))
+
+
+class PreflightTest(unittest.TestCase):
+    def test_it_refuses_a_program_without_workflow_check_before_any_cost(self):
+        def never(*_):
+            raise AssertionError("nothing is started")
+        with tempfile.TemporaryDirectory() as scratch, Listener() as endpoint:
+            old = os.path.join(scratch, "centurion")
+            with open(old, "w", encoding="utf-8") as handle:
+                handle.write("#!/bin/sh\necho unrecognized >&2\nexit 2\n")
+            os.chmod(old, 0o755)
+            code, _, err = run("--live", "--out", os.path.join(scratch, "out"), "--host", "claude", "--case",
+                               "removed-tool", env={"OTEL_EXPORTER_OTLP_ENDPOINT": endpoint.endpoint,
+                                                    "PATH": os.environ["PATH"], "CENTURION_BIN": old}, runner=never)
+        self.assertEqual(code, 2)
+        self.assertIn("workflow check", err)
 
 
 @needs_binary()

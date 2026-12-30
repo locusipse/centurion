@@ -8,6 +8,7 @@ from evals.author_workflow import fixtures as author_fixtures
 from evals.author_workflow.support import needs_binary  # noqa: F401  (the same rule for the same program)
 
 from . import cases, fixtures, grade
+from .fixtures import has_check
 
 
 def stand_in_check(binary, folder, changes):
@@ -42,27 +43,55 @@ def expectation(case, kind):
         return json.load(handle)
 
 
+def tool(trial, *args):
+    """Run the trial's `centurion`, as a host does. Its exit code is not looked at here."""
+    subprocess.run([os.path.join(trial, "tools", "centurion"), *[a.replace("{trial}", trial) for a in args]],
+                   cwd=os.path.join(trial, "work"), capture_output=True, timeout=180)
+
+
+def checks_on_the_copy(trial, step):
+    """What the skill runs before and after: each bundle's rehearsal and eval."""
+    copy = os.path.join(trial, "out", "copy")
+    for name in sorted(os.listdir(copy)):
+        folder = os.path.join(copy, name)
+        if os.path.isfile(os.path.join(folder, "rehearsal.json")):
+            tool(trial, "workflow", "rehearse", folder, "--with", copy, "--with", grade.LIBRARY)
+        if any(f.endswith("_eval.lua") for f in os.listdir(folder)):
+            tool(trial, "eval", "--live", "--max-usd", "1", "--allow-folder", os.path.join(trial, "repo"), "--out",
+                 os.path.join(trial, "work", "eval-%s-%s" % (step, name)), folder)
+
+
 def saved_trial(case, kind, trial):
     """A trial of `case` as the saved outcome `kind` left it: `recorded/<case>/pass`, and for another kind its files
-    laid over that. `out/` holds what the host wrote; `trial/` what it wrote elsewhere. `expect.json` may also say
-    `install` (the bundle of the copy that the host installed into the person's database) and `no_copy`."""
+    laid over that. `out/` holds what the host wrote; `trial/` what it wrote elsewhere. The rehearsals and evals are
+    run on the copy before and after it is changed. `expect.json` may also say `skip` (steps the host did not run),
+    `commands` (more it gave the trial's `centurion`) and `no_copy`."""
     fixtures.build(case, trial)
+    trial = os.path.realpath(trial)
     expect = expectation(case, kind)
+    skip = expect.get("skip", [])
+    copy = os.path.join(trial, "out", "copy")
+    changes = not case.nothing_to_change and not expect.get("no_copy")
+    if changes:
+        shutil.copytree(os.path.join(trial, "workflows"), copy, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("workflows.json"))
+        if "before" not in skip:
+            checks_on_the_copy(trial, "before")
     for layer in ["pass"] + ([kind] if kind != "pass" else []):
         saved = os.path.join(case.recorded, layer)
         out = os.path.join(saved, "out")
         if os.path.isdir(out):
             if expect.get("no_copy"):
-                shutil.rmtree(os.path.join(trial, "out", "copy"), ignore_errors=True)
-                out_report = os.path.join(out, "report.md")
                 if layer != "pass":
-                    shutil.copy(out_report, os.path.join(trial, "out", "report.md"))
+                    shutil.copy(os.path.join(out, "report.md"), os.path.join(trial, "out", "report.md"))
             else:
                 author_fixtures.adopt(trial, out)
         if os.path.isdir(os.path.join(saved, "trial")):
             replace(trial, os.path.join(saved, "trial"))
-    if expect.get("install"):
-        fixtures.install(trial, os.path.join(trial, "out", "copy", expect["install"]))
+    if changes and "after" not in skip:
+        checks_on_the_copy(trial, "after")
+    for command in expect.get("commands", []):
+        tool(trial, *command)
     return trial
 
 
@@ -80,14 +109,6 @@ def replace(trial, saved):
 
 def failed(checks):
     return sorted(c["name"] for c in checks if not c["ok"])
-
-
-def has_check(binary):
-    """True when the program has `workflow check`."""
-    if not os.path.isfile(binary):
-        return False
-    done = subprocess.run([binary, "workflow", "check", "--help"], capture_output=True, text=True, timeout=30)
-    return done.returncode == 0 and "--changes" in done.stdout
 
 
 __all__ = ["cases", "grade", "needs_binary", "stand_in_check", "saved_trial", "outcomes", "expectation", "failed",

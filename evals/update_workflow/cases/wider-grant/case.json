@@ -1,3 +1,45 @@
-{"name": "wider-grant", "title": "a replacement that needs a new grant",
- "changes": "changes.json", "install": ["name-colour"],
- "new_needs": [{"bundle": "name-colour", "capability": "agent.run"}], "nothing_to_change": false, "embedded": null}
+{
+ "name": "wider-grant",
+ "title": "a replacement that needs a new grant",
+ "changes": "changes.json",
+ "install": [
+  "name-colour"
+ ],
+ "new_needs": [
+  {
+   "bundle": "name-colour",
+   "capability": "agent.run",
+   "limits": {
+    "repository": "@REPO@",
+    "vendors": [
+     "claude"
+    ],
+    "models": {
+     "claude": [
+      "haiku"
+     ]
+    },
+    "efforts": {
+     "claude": [
+      "low"
+     ]
+    },
+    "tools": [
+     "Read",
+     "Grep",
+     "Glob"
+    ],
+    "max_budget_usd": 0.5,
+    "max_deadline_ms": 300000
+   }
+  }
+ ],
+ "nothing_to_change": false,
+ "embedded": null,
+ "keeps": {
+  "name-colour/main.lua": [
+   "\"Name one colour of \" .. input.thing"
+  ]
+ },
+ "before_runs": true
+}

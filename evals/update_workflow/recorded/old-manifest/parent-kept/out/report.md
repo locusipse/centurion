@@ -117,7 +117,9 @@ Rehearsal passed, eval passed.
 
 ## Permissions
 
-None new or wider.
+```json
+{"total": {"children": ["add-one@1"]}}
+```
 
 ## Next
 

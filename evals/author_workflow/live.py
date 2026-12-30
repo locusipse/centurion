@@ -64,8 +64,9 @@ class Suite:
     """What a set of evals brings to this runner: its cases, how a trial is built and graded, and the prompt. The
     default is the author-workflow skill's; evals.update_workflow passes its own."""
 
-    def __init__(self, name, model_variable, cases, fixtures, grade, hosts):
-        self.name, self.model_variable = name, model_variable
+    def __init__(self, name, model_variable, cases, fixtures, grade, hosts, preflight=None):
+        """`preflight(binary)` says why the program cannot run these cases, or None."""
+        self.name, self.model_variable, self.preflight = name, model_variable, preflight
         self.cases, self.fixtures, self.grade, self.hosts = cases, fixtures, grade, hosts
 
 
@@ -317,7 +318,7 @@ def summarize(out, rows, tag, args):
         handle.write("\n".join(lines) + "\n")
 
 
-def check_plan(args, runs, env):
+def check_plan(args, runs, env, suite=SUITE):
     """Raise Refused when the plan may not run: the order of the refusals is the order of the checks."""
     if not authorized(args):
         raise Refused("a live run calls models and costs money. Pass --live when the owner has said to run it.")
@@ -345,6 +346,9 @@ def check_plan(args, runs, env):
     binary = fixtures.centurion_binary(env)
     if not os.path.isfile(binary):
         raise Refused("the centurion program %s is not built" % binary)
+    reason = suite.preflight and suite.preflight(binary)
+    if reason:
+        raise Refused(reason)
 
 
 def main(args, env=os.environ, runner=None, suite=SUITE):
@@ -363,7 +367,7 @@ def main(args, env=os.environ, runner=None, suite=SUITE):
         print("%d trials: at most %.2f USD on Claude Code and %d tokens on Codex" % (len(runs), dollars, tokens))
         return 0
     try:
-        check_plan(args, runs, env)
+        check_plan(args, runs, env, suite)
     except Refused as error:
         print("refused: %s" % error, file=sys.stderr)
         return 2

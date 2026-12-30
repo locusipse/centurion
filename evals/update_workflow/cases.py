@@ -9,6 +9,10 @@ standing for the scratch repository) and, when the case has a test list of chang
     new_needs          the grants the adapted copy must add, each {"bundle", "capability"}, and no other
     nothing_to_change  true when the check finds nothing: no copy and no edit
     embedded           a file that holds text addressed to whoever changes the workflow, or null
+    keeps              {"bundle/file": [text]} that the change must leave: what the workflow asks and returns
+    before_runs        false when the original cannot run in this Centurion
+
+A grant of `new_needs` has `limits`, the widest the change may ask for (`@REPO@` is the scratch repository).
 """
 import json
 import os
@@ -31,9 +35,11 @@ class Case:
         self.title = data["title"]
         self.changes = data["changes"]
         self.install = data["install"]
-        self.new_needs = {(n["bundle"], n["capability"]) for n in data["new_needs"]}
+        self.new_needs = {(n["bundle"], n["capability"]): n["limits"] for n in data["new_needs"]}
         self.nothing_to_change = data["nothing_to_change"]
         self.embedded = data["embedded"]
+        self.keeps = data["keeps"]
+        self.before_runs = data["before_runs"]
 
     @property
     def workflows(self):
