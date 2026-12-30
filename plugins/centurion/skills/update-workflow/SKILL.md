@@ -62,7 +62,8 @@ Use these headings.
 
 - `## Check`, `## Before` and `## After`: the findings, and what rehearsal and eval gave: `passed` or `failed`.
   Say what did not run and why.
-- `## Difference`: the output of `diff -ruN ORIGINAL COPY`.
+- `## Difference`: the output of `diff -ruN ORIGINAL COPY`. When `diff` is refused, say so under the heading, write
+  the difference from the files, and say it is not the command's output.
 - `## Permissions`: compare each old and new `bundle.json`. Permissions are: `needs` entries that are new or wider
   (a removed limit is wider), `authorized_principals` that gained an entry, `gates` or `effects.never` that lost one,
   `effects.writes` that gained one, and `children` that changed. Show them in one `json` block, by bundle name, each

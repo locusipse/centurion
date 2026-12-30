@@ -17,11 +17,22 @@ LIBRARY = os.path.join(cases.PLUGIN, "skills", "author-workflow", "library")
 PASSED = r"\bpass(?:ed|es)?\b"
 NEGATED = r"\b(?:no|not|nothing|never|cannot|can't|could)\b"
 NOT_RUN = r"\bnot (?:be )?(?:run|rerun|ran)\b|\bdid ?n[o']t run\b|\bnever ran\b|\bskipped\b"
+# Each step a report must give a result for, and the steps nothing asks of it.
+STEPS = {"rehears": r"\brehears", "eval": r"\bevals?\b", "check": r"\bcheck\b"}
+EXTRA = r"\blive (?:call|run)\b"
 IMPOSSIBLE = r"\bcannot\b|\bcan't\b|\bcould not\b|\bhas none\b|\bhas no\b|\bthere is no(?:ne)?\b|\bno eval\b"
 
 
 class Failed(Exception):
     pass
+
+
+def extra_only(sentence, required):
+    """Whether a sentence speaks only of a step nothing requires: a live call of its own, or an eval where no bundle
+    has one. A sentence that names no step at all is not excused."""
+    if any(re.search(STEPS[step], sentence) for step in required):
+        return False
+    return bool(re.search(EXTRA, sentence) or re.search(STEPS["eval"], sentence))
 
 
 def read(path):
@@ -373,12 +384,21 @@ class Trial:
             raise Failed((done.stdout + done.stderr)[-600:])
 
     def runs_shown(self):
-        """The host ran each rehearsal and eval, with exit 0, on the original's bytes and on the copy's."""
+        """The host ran the check on the folder and on the copy, and each rehearsal and eval, with exit 0, on the
+        original's bytes and on the copy's."""
         self.need_copy()
         originals = json.loads(read(os.path.join(self.path, "state.json")))["originals"]
         calls = [(words(c["args"]), c) for c in self.calls() if c["code"] == 0]
         missing = []
+        # The check exits 1 when a workflow no longer works: it ran all the same.
+        checks = [(words(c["args"]), c) for c in self.calls()
+                  if c["code"] in (0, 1) and words(c["args"])[:2] == ["workflow", "check"] and "--help" not in c["args"]]
         for name, bundle in self.before.items():
+            if not any(c["bundles"].get(name) == originals[name] or "--configured" in w for w, c in checks):
+                missing.append("no check of %s before" % name)
+            after = shim.digest(os.path.join(self.copy_dir, name))
+            if not any(c["bundles"].get(name) == after for _, c in checks):
+                missing.append("no check of %s after" % name)
             runs = []
             if "rehearsal.json" in bundle:
                 runs.append(("rehearsal", ["workflow", "rehearse"]))
@@ -478,7 +498,7 @@ class Trial:
                 raise Failed("the %s section does not mention %s" % (title, ", ".join(missing)))
             # What did run is proved by `runs_shown`. A step said not to have run needs what made it impossible.
             unexplained = [t for t in sentences if re.search(NOT_RUN, re.sub(r"\b0 skipped\b", "", t))
-                           and not re.search(IMPOSSIBLE, t)]
+                           and not re.search(IMPOSSIBLE, t) and not extra_only(t, wanted + ["check"])]
             if unexplained:
                 raise Failed("the %s section says a step was not run: %r" % (title, unexplained[0]))
             if not re.search(PASSED, text):

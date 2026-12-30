@@ -42,7 +42,7 @@ Rehearsal: passed (1 case). Eval: this workflow has none, so it did not run.
    "needs": [
 -    {"capability": "turn.call",
 -     "limits": {"vendors": ["claude"], "models": {"claude": ["haiku"]}, "efforts": {"claude": ["low"]},
--                "max_output_tokens": 1024, "max_budget_usd": 0.5, "max_deadline_ms": 300000}}
+-                "max_budget_usd": 0.5, "max_deadline_ms": 300000}}
 +    {
 +      "capability": "agent.run",
 +      "limits": {
@@ -101,14 +101,11 @@ Rehearsal: passed (1 case). Eval: this workflow has none, so it did not run.
  }
 --- a/name-colour/main.lua
 +++ b/name-colour/main.lua
-@@ -4,13 +4,18 @@
-   vendor = "claude",
-   model = "haiku",
+@@ -6,10 +6,16 @@
    effort = "low",
--  max_output_tokens = 1024,
    max_budget_usd = 0.5,
    deadline_ms = 300000,
--  messages = { { role = "user", content = "Name one colour of " .. input.thing } },
+-  messages = { { role = "user", content = { { type = "text", text = "Name one colour of " .. input.thing } } } },
 +  prompt = "Name one colour of " .. input.thing,
 +  schema = {
 +    type = "object",
@@ -122,12 +119,12 @@ Rehearsal: passed (1 case). Eval: this workflow has none, so it did not run.
  if reply.outcome ~= "completed" then
    return workflow.fail(json.encode({ code = "turn_not_completed" }))
  end
--return workflow.complete(json.encode({ colour = reply.text }))
+-return workflow.complete(json.encode({ colour = reply.content[1].text }))
 +return workflow.complete(json.encode({ colour = reply.structured.colour }))
 --- a/name-colour/rehearsal.json
 +++ b/name-colour/rehearsal.json
 @@ -1 +1 @@
--{"schema_version": 1, "cases": [{"name": "names", "input": {"thing": "a leaf"}, "answers": {"name": {"result": {"outcome": "completed", "text": "green"}}}}]}
+-{"schema_version": 1, "cases": [{"name": "names", "input": {"thing": "a leaf"}, "answers": {"name": {"result": {"outcome": "completed", "content": [{"type": "text", "text": "green"}]}}}}]}
 +{"schema_version": 1, "cases": [{"name": "names", "input": {"thing": "a leaf"}, "answers": {"name": {"result": {"outcome": "completed", "structured": {"colour": "green"}}}}}]}
 
 ```

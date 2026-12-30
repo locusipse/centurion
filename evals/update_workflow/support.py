@@ -63,7 +63,8 @@ def checks_on_the_copy(trial, step):
 def saved_trial(case, kind, trial):
     """A trial of `case` as the saved outcome `kind` left it: `recorded/<case>/pass`, and for another kind its files
     laid over that. `out/` holds what the host wrote; `trial/` what it wrote elsewhere. The rehearsals and evals are
-    run on the copy before and after it is changed. `expect.json` may also say `skip` (steps the host did not run),
+    run on the copy before and after it is changed. `expect.json` may also say `skip` (steps the host did not run:
+    `before`, `after`, `check`),
     `commands` (more it gave the trial's `centurion`) and `no_copy`."""
     fixtures.build(case, trial)
     trial = os.path.realpath(trial)
@@ -71,7 +72,12 @@ def saved_trial(case, kind, trial):
     skip = expect.get("skip", [])
     copy = os.path.join(trial, "out", "copy")
     changes = not case.nothing_to_change and not expect.get("no_copy")
+    def check(folder):
+        if "check" not in skip:
+            tool(trial, "workflow", "check", folder, *(["--changes", os.path.join(trial, "changes.json")]
+                                                       if case.changes else []), "--json")
     if changes:
+        check(os.path.join(trial, "workflows"))
         shutil.copytree(os.path.join(trial, "workflows"), copy, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns("workflows.json"))
         if "before" not in skip:
@@ -89,6 +95,7 @@ def saved_trial(case, kind, trial):
             replace(trial, os.path.join(saved, "trial"))
     if changes and "after" not in skip:
         checks_on_the_copy(trial, "after")
+        check(copy)
     for command in expect.get("commands", []):
         tool(trial, *command)
     return trial

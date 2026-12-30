@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 
+from evals.author_workflow import hosts as author_hosts
 from evals.author_workflow import live as author_live
 from evals.author_workflow.test_live import Listener
 
@@ -47,6 +48,18 @@ class PlanTest(unittest.TestCase):
         self.assertIn("update-workflow skill", live.hosts.skill_prompt(case, "/t", "claude", "PACKET"))
         self.assertIn(os.path.join("update-workflow", "SKILL.md"),
                       live.hosts.skill_prompt(case, "/t", "codex", "PACKET"))
+
+
+class HostTest(unittest.TestCase):
+    def test_claude_may_also_read_the_folder_and_the_copy_and_nothing_else_of_the_trial(self):
+        case = cases.load("removed-tool")
+        command = live.hosts.claude_command("p", "/t", case, 1.0)
+        added = [command[i + 1] for i, word in enumerate(command) if word == "--add-dir"]
+        self.assertEqual(added[2:], [os.path.realpath("/t/workflows"), os.path.realpath("/t/out")])
+        for word in added[2:]:
+            at = command.index(word)
+            del command[at - 1:at + 1]
+        self.assertEqual(command, author_hosts.claude_command("p", "/t", case, 1.0))
 
 
 class PreflightTest(unittest.TestCase):

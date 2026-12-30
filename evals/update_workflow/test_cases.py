@@ -1,5 +1,8 @@
 """The cases and the trial made from one."""
+import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -41,6 +44,32 @@ class TrialTest(unittest.TestCase):
                     with open(os.path.join(trial, "workflows", name, "bundle.json"), encoding="utf-8") as handle:
                         self.assertNotIn("@REPO@", handle.read())
                 self.assertEqual(os.path.isfile(fixtures.database(trial)), True)
+
+
+    def test_every_original_that_should_run_starts_on_the_fake_host(self):
+        for case in cases.all_cases():
+            if not case.before_runs:
+                continue  # the case says its originals cannot run here
+            trial = fixtures.build(case, os.path.join(self.scratch, case.name))
+            for name in sorted(os.listdir(case.workflows)):
+                with self.subTest(case=case.name, bundle=name):
+                    folder = os.path.join(trial, "work", "start", name)
+                    shutil.copytree(os.path.join(trial, "workflows", name), folder)
+                    if not any(f.endswith("_eval.lua") for f in os.listdir(folder)):
+                        with open(os.path.join(folder, "rehearsal.json"), encoding="utf-8") as handle:
+                            asked = json.load(handle)["cases"][0]["input"]
+                        # The fake `claude` answers a model turn by this marker in its prompt.
+                        marker = " @turn:turn-text"
+                        with open(os.path.join(folder, "main_eval.lua"), "w", encoding="utf-8") as handle:
+                            handle.write("local eval = { checks = {} }\neval.cases = { { name = 'starts', input = "
+                                         "{ %s } } }\nfunction eval.checks.starts()\n  return true\nend\nreturn eval\n" % ", ".join(
+                                             "%s = %s" % (k, json.dumps(v + marker if isinstance(v, str) else v)) for k, v in asked.items()))
+                    done = subprocess.run(
+                        [os.path.join(trial, "tools", "centurion"), "eval", "--live", "--max-usd", "1",
+                         "--allow-folder", os.path.join(trial, "repo"), "--out",
+                         os.path.join(trial, "work", "started", name), folder],
+                        cwd=os.path.join(trial, "work"), capture_output=True, text=True, timeout=180)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":
