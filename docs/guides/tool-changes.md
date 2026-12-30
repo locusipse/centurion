@@ -140,6 +140,8 @@ the text does not name. The library's text is not read for what it uses: it is j
   serves, an `entry` in the folder, `needs` (or `grants`) as a list of objects
   with a `capability`, `children` as a list of names, and no key twice.
   Anything else is `unread`.
+- A bundle with `activities`, its own steps, is `cannot tell`: their files are
+  not read yet.
 - A file holds at most 1 MiB and the Lua of a bundle 8 MiB, a folder at most
   10,000 entries. Expressions and blocks nest at most 200 levels, so a table in
   a table 199 deep is read; a function inside an expression counts as two. A

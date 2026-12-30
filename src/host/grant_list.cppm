@@ -256,9 +256,11 @@ struct carried {
 /// @param config The list's file.
 /// @param store_file Centurion's store.
 /// @param identity The engine database the store belongs to.
+/// @param engine_database The engine's database file: a bundle installed there with a blank that the question would not
+///        show is refused. Empty, it is not read.
 /// @return The check.
-[[nodiscard]] auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity)
-    -> engine::runtime::start_check;
+[[nodiscard]] auto start_check(std::filesystem::path config, std::filesystem::path store_file, std::string identity,
+                               std::filesystem::path engine_database = {}) -> engine::runtime::start_check;
 
 /// The workflows some folders hold, as an install of them would be told to a start.
 struct read_folders {

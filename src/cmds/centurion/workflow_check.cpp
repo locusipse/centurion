@@ -196,7 +196,7 @@ public:
     if (listed != nullptr && !listed->ready()) {
       return refusal("bundle install", listed->problems_.back(), where);
     }
-    if (auto const unfilled = folders::unfilled_problem(directory)) {
+    if (auto const unfilled = folders::install_problem(directory)) {
       return refusal("bundle install", *unfilled, where);
     }
     return ask(

@@ -287,7 +287,7 @@ auto install(engine::store::bundle_repository& bundles, workflow const& found, s
              engine::store::timestamp installed_at, std::span<engine::runtime::lua_module const> host_modules)
     -> std::expected<installed, std::string> {
   auto const failed = [&](std::string_view why) { return std::unexpected(std::format("{}: {}", found.name_, why)); };
-  if (auto const unfilled = unfilled_problem(found.directory_)) {
+  if (auto const unfilled = install_problem(found.directory_)) {
     return failed(*unfilled);
   }
   auto manifest = engine::runtime::read_bundle(found.directory_, convert_command);
@@ -361,7 +361,242 @@ auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {
   return fields;
 }
 
-auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::string> {
+namespace {
+
+// The places of a grant's limits where a blank may stand: those whose value the approval question shows, each program and
+// folder by itself (`grant_list` reads them so). Everywhere else it is refused, in a capability or a field added later too,
+// so that no start gives what a person was not shown. `[]` is any item; `[0]` is the first, the program of a command.
+constexpr auto shown_places = std::to_array<std::pair<std::string_view, std::string_view>>({
+    {"process.exec", "worktree"},
+    {"process.exec", "worktree.repository"},
+    {"process.exec", "programs"},
+    {"process.exec", "programs[]"},
+    {"agent.run", "repository"},
+    {"agent.run", "read_dirs[]"},
+    {"agent.run", "commands.claude.prefixes[][0]"},
+    {"workspace.read", "repository"},
+    {"workspace.changes", "repository"},
+    {"workspace.take", "repository"},
+    {"store.document", "repository"},
+    {"git.publish", "repository"},
+    {"git.publish", "git"},
+    {"git.publish", "gh"},
+});
+
+// The one place a whole list is taken: each of its programs is shown.
+constexpr auto listed_place = std::pair<std::string_view, std::string_view>{"process.exec", "programs"};
+
+// Where a value stands, twice: as a refusal writes it, and as `shown_places` does.
+struct place {
+  std::string written_;
+  std::string shape_;
+};
+
+auto blank_at(engine::json::value element, engine::json::value required, std::string_view capability, place const& at)
+    -> std::optional<std::string> {
+  if (auto const members = element.get_object()) {
+    if (auto const named = element.at_key("from_input")) {
+      auto const field = named->get<std::string_view>().value_or("");
+      auto const list =
+          required.at_key(field).and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("") ==
+          "array";
+      auto const here = std::pair{capability, std::string_view{at.shape_}};
+      // A list among the programs: the author wants some fixed and some given, which one list from the caller is.
+      if (list && here == std::pair{listed_place.first, std::string_view{"programs[]"}}) {
+        return std::format("{}: the list {} can't be an item of an array. Take the whole programs from the start's input, "
+                           R"({{"from_input":"{}"}}, and let the caller put the fixed programs in that list)",
+                           at.written_, field, field);
+      }
+      if (list && here != listed_place) {
+        return std::format("{}: from_input takes the list {}, which is not taken here: Centurion takes a list from the "
+                           "start's input only as the programs of process.exec, which the approval question shows one by one",
+                           at.written_, field);
+      }
+      if (!list && !std::ranges::contains(shown_places, here)) {
+        return std::format("{}: from_input takes {}, which is not taken here: the approval question does not show this "
+                           "value, and a blank stands only for a program or a folder that it names",
+                           at.written_, field);
+      }
+      return std::nullopt;
+    }
+    for (auto const [key, value] : *members) {
+      // A name with the marks of a path in it is no place that is shown.
+      auto const mark = key.find_first_of(".[") == std::string_view::npos ? "" : "?";
+      auto const next = place{.written_ = std::format("{}.{}", at.written_, key),
+                              .shape_   = std::format("{}{}{}{}", at.shape_, at.shape_.empty() ? "" : ".", key, mark)};
+      if (auto broken = blank_at(value, required, capability, next)) {
+        return broken;
+      }
+    }
+  } else if (auto const list = element.get_array()) {
+    auto index = std::size_t{0};
+    for (auto const item : *list) {
+      // Which item it is matters in a command, whose first word is its program.
+      auto const word = at.shape_.ends_with("prefixes[]");
+      auto const next = place{.written_ = std::format("{}[{}]", at.written_, index),
+                              .shape_   = at.shape_ + (word ? std::format("[{}]", index) : std::string{"[]"})};
+      ++index;
+      if (auto broken = blank_at(item, required, capability, next)) {
+        return broken;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// A program or folder that a grant names: where it stands, what is done with it there, and what gives it.
+struct named_place {
+  std::string written_;
+  std::string use_;
+  std::string source_;
+  std::string field_; // the input's field, for a blank
+  bool        program_{};
+  bool        writes_{};
+};
+
+void collect_places(engine::json::value element, std::string_view capability, place const& at, std::vector<named_place>& out) {
+  auto const members = element.get_object();
+  auto const given   = members && element.at_key("from_input").has_value();
+  auto const text    = element.get<std::string_view>();
+  if ((given || text) && std::ranges::contains(shown_places, std::pair{capability, std::string_view{at.shape_}})) {
+    auto one     = named_place{};
+    one.written_ = at.written_;
+    if (given) {
+      one.field_ =
+          element.at_key("from_input").and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
+      one.source_ = "input " + one.field_;
+    } else {
+      one.source_ = std::format("written {}", text.value_or(""));
+    }
+    auto const exec = capability == "process.exec";
+    auto const word = at.shape_.starts_with("commands.");
+    auto const tool = capability == "git.publish" && (at.shape_ == "git" || at.shape_ == "gh");
+    one.program_    = word || tool || (exec && at.shape_.starts_with("programs"));
+    if (one.program_) {
+      // All of a grant's programs are run alike; each beginning of an agent's command allows its own.
+      one.use_ = exec ? std::string{capability} : at.written_;
+    } else {
+      one.use_    = exec ? std::string{capability} : std::format("{} {}", capability, at.shape_);
+      one.writes_ = exec || one.use_ == "agent.run repository" || one.use_ == "workspace.take repository" ||
+                    one.use_ == "git.publish repository";
+    }
+    out.push_back(std::move(one));
+    return;
+  }
+  if (members) {
+    for (auto const [key, value] : *members) {
+      collect_places(value, capability,
+                     {.written_ = std::format("{}.{}", at.written_, key),
+                      .shape_   = std::format("{}{}{}", at.shape_, at.shape_.empty() ? "" : ".", key)},
+                     out);
+    }
+  } else if (auto const list = element.get_array()) {
+    auto index = std::size_t{0};
+    for (auto const item : *list) {
+      auto const word = at.shape_.ends_with("prefixes[]");
+      auto const next = place{.written_ = std::format("{}[{}]", at.written_, index),
+                              .shape_   = at.shape_ + (word ? std::format("[{}]", index) : std::string{"[]"})};
+      ++index;
+      collect_places(item, capability, next, out);
+    }
+  }
+}
+
+// An approval holds for a file or folder wherever the workflow names it. A blank is refused where a start's input could
+// so use in one place what was approved for another: a program beside any other program, and a folder that is written in
+// beside a folder named for something else.
+auto swapped(std::span<named_place const> places) -> std::optional<std::string> {
+  for (auto const& blank : places) {
+    if (blank.field_.empty()) {
+      continue;
+    }
+    for (auto const& other : places) {
+      if (other.program_ != blank.program_) {
+        continue;
+      }
+      if (blank.program_ && other.use_ != blank.use_) {
+        return std::format("{}: from_input takes {}, and {} names a program too. A yes to a program holds for it wherever "
+                           "the workflow names it, so a start's input could use it unasked as the other place does. Write "
+                           "the program in the manifest here, or make two workflows",
+                           blank.written_, blank.field_, other.written_);
+      }
+      auto const also = [&](named_place const& each) {
+        return !each.program_ && each.source_ == other.source_ && each.use_ == blank.use_;
+      };
+      if (!blank.program_ && blank.writes_ && other.source_ != blank.source_ && std::ranges::none_of(places, also)) {
+        return std::format("{}: from_input takes {}, a folder that is written in, and {} names a folder for another use. "
+                           "A yes to a folder holds for it wherever the workflow names it, so a start's input could write "
+                           "where something else was approved. Write this folder in the manifest, give both places the "
+                           "same input, or make two workflows",
+                           blank.written_, blank.field_, other.written_);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+auto swapped_blank(std::span<std::pair<std::string_view, std::string_view> const> grants) -> std::optional<std::string> {
+  auto places = std::vector<named_place>{};
+  for (auto const& [capability, limits_json] : grants) {
+    auto const path = std::format("{} limits", capability);
+    if (auto const limits = engine::json::document::parse(limits_json)) {
+      collect_places(limits->root(), capability, {.written_ = path, .shape_ = ""}, places);
+    }
+  }
+  return swapped(places);
+}
+
+auto unshown_blank(std::string_view capability, std::string_view limits_json, std::string_view input_contract_json)
+    -> std::optional<std::string> {
+  auto const limits   = engine::json::document::parse(limits_json);
+  auto const contract = engine::json::document::parse(input_contract_json);
+  if (!limits) {
+    return std::nullopt;
+  }
+  auto const none     = engine::json::document::parse("{}");
+  auto       required = none->root();
+  if (contract) {
+    if (auto const declared = contract->root().at_key("required")) {
+      required = *declared;
+    }
+  }
+  return blank_at(limits->root(), required, capability, {.written_ = "limits", .shape_ = ""});
+}
+
+namespace {
+
+auto unshown_blanks(std::string_view manifest) -> std::optional<std::string> {
+  auto const document = engine::json::document::parse(manifest);
+  if (!document) {
+    return std::nullopt;
+  }
+  auto const root     = document->root();
+  auto const required = root.at_key("input_contract").and_then([](engine::json::value v) { return v.at_key("required"); });
+  auto const needs    = root.at_key("needs").and_then([](engine::json::value v) { return v.get_array(); });
+  if (!required || !needs) {
+    return std::nullopt;
+  }
+  auto index  = std::size_t{0};
+  auto places = std::vector<named_place>{};
+  for (auto const need : *needs) {
+    auto const path = std::format("needs[{}].", index++);
+    auto const name =
+        need.at_key("capability").and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
+    if (auto const limits = need.at_key("limits")) {
+      if (auto broken = blank_at(*limits, *required, name, {.written_ = path + "limits", .shape_ = ""})) {
+        return broken;
+      }
+      collect_places(*limits, name, {.written_ = path + "limits", .shape_ = ""}, places);
+    }
+  }
+  return swapped(places);
+}
+
+} // namespace
+
+auto install_problem(std::filesystem::path const& path) -> std::optional<std::string> {
   auto status      = std::error_code{};
   auto directories = std::vector<fs::path>{};
   if (fs::exists(path / manifest_file, status)) {
@@ -378,6 +613,8 @@ auto unfilled_problem(std::filesystem::path const& path) -> std::optional<std::s
     if (auto const text = read_text(file)) {
       if (auto const fields = unfilled_fields(*text); !fields.empty()) {
         lines += std::format("{}{}", lines.empty() ? "" : "\n", todo_line(file, fields));
+      } else if (auto const blank = unshown_blanks(*text)) {
+        lines += std::format("{}{}: {}", lines.empty() ? "" : "\n", file.string(), *blank);
       }
     }
   }

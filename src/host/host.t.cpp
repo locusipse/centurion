@@ -3,6 +3,16 @@
 // that calls it completes with its result.
 #include <catch2/catch_test_macros.hpp>
 
+import centurion.host.workflow_folders;
+import centurion.host.grant_list;
+import centurion.capabilities.workspace_read;
+import centurion.capabilities.workspace_changes;
+import centurion.capabilities.turn_contract;
+import centurion.capabilities.store_read_capability;
+import centurion.capabilities.store_capability;
+import centurion.capabilities.spec_annotations;
+import centurion.capabilities.git_publish;
+import centurion.capabilities.agent_contract;
 import std;
 import centurion.engine.activity;
 import centurion.engine.async;
@@ -59,6 +69,26 @@ auto add_echo(engine::extension::registry& registry, engine::async::executor& on
   REQUIRE(registry.register_extension(descriptor, [] { return std::make_unique<echo_handler>(); }, on).has_value());
   REQUIRE(registry.authorize(descriptor.qualified_name(), {}).has_value());
   REQUIRE(descriptor.qualified_name() == echo_activity);
+}
+
+auto call_into(engine::capability::capability& capability, engine::capability::capability_context context,
+               engine::json::value input, std::optional<engine::capability::call_outcome>& outcome) -> engine::async::task<void> {
+  outcome.emplace(co_await capability.call(std::move(context), input, input));
+}
+
+// The failure code of a call of @p capability made by a bundle's own step, with an empty input.
+auto called_from_step(engine::capability::capability& capability) -> std::string {
+  auto const empty = engine::json::document::parse("{}");
+  REQUIRE(empty.has_value());
+  auto context           = engine::capability::capability_context{};
+  context.activity_type_ = "bundle_step@1";
+  auto outcome           = std::optional<engine::capability::call_outcome>{};
+  auto executor          = engine::async::thread_executor{};
+  auto scope             = engine::async::task_scope{executor};
+  REQUIRE(scope.spawn(call_into(capability, std::move(context), empty->root(), outcome)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(outcome.has_value());
+  return outcome->has_value() ? std::string{} : outcome->error().code_;
 }
 
 } // namespace
@@ -242,4 +272,206 @@ TEST_CASE("the regular Centurion runtime checks agent.run's limits against their
   // The repository is checked on disk: it must exist as a non-bare work tree at its own real path.
   CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "2", (base / "missing").string()))).has_value());
   std::filesystem::remove_all(base);
+}
+
+// A loop of model calls, or a publication, inside one step would show as one step of the run.
+TEST_CASE("a bundle's own step may not call a model or publish", "[host][bundle_step]") {
+  auto executor = engine::async::thread_executor{};
+  auto made     = centurion::host::make_extensions(executor);
+  REQUIRE(made.has_value());
+  auto const database = std::filesystem::temp_directory_path() / "centurion-host-unused.db";
+  auto       live     = centurion::host::runtime_options(database, *made);
+  auto       replayed = centurion::host::replay_runtime_options(database, *made, nullptr);
+  for (auto const* options : {&live, &replayed}) {
+    auto seen = 0;
+    for (auto const& each : options->capabilities_) {
+      auto const& name = each->descriptor().name_;
+      if (name != "agent.run" && name != "turn.call" && name != "git.publish") {
+        continue;
+      }
+      ++seen;
+      INFO(name);
+      CHECK(called_from_step(*each) == "not_in_bundle_step");
+    }
+    CHECK(seen == 3);
+  }
+}
+
+// A blank is taken only where the approval question shows what a start gives, in every field of every capability there
+// is. A new capability or a new field of a grant is refused until it is named here and in the rule.
+TEST_CASE("a blank stands only for a program or a folder that the approval shows", "[host][blanks]") {
+  namespace capabilities = centurion::capabilities;
+  auto const schemas     = std::map<std::string, std::string, std::less<>>{
+      {"agent.run", std::string{capabilities::agent_contract::capability_limits_schema_json()}},
+      {"git.publish", std::string{capabilities::git_publish::limits_schema_json()}},
+      {"spec.review", std::string{capabilities::spec_annotations::limits_schema_json()}},
+      {"store.document", std::string{capabilities::spec_annotations::limits_schema_json()}},
+      {"store.put", std::string{capabilities::store_capability::limits_schema_json()}},
+      {"store.read", std::string{capabilities::store_read_capability::limits_schema_json()}},
+      {"turn.call", std::string{capabilities::turn_contract::limits_schema_json()}},
+      {"workspace.changes", std::string{capabilities::workspace_changes::limits_schema_json()}},
+      {"workspace.read", std::string{capabilities::workspace_read::limits_schema_json()}},
+      {"workspace.take", std::string{capabilities::workspace_changes::limits_schema_json()}},
+      // These two have no schema as JSON: their members, as their grants read them.
+      {"process.exec", R"({"properties":{"worktree":{"properties":{"root_run":{},"repository":{}}},"programs":{"items":{}},)"
+                       R"("env":{"properties":{"allow":{"items":{}},"pass":{"items":{}},"secret":{"items":{}}}},)"
+                       R"("max_deadline_ms":{},"max_output_bytes":{}}})"},
+      {"clock", R"({"properties":{}})"},
+  };
+
+  auto executor = centurion::engine::async::thread_executor{};
+  auto made     = centurion::host::make_extensions(executor);
+  REQUIRE(made.has_value());
+  auto const options =
+      centurion::host::runtime_options(std::filesystem::temp_directory_path() / "centurion-host-unused.db", *made);
+  for (auto const& each : options.capabilities_) {
+    INFO(each->descriptor().name_);
+    CHECK(schemas.contains(each->descriptor().name_));
+  }
+
+  // Every place of a schema, as the limits that hold a blank there and nothing else.
+  auto found = std::set<std::string>{};
+  for (auto const& [capability, schema] : schemas) {
+    auto const document = centurion::engine::json::document::parse(schema);
+    REQUIRE(document.has_value());
+    auto const walk = [&](this auto const& self, centurion::engine::json::value node, std::string const& open,
+                          std::string const& close, std::string const& path) -> void {
+      if (auto const any = node.at_key("anyOf").and_then([](centurion::engine::json::value v) { return v.get_array(); })) {
+        for (auto const each : *any) {
+          self(each, open, close, path);
+        }
+        return;
+      }
+      if (!path.empty()) {
+        for (std::string_view const type : {"string", "array"}) {
+          auto const refused = centurion::host::workflow_folders::unshown_blank(
+              capability, open + R"({"from_input":"given"})" + close, std::format(R"({{"required":{{"given":"{}"}}}})", type));
+          if (!refused) {
+            found.insert(std::format("{} {} {}", capability, path, type));
+          }
+        }
+      }
+      auto members = 0;
+      if (auto const list = node.at_key("properties").and_then([](centurion::engine::json::value v) { return v.get_object(); })) {
+        for (auto const [key, value] : *list) {
+          ++members;
+          self(value, std::format(R"({}{{"{}":)", open, key), "}" + close,
+               path.empty() ? std::string{key} : std::format("{}.{}", path, key));
+        }
+      }
+      if (auto const items = node.at_key("items")) {
+        // The first and the second item: in a command they are not the same.
+        self(*items, open + "[", "]" + close, path + "[0]");
+        self(*items, open + R"([0,)", "]" + close, path + "[1]");
+      } else if (members == 0 && node.at_key("type")
+                                         .and_then([](centurion::engine::json::value v) { return v.get<std::string_view>(); })
+                                         .value_or("") == "object") {
+        // An object whose members the schema does not name.
+        self(centurion::engine::json::document::parse("{}")->root(), open + R"({"any":)", "}" + close, path + ".any");
+      }
+    };
+    walk(document->root(), "", "", "");
+  }
+
+  auto const shown = std::set<std::string>{
+      "agent.run commands.claude.prefixes[0][0] string",
+      "agent.run commands.claude.prefixes[1][0] string",
+      "agent.run read_dirs[0] string",
+      "agent.run read_dirs[1] string",
+      "agent.run repository string",
+      "git.publish gh string",
+      "git.publish git string",
+      "git.publish repository string",
+      "process.exec programs array",
+      "process.exec programs string",
+      "process.exec programs[0] string",
+      "process.exec programs[1] string",
+      "process.exec worktree string",
+      "process.exec worktree.repository string",
+      "store.document repository string",
+      "workspace.changes repository string",
+      "workspace.read repository string",
+      "workspace.take repository string",
+  };
+  CHECK(found == shown);
+
+  // Each of those places shows its value in the question. A place added to the list needs its case here.
+  auto const root = std::filesystem::temp_directory_path() /
+                    std::format("centurion-shown-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(root / "other" / ".git");
+  auto const other = std::filesystem::canonical(root / "other").string();
+  struct shown_case {
+    std::string place_;
+    std::string capability_;
+    std::string limits_; // `@` stands where the value goes
+    bool        program_;
+  };
+  auto const exec = [&](std::string const& worktree, std::string const& programs) {
+    return std::format(R"({{"worktree":{},"programs":[{}],"max_deadline_ms":1000,"max_output_bytes":1024}})", worktree, programs);
+  };
+  auto const agent = [&](std::string const& repository, std::string const& more) {
+    return std::format(R"({{"repository":{},"vendors":["claude"],"models":{{"claude":["haiku"]}},)"
+                       R"("efforts":{{"claude":["low"]}},"tools":["Read"],"max_budget_usd":0.5,"max_deadline_ms":20000{}}})",
+                       repository, more);
+  };
+  auto const publish = [&](std::string const& repository, std::string const& git, std::string const& gh) {
+    return std::format(R"({{"repository":{},"remote_url":"https://github.com/me/one.git","github":{{"owner":"me","name":"one"}},)"
+                       R"("base":"main","branch_prefix":"bot/","draft":true,"git":{},"gh":{},"max_title_bytes":100,)"
+                       R"("max_body_bytes":1000}})",
+                       repository, git, gh);
+  };
+  auto const dir    = std::format(R"("{}")", other);
+  auto const beside = std::filesystem::path{other}.parent_path() / "beside";
+  std::filesystem::create_directories(beside);
+  auto const bin   = std::string{R"("/bin/ls")"};
+  auto const only  = std::string{R"({"repository":@})"};
+  auto const cases = std::vector<shown_case>{
+      {"process.exec worktree", "process.exec", exec("@", bin), false},
+      {"process.exec worktree.repository", "process.exec", exec(R"({"root_run":"fresh","repository":@})", bin), false},
+      {"process.exec programs", "process.exec", exec(dir, "@"), true},
+      {"process.exec programs[0]", "process.exec", exec(dir, R"(@,"/bin/ls")"), true},
+      {"process.exec programs[1]", "process.exec", exec(dir, R"("/bin/ls",@)"), true},
+      {"agent.run repository", "agent.run", agent("@", ""), false},
+      {"agent.run read_dirs[0]", "agent.run", agent(dir, R"(,"read_dirs":[@])"), false},
+      {"agent.run read_dirs[1]", "agent.run", agent(dir, std::format(R"(,"read_dirs":["{}",@])", beside.string())), false},
+      {"agent.run commands.claude.prefixes[0][0]", "agent.run",
+       agent(dir, R"(,"commands":{"claude":{"prefixes":[[@,"status"]],"max_command_ms":1000}})"), true},
+      {"agent.run commands.claude.prefixes[1][0]", "agent.run",
+       agent(dir, R"(,"commands":{"claude":{"prefixes":[["ls"],[@,"status"]],"max_command_ms":1000}})"), true},
+      {"workspace.read repository", "workspace.read", only, false},
+      {"workspace.changes repository", "workspace.changes", only, false},
+      {"workspace.take repository", "workspace.take", only, false},
+      {"store.document repository", "store.document", only, false},
+      {"git.publish repository", "git.publish", publish("@", bin, bin), false},
+      {"git.publish git", "git.publish", publish(dir, "@", bin), true},
+      {"git.publish gh", "git.publish", publish(dir, bin, "@"), true},
+  };
+  auto named = std::set<std::string>{};
+  for (auto const& each : cases) {
+    named.insert(each.place_);
+    INFO(each.place_);
+    auto const own   = root / std::format("value-{}", named.size());
+    auto const value = std::filesystem::path{other}.parent_path() / own.filename();
+    if (each.program_) {
+      std::ofstream{value} << "#!/bin/sh\n";
+      std::filesystem::permissions(value, std::filesystem::perms::owner_all);
+    } else {
+      std::filesystem::create_directories(value / ".git");
+    }
+    auto limits = each.limits_;
+    limits.replace(limits.find('@'), 1, std::format(R"("{}")", value.string()));
+    auto const grants = std::vector{centurion::engine::store::capability_grant{each.capability_, limits}};
+    auto const items  = centurion::host::grant_list::asks(grants);
+    INFO((items ? std::string{} : items.error()));
+    REQUIRE(items.has_value());
+    auto const question = centurion::host::grant_list::question(
+        {.name_ = "flow", .version_ = 1, .digest_ = std::string(64, 'a'), .children_ = {}}, *items, grants, root / "config.toml");
+    CHECK(question.contains(value.string()));
+  }
+  auto listed = std::set<std::string>{};
+  for (auto const& each : shown) {
+    listed.insert(each.substr(0, each.rfind(' ')));
+  }
+  CHECK(named == listed);
+  std::filesystem::remove_all(root);
 }
