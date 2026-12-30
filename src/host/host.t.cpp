@@ -420,7 +420,9 @@ TEST_CASE("a blank stands only for a program or a folder that the approval shows
                        R"("max_body_bytes":1000}})",
                        repository, git, gh);
   };
-  auto const dir   = std::format(R"("{}")", other);
+  auto const dir    = std::format(R"("{}")", other);
+  auto const beside = std::filesystem::path{other}.parent_path() / "beside";
+  std::filesystem::create_directories(beside);
   auto const bin   = std::string{R"("/bin/ls")"};
   auto const only  = std::string{R"({"repository":@})"};
   auto const cases = std::vector<shown_case>{
@@ -431,7 +433,7 @@ TEST_CASE("a blank stands only for a program or a folder that the approval shows
       {"process.exec programs[1]", "process.exec", exec(dir, R"("/bin/ls",@)"), true},
       {"agent.run repository", "agent.run", agent("@", ""), false},
       {"agent.run read_dirs[0]", "agent.run", agent(dir, R"(,"read_dirs":[@])"), false},
-      {"agent.run read_dirs[1]", "agent.run", agent(dir, std::format(R"(,"read_dirs":[{},@])", dir)), false},
+      {"agent.run read_dirs[1]", "agent.run", agent(dir, std::format(R"(,"read_dirs":["{}",@])", beside.string())), false},
       {"agent.run commands.claude.prefixes[0][0]", "agent.run",
        agent(dir, R"(,"commands":{"claude":{"prefixes":[[@,"status"]],"max_command_ms":1000}})"), true},
       {"agent.run commands.claude.prefixes[1][0]", "agent.run",

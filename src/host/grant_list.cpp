@@ -689,11 +689,19 @@ auto stored_blank(fs::path const& engine_database, std::string_view name, std::u
   if (!*bundle) {
     return std::nullopt;
   }
+  auto const refusal = [&](std::string_view why) {
+    return std::format("grant list: {}@{} is not started: {}. Install a version without it", name, version, why);
+  };
+  auto grants = std::vector<std::pair<std::string_view, std::string_view>>{};
   for (auto const& grant : (**bundle).identity_.grants_) {
     if (auto const refused =
             workflow_folders::unshown_blank(grant.capability_, grant.limits_json_, (**bundle).identity_.input_contract_json_)) {
-      return std::format("grant list: {}@{} is not started: {}. Install a version without it", name, version, *refused);
+      return refusal(*refused);
     }
+    grants.emplace_back(grant.capability_, grant.limits_json_);
+  }
+  if (auto const refused = workflow_folders::swapped_blank(grants)) {
+    return refusal(*refused);
   }
   return std::nullopt;
 }

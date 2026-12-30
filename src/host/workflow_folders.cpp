@@ -438,7 +438,110 @@ auto blank_at(engine::json::value element, engine::json::value required, std::st
   return std::nullopt;
 }
 
+// A program or folder that a grant names: where it stands, what is done with it there, and what gives it.
+struct named_place {
+  std::string written_;
+  std::string use_;
+  std::string source_;
+  std::string field_; // the input's field, for a blank
+  bool        program_{};
+  bool        writes_{};
+};
+
+void collect_places(engine::json::value element, std::string_view capability, place const& at, std::vector<named_place>& out) {
+  auto const members = element.get_object();
+  auto const given   = members && element.at_key("from_input").has_value();
+  auto const text    = element.get<std::string_view>();
+  if ((given || text) && std::ranges::contains(shown_places, std::pair{capability, std::string_view{at.shape_}})) {
+    auto one     = named_place{};
+    one.written_ = at.written_;
+    if (given) {
+      one.field_ =
+          element.at_key("from_input").and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("");
+      one.source_ = "input " + one.field_;
+    } else {
+      one.source_ = std::format("written {}", text.value_or(""));
+    }
+    auto const exec = capability == "process.exec";
+    auto const word = at.shape_.starts_with("commands.");
+    auto const tool = capability == "git.publish" && (at.shape_ == "git" || at.shape_ == "gh");
+    one.program_    = word || tool || (exec && at.shape_.starts_with("programs"));
+    if (one.program_) {
+      // All of a grant's programs are run alike; each beginning of an agent's command allows its own.
+      one.use_ = exec ? std::string{capability} : at.written_;
+    } else {
+      one.use_    = exec ? std::string{capability} : std::format("{} {}", capability, at.shape_);
+      one.writes_ = exec || one.use_ == "agent.run repository" || one.use_ == "workspace.take repository" ||
+                    one.use_ == "git.publish repository";
+    }
+    out.push_back(std::move(one));
+    return;
+  }
+  if (members) {
+    for (auto const [key, value] : *members) {
+      collect_places(value, capability,
+                     {.written_ = std::format("{}.{}", at.written_, key),
+                      .shape_   = std::format("{}{}{}", at.shape_, at.shape_.empty() ? "" : ".", key)},
+                     out);
+    }
+  } else if (auto const list = element.get_array()) {
+    auto index = std::size_t{0};
+    for (auto const item : *list) {
+      auto const word = at.shape_.ends_with("prefixes[]");
+      auto const next = place{.written_ = std::format("{}[{}]", at.written_, index),
+                              .shape_   = at.shape_ + (word ? std::format("[{}]", index) : std::string{"[]"})};
+      ++index;
+      collect_places(item, capability, next, out);
+    }
+  }
+}
+
+// An approval holds for a file or folder wherever the workflow names it. A blank is refused where a start's input could
+// so use in one place what was approved for another: a program beside any other program, and a folder that is written in
+// beside a folder named for something else.
+auto swapped(std::span<named_place const> places) -> std::optional<std::string> {
+  for (auto const& blank : places) {
+    if (blank.field_.empty()) {
+      continue;
+    }
+    for (auto const& other : places) {
+      if (other.program_ != blank.program_) {
+        continue;
+      }
+      if (blank.program_ && other.use_ != blank.use_) {
+        return std::format("{}: from_input takes {}, and {} names a program too. A yes to a program holds for it wherever "
+                           "the workflow names it, so a start's input could use it unasked as the other place does. Write "
+                           "the program in the manifest here, or make two workflows",
+                           blank.written_, blank.field_, other.written_);
+      }
+      auto const also = [&](named_place const& each) {
+        return !each.program_ && each.source_ == other.source_ && each.use_ == blank.use_;
+      };
+      if (!blank.program_ && blank.writes_ && other.source_ != blank.source_ && std::ranges::none_of(places, also)) {
+        return std::format("{}: from_input takes {}, a folder that is written in, and {} names a folder for another use. "
+                           "A yes to a folder holds for it wherever the workflow names it, so a start's input could write "
+                           "where something else was approved. Write this folder in the manifest, give both places the "
+                           "same input, or make two workflows",
+                           blank.written_, blank.field_, other.written_);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+auto swapped_blank(std::span<std::pair<std::string_view, std::string_view> const> grants) -> std::optional<std::string> {
+  auto places = std::vector<named_place>{};
+  auto index  = std::size_t{0};
+  for (auto const& [capability, limits_json] : grants) {
+    auto const path = std::format("needs[{}].limits", index++);
+    if (auto const limits = engine::json::document::parse(limits_json)) {
+      collect_places(limits->root(), capability, {.written_ = path, .shape_ = ""}, places);
+    }
+  }
+  return swapped(places);
+}
 
 auto unshown_blank(std::string_view capability, std::string_view limits_json, std::string_view input_contract_json)
     -> std::optional<std::string> {
@@ -470,7 +573,8 @@ auto unshown_blanks(std::string_view manifest) -> std::optional<std::string> {
   if (!required || !needs) {
     return std::nullopt;
   }
-  auto index = std::size_t{0};
+  auto index  = std::size_t{0};
+  auto places = std::vector<named_place>{};
   for (auto const need : *needs) {
     auto const path = std::format("needs[{}].", index++);
     auto const name =
@@ -479,9 +583,10 @@ auto unshown_blanks(std::string_view manifest) -> std::optional<std::string> {
       if (auto broken = blank_at(*limits, *required, name, {.written_ = path + "limits", .shape_ = ""})) {
         return broken;
       }
+      collect_places(*limits, name, {.written_ = path + "limits", .shape_ = ""}, places);
     }
   }
-  return std::nullopt;
+  return swapped(places);
 }
 
 } // namespace

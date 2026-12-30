@@ -715,8 +715,8 @@ TEST_CASE("a blank for a folder to write in beside another use of a folder is re
         R"({"w":"@B@"})", R"({"w":"@A@"})", "needs[1].limits.repository", "needs[0].limits.repository");
   }
   SECTION("a folder an agent also reads") {
-    swap_refused("[" + agent_need(blank("w"), R"(,"read_dirs":["@A@"])") + "]", one, R"({"w":"@B@"})", R"({"w":"@A@"})",
-                 "needs[0].limits.repository", "needs[0].limits.read_dirs[0]");
+    swap_refused("[" + agent_need(blank("w"), R"(,"read_dirs":[{"from_input":"r"}])") + "]", two, R"({"r":"@A@","w":"@B@"})",
+                 R"({"r":"@B@","w":"@A@"})", "needs[0].limits.repository", "needs[0].limits.read_dirs[0]");
   }
   SECTION("two folders that are written") {
     swap_refused("[" + exec_need(blank("w"), R"(["/bin/ls"])") + "," + agent_need(blank("r"), "") + "]", two,

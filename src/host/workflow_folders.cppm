@@ -74,6 +74,15 @@ export [[nodiscard]] auto unfilled_fields(std::string_view manifest) -> std::vec
 export [[nodiscard]] auto unshown_blank(std::string_view capability, std::string_view limits_json,
                                         std::string_view input_contract_json) -> std::optional<std::string>;
 
+/// Why the blanks of a workflow's grants are refused together: a start's input could use in one place a program or a
+/// folder that was approved for another, since an approval holds for it wherever the workflow names it. A blank for a
+/// program stands only where no other place names a program; a blank for a folder that is written in, only where no other
+/// input or written folder is named for another use.
+/// @param grants Each grant's capability and limits, blanks unfilled, in the manifest's order.
+/// @return The two places and what to do, or nothing.
+export [[nodiscard]] auto swapped_blank(std::span<std::pair<std::string_view, std::string_view> const> grants)
+    -> std::optional<std::string>;
+
 /// Why an install of the bundle at @p path, or of the bundles in it, is refused here: a manifest that still holds the
 /// converter's placeholders, or one in which a start's input fills what the approval question does not show.
 /// @param path A bundle's folder, or a folder of them.
