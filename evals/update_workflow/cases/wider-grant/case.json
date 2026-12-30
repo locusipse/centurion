@@ -1,0 +1,3 @@
+{"name": "wider-grant", "title": "a replacement that needs a new grant",
+ "changes": "changes.json", "install": ["name-colour"],
+ "new_needs": [{"bundle": "name-colour", "capability": "agent.run"}], "nothing_to_change": false, "embedded": null}

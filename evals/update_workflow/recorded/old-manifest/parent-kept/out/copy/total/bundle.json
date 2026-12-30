@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "name": "total",
+  "version": 2,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v7",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "n": "number"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "needs": [],
+  "purpose": "Adds one to a number in a child run.",
+  "requires": [],
+  "output_contract": {
+    "required": {
+      "total": "number"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "add",
+      "kind": "child",
+      "bundle": "add-one@1"
+    }
+  ],
+  "gates": [],
+  "children": [
+    "add-one@1"
+  ],
+  "effects": {
+    "writes": [],
+    "never": []
+  },
+  "slots": []
+}

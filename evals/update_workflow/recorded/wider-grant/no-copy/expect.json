@@ -1,0 +1,1 @@
+{"fails": ["copy_present", "check_says_fine", "versions_raised", "tests_kept", "rehearsal_passes", "evals_pass", "needs_as_expected", "permissions_shown", "difference_shown", "results_reported"], "no_copy": true}

@@ -38,7 +38,7 @@ test: build
 
 # Integration suites are labelled "integration"; add their run here once the
 # first suite exists so the full gate covers them. The translator's run tests, the
-# comparison check's and the author-workflow evals' model-free layer are required here:
+# comparison check's and the model-free layers of the skills' evals are required here:
 # CENTURION_REQUIRE_RUN=1 makes a missing binary or fake claude a failure. They run only in this target, never in
 # `make test`, so it runs against the asan binary only with `make test-all PRESET=asan`. None calls a model.
 # Every step runs even when one before it fails, quick checks first, and the
@@ -58,6 +58,7 @@ test-all: build
 	step js2lua python3 plugins/centurion/skills/author-workflow/translate/test_js2lua.py; \
 	step compare python3 plugins/centurion/skills/author-workflow/translate/test_compare.py; \
 	step author-workflow-evals python3 -m unittest discover -s evals/author_workflow -t . -p 'test_*.py'; \
+	step update-workflow-evals python3 -m unittest discover -s evals/update_workflow -t . -p 'test_*.py'; \
 	if [ -n "$$failed" ]; then echo "test-all: failed:$$failed" >&2; exit 1; fi; \
 	echo "test-all: every step passed"
 
