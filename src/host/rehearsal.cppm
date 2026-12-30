@@ -31,6 +31,26 @@ export inline constexpr std::string_view gate_kind     = "gate";     ///< A stop
 export inline constexpr std::string_view child_kind    = "child";    ///< One or more child runs under one key.
 export inline constexpr std::string_view activity_kind = "activity"; ///< Any other activity.
 
+/// A step of a bundle's own, a Lua activity its manifest lists under `activities`, and what its source shows.
+export struct own_step {
+  std::string name_;    ///< The name the manifest gives it.
+  std::string module_;  ///< The module that holds its code.
+  bool        calls_{}; ///< Its module, or one it names, mentions `capability`.
+  std::string refused_; ///< A capability no step may call today that its own module calls in so many words, or empty.
+  std::string named_;   ///< One that it, or a module it names, has in a string of its code, or empty.
+};
+
+/// The steps of the bundle in @p directory, read from the source: what a step does is not certain from it.
+/// @param directory The bundle's folder.
+/// @param manifest The text of its `bundle.json`; one that does not read lists none.
+/// @return Each step.
+export [[nodiscard]] auto own_steps(std::filesystem::path const& directory, std::string_view manifest) -> std::vector<own_step>;
+
+/// Why a call of @p capability from a step fails, as a real run and a rehearsal say it.
+/// @param capability The capability's name.
+/// @return The words.
+export [[nodiscard]] auto refused_to_steps(std::string_view capability) -> std::string;
+
 /// What the host serves, which a rehearsal stands in for.
 export struct served {
   std::vector<engine::store::activity_contract_identity> activities_; ///< Its activities.
@@ -67,9 +87,10 @@ export struct case_record {
 
 /// What a rehearsal did.
 export struct record {
-  std::vector<case_record> cases_;    ///< In the script's order.
-  bool                     defaults_; ///< Whether there was no script, so one case with default answers ran.
-  std::vector<std::string> held_{};   ///< What the script's `holds` adds to the capabilities the manifest's `needs` lists.
+  std::vector<case_record> cases_;      ///< In the script's order.
+  bool                     defaults_;   ///< Whether there was no script, so one case with default answers ran.
+  std::vector<std::string> held_{};     ///< What the script's `holds` adds to the capabilities the manifest's `needs` lists.
+  std::vector<std::string> warnings_{}; ///< What a step that was answered or run may meet in a run.
 };
 
 /// Where the steps taken and the manifest's lists differ.

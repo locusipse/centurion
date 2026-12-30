@@ -19,6 +19,7 @@ centurion_add_executable(centurion
     centurion_engine::client
     centurion_engine::crypto
     centurion_engine::json
+    centurion_engine::lua
     centurion_engine::transport
     centurion_engine::commands
     centurion_engine::runtime

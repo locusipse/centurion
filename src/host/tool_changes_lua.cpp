@@ -23,7 +23,7 @@ constexpr auto library_module = std::string_view{"centurion.workflow"};
 constexpr auto largest_source = std::size_t{1} << 20U;
 
 // The newest workflow surface this program serves.
-constexpr auto newest_surface = 13;
+constexpr auto newest_surface = 15;
 
 // Globals through which code reaches what its text does not show.
 constexpr auto reaching =
@@ -979,7 +979,7 @@ auto surface_known(std::string_view surface) -> bool {
   auto       number = 0;
   auto const done   = std::from_chars(digits.data(), digits.data() + digits.size(), number);
   return done.ec == std::errc{} && done.ptr == digits.data() + digits.size() && number >= 1 && number <= newest_surface &&
-         !digits.starts_with("0");
+         number != 14 && !digits.starts_with("0"); // no engine serves v14
 }
 
 // The members written in the outermost object of a valid JSON text, repeated keys counted each time.
@@ -1054,6 +1054,19 @@ auto read_manifest(std::string_view text, reader& into) -> std::expected<manifes
         return broken(std::format("an entry of {} names no capability", key));
       }
       into.used(std::string{*name}, where);
+    }
+  }
+  // A bundle's own steps: their files are not read yet, so what they call cannot be told.
+  if (auto const member = root.at_key("activities")) {
+    auto const steps = member->get_array();
+    if (!steps) {
+      return broken("activities is not a list");
+    }
+    for (auto const each : *steps) {
+      if (auto const own = each.at_key("surface").and_then([](json::value v) { return v.get<std::string_view>(); })) {
+        into.used(std::string{*own}, where);
+      }
+      into.doubted("activities names steps of the bundle's own, whose files the check does not read", where, {"capability"});
     }
   }
   if (auto const member = root.at_key("children")) {

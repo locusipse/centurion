@@ -12,6 +12,56 @@ when it is installed or started, with the fields it is missing and the command
 that converts it. A run that was open before the update goes on, and still
 starts its old child bundles.
 
+## A step of the bundle's own
+
+A bundle may bring the Lua of a step: `activities` names the file, and the
+workflow calls it by its plain name (the engine's command reference says how;
+it needs `lua-5.5-v15`). Centurion runs it wherever it runs the bundle. It may
+call what its run was granted. For now it may not call `agent.run`,
+`turn.call` or `git.publish`, which fail with `not_in_bundle_step`: a loop of
+model calls or a publication inside one step would show as one step of the run.
+Its file is part of the bundle's digest, so a change asks for approval again.
+`centurion script check` of such a file only parses it, and warns when the file
+names one of the three.
+
+## A list the start gives
+
+`{"from_input": "programs"}`, where the input contract declares `programs` an
+array, stands for the whole `programs` of a `process.exec` grant. Each program
+it names is approved as a written one is. A grant can't mix fixed entries with
+such a list, and a manifest grants a capability once: a workflow that always
+runs one program beside a project's own takes the whole list from its caller.
+
+A start fills only what the approval question shows: a blank stands only for a
+program or a folder that the question names. These are `worktree`,
+`worktree.repository` and `programs` of `process.exec`; `repository`,
+`read_dirs` and the first word of a command of `agent.run`; `repository` of the
+`workspace.*` capabilities and of `store.document`; and `repository`, `git` and
+`gh` of `git.publish`. A blank anywhere else is refused, by an install and, for
+a bundle installed before this was checked, by a start: the message names the
+place.
+
+An approval holds for a program's file, or a folder with all below it, wherever
+the workflow names it, and the question does not say which place uses it how. So
+two more blanks are refused, in the same places:
+
+- A blank for a program where another place names a program, written or blank:
+  an entry of `programs`, the first word of another command, `git` or `gh`. The
+  entries of one `programs` list are one use, and the whole list from one input
+  stays allowed. `git.publish` always names both `git` and `gh`, so neither
+  takes a blank.
+- A blank for a folder that is written in (`worktree`, the `repository` of
+  `agent.run`, `workspace.take` and `git.publish`) where another input or
+  written folder is named for another use. One input may fill several places. A
+  blank that only reads is taken.
+
+Fix the value in the manifest or make two workflows. Written folders and
+programs are part of the approved bundle and cannot be swapped by a start.
+
+Two limits: an eval cannot run a bundle that has a blank (each case ends in an
+error), and see the rehearsal below for calls that it fails although a run would
+complete.
+
 ## Rehearse
 
 ```sh
@@ -34,6 +84,17 @@ A case that would not end is stopped and reported as
 `case X did not end after ...`: after 200 runs, 4000 events of history, 500
 returns for answers and timers, or 30 seconds. Interrupting the command removes
 its temporary database.
+
+A step of the bundle's own that calls no capability runs for real, so its rule
+is tried. One whose code, or a module it names, mentions `capability` is
+answered like any activity, and so is any step the case gives an answer for.
+A step whose own file calls `capability.call("agent.run", ...)`, `turn.call`
+or `git.publish` written so, fails as it would in a run, unless the case answers
+the step. Anything less plain, such as one of the three names in a string or in
+a required module, only warns. A step's kind is `activity`. It also fails a
+direct call that a run would never make or would survive: inside `pcall` with a
+function, in a branch that is not reached, or on a local table named
+`capability`. A scripted answer for the step gets past it.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.

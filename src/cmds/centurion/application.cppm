@@ -610,6 +610,13 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
 /// @return 0, or 1 when the folder holds no workflow that can be read.
 auto workflow_digest(engine::commands::context& invocation, workflow_digest_arguments const& args) -> engine::commands::exit_code;
 
+/// Checks @p file as a step when the `bundle.json` of a folder above it names it as an activity of the bundle's own: it
+/// only has to parse, since a step calls the run's capabilities.
+/// @param invocation The command.
+/// @param file The file `script check` was given.
+/// @return How the command ended, or nothing when the file is no step, so that the engine's check reads it.
+auto check_step_file(engine::commands::context& invocation, std::string_view file) -> std::optional<engine::commands::exit_code>;
+
 /// Walks the cases of a bundle's `rehearsal.json` with every activity answered from the file, so that no model is called and
 /// no program started, and compares what they took with the manifest's `steps`, `gates` and `children` (`workflow rehearse`).
 /// @param invocation The output streams.

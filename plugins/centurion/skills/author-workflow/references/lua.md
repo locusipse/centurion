@@ -60,6 +60,13 @@ call. `clock` is open, because it reads the time and nothing else, so a script
 run that holds its grant is not refused. `session.run` is open too, but only
 the host's controlled session workflow can hold it.
 
+A rule of the workflow's own that needs more than the workflow's Lua, such as
+`hash.sha256` or a granted capability, can be a step of the bundle's own: an
+entry of `activities` in the manifest, called by its plain name with
+`workflow.activity(key, name, input)`. See
+[Describe the bundle and rehearse it](validation.md#describe-the-bundle-and-rehearse-it)
+for what Centurion allows it.
+
 ## Start a long run with `centurion delivery start`
 
 A run that waits at gates for hours needs more than the default budget of 30

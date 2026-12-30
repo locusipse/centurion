@@ -8,8 +8,11 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `404d7c0` (the engine's `main`). What the recent pins brought, newest first:
+**Pinned:** `846c5f7` (the engine's `main`). What the recent pins brought, newest first:
 
+- `846c5f7`: a bundle may bring its own Lua activity (`activities`, surface
+  `lua-5.5-v15`), which a host allows and may answer in its place; `hash.sha256`
+  in Lua; a blank in `needs` may take a list of strings.
 - `404d7c0`: a start tells which bundles keep another copy of the host's modules; a stored digest of another form reads
   as none.
 - `d9071ab`: a start tells the content digest of a bundle and of every bundle it lists, which the list of folders and
