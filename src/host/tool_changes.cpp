@@ -226,14 +226,16 @@ auto judge(reading const& read, change_list const& list, std::string_view curren
                             return !std::ranges::contains(read.children_, child);
                           }));
   };
+  auto       said     = std::set<std::pair<std::string, std::string>>{};
   auto const reported = [&](std::string_view tool, std::string_view what) {
-    return std::ranges::any_of(out, [&](finding const& each) { return each.tool_ == tool && each.finding_ == what; });
+    return said.contains({std::string{tool}, std::string{what}});
   };
   for (auto const& each : list.entries_) {
     if (each.change_ == "added") {
       for (auto const& old : each.instead_of_) {
         if (auto const* found = use_of(old);
             found != nullptr && use_of(each.tool_) == nullptr && !reported(each.tool_, "could_use")) {
+          said.emplace(each.tool_, "could_use");
           out.push_back({.finding_     = "could_use",
                          .tool_        = each.tool_,
                          .before_      = {},
@@ -246,6 +248,7 @@ auto judge(reading const& read, change_list const& list, std::string_view curren
     } else if (needed(each) && !reported(each.tool_, "must_change")) {
       if (auto const* found = use_of(each.tool_)) {
         auto missing = unlisted(each);
+        said.emplace(each.tool_, "must_change");
         out.push_back({.finding_     = "must_change",
                        .tool_        = each.tool_,
                        .before_      = each.in_,

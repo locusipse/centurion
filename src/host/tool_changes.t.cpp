@@ -371,3 +371,155 @@ TEST_CASE("a bundle's folder is read whole, within limits", "[tool_changes]") {
   auto ignored = std::error_code{};
   fs::remove_all(root, ignored);
 }
+
+TEST_CASE("a parallel with isolated and plain items asks for the one child it starts", "[tool_changes]") {
+  auto const built = changes::built_in();
+  REQUIRE(built.has_value());
+  auto const wants = [&](std::string_view lua) {
+    auto out = std::string{};
+    for (auto const& each : judged(*built, with_library(lua))) {
+      INFO(each.finding_);
+      if (each.finding_ == "cannot_tell") {
+        out += "cannot_tell ";
+      }
+      for (auto const& child : each.replaced_by_) {
+        if (child.starts_with("centurion-agent-call@") && each.finding_ == "must_change") {
+          out += child.substr(child.find('@')) + " ";
+        }
+      }
+    }
+    return out;
+  };
+  auto const     items    = [](std::string_view list) { return std::format("wf.parallel({{ {} }})", list); };
+  constexpr auto plain    = std::string_view{"function() return 'p' end"};
+  constexpr auto isolated = std::string_view{"function() return 'q', { isolation = 'worktree' } end"};
+  CHECK(wants(items(plain)) == "@5 ");
+  CHECK(wants(items(isolated)) == "@6 ");
+  CHECK(wants(items(std::format("{}, {}", plain, isolated))) == "@6 ");
+  CHECK(wants(items(std::format("{}, {}", isolated, plain))) == "@6 ");
+  // Which child starts is only known when the thunk runs.
+  CHECK(wants(items("function() if x then return 'q', { isolation = 'worktree' } end return 'p' end")) == "@5 @6 ");
+  // What cannot be seen cannot change that an isolated item starts `@6`.
+  CHECK(wants(items(std::format("{}, make()", isolated))) == "@6 ");
+  CHECK(wants(items(std::format("{}, make()", plain))).contains("cannot_tell"));
+  CHECK(wants(items(std::format("{}, make()", plain))).find('@') == std::string::npos);
+  // An item that may be replaced is not certain.
+  CHECK(wants(std::format("local t = {{ {} }}\nt[1] = {}\nwf.parallel(t)", isolated, plain)) == "@5 @6 ");
+}
+
+TEST_CASE("a line ends at a carriage return as Lua ends it", "[tool_changes]") {
+  auto const two = removed("centurion.agent@2");
+  for (auto const* lua : {"-- ask\rwf.agent('p')", "-- ask\n\rwf.agent('p')", "-- ask\r\nwf.agent('p')",
+                          "--[[ a\r]] wf.agent('p')", "--[ a\rwf.agent('p')", "x = 1 --\rwf.agent('p')",
+                          "local s = 'a\\\r'; -- b\rwf.agent(s)", "local s = [[\r]] -- b\rwf.agent(s)"}) {
+    INFO(lua);
+    CHECK(says(judged(two, with_library(lua))) == "must_change");
+  }
+  auto const found = judged(two, with_library("-- a\r-- b\n\rwf.agent('p')"));
+  REQUIRE(found.size() == 1);
+  CHECK(found[0].where_ == "main.lua:4");
+}
+
+TEST_CASE("an answer comes within seconds whatever the file holds", "[tool_changes]") {
+  auto const one    = removed("centurion.agent@1");
+  auto const within = [&](std::string const& lua) {
+    auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = lua}};
+    auto const from  = std::chrono::steady_clock::now();
+    static_cast<void>(of_files(one, files, manifest_of()));
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - from).count();
+  };
+  auto const repeat = [](std::string_view line, int count) {
+    auto out = std::string{};
+    for (auto i = 0; i < count; ++i) {
+      out += line;
+    }
+    return out;
+  };
+  auto const tools = "local wf = require('centurion.workflow')\nlocal q = { tools = {\n" + repeat("wf.tools.read_file,\n", 9000) +
+                     "} }\n" + repeat("wf.tool_loop(q)\n", 9000);
+  auto const keys  = with_library("local t = {\n" + repeat("a = 'x',\n", 20000) + "}\n" + repeat("wf.tool(t)\n", 12000));
+  auto const same  = with_library("local d = { activity = 'a' }\n" + repeat("d.b = 1\n", 12000) + repeat("wf.tool(d)\n", 12000));
+  auto const name  = "local n = 'x'\n" + repeat("workflow.activity('k', n)\n", 16000);
+  auto const many  = "local a = {}\n" + repeat("a.x, ", 30000) + "a.y = 1\n";
+  auto const lists = with_library("local function f()\n" + repeat("if x then return 'p' end\n", 8000) + "return 'p' end\n" +
+                                  repeat("wf.parallel({ f })\n", 8000));
+  auto const doubts = repeat("workflow.activity('k', n)\n", 16000);
+  for (auto const* lua : {&tools, &keys, &same, &name, &many, &lists, &doubts}) {
+    REQUIRE(lua->size() < (1U << 20U));
+    INFO(lua->substr(0, 120));
+    CHECK(within(*lua) < 10);
+  }
+}
+
+TEST_CASE("ordinary shapes are followed, and no more than them", "[tool_changes]") {
+  auto const two = removed("centurion.agent@2");
+  for (auto const* lua : {"wf.agent(table.concat(lines, '\\n'))", "wf.agent(string.format('%s', x))", "wf.agent(tostring(x))",
+                          "wf.agent(json.encode(x))", "wf.parallel({ function() return table.concat(l) end })"}) {
+    INFO(lua);
+    auto const built = changes::built_in();
+    REQUIRE(built.has_value());
+    CHECK_FALSE(says(judged(removed("centurion-agent-call@5", "bundle"), with_library(lua))).contains("cannot_tell"));
+  }
+  CHECK(says(judged(two, with_library("wf.agent(table.concat(lines))"))) == "must_change");
+  for (auto const* lua :
+       {"wf.agent(prompt_for(x))", "wf.agent(string.gsub(x, 'a', 'b'))", "string.format = f\nwf.agent(string.format(x))",
+        "local string = s\nwf.agent(string.format(x))", "rawset(string, 'format', f)\nwf.agent(string.format(x))"}) {
+    INFO(lua);
+    CHECK(says(judged(two, with_library(lua))).contains("cannot_tell"));
+  }
+
+  auto const child = removed("b@1", "bundle");
+  auto const scan  = std::string{"local items = {}\nfor i, name in ipairs(spec) do items[i] = { key = name } end\n"
+                                 "workflow.children('g', { workflow = 'gallery', items = items })\n"};
+  CHECK(says(judged(child, scan + "for _, item in ipairs(items) do workflow.child_result('g', item.key) end")) == "fine");
+  CHECK(says(judged(child, scan + "for _, item in ipairs(items) do item.workflow = x end")) == "cannot_tell");
+  CHECK(says(judged(child, scan + "for _, item in ipairs(items) do change(item) end")) == "cannot_tell");
+  CHECK(says(judged(child, scan + "local each = ipairs(items)")) == "cannot_tell");
+
+  // The translator writes this helper for every workflow that calls `agent()`.
+  auto const helper = std::string{"local function js_agent(prompt, options)\n  js_cost_check()\n"
+                                  "  local value, reply = wf.agent(prompt, options)\n"
+                                  "  if reply ~= nil then js_cost_add(reply.cost_usd) end\n  return value, reply\nend\n"};
+  auto const iso    = removed("centurion.agent@3");
+  CHECK(says(judged(two, with_library(helper + "js_agent('p')"))) == "must_change");
+  CHECK(says(judged(iso, with_library(helper + "js_agent('p', { label = 'l' })"))) == "fine");
+  CHECK(says(judged(iso, with_library(helper + "js_agent('p', { isolation = 'worktree' })"))) == "must_change");
+  CHECK(says(judged(iso, with_library(helper + "js_agent('p', input.o)"))) == "cannot_tell");
+  CHECK(says(judged(iso, with_library(helper + "local call = js_agent\ncall('p')"))) == "cannot_tell");
+  CHECK(says(judged(iso, with_library(helper + "js_agent(prompt_for(x))"))) == "cannot_tell");
+  CHECK(says(judged(iso, with_library("local function f(p, o) o.isolation = x return wf.agent(p, o) end\nf('p', {})"))) ==
+        "cannot_tell");
+}
+
+TEST_CASE("an odd form never ends in fine", "[tool_changes]") {
+  auto const iso = removed("centurion.agent@3");
+  CHECK(says(judged(iso, with_library("local o = {}\nlocal function f() return 'p', o end\nwf.parallel({ f })\n"
+                                      "local p, got = f()\ngot.isolation = 'worktree'\nwf.parallel({ f })"))) != "fine");
+  CHECK(says(judged(iso, with_library("rawset(table, 'insert', g)\nwf.agent('p')"))) == "cannot_tell");
+  CHECK(says(judged(iso, with_library("local T = table\nwf.agent('p')"))) == "cannot_tell");
+  CHECK(says(judged(iso, with_library("local _ENV = { wf = wf }\nwf.agent('p')"))).contains("cannot_tell"));
+  auto const read_file = removed("centurion.check@1");
+  CHECK(says(judged(read_file, with_library("local r = wf.tools.read_file\nr.activity = x"))) == "cannot_tell");
+  CHECK(says(judged(read_file, with_library("change(wf.tools.read_file)"))) == "cannot_tell");
+  CHECK(says(judged(read_file,
+                    with_library("local r = wf.tools.read_file\nwf.tool_loop({ tools = { r, wf.tools.read_file } })"))) ==
+        "fine");
+  // A function written into a followed table is a write that cannot be read.
+  CHECK(says(judged(iso, with_library("local t = {}\nif a then function t.check(v) end end\nwf.agent('p', t)"))) !=
+        "must_change");
+  CHECK(says(judged(iso, with_library("local t = {}\nif a then function t.isolation(v) end end\nwf.agent('p', t)"))) ==
+        "cannot_tell");
+}
+
+TEST_CASE("tables nest as deep as Lua lets them", "[tool_changes]") {
+  auto const one    = removed("centurion.agent@1");
+  auto const nested = [](int depth) {
+    return "return " + std::string(static_cast<std::size_t>(depth), '{') + std::string(static_cast<std::size_t>(depth), '}');
+  };
+  auto const read = [&](int depth) {
+    auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = nested(depth)}};
+    return of_files(one, files, manifest_of());
+  };
+  CHECK(read(190) == "fine");
+  CHECK(read(400) == "unread");
+}

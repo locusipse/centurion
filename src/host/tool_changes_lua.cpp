@@ -123,7 +123,14 @@ class file_reader {
     bool set_{};
     bool unset_{};
     bool unknown_{};
+    bool always_{}; // one item surely sets the field
   };
+  // What a thunk's own returns set.
+  struct returns_say {
+    thunks_say some_;
+    bool       all_set_{};
+  };
+  enum class table_use { definition, request, tools, children, items, item };
 
   reader&                                             _into;
   lua_syntax::tree const&                             _tree;
@@ -137,6 +144,13 @@ class file_reader {
   std::map<int, table_of>                             _tables;
   std::map<std::pair<int, std::string>, option_state> _states;
   std::map<int, thunks_say>                           _thunks;
+  std::map<std::pair<int, std::string>, returns_say>  _returns;
+  std::map<std::pair<int, std::string>, thunks_say>   _forwarded;
+  std::set<std::pair<int, table_use>>                 _done;
+  std::set<int>                                       _assigned;     // locals given another value
+  std::set<int>                                       _thunk_locals; // locals that are thunks
+  std::vector<int>                                    _own_tools;    // where `wf.tools.name` stands
+  std::vector<std::size_t>                            _place;        // each node's place among its parent's
   std::vector<pending>                                _pending;
   std::set<int>                                       _asked;
 
@@ -155,8 +169,28 @@ class file_reader {
   [[nodiscard]] auto where(int id) const -> std::string {
     return std::format("{}:{}", _path, id < 0 ? 1 : at(id).line_);
   }
+  [[nodiscard]] auto global_name(int id, std::string_view name) const -> bool {
+    return is(id, node_kind::name) && at(id).decl_ < 0 && at(id).text_ == name;
+  }
+  // A call of the language that gives exactly one value. A file that changes these names is doubted whole.
+  [[nodiscard]] auto single(int id) const -> bool {
+    if (!is(id, node_kind::call) || at(id).flag_) {
+      return false;
+    }
+    auto const function = kid(id, 0);
+    if (global_name(function, "tostring")) {
+      return true;
+    }
+    if (!is(function, node_kind::index) || !at(function).flag_) {
+      return false;
+    }
+    auto const  object = kid(function, 0);
+    auto const& member = at(kid(function, 1)).text_;
+    return (global_name(object, "table") && member == "concat") || (global_name(object, "string") && member == "format") ||
+           (global_name(object, "json") && member == "encode");
+  }
   [[nodiscard]] auto multiple(int id) const -> bool {
-    return is(id, node_kind::call) || is(id, node_kind::vararg);
+    return (is(id, node_kind::call) && !single(id)) || is(id, node_kind::vararg);
   }
   [[nodiscard]] auto plain(int id) const -> int {
     while (is(id, node_kind::paren)) {
@@ -182,8 +216,7 @@ class file_reader {
     return target(id);
   }
   [[nodiscard]] auto reassigned(int decl) const -> bool {
-    auto const found = _refs.find(decl);
-    return found != _refs.end() && std::ranges::any_of(found->second, [&](int ref) { return target(ref); });
+    return _assigned.contains(decl);
   }
   [[nodiscard]] auto declared_as(int decl) const -> int {
     auto const found = _init.find(decl);
@@ -230,16 +263,27 @@ class file_reader {
 
   void index_tree() {
     _parent.assign(_tree.nodes_.size(), -1);
+    _place.assign(_tree.nodes_.size(), 0);
     for (auto id = 0; id < static_cast<int>(_tree.nodes_.size()); ++id) {
       auto const& each = at(id);
-      for (auto const child : each.kids_) {
-        _parent[static_cast<std::size_t>(child)] = id;
+      for (auto i = std::size_t{0}; i < each.kids_.size(); ++i) {
+        _parent[static_cast<std::size_t>(each.kids_[i])] = id;
+        _place[static_cast<std::size_t>(each.kids_[i])]  = i;
       }
       if (each.kind_ == node_kind::name && each.decl_ >= 0) {
         _refs[each.decl_].push_back(id);
       }
     }
+    for (auto const& [decl, refs] : _refs) {
+      if (std::ranges::any_of(refs, [&](int ref) { return target(ref); })) {
+        _assigned.insert(decl);
+      }
+    }
     for (auto id = 0; id < static_cast<int>(_tree.nodes_.size()); ++id) {
+      if (at(id).kind_ == node_kind::decl && at(id).text_ == "_ENV") {
+        all_ = true;
+        anything("`_ENV` is declared, which changes what a global name means", id);
+      }
       if (at(id).kind_ == node_kind::local_function) {
         _init[kid(id, 0)] = kid(id, 1);
       }
@@ -296,23 +340,55 @@ class file_reader {
       for (auto const ref : refs->second) {
         auto const up = parent(ref);
         if (is(up, node_kind::index) && kid(up, 0) == ref && target(up)) {
-          auto const  left   = parent(up);
-          auto const& names  = at(left).kids_;
-          auto const& values = at(kid(parent(left), 1)).kids_;
-          auto const  place  = static_cast<std::size_t>(std::ranges::find(names, up) - names.begin());
-          out.writes_.push_back({.key_ = kid(up, 1), .value_ = place < values.size() ? values[place] : hidden});
+          // `function t.name()` writes too; what it writes is not read.
+          auto value = hidden;
+          if (auto const left = parent(up); is(left, node_kind::list)) {
+            auto const& values = at(kid(parent(left), 1)).kids_;
+            auto const  place  = _place[static_cast<std::size_t>(up)];
+            value              = place < values.size() ? values[place] : hidden;
+          }
+          out.writes_.push_back({.key_ = kid(up, 1), .value_ = value});
         } else if (is(up, node_kind::operation) && at(up).text_ == "#") {
           continue;
         } else if (is(up, node_kind::call) && !at(up).flag_ && at(up).kids_.size() >= 3 && kid(up, 1) == ref &&
                    inserts(kid(up, 0))) {
           out.writes_.push_back({.key_ = absent, .value_ = at(up).kids_.back()});
-        } else {
+        } else if (!read_by_ipairs(ref)) {
           out.others_.push_back(ref);
         }
       }
     }
     return _tables.emplace(decl, std::move(out)).first->second;
   }
+  // `for i, value in ipairs(t)` where `value` is only asked for its fields: nothing in `t` changes by it.
+  [[nodiscard]] auto read_by_ipairs(int ref) const -> bool {
+    auto const call = parent(ref);
+    auto const loop = is(call, node_kind::call) ? parent(call) : absent;
+    if (!is(loop, node_kind::control) || at(call).flag_ || !global_name(kid(call, 0), "ipairs") || at(call).kids_.size() != 2 ||
+        at(loop).kids_.size() < 3 || kid(loop, 0) != call || !is(kid(loop, 1), node_kind::decl)) {
+      return false;
+    }
+    auto const value = kid(loop, 2);
+    if (!is(value, node_kind::decl)) {
+      return true;
+    }
+    auto const refs = _refs.find(value);
+    return refs == _refs.end() || std::ranges::all_of(refs->second, [&](int each) {
+             auto const up = parent(each);
+             return is(up, node_kind::index) && kid(up, 0) == each && at(up).flag_ && !written(up);
+           });
+  }
+
+  // Whether the table @p id names has been read for @p use already: what it holds is read once, however often it is given.
+  auto again(int id, table_use use) -> bool {
+    id = plain(id);
+    if (!is(id, node_kind::name) || at(id).decl_ < 0 || _done.emplace(at(id).decl_, use).second) {
+      return false;
+    }
+    _followed.insert(id);
+    return true;
+  }
+
   [[nodiscard]] auto inserts(int function) const -> bool {
     auto const object = member_of(function, "insert");
     return is(object, node_kind::name) && at(object).decl_ < 0 && at(object).text_ == "table";
@@ -429,6 +505,9 @@ class file_reader {
   }
 
   void definition(int id, int call) {
+    if (id >= 0 && again(id, table_use::definition)) {
+      return;
+    }
     auto made = std::vector<write>{};
     if (id >= 0) {
       if (auto const writes = writes_of(id, made, {"activity"}, {})) {
@@ -440,7 +519,7 @@ class file_reader {
   }
 
   void tools_of_loop(int list, int call) {
-    if (list >= 0 && is(plain(list), node_kind::nil)) {
+    if (list >= 0 && (is(plain(list), node_kind::nil) || again(list, table_use::tools))) {
       return;
     }
     auto made   = std::vector<write>{};
@@ -452,6 +531,7 @@ class file_reader {
     for (auto const& each : *writes) {
       auto const value = each.value_ >= 0 ? plain(each.value_) : each.value_;
       if (value >= 0 && (own_tool(value) || built_tool(value))) {
+        _followed.insert(value);
         continue;
       }
       if (is(value, node_kind::name) && at(value).decl_ >= 0) {
@@ -459,6 +539,7 @@ class file_reader {
         if (init >= 0 && (own_tool(init) || built_tool(init))) {
           auto none = std::vector<write>{};
           if (writes_of(value, none, {"activity"}, {}, true) != nullptr) {
+            _followed.insert(init);
             continue;
           }
         }
@@ -468,6 +549,9 @@ class file_reader {
   }
 
   void request_of_loop(int id, int call) {
+    if (id >= 0 && again(id, table_use::request)) {
+      return;
+    }
     auto made   = std::vector<write>{};
     auto writes = id >= 0 ? writes_of(id, made, {"activity"}, {}) : nullptr;
     if (writes == nullptr) {
@@ -487,6 +571,9 @@ class file_reader {
   }
 
   void items_of(int id, int call) {
+    if (id >= 0 && again(id, table_use::items)) {
+      return;
+    }
     auto made   = std::vector<write>{};
     auto writes = id >= 0 ? writes_of(id, made, {"bundle"}, {}) : nullptr;
     if (writes == nullptr) {
@@ -494,6 +581,9 @@ class file_reader {
       return;
     }
     for (auto const& each : *writes) {
+      if (each.value_ >= 0 && again(each.value_, table_use::item)) {
+        continue;
+      }
       auto item   = std::vector<write>{};
       auto fields = each.value_ >= 0 ? writes_of(each.value_, item, {"bundle"}, {}) : nullptr;
       if (fields == nullptr) {
@@ -514,6 +604,9 @@ class file_reader {
       }
       return;
     }
+    if (second >= 0 && again(second, table_use::children)) {
+      return;
+    }
     auto made   = std::vector<write>{};
     auto writes = second >= 0 ? writes_of(second, made, {"bundle"}, {}) : nullptr;
     if (writes == nullptr) {
@@ -530,6 +623,40 @@ class file_reader {
 
   // ---- the library ----------------------------------------------------------------------------------------------
 
+  static void add(thunks_say& to, option_state said) {
+    to.set_     = to.set_ || said == option_state::set;
+    to.unset_   = to.unset_ || said == option_state::unset;
+    to.unknown_ = to.unknown_ || said == option_state::unknown;
+  }
+
+  // What the returns of one function set; those of a function inside it are not its own.
+  auto returns_of(int function, std::string const& field, std::vector<std::string> const& tools) -> returns_say const& {
+    if (auto const found = _returns.find({function, field}); found != _returns.end()) {
+      return found->second;
+    }
+    auto out    = returns_say{};
+    auto others = false;
+    auto next   = std::vector<int>{at(function).kids_.back()};
+    while (!next.empty()) {
+      auto const id = next.back();
+      next.pop_back();
+      if (at(id).kind_ == node_kind::return_) {
+        auto const& values = at(id).kids_;
+        if (values.empty()) {
+          continue;
+        }
+        auto const options = values.size() > 1 ? values[1] : multiple(values[0]) ? hidden : absent;
+        auto const said    = state(options, field, tools);
+        add(out.some_, said);
+        others = others || said != option_state::set;
+      } else if (at(id).kind_ != node_kind::function) {
+        next.insert(next.end(), at(id).kids_.begin(), at(id).kids_.end());
+      }
+    }
+    out.all_set_ = out.some_.set_ && !others;
+    return _returns.emplace(std::pair{function, field}, out).first->second;
+  }
+
   // What the options the functions in @p list return set.
   auto thunks_of(int list, std::string const& field, std::vector<std::string> const& tools) -> thunks_say {
     auto const decl = list >= 0 && is(plain(list), node_kind::name) ? at(plain(list)).decl_ : -1;
@@ -543,38 +670,71 @@ class file_reader {
     auto made    = std::vector<write>{};
     auto writes  = list >= 0 ? writes_of(list, made, {}, tools) : nullptr;
     out.unknown_ = writes == nullptr;
+    // An item written in the constructor is there, unless something is later written under a key.
+    auto const keyed  = writes != nullptr && std::ranges::any_of(*writes, [](write const& each) { return each.key_ != absent; });
+    auto const source = decl >= 0 ? declared_as(decl) : list >= 0 ? plain(list) : absent;
+    auto const sure   = !keyed && is(source, node_kind::table) ? at(source).kids_.size() : std::size_t{0};
     for (auto i = std::size_t{0}; writes != nullptr && i < writes->size(); ++i) {
-      auto function = (*writes)[i].value_;
-      if (is(function, node_kind::name) && at(function).decl_ >= 0 && !reassigned(at(function).decl_)) {
-        function = declared_as(at(function).decl_);
+      auto const item     = (*writes)[i].value_;
+      auto       function = item;
+      if (is(item, node_kind::name) && at(item).decl_ >= 0 && !reassigned(at(item).decl_)) {
+        function = declared_as(at(item).decl_);
       }
       if (!is(function, node_kind::function)) {
         out.unknown_ = true;
         continue;
       }
-      // Its own returns; those of a function inside it are not.
-      auto next = std::vector<int>{at(function).kids_.back()};
-      while (!next.empty()) {
-        auto const id = next.back();
-        next.pop_back();
-        if (at(id).kind_ == node_kind::return_) {
-          auto const& values = at(id).kids_;
-          if (values.empty()) {
-            continue;
-          }
-          auto const options = values.size() > 1 ? values[1] : multiple(values[0]) ? hidden : absent;
-          auto const said    = state(options, field, tools);
-          out.set_           = out.set_ || said == option_state::set;
-          out.unset_         = out.unset_ || said == option_state::unset;
-          out.unknown_       = out.unknown_ || said == option_state::unknown;
-        } else if (at(id).kind_ != node_kind::function) {
-          next.insert(next.end(), at(id).kids_.begin(), at(id).kids_.end());
-        }
+      if (function != item) {
+        _followed.insert(item);
+        _thunk_locals.insert(at(item).decl_);
       }
+      auto const& said = returns_of(function, field, tools);
+      out.set_         = out.set_ || said.some_.set_;
+      out.unset_       = out.unset_ || said.some_.unset_;
+      out.unknown_     = out.unknown_ || said.some_.unknown_;
+      out.always_      = out.always_ || (i < sure && said.all_set_);
     }
     if (decl >= 0) {
       _thunks.emplace(decl, out);
     }
+    return out;
+  }
+
+  // A parameter that a local function hands to the library and does nothing else with, as the translator's `js_agent` does:
+  // what is given at each call of the function is what is handed on.
+  auto forwarded(int value, std::string const& field, std::vector<std::string> const& tools) -> std::optional<thunks_say> {
+    if (value < 0 || !is(plain(value), node_kind::name) || at(plain(value)).decl_ < 0) {
+      return std::nullopt;
+    }
+    auto const parameter = at(plain(value)).decl_;
+    if (auto const found = _forwarded.find({parameter, field}); found != _forwarded.end()) {
+      return found->second;
+    }
+    auto const function  = parent(parameter);
+    auto const statement = is(function, node_kind::function) ? parent(function) : absent;
+    // Few parameters, so that each call is looked at a few times at most.
+    if (!is(statement, node_kind::local_function) || at(function).kids_.size() > 9 || _refs[parameter].size() != 1) {
+      return std::nullopt;
+    }
+    auto const name = kid(statement, 0);
+    if (reassigned(name)) {
+      return std::nullopt;
+    }
+    auto const  number = static_cast<int>(_place[static_cast<std::size_t>(parameter)]) + 1;
+    auto        out    = thunks_say{};
+    auto const& refs   = _refs[name];
+    // A function nobody calls here may be called by a name the text does not show.
+    if (refs.empty()) {
+      return std::nullopt;
+    }
+    for (auto const ref : refs) {
+      auto const call = parent(ref);
+      if (!is(call, node_kind::call) || at(call).flag_ || kid(call, 0) != ref) {
+        return std::nullopt;
+      }
+      add(out, state(argument(call, number), field, tools));
+    }
+    _forwarded.emplace(std::pair{parameter, field}, out);
     return out;
   }
 
@@ -597,20 +757,28 @@ class file_reader {
     for (auto const& rule : found->second) {
       if (rule.thunks_) {
         auto const said = thunks_of(argument(call, 1), rule.field_, tools);
-        if (rule.is_ == "set" ? said.set_ : said.unset_) {
+        // One child is started for all the items: what one item surely sets holds for the whole list, and what cannot be
+        // seen could set it.
+        if (rule.is_ == "set" ? said.set_ : said.unset_ && !said.unknown_ && !said.always_) {
           _into.used(rule.tool_, where(call));
         }
-        if (said.unknown_) {
+        if (said.unknown_ && !said.always_) {
           unread.push_back(rule.tool_);
         }
       } else if (rule.argument_ == 0) {
         _into.used(rule.tool_, where(call));
       } else if (!rule.field_.empty()) {
-        auto const said = state(argument(call, rule.argument_), rule.field_, tools);
-        if (said == option_state::unknown) {
-          unread.push_back(rule.tool_);
-        } else if ((said == option_state::set) == (rule.is_ == "set")) {
+        auto const value = argument(call, rule.argument_);
+        auto       said  = forwarded(value, rule.field_, tools);
+        if (!said) {
+          said.emplace();
+          add(*said, state(value, rule.field_, tools));
+        }
+        if (rule.is_ == "set" ? said->set_ : said->unset_) {
           _into.used(rule.tool_, where(call));
+        }
+        if (said->unknown_) {
+          unread.push_back(rule.tool_);
         }
       } else {
         auto const value = argument(call, rule.argument_);
@@ -660,6 +828,9 @@ class file_reader {
       name += "." + at(kid(member, 1)).text_;
     }
     _into.used("wf." + name, where(ref));
+    if (name.starts_with("tools.")) {
+      _own_tools.push_back(member);
+    }
     if (is_constant(name) || name.starts_with("tools.")) {
       // A value that is read, wherever it goes.
       if (auto const found = _into.list().library_.find(name); found != _into.list().library_.end()) {
@@ -743,8 +914,13 @@ public:
       engine_table(id);
     } else if (name == "capability") {
       capability_table(id);
-    } else if (name == "table" && written(id)) {
-      anything("`table` is changed", id);
+    } else if (name == "table" || name == "string" || name == "json") {
+      auto const up = parent(id);
+      if (!is(up, node_kind::index) || kid(up, 0) != id || !at(up).flag_ || written(up)) {
+        anything(std::format("`{}` is passed around or changed", name), id);
+      }
+    } else if ((name == "tostring" || name == "ipairs") && written(id)) {
+      anything(std::format("`{}` is changed", name), id);
     }
   }
 
@@ -758,6 +934,18 @@ public:
         global(id);
       } else if (is_alias(id)) {
         library_name(id);
+      }
+    }
+    // A tool of the library is one table for every loop: anywhere else it could be changed.
+    for (auto const member : _own_tools) {
+      if (!_followed.contains(member)) {
+        lost("a tool of the library stands outside the list of a tool loop", member);
+      }
+    }
+    // Nor may a function that is a thunk be called or handed on by the workflow itself.
+    for (auto const decl : _thunk_locals) {
+      if (std::ranges::any_of(_refs[decl], [&](int ref) { return !_followed.contains(ref); })) {
+        lost("a function given to wf.parallel is also used in another way", _refs[decl].front());
       }
     }
     // A table followed by its local must stand nowhere else.

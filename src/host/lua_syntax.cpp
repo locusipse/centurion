@@ -370,9 +370,9 @@ class parser {
     return suffixed();
   }
 
+  // Its levels are counted by the expressions in it.
   auto constructor() -> int {
-    auto const within = nesting{*this};
-    auto const out    = make(node_kind::table);
+    auto const out = make(node_kind::table);
     expect("{");
     while (!done() && !is("}")) {
       if (take("[")) {
@@ -679,7 +679,21 @@ public:
 
 } // namespace
 
-auto tokens_of(std::string_view text) -> std::expected<std::vector<token>, std::string> {
+auto tokens_of(std::string_view source) -> std::expected<std::vector<token>, std::string> {
+  // As Lua counts lines: `\r`, `\n` and either pair of the two end one, also inside a comment and a long string.
+  auto text = std::string{};
+  text.reserve(source.size());
+  for (auto at = std::size_t{0}; at < source.size(); ++at) {
+    auto const c = source[at];
+    if (c != '\r' && c != '\n') {
+      text += c;
+      continue;
+    }
+    if (at + 1 < source.size() && source[at + 1] == (c == '\r' ? '\n' : '\r')) {
+      ++at;
+    }
+    text += '\n';
+  }
   auto broken = std::string{};
   auto out    = lex(text, broken);
   if (!broken.empty()) {
