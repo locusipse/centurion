@@ -82,6 +82,7 @@ export struct case_record {
   std::vector<step>        steps_;           ///< In the order the root run took them.
   std::vector<gate>        gates_;           ///< The gates the root run stopped at.
   std::vector<std::string> children_;        ///< The bundles the root run started, as `name@version`.
+  std::vector<std::string> activities_{};    ///< Every activity any run of the case called, each once, in name order.
 };
 
 /// What a rehearsal did.

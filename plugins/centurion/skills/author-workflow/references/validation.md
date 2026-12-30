@@ -47,6 +47,10 @@ those, and add a case for each `not reached` line. Give each case that ends
 The case format is in
 [the manifest guide](https://github.com/locusipse/centurion/blob/main/docs/guides/bundle-manifest.md).
 
+`centurion workflow check BUNDLE_DIRECTORY` says whether a tool the bundle uses
+is gone, changed or about to go ([the guide](https://github.com/locusipse/centurion/blob/main/docs/guides/tool-changes.md)).
+It reads text and runs nothing.
+
 A manifest of the earlier form (`grants`, `schema_version` 1) is rewritten by
 `centurion workflow convert BUNDLE_DIRECTORY --with "$SKILL/library"`. Write the
 cases first, then fill each `TODO` and each gate's `shows` from the Lua.
