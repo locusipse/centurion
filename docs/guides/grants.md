@@ -84,8 +84,8 @@ holds for nothing, and `grant list` says why. To write one by hand, take the two
 digests from `centurion workflow digest <folder>`; `children` there is what the
 entry's `children` takes. A workflow that starts one its folder does not hold has
 no digest over them there: the column shows `-` (in JSON `children_sha256` is
-empty) and `missing` names what is not found. Take `children` for it from the
-lines the question prints.
+empty) and `missing` names what is not found. Do not write such an entry by hand:
+approve the question, which writes it.
 
 - A folder covers itself and everything under it, for the entry's workflow.
 - A program covers that one file. A folder never covers a program.
