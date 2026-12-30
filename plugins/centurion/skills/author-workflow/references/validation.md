@@ -51,6 +51,23 @@ A manifest of the earlier form (`grants`, `schema_version` 1) is rewritten by
 `centurion workflow convert BUNDLE_DIRECTORY --with "$SKILL/library"`. Write the
 cases first, then fill each `TODO` and each gate's `shows` from the Lua.
 
+A bundle may bring the Lua of its own steps under `activities`, with
+`engine_version` `lua-5.5-v15` or later; the engine's command reference gives
+the form. Centurion's limits for them today:
+
+- A step calls what its run was granted, but not `agent.run`, `turn.call` or
+  `git.publish` (`not_in_bundle_step`). Call models and publish from the
+  workflow.
+- `rehearse` runs a step that calls no capability, so give cases that try its
+  rule. It answers a step that mentions `capability`; script its answer under
+  the step's activity key.
+- `script check` of a step's file only parses it.
+
+A start's input can fill a grant with `{"from_input": "<field>"}`, a field the
+input contract requires. A list (`array`) is taken only as the whole
+`programs` of `process.exec`, and fixed programs can't be mixed into it. A
+string is refused in `env.pass` and in an agent's `tools`.
+
 ## Check in a disposable database
 
 Start with `centurion script check ENTRY --engine-version VERSION --input JSON`.

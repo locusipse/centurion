@@ -4,6 +4,12 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A bundle may bring the Lua of its own steps (`activities`, engine `lua-5.5-v15`). For now such a step may not call
+  `agent.run`, `turn.call` or `git.publish`. `workflow rehearse` runs a step that calls no capability and answers the
+  others; `script check` of a step's file only parses it. See
+  [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md#a-step-of-the-bundles-own).
+- A start's input may give the whole list of programs of a `process.exec` grant, each approved as a written one is. An
+  install refuses a list anywhere else, and a single string from the input in `env.pass` or an agent's `tools`.
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
   it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant

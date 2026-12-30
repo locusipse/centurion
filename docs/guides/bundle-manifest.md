@@ -17,17 +17,24 @@ starts its old child bundles.
 A bundle may bring the Lua of a step: `activities` names the file, and the
 workflow calls it by its plain name (the engine's command reference says how;
 it needs `lua-5.5-v15`). Centurion runs it wherever it runs the bundle. It may
-call what its run was granted, except `agent.run`, `turn.call` and
-`git.publish`, which fail with `not_in_bundle_step`: a loop of model calls or a
-publication inside one step would show as one step of the run. Its file is part
-of the bundle's digest, so a change asks for approval again. `centurion script
-check` of such a file only parses it.
+call what its run was granted. For now it may not call `agent.run`,
+`turn.call` or `git.publish`, which fail with `not_in_bundle_step`: a loop of
+model calls or a publication inside one step would show as one step of the run.
+Its file is part of the bundle's digest, so a change asks for approval again.
+`centurion script check` of such a file only parses it, and warns when the file
+names one of the three.
 
-A list blank, `{"from_input": "programs"}`, stands for the whole list of a
-grant's member. Each program it names is approved as a written one is. A grant
-can't mix fixed entries with a blank, and a manifest grants a capability once:
-a workflow that always runs one program beside a project's own takes the whole
-list from its caller.
+## A list the start gives
+
+`{"from_input": "programs"}`, where the input contract declares `programs` an
+array, stands for the whole `programs` of a `process.exec` grant. Each program
+it names is approved as a written one is. A grant can't mix fixed entries with
+such a list, and a manifest grants a capability once: a workflow that always
+runs one program beside a project's own takes the whole list from its caller.
+
+A start fills only what the approval question shows. A list is taken nowhere
+else, and a single string from the input is refused in `env.pass` and in an
+agent's `tools`: an install names the place and says why.
 
 ## Rehearse
 
@@ -55,7 +62,10 @@ its temporary database.
 A step of the bundle's own that calls no capability runs for real, so its rule
 is tried. One whose code, or a module it names, mentions `capability` is
 answered like any activity, and so is any step the case gives an answer for.
-Its kind is `activity`.
+One that also names `agent.run`, `turn.call` or `git.publish` fails as it would
+in a run, whatever the case answers. All this is read from the source, so it
+can be wrong for a name that is built while the step runs. A step's kind is
+`activity`.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.
