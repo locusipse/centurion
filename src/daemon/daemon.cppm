@@ -150,10 +150,9 @@ export [[nodiscard]] auto refusal_of(std::span<char const* const> argv, std::str
 /// @tparam Tree The command tree.
 /// @param argv The command line.
 /// @return The message to write, or nothing when the command may run.
-export template <auto const& Tree> [[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv)
-    -> std::optional<std::string> {
-  auto const parsed =
-      etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
+export template <auto const& Tree>
+[[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
+  auto const parsed = etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
   if (parsed.help_requested()) {
     return std::nullopt;
   }

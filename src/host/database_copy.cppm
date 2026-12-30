@@ -11,9 +11,9 @@ export namespace centurion::host::database_copy {
 
 /// The files an invocation selects.
 struct selection {
-  std::filesystem::path database_{}; ///< The engine database, links followed.
-  std::filesystem::path store_{};    ///< Centurion's store, links followed.
-  std::filesystem::path named_{};    ///< The database as named, absolute: what a caller's lock files go by.
+  std::filesystem::path database_{};    ///< The engine database, links followed.
+  std::filesystem::path store_{};       ///< Centurion's store, links followed.
+  std::filesystem::path named_{};       ///< The database as named, absolute: what a caller's lock files go by.
   std::filesystem::path named_store_{}; ///< The store as named.
 };
 

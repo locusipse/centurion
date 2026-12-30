@@ -479,12 +479,12 @@ auto write_copy(selection const& files, holds const& held, fs::path const& to, s
   if (::mkdir(folder.c_str(), 0700) != 0) {
     return fail(code::failed, std::format("cannot make {}: {}", folder.string(), system_words(errno)));
   }
-  auto out = manifest{.folder_     = folder,
-                      .of_         = std::string{of},
-                      .written_by_ = std::string{written_by},
-                      .made_       = now_text(),
-                      .files_      = {},
-                      .half_       = half};
+  auto       out  = manifest{.folder_     = folder,
+                             .of_         = std::string{of},
+                             .written_by_ = std::string{written_by},
+                             .made_       = now_text(),
+                             .files_      = {},
+                             .half_       = half};
   auto const fill = [&]() -> std::expected<void, failure> {
     for (auto at = std::size_t{0}; at < 2; ++at) {
       auto const [name, source] = both(files)[at];
@@ -601,12 +601,8 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
     return wrong();
   }
   auto const half = root.at_key("half").and_then([](json::value v) { return v.get<bool>(); });
-  auto       out  = manifest{.folder_     = folder,
-                             .of_         = *of,
-                             .written_by_ = *by,
-                             .made_       = *made,
-                             .files_      = {},
-                             .half_       = half.value_or(false)};
+  auto       out =
+      manifest{.folder_ = folder, .of_ = *of, .written_by_ = *by, .made_ = *made, .files_ = {}, .half_ = half.value_or(false)};
   for (auto const item : *list) {
     auto const name  = text_of(item, "name");
     auto const from  = text_of(item, "from");
@@ -778,9 +774,8 @@ auto condition(selection const& files) -> std::string {
     if (!is_file(path)) {
       continue;
     }
-    auto open = open_database(path.string(), SQLITE_OPEN_READONLY);
-    auto found =
-        open ? fault(open->get()) : std::optional<std::pair<std::string, bool>>{std::pair{open.error(), false}};
+    auto open  = open_database(path.string(), SQLITE_OPEN_READONLY);
+    auto found = open ? fault(open->get()) : std::optional<std::pair<std::string, bool>>{std::pair{open.error(), false}};
     if (found && found->second) {
       return "damaged";
     }
@@ -935,8 +930,8 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     auto const target = both(files)[at].second;
     // What is still in the log goes into the file first, so that the file is whole by itself whenever this is stopped. A
     // damaged file's log is kept in what was set aside.
-    if (open[at] && sqlite3_wal_checkpoint_v2(open[at].get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr) != SQLITE_OK &&
-        !damage) {
+    if (open[at] &&
+        sqlite3_wal_checkpoint_v2(open[at].get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr) != SQLITE_OK && !damage) {
       return half(std::format("cannot write the log of {} into it: {}", target.string(), sqlite3_errmsg(open[at].get())));
     }
     if (!reached("checkpointed")) {

@@ -136,7 +136,8 @@ auto leave_logged(fs::path const& file, std::string const& value) -> void {
 }
 
 // Restores in a child process that is killed, with SIGKILL, when it reaches the @p nth step. False when it has no such step.
-auto killed_at(home const& at, int nth, std::string const& from, std::string const& aside, std::string const& for_version) -> bool {
+auto killed_at(home const& at, int nth, std::string const& from, std::string const& aside, std::string const& for_version)
+    -> bool {
   return in_child([&] {
     auto       count = 0;
     auto const probe = copies::probes{.free_ = {}, .reached_ = [&](std::string_view) {
@@ -557,7 +558,7 @@ TEST_CASE("a link that leads nowhere is an error, never no file", "[database_cop
 }
 
 TEST_CASE("folder names may end in a separator, and left files are cleared away", "[database_copy]") {
-  auto const at = home{};
+  auto const at   = home{};
   auto const made = copies::copy(at.files(), at.root_ / "one" / "", "1.0", "2.0");
   REQUIRE(made.has_value());
   CHECK(made->folder_ == at.root_ / "one");

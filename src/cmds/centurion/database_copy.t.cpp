@@ -3,11 +3,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <csignal>
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <fcntl.h>
 #include <unistd.h>
 
 import centurion.cmd.centurion.application;
@@ -141,9 +141,12 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
     CHECK(refused.err_.contains("db restore --from /a/copy --for 1.0"));
     CHECK(refused.err_.contains("db restore --from /a/aside --for 2.0"));
   }
-  for (auto const& words : std::vector<std::vector<std::string>>{
-           {"version"}, {"serve", "status"}, {"serve", "--json", "status"}, {"serve", "stop"}, {"bundle", "list", "--help"},
-           {"db", "migrate", "-h"}}) {
+  for (auto const& words : std::vector<std::vector<std::string>>{{"version"},
+                                                                 {"serve", "status"},
+                                                                 {"serve", "--json", "status"},
+                                                                 {"serve", "stop"},
+                                                                 {"bundle", "list", "--help"},
+                                                                 {"db", "migrate", "-h"}}) {
     auto const allowed = at.cli(words);
     INFO(allowed.out_ << allowed.err_);
     CHECK(allowed.code_ == 0);
@@ -223,7 +226,8 @@ TEST_CASE("a daemon serving the database refuses a restore by any of its names",
       INFO(put.out_ << put.err_);
       CHECK(put.code_ == 1);
       CHECK(put.err_.starts_with("error: busy: "));
-      auto const copied = at.cli({"--database", name.string(), "db", "copy", "--to", (at.root_ / "other").string(), "--of", "1.0"});
+      auto const copied =
+          at.cli({"--database", name.string(), "db", "copy", "--to", (at.root_ / "other").string(), "--of", "1.0"});
       CHECK(copied.err_.starts_with("error: busy: "));
     }
     CHECK(inode() == before);
