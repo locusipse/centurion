@@ -1,0 +1,5 @@
+{"schema_version": 1, "cases": [
+  {"name": "answers"},
+  {"name": "answers again"},
+  {"name": "agent_not_completed: the call does not complete", "ends": "failed", "code": "agent_not_completed", "answers": {"ask": {"result": {"outcome": "failed"}}}}
+]}

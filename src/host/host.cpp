@@ -6,6 +6,8 @@ import std;
 import centurion.capability;
 import centurion.config;
 import centurion.engine.async;
+import centurion.engine.capability;
+import centurion.engine.json;
 import centurion.engine.crypto;
 import centurion.engine.extension;
 import centurion.engine.runtime;
@@ -348,6 +350,28 @@ auto migrate_store(std::filesystem::path const& database, capabilities::store_ca
 
 namespace {
 
+// A capability a bundle's own step may not call today, whatever its run holds: a loop of model calls, or a publication, inside
+// one step would show as one step of the run.
+class outside_steps final : public ::centurion::capability::forwarding {
+public:
+  explicit outside_steps(std::shared_ptr<::centurion::capability::declared_capability> inner) : forwarding(std::move(inner)) {
+  }
+
+  auto call(engine::capability::capability_context context, engine::json::value input, engine::json::value limits)
+      -> engine::async::task<engine::capability::call_outcome> override {
+    if (context.activity_type_.starts_with("bundle_step@")) {
+      co_return ::centurion::capability::refuse(
+          "not_in_bundle_step", std::format("{} can't be called from a bundle's own step today", descriptor().name_));
+    }
+    co_return co_await inner()->call(std::move(context), input, limits);
+  }
+};
+
+auto keep_out_of_steps(std::shared_ptr<capability::declared_capability> inner)
+    -> std::shared_ptr<capability::declared_capability> {
+  return std::make_shared<outside_steps>(std::move(inner));
+}
+
 // The store sits beside the engine's database unless a file is given. The capability is built from
 // the path the caller passes, so a fixture and the binary, which pre-resolves `--database`, name the same file.
 auto resolved_store(std::filesystem::path const& database, capabilities::store_capability::options store)
@@ -377,19 +401,23 @@ auto runtime_options(std::filesystem::path const& database, std::shared_ptr<engi
           engine::runtime::lua_module{.name_   = std::string{eval_module},
                                       .source_ = std::string(centurion_host_eval_lua, centurion_host_eval_lua_size)}}};
   options.convert_command_ = std::string{workflow_folders::convert_command};
+  // A bundle's own Lua activities run: they reach no more than the run's grants, which a person has seen.
+  options.runs_bundle_activities_ = true;
   // A start whose bundle needs a folder or program that is not listed waits for a person. Every runtime built here holds
   // such a start, an eval's too: `centurion eval` asks before its first case.
-  options.start_check_ =
-      grant_list::start_check(config::home() / config::file_name, store.file_.value_or(std::filesystem::path{}), store.identity_);
+  options.start_check_ = grant_list::start_check(config::home() / config::file_name,
+                                                 store.file_.value_or(std::filesystem::path{}), store.identity_, database);
   // Each capability brings its own check of the grants a start asks for, so the policy is a loop over these. `session.run`
   // has no capability in a runtime of this kind: only the session workflow's own runtime grants it.
   capability::install(options,
-                      {capabilities::agent_capability::make(agent, store), capabilities::workspace_capability::make(agent, store),
-                       capabilities::spec_capability::make(agent, store), capabilities::store_capability::make(store),
-                       capabilities::store_read_capability::make(store), capabilities::workspace_read::make(),
-                       capabilities::git_publish::make({.file_ = store.file_, .identity_ = store.identity_, .probe_ = nullptr}),
+                      {keep_out_of_steps(capabilities::agent_capability::make(agent, store)),
+                       capabilities::workspace_capability::make(agent, store), capabilities::spec_capability::make(agent, store),
+                       capabilities::store_capability::make(store), capabilities::store_read_capability::make(store),
+                       capabilities::workspace_read::make(),
+                       keep_out_of_steps(capabilities::git_publish::make(
+                           {.file_ = store.file_, .identity_ = store.identity_, .probe_ = nullptr})),
                        capabilities::workspace_take::make(agent, store),
-                       capabilities::turn_capability::make(agent, std::move(store), std::move(anthropic))},
+                       keep_out_of_steps(capabilities::turn_capability::make(agent, std::move(store), std::move(anthropic)))},
                       {.order_    = capability::check_order::after,
                        .reserved_ = {{"session.run", "session.run is reserved for the Centurion session workflow"}}});
   return options;
@@ -406,9 +434,10 @@ auto replay_runtime_options(std::filesystem::path const& database, std::shared_p
     auto const& name = each->descriptor().name_;
     return name == capabilities::turn_contract::capability_name || name == capabilities::agent_contract::capability_name;
   });
-  options.capabilities_.push_back(replay::make_turn(std::move(recordings), std::move(store)));
+  // What is refused to a bundle's step when live is refused to it here.
+  options.capabilities_.push_back(keep_out_of_steps(replay::make_turn(std::move(recordings), std::move(store))));
   for (auto& refusal : replay::make_refusals()) {
-    options.capabilities_.push_back(std::move(refusal));
+    options.capabilities_.push_back(keep_out_of_steps(std::move(refusal)));
   }
   // `session.run` is reserved for the session workflow in a live runtime; here its substitute only refuses, so a grant of it
   // is allowed and its call fails `not_replayable`.

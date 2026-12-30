@@ -475,7 +475,10 @@ struct stage {
   std::map<std::pair<std::string, std::string>, asked_gate>  gates_;   // by run and key
   std::map<std::pair<std::string, std::string>, std::string> rows_;    // the stored answer of a question
   std::map<std::string, std::string, std::less<>>            records_; // a gate's name, by run and key
+  std::map<std::string, std::vector<own_step>, std::less<>>  steps_;   // each bundle's own steps, by `name@version`
   std::set<std::string, std::less<>>                         called_;  // the types of the activities the case's runs called
+  std::mutex                                                 mutex_;   // bundles' own steps are asked about on other threads
+  std::vector<std::string>                                   warnings_;
 
   auto next(std::string_view family, std::string const& pattern, std::size_t count) -> std::size_t {
     auto& used = used_[std::format("{}\n{}", family, pattern)];
@@ -492,10 +495,54 @@ public:
 
   auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
       -> engine::async::task<engine::activity::execution_result> override {
+    auto const lock = std::scoped_lock{_stage->mutex_};
     co_return answer_of(context.claim_.activity_);
   }
 
+  // What answers a step of @p bundle's own in the place of its code: a step that names a capability no step may call
+  // fails as it would in a run; one that calls a capability, which a rehearsal does not have, or that the script answers,
+  // is given that answer or the default. Nothing lets the code run.
+  auto step(st::activity const& activity, std::string_view bundle, std::string_view name)
+      -> std::optional<engine::activity::execution_result> {
+    auto const lock = std::scoped_lock{_stage->mutex_};
+    auto const scripted =
+        _stage->case_ != nullptr && find_for(_stage->case_->answers_, activity.command_key_) != _stage->case_->answers_.end();
+    auto calls = false;
+    if (auto const steps = _stage->steps_.find(bundle); steps != _stage->steps_.end()) {
+      auto const found = std::ranges::find(steps->second, name, &own_step::name_);
+      if (found != steps->second.end()) {
+        // An answer of the script stands in for the step, so it only warns.
+        if (!found->refused_.empty() && !scripted) {
+          return failed("not_in_bundle_step", std::format("step {}: {}", name, refused_to_steps(found->refused_)));
+        }
+        if (!found->named_.empty()) {
+          auto line = std::format("step {} names {}: {}", name, found->named_, refused_to_steps(found->named_));
+          if (!std::ranges::contains(_stage->warnings_, line)) {
+            _stage->warnings_.push_back(std::move(line));
+          }
+        }
+        calls = found->calls_;
+      }
+    }
+    if (!scripted && !calls) {
+      return std::nullopt;
+    }
+    return answer_of(activity);
+  }
+
 private:
+  static auto failed(std::string const& code, std::string const& message) -> engine::activity::execution_result {
+    auto out = json::writer{};
+    out.begin_object().key("code").value(code).key("message").value(message);
+    out.key("retryable").value(false).end_object();
+    return {.status_        = engine::activity::execution_status::failed,
+            .result_json_   = std::nullopt,
+            .error_class_   = code,
+            .error_message_ = message,
+            .error_json_    = out.finish().value_or("{}"),
+            .retry_after_   = std::nullopt};
+  }
+
   auto answer_of(st::activity const& activity) -> engine::activity::execution_result {
     auto& shared = *_stage;
     shared.called_.insert(activity.activity_type_);
@@ -527,15 +574,7 @@ private:
       if (at != shared.case_->answers_.end()) {
         auto const& scripted = at->second[shared.next("answers", at->first, at->second.size())];
         if (scripted.fail_code_) {
-          auto out = json::writer{};
-          out.begin_object().key("code").value(*scripted.fail_code_).key("message").value(scripted.fail_message_);
-          out.key("retryable").value(false).end_object();
-          return {.status_        = engine::activity::execution_status::failed,
-                  .result_json_   = std::nullopt,
-                  .error_class_   = *scripted.fail_code_,
-                  .error_message_ = scripted.fail_message_,
-                  .error_json_    = out.finish().value_or("{}"),
-                  .retry_after_   = std::nullopt};
+          return failed(*scripted.fail_code_, scripted.fail_message_);
         }
         result = overlay(result, *scripted.result_);
       }
@@ -648,6 +687,168 @@ auto bundle_directories(fs::path const& directory) -> std::vector<fs::path> {
   return found;
 }
 
+} // namespace
+
+namespace {
+
+// What a step may not call today.
+constexpr auto kept_from_steps = std::array<std::string_view, 3>{"turn.call", "agent.run", "git.publish"};
+
+// A word, a string's content or a mark of a module's Lua; comments leave nothing.
+struct lua_token {
+  enum class kind : std::uint8_t { word, text, mark };
+  kind             kind_;
+  std::string_view value_;
+};
+
+// The level of the long bracket `[=*[` that @p source opens at @p at, or nothing.
+auto long_bracket(std::string_view source, std::size_t at) -> std::optional<std::size_t> {
+  if (at >= source.size() || source[at] != '[') {
+    return std::nullopt;
+  }
+  auto const open = source.find_first_not_of('=', at + 1);
+  if (open == std::string_view::npos || source[open] != '[') {
+    return std::nullopt;
+  }
+  return open - at - 1;
+}
+
+auto lua_tokens(std::string_view source) -> std::vector<lua_token> {
+  auto       out  = std::vector<lua_token>{};
+  auto const word = [](char byte) {
+    return byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9');
+  };
+  // Where the long bracket of @p level that starts at @p at ends, and what it holds.
+  auto const bracketed = [&](std::size_t at, std::size_t level) {
+    auto const close = std::format("]{}]", std::string(level, '='));
+    auto const from  = at + level + 2;
+    auto const end   = std::min(source.find(close, from), source.size());
+    return std::pair{source.substr(from, end - from), std::min(end + close.size(), source.size())};
+  };
+  for (auto at = std::size_t{0}; at < source.size();) {
+    auto const byte = source[at];
+    if (source.substr(at).starts_with("--")) {
+      if (auto const level = long_bracket(source, at + 2)) {
+        at = bracketed(at + 2, *level).second;
+      } else {
+        at = std::min(source.find('\n', at), source.size());
+      }
+    } else if (auto const level = long_bracket(source, at)) {
+      auto const [held, end] = bracketed(at, *level);
+      out.push_back({lua_token::kind::text, held});
+      at = end;
+    } else if (byte == '"' || byte == '\'') {
+      auto end = at + 1;
+      while (end < source.size() && source[end] != byte && source[end] != '\n') {
+        end += source[end] == '\\' ? 2 : 1;
+      }
+      end = std::min(end, source.size());
+      out.push_back({lua_token::kind::text, source.substr(at + 1, end - at - 1)});
+      at = end + 1;
+    } else if (word(byte)) {
+      auto end = at;
+      while (end < source.size() && word(source[end])) {
+        ++end;
+      }
+      out.push_back({lua_token::kind::word, source.substr(at, end - at)});
+      at = end;
+    } else if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') {
+      ++at;
+    } else {
+      // `..` is not the `.` of a member.
+      auto const length = byte == '.' ? std::min(source.find_first_not_of('.', at), source.size()) - at : std::size_t{1};
+      out.push_back({lua_token::kind::mark, source.substr(at, length)});
+      at += length;
+    }
+  }
+  return out;
+}
+
+// The capability no step may call that @p tokens call as `capability.call("name", ...)`, written so and no other way.
+auto called_outright(std::span<lua_token const> tokens) -> std::string_view {
+  auto const is = [&](std::size_t at, lua_token::kind kind, std::string_view value) {
+    return tokens[at].kind_ == kind && tokens[at].value_ == value;
+  };
+  for (auto at = std::size_t{0}; at + 5 < tokens.size(); ++at) {
+    using enum lua_token::kind;
+    auto const member = at > 0 && (is(at - 1, mark, ".") || is(at - 1, mark, ":"));
+    if (!member && is(at, word, "capability") && is(at + 1, mark, ".") && is(at + 2, word, "call") && is(at + 3, mark, "(") &&
+        tokens[at + 4].kind_ == text && std::ranges::contains(kept_from_steps, tokens[at + 4].value_) &&
+        (is(at + 5, mark, ",") || is(at + 5, mark, ")"))) {
+      return tokens[at + 4].value_;
+    }
+  }
+  return {};
+}
+
+auto quoted(std::string_view source, std::string_view word) -> bool {
+  return source.contains(std::format("\"{}\"", word)) || source.contains(std::format("'{}'", word));
+}
+
+} // namespace
+
+auto refused_to_steps(std::string_view capability) -> std::string {
+  return std::format("{} can't be called from a bundle's own step today", capability);
+}
+
+auto own_steps(std::filesystem::path const& directory, std::string_view manifest) -> std::vector<own_step> {
+  auto       found    = std::vector<own_step>{};
+  auto const document = json::document::parse(manifest);
+  if (!document) {
+    return found;
+  }
+  if (auto const list = document->root().at_key("activities").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      found.push_back({.name_    = text_at(each, "name").value_or(""),
+                       .module_  = text_at(each, "module").value_or(""),
+                       .calls_   = false,
+                       .refused_ = {},
+                       .named_   = {}});
+    }
+  }
+  if (found.empty()) {
+    return found;
+  }
+  auto const modules = rt::read_lua_modules(directory, directory / text_at(document->root(), "entry").value_or(""));
+  if (!modules) {
+    return found;
+  }
+  for (auto& step : found) {
+    auto seen = std::set<std::string_view>{};
+    auto next = std::vector<std::string_view>{step.module_};
+    while (!next.empty()) {
+      auto const wanted = next.back();
+      next.pop_back();
+      auto const at = std::ranges::find(*modules, wanted, &st::definition_module::name_);
+      if (at == modules->end() || !seen.insert(wanted).second) {
+        continue;
+      }
+      step.calls_       = step.calls_ || at->source_.contains("capability");
+      auto const tokens = lua_tokens(at->source_);
+      // A call in a module the step requires may stand in a function it never runs: that is only named.
+      if (wanted == step.module_) {
+        step.refused_ = called_outright(tokens);
+      }
+      for (auto const& token : tokens) {
+        if (step.named_.empty() && token.kind_ == lua_token::kind::text && std::ranges::contains(kept_from_steps, token.value_)) {
+          step.named_ = token.value_;
+        }
+      }
+      for (auto const& other : *modules) {
+        if (quoted(at->source_, other.name_)) {
+          next.push_back(other.name_);
+        }
+      }
+    }
+    if (!step.refused_.empty()) {
+      step.named_ = step.refused_;
+    }
+  }
+  return found;
+}
+
+namespace {
+
 // The manifest a bundle is rehearsed under: the current form whatever form it is written in, naming every bundle there is
 // as a child, so that the engine refuses none and the listed ones can be compared with those taken.
 auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> children, std::span<std::string const> holds)
@@ -688,6 +889,9 @@ auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> ch
   out.end_array();
   copy("pools", "pools", "{}");
   copy("options", "options", "{}");
+  if (auto const own = root.at_key("activities")) {
+    out.key("activities").value(*own);
+  }
   out.key("authorized_principals").begin_array().value(principal).end_array();
   out.key("purpose").value("rehearsal").key("requires").begin_array().end_array();
   out.key("steps").begin_array().end_array().key("gates").begin_array().end_array();
@@ -1252,18 +1456,37 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
       done.held_.push_back(held);
     }
   }
+  shared->steps_[std::format("{}@{}", target->name_, target->version_)] = own_steps(target->directory_, target->manifest_);
+  for (auto const& each : others) {
+    shared->steps_[std::format("{}@{}", each.name_, each.version_)] = own_steps(each.directory_, each.manifest_);
+  }
   // A database for each case: what an earlier one left open is not answered or counted by the next.
   for (auto index = std::size_t{0}; index < cases.size(); ++index) {
     auto const database = scratch / std::format("case-{}.db", index);
-    auto       opened   = rt::runtime::open(rt::runtime_options{.database_    = {.path_ = database.string()},
-                                                                .extensions_  = *registry,
-                                                                .worker_id_   = std::string{principal},
-                                                                .lua_modules_ = host.modules_,
-                                                                .pools_       = pools});
+    auto       options  = rt::runtime_options{.database_    = {.path_ = database.string()},
+                                              .extensions_  = *registry,
+                                              .worker_id_   = std::string{principal},
+                                              .lua_modules_ = host.modules_,
+                                              .pools_       = pools};
+    // A bundle's own step runs for real, so its rule is tried, unless the script or its capability calls say otherwise.
+    options.runs_bundle_activities_ = true;
+    // A step is its bundle's, not its name's: the run that asks says which. A rehearsal drains on this thread, where the
+    // stand-in is asked too, so it may read the runtime.
+    rt::runtime* running              = nullptr;
+    options.bundle_activity_stand_in_ = [shared, &running](rt::bundle_activity_attempt const& asked) {
+      auto const& activity = asked.context_.claim_.activity_;
+      auto        bundle   = std::string{};
+      if (auto const run = running->workflows().run(activity.run_id_); run && *run) {
+        bundle = bundle_of(*running, (**run).definition_id_, "");
+      }
+      return stand_in{shared}.step(activity, bundle, asked.name_);
+    };
+    auto opened = rt::runtime::open(std::move(options));
     if (!opened) {
       return std::unexpected(std::string{opened.error().message()});
     }
     auto& runtime = *opened;
+    running       = &runtime;
     if (auto installed = install(runtime, *target, names, holds); !installed) {
       return std::unexpected(std::move(installed.error()));
     }
@@ -1282,6 +1505,7 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     one->activities_.assign(shared->called_.begin(), shared->called_.end());
     done.cases_.push_back(std::move(*one));
   }
+  done.warnings_ = shared->warnings_;
   return done;
 }
 

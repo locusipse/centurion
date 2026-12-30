@@ -923,6 +923,9 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
     installs.push_back(*each.target_dir_);
   }
   for (auto const& path : installs) {
+    if (auto const refused = host::workflow_folders::install_problem(path)) {
+      return fail(*refused);
+    }
     if (auto installed = engine::runtime::install_bundles(host->bundles(), path, identifiers, engine::runtime::utc_now(),
                                                           host->lua_modules(), host::workflow_folders::convert_command);
         !installed) {

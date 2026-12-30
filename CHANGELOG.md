@@ -4,6 +4,14 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A bundle may bring the Lua of its own steps (`activities`, engine `lua-5.5-v15`). For now such a step may not call
+  `agent.run`, `turn.call` or `git.publish`. `workflow rehearse` runs a step that calls no capability and answers the
+  others; `script check` of a step's file only parses it. See
+  [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md#a-step-of-the-bundles-own).
+- A start's input may give the whole list of programs of a `process.exec` grant, each approved as a written one is.
+  Any other blank stands only for a program or a folder that the approval question names; an install refuses it
+  elsewhere, and so does the start of a bundle installed before.
+  A blank is also refused where its value could be approved for another place of the manifest.
 - `centurion db backup` backs up the database and Centurion's store beside the database, and `centurion db restore` puts
   a backup back after setting aside what stands, asking first when it is of another version. A backup removes the older ones it
   certainly replaces and keeps the newest of each of the last two versions; what was set aside stays. Commands that may open the
@@ -14,6 +22,9 @@ What changed in each tagged release of this repository, newest first.
   could use something new, or cannot tell. It reads text, runs nothing and opens no database; installed bundles are not
   read. Exit status 0 does not mean fine: a workflow it cannot tell about leaves it 0. A tool that goes after 0.5.0 is announced one release before. See
   [docs/guides/tool-changes.md](docs/guides/tool-changes.md).
+- The plugin has a skill, `update-workflow`, and an agent, `workflow-updater`, that adapt existing workflows when
+  Centurion's tools change: they change a copy, show the difference and any new permission, and leave accepting it to
+  you.
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
   it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant
