@@ -131,16 +131,17 @@ class dry_run {
     if (!bundle || !*bundle) {
       return std::unexpected("the bundle installed for the check cannot be read");
     }
-    auto grants = std::vector<engine::store::capability_grant>{};
-    std::ranges::copy_if((**bundle).identity_.grants_, std::back_inserter(grants),
-                         [](auto const& grant) { return !grant.limits_json_.contains(R"("from_input")"); });
+    auto       grants = std::vector<engine::store::capability_grant>{};
+    auto const blank  = [](auto const& grant) { return grant.limits_json_.contains(R"("from_input")"); };
+    std::ranges::remove_copy_if((**bundle).identity_.grants_, std::back_inserter(grants), blank);
     if (auto const& policy = _program->options_.grant_policy_) {
       if (auto const allowed = policy("local", grants); !allowed) {
         return std::format("grant_refused\n{}", allowed.error());
       }
     }
-    if (auto const& check = _program->options_.start_check_) {
-      // With no grant here the host asks no person: it only refuses what it starts for nobody.
+    // With no grant here the host asks no person, and all it can refuse is a blank: asked where there is one, as each time
+    // it opens the database.
+    if (auto const& check = _program->options_.start_check_; check && std::ranges::any_of((**bundle).identity_.grants_, blank)) {
       auto subject            = engine::runtime::start_subject{};
       subject.principal_      = "local";
       subject.bundle_name_    = qualified.substr(0, at);

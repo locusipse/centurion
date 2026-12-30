@@ -47,15 +47,15 @@ struct bench {
     std::ofstream{file, std::ios::binary | std::ios::trunc} << text;
   }
 
-  static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua, std::string_view needs = {})
-      -> fs::path {
+  static auto bundle(fs::path const& folder, std::string_view name, std::string_view lua, std::string_view needs = {},
+                     std::string_view required = {}) -> fs::path {
     write(folder / name / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1,"purpose":"p",
             "requires":["r"],"effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5",
             "engine_version":"lua-5.5-v13",
-            "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{}}}},
+            "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{{}}}}},
             "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[{}],"pools":{{}},"options":{{}},
             "steps":[],"gates":[],"children":[],"slots":[]}})",
-                                                     name, needs));
+                                                     name, required, needs));
     write(folder / name / "main.lua", lua);
     return folder / name;
   }
@@ -142,11 +142,25 @@ TEST_CASE("workflow check reads folders and exits 1 only when one stops working 
 TEST_CASE("workflow check says what an install or a start of a folder would refuse", "[tool_changes]") {
   auto const at     = bench{};
   auto const folder = at.root_ / "workflows";
-  bench::bundle(folder, "good", "return 1", R"({"capability":"workspace.changes","limits":{}})");
+  fs::create_directories(at.root_ / "repository" / ".git");
+  auto const repository = std::format(R"("repository":"{}")", fs::canonical(at.root_ / "repository").string());
+  auto const reads      = std::format(R"({{"capability":"workspace.changes","limits":{{{}}}}})", repository);
+  bench::bundle(folder, "good", "return 1", reads);
   // Refused by the install: a module of the folder's own under the library's name.
   bench::write(bench::bundle(folder, "copied", "return 1") / "centurion" / "workflow.lua", "return {}");
   // Refused by the start: a limit that the capability does not take.
-  bench::bundle(folder, "limited", "return 1", R"({"capability":"workspace.changes","limits":{"nonsense":1}})");
+  bench::bundle(folder, "limited", "return 1",
+                std::format(R"({{"capability":"workspace.changes","limits":{{{},"nonsense":1}}}})", repository));
+
+  // Refused by the install: a blank that the approval question does not show.
+  bench::bundle(folder, "blank", "return 1",
+                R"({"capability":"workspace.read","limits":{"repository":"/nowhere","max_read_bytes":{"from_input":"given"}}})",
+                R"("given":"string")");
+  auto const blank = at.cli({"workflow", "check", (folder / "blank").string()});
+  INFO(blank.out_ << blank.err_);
+  CHECK(blank.code_ == 1);
+  CHECK(blank.out_.contains("blank@1: must change"));
+  CHECK(blank.out_.contains("is not taken here"));
 
   auto const good = at.cli({"workflow", "check", (folder / "good").string()});
   INFO(good.out_ << good.err_);

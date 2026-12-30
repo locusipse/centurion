@@ -77,11 +77,12 @@ For each folder the check also runs what `bundle install` runs, over a database 
 its own that it removes, and for each folder and installed bundle what a start
 checks of its grants. A refusal is a finding `must_change` with `stops`, its
 `tool` `bundle install` or `run start`, and its `what` the refusal as those
-commands give it. `fine` means that this program would install and start the
-workflow, as far as that can be known without running it. Not asked: whether the
-host has the pools a bundle names, what a start's input makes of a grant with a
-blank, and whether the folders and programs a grant names are there. A retired
-bundle is not asked.
+commands give it. `fine` means that this program would install and start the workflow, as far as
+that can be known without running it. A folder that a grant names has to be
+there; that no person has approved it yet is no refusal. Not asked: whether the
+host has the pools a bundle names, and what a start's input makes of a grant with
+a blank. A retired bundle is not asked. Where the check itself fails, it says
+`cannot tell`, and why.
 
 A daemon that stops during a check may leave its `-wal` and `-shm` files, which
 the check was still reading; the next command that opens the database removes

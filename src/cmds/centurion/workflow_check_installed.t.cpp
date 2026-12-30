@@ -9,7 +9,9 @@ import std;
 import centurion.cmd.centurion.application;
 import centurion.engine.async;
 import centurion.engine.commands;
+import centurion.engine.crypto;
 import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.host;
 
 namespace {
@@ -87,6 +89,26 @@ struct bench {
     auto const done = cli({"bundle", "install", folder.string()});
     INFO(done.out_ << done.err_);
     REQUIRE(done.code_ == 0);
+  }
+
+  // Installs through the engine alone, as a build that judged less than this one did.
+  void install_unjudged(std::string_view name, std::string_view needs, std::string_view required) const {
+    auto const folder = root_ / "bundles" / name;
+    write(folder / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1,"purpose":"p","requires":["r"],
+            "effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v13",
+            "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{{}}}}},
+            "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[{}],"pools":{{}},"options":{{}},
+            "steps":[],"gates":[],"children":[],"slots":[]}})",
+                                              name, required, needs));
+    write(folder / "main.lua", "return 1");
+    auto opened = engine::store::database::open({.path_ = database()});
+    REQUIRE(opened.has_value());
+    REQUIRE(engine::store::migrate(*opened).has_value());
+    auto bundles     = engine::store::bundle_repository{*opened};
+    auto identifiers = engine::crypto::uuid_v7_source{};
+    auto done = engine::runtime::install_bundles(bundles, folder, [&] { return identifiers(); }, engine::runtime::utc_now());
+    INFO((done ? "" : done.error().message()));
+    REQUIRE(done.has_value());
   }
 
   void sql(std::string_view statements) const {
@@ -180,28 +202,33 @@ TEST_CASE("workflow check --installed reads the database's bundles, names the ru
   sqlite3_close(writer);
 }
 
+TEST_CASE("workflow check --installed refuses a blank that a start would refuse", "[tool_changes]") {
+  auto const at = bench{};
+  at.install_unjudged(
+      "blank", R"({"capability":"workspace.read","limits":{"repository":"/nowhere","max_read_bytes":{"from_input":"given"}}})",
+      R"("given":"string")");
+  auto const checked = at.check();
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 1);
+  CHECK(checked.out_.contains(R"("tool":"run start")"));
+  CHECK(checked.out_.contains("is not taken here"));
+}
+
 TEST_CASE("workflow check --installed says what a start of a bundle would refuse", "[tool_changes]") {
   auto const at = bench{};
-  at.install("good", "return 1", R"({"capability":"workspace.changes","limits":{}})");
+  fs::create_directories(at.root_ / "repository" / ".git");
+  auto const repository = std::format(R"("repository":"{}")", (at.root_ / "repository").string());
+  at.install("good", "return 1", std::format(R"({{"capability":"workspace.changes","limits":{{{}}}}})", repository));
   auto const good = at.check();
   INFO(good.out_ << good.err_);
   CHECK(good.code_ == 0);
   CHECK(good.out_.contains(R"("verdict":"fine")"));
-
-  // A folder that no person has approved yet: a start asks, and nothing has to change.
-  fs::create_directories(at.root_ / "repository" / ".git");
-  at.install(
-      "unapproved", "return 1",
-      std::format(R"({{"capability":"workspace.read","limits":{{"repository":"{}"}}}})", (at.root_ / "repository").string()));
-  auto const unapproved = at.check();
-  INFO(unapproved.out_ << unapproved.err_);
-  CHECK(unapproved.code_ == 0);
-  CHECK_FALSE(unapproved.out_.contains("must_change"));
-  CHECK_FALSE(unapproved.out_.contains("cannot_tell"));
+  // No person has approved the folder: a start asks, and nothing has to change.
   CHECK_FALSE(fs::exists(at.root_ / "home" / "config.toml"));
 
   // `bundle install` takes it, and every start of it is refused.
-  at.install("limited", "return 1", R"({"capability":"workspace.changes","limits":{"nonsense":1}})");
+  at.install("limited", "return 1",
+             std::format(R"({{"capability":"workspace.changes","limits":{{{},"nonsense":1}}}})", repository));
   auto const before  = at.bytes();
   auto const limited = at.check();
   INFO(limited.out_ << limited.err_);
