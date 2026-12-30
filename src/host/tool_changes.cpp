@@ -317,8 +317,19 @@ auto bundle_folders(fs::path const& folder) -> std::expected<std::vector<fs::pat
   return found;
 }
 
-auto write_released(std::string_view release, served_tools const& tools) -> std::string {
-  auto out  = std::format("{{\n  \"release\": \"{}\",\n  \"tools\": {{", release);
+auto write_released(std::string_view release, served_tools const& tools, change_list const& list) -> std::string {
+  auto announced = std::set<std::string, std::less<>>{};
+  for (auto const& each : list.entries_) {
+    if (each.change_ == "announced" && !reached(each.in_, release)) {
+      announced.insert(each.tool_);
+    }
+  }
+  auto out = std::format("{{\n  \"release\": \"{}\",\n  \"announced\": [", release);
+  for (auto comma = std::string_view{}; auto const& tool : announced) {
+    out += std::format("{}\"{}\"", comma, tool);
+    comma = ", ";
+  }
+  out += "],\n  \"tools\": {";
   auto kind = std::string{};
   for (auto const& [at, digest] : tools) {
     // Names and digests hold no character JSON escapes.
@@ -354,6 +365,13 @@ auto unaccounted(served_tools const& served, std::string_view released, change_l
       }
     }
   }
+  // What the last release said would go: only that counts as notice.
+  auto announced = std::set<std::string, std::less<>>{};
+  if (auto const said = document->root().at_key("announced").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const tool : *said) {
+      announced.emplace(tool.get<std::string_view>().value_or(""));
+    }
+  }
   auto fresh = std::vector<entry const*>{};
   auto out   = std::vector<std::string>{};
   for (auto const& each : list.entries_) {
@@ -367,8 +385,9 @@ auto unaccounted(served_tools const& served, std::string_view released, change_l
   // A tool that goes is announced by a release that is out before the one it goes in.
   for (auto const* each : fresh) {
     if ((each->change_ == "removed" || each->change_ == "split") && !reached(each->in_, notice_from) &&
-        (each->announced_in_.empty() || !reached(each->announced_in_, release) || reached(each->in_, each->announced_in_))) {
-      out.push_back(std::format("{}: it goes in {}, and no release up to {} announced that: its entry needs \"announced_in\"",
+        (!announced.contains(each->tool_) || each->announced_in_.empty() || !reached(each->announced_in_, release))) {
+      out.push_back(std::format("{}: it goes in {}, and no release up to {} announced that: a release needs an "
+                                "\"announced\" entry first, and then this one \"announced_in\"",
                                 each->tool_, each->in_, release));
     }
   }

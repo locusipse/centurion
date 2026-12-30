@@ -142,7 +142,7 @@ TEST_CASE("the list of changes accounts for every difference from the last relea
   auto const now = served();
   // How released.json is written again after a release: see the guide of the list.
   if (auto const* file = std::getenv("CENTURION_WRITE_RELEASED")) {
-    std::ofstream{file} << changes::write_released(CENTURION_VERSION, now);
+    std::ofstream{file} << changes::write_released(CENTURION_VERSION, now, list());
   }
   CHECK(lines(changes::unaccounted(now, released(), list(), CENTURION_VERSION)) == "");
 }
@@ -265,20 +265,31 @@ TEST_CASE("a removed tool is found in every shipped bundle that uses it and in n
 }
 
 TEST_CASE("after 0.5.0 a tool goes only when a release before announced it", "[tool_changes]") {
-  auto const released = std::string_view{R"({"release":"0.6.0","tools":{"activity":{"a@1":"x"}}})"};
-  auto const gone     = [&](std::string_view announced) {
-    auto made = changes::change_list{};
-    made.entries_.push_back({.tool_         = "a@1",
-                             .kind_         = "activity",
-                             .change_       = "removed",
-                             .in_           = "0.7.0",
-                             .announced_in_ = std::string{announced},
-                             .what_         = "gone",
-                             .must_change_  = true});
-    return lines(changes::unaccounted({}, released, made, "0.7.0"));
+  auto const entry = [](std::string_view change, std::string_view in, std::string_view announced_in) {
+    return changes::entry{.tool_         = "a@1",
+                          .kind_         = "activity",
+                          .change_       = std::string{change},
+                          .in_           = std::string{in},
+                          .announced_in_ = std::string{announced_in},
+                          .what_         = "goes",
+                          .must_change_  = true};
   };
-  CHECK(gone("").contains("announced_in"));
-  CHECK(gone("0.7.0").contains("announced_in"));
-  CHECK(gone("0.6.0") == "");
-  CHECK(gone("0.5.0") == "");
+  // What release 0.6.0 wrote down: with the announcement in its list, or without.
+  auto const released = [&](bool said) {
+    auto list = changes::change_list{};
+    if (said) {
+      list.entries_.push_back(entry("announced", "0.7.0", ""));
+    }
+    return changes::write_released("0.6.0", {{{"activity", "a@1"}, "x"}}, list);
+  };
+  auto const gone = [&](bool said, std::string_view announced_in) {
+    auto list = changes::change_list{};
+    list.entries_.push_back(entry("removed", "0.7.0", announced_in));
+    return lines(changes::unaccounted({}, released(said), list, "0.7.0"));
+  };
+  CHECK(gone(true, "0.6.0") == "");
+  CHECK(gone(true, "").contains("announced"));
+  CHECK(gone(true, "0.7.0").contains("announced"));
+  // Naming a release that did not say it is no notice.
+  CHECK(gone(false, "0.6.0").contains("announced"));
 }

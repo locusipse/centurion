@@ -1,5 +1,6 @@
 {
   "release": "0.4.0",
+  "announced": [],
   "tools": {
     "activity": {
       "centurion.agent@1": "409ca77a615013e75a7e18906956f4ffe913b81ef6e765593bee4c3d99afb711",

@@ -151,11 +151,12 @@ export [[nodiscard]] auto library_functions(std::string_view source) -> std::vec
 /// @return For each function, without `wf.`, the values of the `*_ACTIVITY` and `*CHILD_BUNDLE*` constants it reaches.
 export [[nodiscard]] auto library_reaches(std::string_view source) -> std::map<std::string, std::set<std::string>, std::less<>>;
 
-/// Writes a release's tools as `released.json`.
+/// Writes a release's tools, and the tools its list announced as going later, as `released.json`.
 /// @param release The release.
 /// @param tools Its tools.
 /// @return The text.
-export [[nodiscard]] auto write_released(std::string_view release, served_tools const& tools) -> std::string;
+export [[nodiscard]] auto write_released(std::string_view release, served_tools const& tools, change_list const& list)
+    -> std::string;
 
 /// What differs between a build and the last release and has no entry, what an entry says that no difference shows, and
 /// each tool that goes after 0.5.0 without a release before having announced it.

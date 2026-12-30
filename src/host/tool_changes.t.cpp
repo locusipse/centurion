@@ -64,6 +64,7 @@ TEST_CASE("a tool named in a manifest or in a string of the Lua is a use", "[too
 
 TEST_CASE("a name in a comment, a longer string or another field of the manifest is not a use", "[tool_changes]") {
   auto const list = removed("centurion.agent@1");
+  CHECK(says(judged(list, "-- \"centurion.agent@1\"\nlocal y = 2 -- was 'centurion.agent@1'")) == "fine");
   CHECK(
       says(judged(list, "-- centurion.agent@1\n--[[ \"centurion.agent@1\" ]]\n--[==[\n'centurion.agent@1' ]==]\nlocal x = 1")) ==
       "fine");
