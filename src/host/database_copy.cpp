@@ -170,8 +170,8 @@ auto fault(sqlite3* open) -> std::optional<std::pair<std::string, bool>> {
   return std::pair{std::move(words), is_damage(result) || (result == SQLITE_DONE && !answer.empty())};
 }
 
-/// Checks a database that nothing writes. It is opened as unchangeable, so that no file is made beside it.
-auto check_database(fs::path const& path) -> std::expected<void, failure> {
+/// The name that opens @p path as unchangeable: SQLite then makes and locks no file beside it.
+auto unchanging(fs::path const& path) -> std::string {
   auto uri = std::string{"file:"};
   for (auto const byte : path.string()) {
     if (byte == '%' || byte == '?' || byte == '#') {
@@ -180,11 +180,15 @@ auto check_database(fs::path const& path) -> std::expected<void, failure> {
       uri += byte;
     }
   }
-  uri += "?immutable=1";
+  return uri + "?immutable=1";
+}
+
+/// Checks a database that nothing writes. It is opened as unchangeable, so that no file is made beside it.
+auto check_database(fs::path const& path) -> std::expected<void, failure> {
   auto const wrong = [&](std::string_view words) {
     return fail(code::damaged, std::format("{} does not pass SQLite's check: {}", path.string(), words));
   };
-  auto open = open_database(uri, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
+  auto open = open_database(unchanging(path), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
   if (!open) {
     return wrong(open.error());
   }
@@ -753,6 +757,38 @@ auto select(std::filesystem::path const& database) -> std::expected<selection, f
 }
 
 auto snapshot(std::filesystem::path const& database, std::filesystem::path const& to) -> std::expected<void, failure> {
+  auto       error = std::error_code{};
+  auto const file  = fs::canonical(database, error);
+  auto const real  = error ? database : file; // the log lies beside the file a link leads to
+  // A database at rest has no log or journal. Reading it as unchangeable then leaves nothing beside it; what a writer does
+  // meanwhile shows afterwards, and it is read again with a reader's locks.
+  auto const stamp = [&]() -> std::optional<std::tuple<dev_t, ino_t, off_t, time_t, long>> {
+    auto status = std::error_code{};
+    for (auto const* suffix : {"-wal", "-journal"}) {
+      if (fs::exists(fs::path{real.string() + suffix}, status) || status) {
+        return std::nullopt;
+      }
+    }
+    struct stat found{};
+    if (::stat(real.c_str(), &found) != 0) {
+      return std::nullopt;
+    }
+#ifdef __APPLE__
+    auto const changed = found.st_mtimespec;
+#else
+    auto const changed = found.st_mtim;
+#endif
+    return std::tuple{found.st_dev, found.st_ino, found.st_size, changed.tv_sec, changed.tv_nsec};
+  };
+  if (auto const before = stamp()) {
+    if (auto open = open_database(unchanging(real), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)) {
+      auto taken = backup(open->get(), database, to);
+      if (stamp() == before) {
+        return taken;
+      }
+    }
+    fs::remove(to, error);
+  }
   auto open = open_database(database.string(), SQLITE_OPEN_READONLY);
   if (!open) {
     return fail(code::failed, std::format("cannot open {}: {}", database.string(), open.error()));

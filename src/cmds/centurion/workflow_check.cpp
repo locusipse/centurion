@@ -68,9 +68,7 @@ auto check_installed(held::inventory inventory, std::string_view library, change
   auto out = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
   for (auto& bundle : out.held_.bundles_) {
     auto each = checked_installed{.bundle_ = std::move(bundle), .children_ = {}, .findings_ = {}, .why_ = {}};
-    if (each.bundle_.manifest_.empty()) {
-      each.why_ = "it was installed before bundles had a manifest, and admits no run: install it again";
-    } else if (auto read = changes::read_uses(each.bundle_.manifest_, each.bundle_.files_, list); !read) {
+    if (auto read = changes::read_uses(each.bundle_.manifest_, each.bundle_.files_, list); !read) {
       each.why_ = read.error();
     } else {
       if (!each.bundle_.library_.empty()) {
@@ -177,6 +175,7 @@ void write_installed(json::writer& out, installed_report const& found) {
   for (auto const& each : found.workflows_) {
     out.begin_object().key("name").value(each.bundle_.name_).key("version").value(each.bundle_.version_);
     out.key("admission").value(each.bundle_.state_).key("digest").value(each.bundle_.digest_);
+    out.key("stored_manifest").value(each.bundle_.stored_manifest_);
     write_names(out, "children", each.children_);
     out.key("verdict").value(verdict(each));
     if (!each.why_.empty()) {
@@ -229,6 +228,9 @@ void print_installed(engine::commands::context& invocation, installed_report con
                         display(each.bundle_.state_));
     if (!each.why_.empty()) {
       text << std::format("    {}\n", display(each.why_));
+    }
+    if (!each.bundle_.stored_manifest_) {
+      text << "  installed by a release that stored no manifest: the entry is called main.lua here, and no child is listed\n";
     }
     print_findings(text, each.findings_);
     if (auto const count = each.bundle_.waiting_.size(); count > 0) {

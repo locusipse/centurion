@@ -1357,12 +1357,26 @@ auto library_reaches(std::string_view source_text) -> std::map<std::string, std:
   return out;
 }
 
+namespace {
+
+// Many bundles of one database carry the same copy, and reading one takes a while.
+auto reaches_of(std::string_view source_text) -> std::map<std::string, std::set<std::string>, std::less<>> const& {
+  static auto kept  = std::map<std::string, std::map<std::string, std::set<std::string>, std::less<>>, std::less<>>{};
+  auto        found = kept.find(source_text);
+  if (found == kept.end()) {
+    found = kept.emplace(std::string{source_text}, library_reaches(source_text)).first;
+  }
+  return found->second;
+}
+
+} // namespace
+
 void kept_library(reading& read, std::string_view kept, std::string_view current) {
   if (kept == current) {
     return;
   }
-  auto const before = library_reaches(kept);
-  auto const now    = library_reaches(current);
+  auto const& before = reaches_of(kept);
+  auto const& now    = reaches_of(current);
   for (auto const& each : read.uses_) {
     if (!each.tool_.starts_with("wf.")) {
       continue;

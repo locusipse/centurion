@@ -2,8 +2,12 @@
 /// @brief The definitions of `centurion.host.installed_bundles`.
 module;
 
+#include <fcntl.h>
+#include <signal.h>
 #include <sqlite3.h>
 #include <stdlib.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 module centurion.host.installed_bundles;
@@ -23,30 +27,56 @@ namespace fs    = std::filesystem;
 namespace json  = centurion::engine::json;
 namespace store = centurion::engine::store;
 
-// A folder of this process's own, removed with its scope: the copy holds what the database holds.
-class private_folder {
-  fs::path _path;
+constexpr auto folder_prefix = std::string_view{"centurion-check."};
+constexpr auto held_name     = std::string_view{"owner"};
+// Every file a folder of this kind may hold, for the handler, which cannot list it: the copy, what SQLite and the engine
+// make beside a database they open, and the marks of the folder's owner.
+constexpr auto held_files = std::array<std::string_view, 8>{
+    "engine.db", "engine.db-wal", "engine.db-shm", "engine.db-journal", "engine.db.serve.lock", "engine.db.centuriond.lock",
+    "owner.new", held_name};
 
-public:
-  private_folder() {
-    auto error = std::error_code{};
-    auto name  = (fs::temp_directory_path(error) / "centurion-check.XXXXXX").string();
-    if (!error && ::mkdtemp(name.data()) != nullptr) {
-      _path = name;
+// What a signal removes: written before the handlers are set, and only read by them.
+constexpr auto                                            ending = std::array<int, 3>{SIGINT, SIGTERM, SIGHUP};
+std::array<std::array<char, 1024>, held_files.size() + 1> removed_on_signal{};
+std::array<struct sigaction, ending.size()>               before_signal{};
+
+// Only calls that a signal handler may make.
+extern "C" void remove_and_end(int number) {
+  for (auto i = std::size_t{0}; i < held_files.size(); ++i) {
+    ::unlink(removed_on_signal[i].data());
+  }
+  ::rmdir(removed_on_signal.back().data());
+  for (auto i = std::size_t{0}; i < ending.size(); ++i) {
+    ::sigaction(ending[i], &before_signal[i], nullptr);
+  }
+  ::raise(number);
+}
+
+// A folder is left over when it is this user's and nothing holds its `owner`. That file appears only already held, so a
+// folder without it may be one that is being made, and is left alone.
+void remove_leftovers(fs::path const& parent) {
+  auto error = std::error_code{};
+  auto found = std::vector<fs::path>{};
+  for (auto entry = fs::directory_iterator{parent, error}; !error && entry != fs::directory_iterator{}; entry.increment(error)) {
+    if (entry->path().filename().string().starts_with(folder_prefix)) {
+      found.push_back(entry->path());
     }
   }
-  private_folder(private_folder const&)                    = delete;
-  auto operator=(private_folder const&) -> private_folder& = delete;
-  ~private_folder() {
-    if (!_path.empty()) {
-      auto ignored = std::error_code{};
-      fs::remove_all(_path, ignored);
+  for (auto const& folder : found) {
+    struct stat status{};
+    if (::lstat(folder.c_str(), &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != ::getuid()) {
+      continue;
     }
+    auto const lock = ::open((folder / held_name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (lock < 0) {
+      continue;
+    }
+    if (::flock(lock, LOCK_EX | LOCK_NB) == 0) {
+      fs::remove_all(folder, error);
+    }
+    ::close(lock);
   }
-  [[nodiscard]] auto path() const -> fs::path const& {
-    return _path;
-  }
-};
+}
 
 // The newest migration the copy records, or zero.
 auto schema_of(fs::path const& file) -> std::int64_t {
@@ -109,6 +139,20 @@ auto entry_of(std::string_view manifest) -> std::string {
   return "main.lua";
 }
 
+// A release before manifests stored none. What an earlier form says of the bundle is made from what it did store: the
+// entry's file name it did not, and children that form had no place for.
+auto manifest_of(store::workflow_bundle const& found, store::workflow_definition const& definition) -> std::string {
+  auto out = json::writer{};
+  out.begin_object().key("schema_version").value(std::int64_t{1}).key("name").value(found.identity_.name_);
+  out.key("version").value(found.identity_.version_).key("entry").value("main.lua");
+  out.key("engine_version").value(definition.engine_version_).key("grants").begin_array();
+  for (auto const& grant : found.identity_.grants_) {
+    out.begin_object().key("capability").value(grant.capability_).end_object();
+  }
+  out.end_array().end_object();
+  return out.finish().value_or(std::string{});
+}
+
 auto bundle_of(store::workflow_bundle const& found, store::workflow_definition const& definition, std::string state) -> bundle {
   auto out = bundle{.name_     = found.identity_.name_,
                     .version_  = found.identity_.version_,
@@ -117,6 +161,10 @@ auto bundle_of(store::workflow_bundle const& found, store::workflow_definition c
                     .manifest_ = found.identity_.manifest_json_,
                     .files_    = {},
                     .library_  = {}};
+  if (out.manifest_.empty()) {
+    out.stored_manifest_ = false;
+    out.manifest_        = manifest_of(found, definition);
+  }
   out.files_.push_back({.path_ = entry_of(out.manifest_), .text_ = definition.source_});
   for (auto const& module : definition.modules_) {
     if (module.name_ == "centurion.workflow") {
@@ -209,6 +257,54 @@ auto listed(store::database& database, std::span<std::string const> ids) -> std:
 }
 
 } // namespace
+
+private_folder::private_folder() {
+  auto error  = std::error_code{};
+  auto parent = fs::temp_directory_path(error);
+  if (error) {
+    return;
+  }
+  remove_leftovers(parent);
+  auto name = (parent / (std::string{folder_prefix} + "XXXXXX")).string();
+  if (::mkdtemp(name.data()) == nullptr) {
+    return;
+  }
+  _path = name;
+  for (auto i = std::size_t{0}; i <= held_files.size(); ++i) {
+    auto const text = i < held_files.size() ? (_path / held_files[i]).string() : _path.string();
+    if (text.size() < removed_on_signal[i].size()) {
+      *std::ranges::copy(text, removed_on_signal[i].begin()).out = '\0';
+    }
+  }
+  auto const made = _path / "owner.new";
+  _lock           = ::open(made.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+  if (_lock >= 0 && ::flock(_lock, LOCK_EX | LOCK_NB) == 0) {
+    fs::rename(made, _path / held_name, error);
+  }
+  for (auto i = std::size_t{0}; i < ending.size(); ++i) {
+    struct sigaction action{};
+    action.sa_handler = remove_and_end;
+    sigemptyset(&action.sa_mask);
+    ::sigaction(ending[i], nullptr, &before_signal[i]);
+    if (before_signal[i].sa_handler != SIG_IGN) {
+      ::sigaction(ending[i], &action, nullptr);
+    }
+  }
+}
+
+private_folder::~private_folder() {
+  if (_path.empty()) {
+    return;
+  }
+  auto ignored = std::error_code{};
+  fs::remove_all(_path, ignored);
+  for (auto i = std::size_t{0}; i < ending.size(); ++i) {
+    ::sigaction(ending[i], &before_signal[i], nullptr);
+  }
+  if (_lock >= 0) {
+    ::close(_lock);
+  }
+}
 
 auto read(std::filesystem::path const& database) -> inventory {
   auto       out      = inventory{.database_ = database.string(), .why_ = {}, .bundles_ = {}};

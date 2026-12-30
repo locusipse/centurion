@@ -19,10 +19,11 @@ struct bundle {
   std::uint64_t                       version_{}; ///< Its version.
   std::string                         state_;     ///< `installed`, `published` or `retired`.
   std::string                         digest_;    ///< Of its contents, as `bundle list --json` gives it.
-  std::string                         manifest_;  ///< The stored manifest; empty for one installed before manifests.
-  std::vector<tool_changes::lua_file> files_;     ///< The entry and its own modules.
-  std::string                         library_;   ///< The copy of the workflow library it runs with, or empty.
-  std::vector<waiting>                waiting_{}; ///< Its runs that have not ended.
+  std::string                         manifest_;  ///< The stored manifest, or one of the earlier form made from the bundle.
+  bool                                stored_manifest_{true}; ///< False for one installed before manifests were stored.
+  std::vector<tool_changes::lua_file> files_;                 ///< The entry and its own modules.
+  std::string                         library_;               ///< The copy of the workflow library it runs with, or empty.
+  std::vector<waiting>                waiting_{};             ///< Its runs that have not ended.
 };
 
 /// Whether the database could be looked into.
@@ -39,6 +40,26 @@ struct inventory {
   std::string         why_;                           ///< Why it was not read.
   bool                older_{};                       ///< Made by an earlier release: its schema is behind this program's.
   std::vector<bundle> bundles_;                       ///< Those that admit a run, and retired ones with a run that waits.
+};
+
+/// A folder of this process's own for a copy of a database, which holds all the database holds. It is removed with its
+/// scope and on SIGINT, SIGTERM and SIGHUP; one that a killed process left is removed when the next one is made.
+class private_folder {
+  std::filesystem::path _path;
+  int                   _lock{-1}; // held while the folder is in use
+
+public:
+  /// Makes the folder in the temporary directory, after removing the ones no process holds.
+  private_folder();
+  private_folder(private_folder const&)                    = delete; ///< One owner.
+  auto operator=(private_folder const&) -> private_folder& = delete; ///< One owner. @return Nothing.
+  ~private_folder();
+
+  /// The folder.
+  /// @return Its path, empty when none could be made.
+  [[nodiscard]] auto path() const -> std::filesystem::path const& {
+    return _path;
+  }
 };
 
 /// Reads the bundles of a database. The file is read with SQLite's backup into a folder of this process's own, which is

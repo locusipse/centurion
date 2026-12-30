@@ -43,9 +43,23 @@ while a run of it has not ended, each with the Lua and the manifest it was
 installed with.
 
 The database is not written and not migrated. SQLite's backup reads it, through a
-connection that may only read, into a folder of the command's own that is removed
-again; only that copy is opened and brought to this program's schema. So it works
-beside a daemon, and with the database of an earlier release.
+connection that may only read, into a folder of the command's own in the
+temporary directory; only that copy is opened and brought to this program's
+schema. So it works beside a daemon, and with the database of an earlier release.
+A database at rest, with no `-wal` or `-journal` file beside it, is read without
+making any file there, also in a folder that may only be read. Beside a `-wal`
+that a killed program left, SQLite may make or change the `-shm` index of it.
+
+The copy holds everything the database holds. It is removed at the end and on
+Ctrl-C or a termination signal. One left by a process that was killed outright is
+removed by the next `check --installed` with the same temporary directory.
+
+A release before 0.5.0 stored no manifest. Such a bundle is read with a manifest
+of the earlier form made from what was stored, so it answers `manifest@1`, which
+stops it, and what its Lua uses; runs of it that wait go on with that Lua. What
+was not stored cannot be told: the entry is called `main.lua` in the findings,
+and `stored_manifest` is false. That form lists no children, and its `digest`
+is empty.
 
 Each installed bundle carries the copy of `centurion.workflow` it was installed
 with. Where a function it uses calls another tool in that copy than in this
@@ -68,7 +82,7 @@ and no migration for it. Read the answer in this order.
 | `installed.state` is `not_checked` | The database could not be read, and `installed.why` says why; a newer program may have used it. Could not check |
 | `installed.state` is `no_database` | Nothing is installed |
 | `installed.state` is `read` | `installed.workflows` is complete. `installed.older` is true for a database of an earlier release |
-| A `verdict` of `must_change` with a finding whose `stops` is true | It stops working with this program |
+| A `verdict` of `must_change` with a finding whose `stops` is true | It stops working with this program. A run that waits on it may still go on: the other findings say what that run can reach |
 | `must_change` with no `stops` | It works now and must change before `before` |
 | `cannot_tell` | Not checked. It does not mean fine |
 | `cannot_be_read` | `why` says why |
@@ -77,7 +91,7 @@ and no migration for it. Read the answer in this order.
 | `unread[]` | Folders that could not be read |
 
 Each of `installed.workflows` has `name`, `version`, `admission` (`installed`,
-`published` or `retired`), `digest`, `children`, `verdict`, `findings` and
+`published` or `retired`), `digest`, `stored_manifest`, `children`, `verdict`, `findings` and
 `waiting_runs`. `installed_read` is true when the state is `read` or
 `no_database`. The findings have the same fields as those of folders.
 

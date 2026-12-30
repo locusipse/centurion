@@ -30,6 +30,7 @@ struct bench {
   engine::async::thread_executor   executor_;
   engine::runtime::runtime_options base_;
   std::optional<std::string>       before_;
+  std::optional<std::string>       temporary_before_;
 
   bench() {
     static auto count = 0;
@@ -41,6 +42,12 @@ struct bench {
       before_ = value;
     }
     ::setenv("CENTURION_HOME", (root_ / "home").c_str(), 1);
+    // A temporary directory of its own, where a check must leave nothing.
+    if (auto const* value = std::getenv("TMPDIR")) {
+      temporary_before_ = value;
+    }
+    fs::create_directories(temporary());
+    ::setenv("TMPDIR", temporary().c_str(), 1);
     auto extensions = centurion::host::make_extensions(executor_);
     REQUIRE(extensions.has_value());
     base_ = centurion::host::runtime_options(database(), std::move(*extensions));
@@ -49,8 +56,13 @@ struct bench {
   auto operator=(bench const&) -> bench& = delete;
   ~bench() {
     before_ ? ::setenv("CENTURION_HOME", before_->c_str(), 1) : ::unsetenv("CENTURION_HOME");
+    temporary_before_ ? ::setenv("TMPDIR", temporary_before_->c_str(), 1) : ::unsetenv("TMPDIR");
     auto ignored = std::error_code{};
     fs::remove_all(root_, ignored);
+  }
+
+  [[nodiscard]] auto temporary() const -> fs::path {
+    return root_ / "temporary";
   }
 
   [[nodiscard]] auto database() const -> fs::path {
@@ -95,7 +107,11 @@ struct bench {
   }
 
   auto cli(std::vector<std::string> words) const -> outcome {
-    words.insert(words.begin(), {"centurion", "--database", database().string()});
+    return cli_of(database(), std::move(words));
+  }
+
+  auto cli_of(fs::path const& file, std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", file.string()});
     auto application = app::make_application(base_, engine::commands::daemon_mode::join);
     REQUIRE(application.has_value());
     auto pointers = std::vector<char const*>{};
@@ -164,23 +180,54 @@ TEST_CASE("workflow check --installed reads the database's bundles, names the ru
   sqlite3_close(writer);
 }
 
-TEST_CASE("an older database is read without migrating it, and says so", "[tool_changes]") {
-  auto const at = bench{};
-  at.install("old", "return '{}'");
-  // As the release before left it: the newest migration undone, and a manifest of the earlier form.
-  auto down = std::ifstream{fs::path{CENTURION_LUA} / "../extern/centurion-engine/migrations/0016_run_slots.down.sql"};
-  at.sql(std::string{std::istreambuf_iterator<char>{down}, std::istreambuf_iterator<char>{}});
-  at.sql("DELETE FROM _engine_migrations WHERE version = 16;"
-         "DROP TRIGGER workflow_bundle_manifests_immutable;"
-         "UPDATE workflow_bundle_manifests SET manifest_json = json_set(manifest_json, '$.schema_version', 1);");
+// `testdata/database-0.4.0.sql` is what the released 0.4.0 program left: a bundle installed and published, and a run of it
+// that waits for a signal. It calls `wf.parallel`, and runs with the copy of the library of that release.
+TEST_CASE("a database of 0.4.0 is read: what stops, what its waiting run calls, and nothing is changed", "[tool_changes]") {
+  auto const at   = bench{};
+  auto       sql  = std::ifstream{fs::path{CENTURION_LUA} / "../src/host/testdata/database-0.4.0.sql"};
+  auto       text = std::string{std::istreambuf_iterator<char>{sql}, std::istreambuf_iterator<char>{}};
+  REQUIRE_FALSE(text.empty());
+  at.sql("PRAGMA journal_mode=WAL;");
+  at.sql(text);
   auto const before = at.bytes();
-  auto const found  = at.cli({"--json", "workflow", "check", "--installed"});
+
+  auto const found = at.cli({"--json", "workflow", "check", "--installed"});
   INFO(found.out_ << found.err_);
   CHECK(found.code_ == 1);
   CHECK(found.out_.contains(R"("older":true)"));
-  CHECK(found.out_.contains(R"("tool":"manifest@1")"));
-  CHECK(found.out_.contains(R"("stops":true)"));
+  CHECK(found.out_.contains(R"("name":"fan","version":1)"));
+  CHECK(found.out_.contains(R"("stored_manifest":false)"));
+  CHECK(found.out_.contains(R"("verdict":"must_change")"));
+  CHECK(found.out_.contains(R"("tool":"manifest@1","before":"0.5.0","stops":true)"));
+  CHECK(found.out_.contains(R"("tool":"wf.parallel")"));
+  CHECK(found.out_.contains(R"("may_be":["centurion-agent-call@2","centurion-agent-call@3"])"));
+  CHECK(found.out_.contains(R"("status":"waiting_signal")"));
+  CHECK_FALSE(found.out_.contains("cannot_be_read"));
+  CHECK(fs::is_empty(at.temporary()));
   CHECK(at.bytes() == before);
+  CHECK_FALSE(fs::exists(at.database().string() + "-wal"));
+  CHECK_FALSE(fs::exists(at.database().string() + "-shm"));
+}
+
+TEST_CASE("a database at rest gets no file beside it, also in a folder that may only be read", "[tool_changes]") {
+  auto const at = bench{};
+  at.install("fine", "return '{}'");
+  REQUIRE_FALSE(fs::exists(at.database().string() + "-wal"));
+  auto const found = at.check();
+  CHECK(found.out_.contains(R"("state":"read")"));
+  CHECK(fs::is_empty(at.temporary()));
+  CHECK_FALSE(fs::exists(at.database().string() + "-wal"));
+  CHECK_FALSE(fs::exists(at.database().string() + "-shm"));
+
+  // The database alone in a folder that nothing may be made in.
+  auto const sealed = at.root_ / "sealed";
+  fs::create_directories(sealed);
+  fs::copy_file(at.database(), sealed / "engine.db");
+  fs::permissions(sealed, fs::perms::owner_read | fs::perms::owner_exec);
+  auto const only_read = at.cli_of(sealed / "engine.db", {"--json", "workflow", "check", "--installed"});
+  fs::permissions(sealed, fs::perms::owner_all);
+  INFO(only_read.out_ << only_read.err_);
+  CHECK(only_read.out_.contains(R"("state":"read")"));
 }
 
 TEST_CASE("no database, and one that cannot be read, are answers of their own", "[tool_changes]") {
