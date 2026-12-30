@@ -41,6 +41,27 @@ program or a folder that the question names. These are `worktree`,
 a bundle installed before this was checked, by a start: the message names the
 place.
 
+An approval holds for a program's file, or a folder with all below it, wherever
+the workflow names it, and the question does not say which place uses it how. So
+two more blanks are refused, in the same places:
+
+- A blank for a program where another place names a program, written or blank:
+  an entry of `programs`, the first word of another command, `git` or `gh`. The
+  entries of one `programs` list are one use, and the whole list from one input
+  stays allowed. `git.publish` always names both `git` and `gh`, so neither
+  takes a blank.
+- A blank for a folder that is written in (`worktree`, the `repository` of
+  `agent.run`, `workspace.take` and `git.publish`) where another input or
+  written folder is named for another use. One input may fill several places. A
+  blank that only reads is taken.
+
+Fix the value in the manifest or make two workflows. Written folders and
+programs are part of the approved bundle and cannot be swapped by a start.
+
+Two limits: an eval cannot run a bundle that has a blank (each case ends in an
+error), and see the rehearsal below for calls that it fails although a run would
+complete.
+
 ## Rehearse
 
 ```sh
@@ -70,7 +91,10 @@ answered like any activity, and so is any step the case gives an answer for.
 A step whose own file calls `capability.call("agent.run", ...)`, `turn.call`
 or `git.publish` written so, fails as it would in a run, unless the case answers
 the step. Anything less plain, such as one of the three names in a string or in
-a required module, only warns. A step's kind is `activity`.
+a required module, only warns. A step's kind is `activity`. It also fails a
+direct call that a run would never make or would survive: inside `pcall` with a
+function, in a branch that is not reached, or on a local table named
+`capability`. A scripted answer for the step gets past it.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.

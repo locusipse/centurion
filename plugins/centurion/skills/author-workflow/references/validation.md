@@ -73,6 +73,10 @@ programs and folders a grant names. A list (`array`) is taken only as the whole
 `programs` of `process.exec`, and fixed programs can't be mixed into it. An
 environment variable's name, a tool, a model, a branch or a later word of a
 command can't come from the input.
+An approval holds wherever the workflow names the file or folder, so a blank for
+a program stands only where no other place names a program, and a blank for a
+folder that is written in only where no other input or written folder has
+another use. Otherwise write the value in the manifest, or make two workflows.
 
 ## Check in a disposable database
 

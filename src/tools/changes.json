@@ -19,7 +19,7 @@
     {"tool": "lua-5.5-v13", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "A newer surface: v12 plus slots."},
     {"tool": "lua-5.5-v15", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "A newer surface: a bundle may carry steps of its own in `activities`."},
     {"tool": "lua-5.5-activity-v2", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "The surface of a bundle's own step, which calls what it needs with `capability.call`."},
-    {"tool": "process.exec", "kind": "capability", "change": "changed", "in": "0.5.0", "must_change": false, "unseen": true, "what": "A grant may leave a folder or a program, also the whole list of programs, blank for the start's input to fill. A blank anywhere else is refused."}
+    {"tool": "process.exec", "kind": "capability", "change": "changed", "in": "0.5.0", "must_change": false, "unseen": true, "what": "A grant may leave a folder or a program, also the whole list of programs, blank for the start's input to fill. A blank anywhere else, or one that could take another place's approval, is refused."}
   ],
   "library": {
     "agent": [{"tool": "centurion.agent@2", "argument": 2, "field": "isolation", "is": "unset"}, {"tool": "centurion.agent@3", "argument": 2, "field": "isolation", "is": "set"}],

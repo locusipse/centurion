@@ -11,6 +11,7 @@ What changed in each tagged release of this repository, newest first.
 - A start's input may give the whole list of programs of a `process.exec` grant, each approved as a written one is.
   Any other blank stands only for a program or a folder that the approval question names; an install refuses it
   elsewhere, and so does the start of a bundle installed before.
+  A blank is also refused where its value could be approved for another place of the manifest.
 - `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
   one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
   See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
