@@ -5,7 +5,8 @@ What changed in each tagged release of this repository, newest first.
 ## Unreleased
 
 - `centurion db backup` backs up the database and Centurion's store beside the database, and `centurion db restore` puts
-  a backup back after setting aside what stands, asking first when it is of another version. Commands that may open the
+  a backup back after setting aside what stands, asking first when it is of another version. A backup removes the older ones it
+  certainly replaces and keeps the newest of each of the last two versions; what was set aside stays. Commands that may open the
   database write their version into the store first. While a restore is unfinished, the commands that open the database
   refuse. See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
 - `centurion workflow changes` lists what changed in the tools a workflow can use, and `centurion workflow check

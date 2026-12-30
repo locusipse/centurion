@@ -57,6 +57,14 @@ database was begun. A file that did not exist has `bytes` 0 and an empty
 while a restore was unfinished has `"half": true`: its two files may be of
 different times, so it is never put back.
 
+After it, `db backup` removes the older backups that the new one certainly
+replaces, and says of each what became of it. All of these must hold: the new one
+passes its check; both were made of the same database and the same store; the new
+one holds every run of the older with at least as many events; and both are of the
+same version, or backups of two newer versions are there. So the newest backup of
+each of the last two versions stays. Anything else is kept, and what a restore
+set aside is never removed.
+
 ## A restore
 
 Without `--from` it takes the backup of these files, when there is exactly one
@@ -153,6 +161,7 @@ options do not go together.
 
 ## Old backups
 
-Each backup is about the size of the database. Nothing removes one. Remove a
-folder yourself when you need it no more; one that was set aside may hold runs
+Each backup is about the size of the database, so two versions take twice that
+and more while some are kept for another reason. Remove a folder yourself when
+you need it no more; one that was set aside may hold runs
 that are nowhere else.

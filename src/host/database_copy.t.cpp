@@ -9,6 +9,7 @@
 
 #include <csignal>
 
+import centurion.engine.store;
 import centurion.host.database_copy;
 import std;
 
@@ -678,4 +679,152 @@ TEST_CASE("no other process can write while a backup is made or what stands is s
   REQUIRE(copies::restore(at.files(), made->folder_, "2.0", {}, probe).has_value());
   CHECK(looked == 4);
   CHECK(writes(at.database_));
+}
+
+namespace {
+
+namespace estore = centurion::engine::store;
+
+auto moment() -> estore::timestamp {
+  return std::chrono::floor<estore::timestamp::duration>(std::chrono::system_clock::now());
+}
+
+// A home whose engine database is the engine's own, with runs.
+struct working {
+  home at_;
+
+  working() {
+    fs::remove(at_.database_);
+    begin_database();
+    live{at_.store_}.run("CREATE TABLE _centurion_migrations(version INTEGER, installed_on TEXT);"
+                         "INSERT INTO _centurion_migrations VALUES(1, 'first')");
+  }
+  auto begin_database() const -> void {
+    auto opened = estore::database::open({.path_ = at_.database_, .create_ = true});
+    REQUIRE(opened.has_value());
+    REQUIRE(estore::migrate(*opened).has_value());
+    auto const defined = estore::workflow_repository{*opened}.insert_definition(estore::workflow_definition{
+        .id_                    = "01980000-0000-7000-8000-000000000001",
+        .name_                  = "waits",
+        .version_               = 1,
+        .source_                = "return 1\n",
+        .source_sha256_         = std::string(64, 'a'),
+        .lua_version_           = "5.5",
+        .engine_version_        = "1",
+        .capabilities_json_     = "{}",
+        .default_policy_json_   = "{}",
+        .origin_                = estore::workflow_origin::file,
+        .created_by_session_id_ = std::nullopt,
+        .created_at_            = moment(),
+    });
+    REQUIRE(defined.has_value());
+  }
+  auto add_run(int number) const -> void {
+    auto opened = estore::database::open({.path_ = at_.database_, .create_ = false});
+    REQUIRE(opened.has_value());
+    auto const id      = [](int kind, int of) { return std::format("01980000-0000-7000-800{}-{:012}", kind, of); };
+    auto const created = estore::workflow_repository{*opened}.create_run(estore::new_workflow_run{
+        .id_                    = id(1, number),
+        .definition_id_         = "01980000-0000-7000-8000-000000000001",
+        .parent_run_id_         = std::nullopt,
+        .root_run_id_           = std::nullopt,
+        .continued_from_run_id_ = std::nullopt,
+        .history_generation_    = 0,
+        .parent_command_key_    = std::nullopt,
+        .input_json_            = "{}",
+        .policy_snapshot_json_  = "{}",
+        .budget_snapshot_json_  = "{}",
+        .auto_resume_           = true,
+        .event_id_              = id(2, number),
+        .correlation_id_        = id(3, number),
+        .started_payload_json_  = R"({"schema_version":1})",
+        .created_at_            = moment(),
+    });
+    INFO((created ? std::string{} : std::string{created.error().message()}));
+    REQUIRE(created.has_value());
+  }
+  [[nodiscard]] auto backup() const -> copies::manifest {
+    auto made = copies::backup(at_.files(), "9.0");
+    REQUIRE(made.has_value());
+    return *made;
+  }
+  // Which of the older backups went.
+  [[nodiscard]] auto pruned(copies::manifest const& newest) const -> std::vector<bool> {
+    auto const older = copies::prune(at_.files(), newest);
+    REQUIRE(older.has_value());
+    auto out = std::vector<bool>{};
+    for (auto const& each : *older) {
+      CHECK(each.removed_ == !fs::exists(each.backup_.folder_));
+      CHECK(each.removed_ == each.why_.empty());
+      out.push_back(each.removed_);
+    }
+    return out;
+  }
+};
+
+} // namespace
+
+TEST_CASE("an older backup of the same version goes when the newer holds all of it", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  static_cast<void>(at.backup());
+  at.add_run(2);
+  CHECK(at.pruned(at.backup()) == std::vector{true});
+  CHECK(copies::candidates(at.at_.files()).size() == 1);
+}
+
+TEST_CASE("a backup by hand after an update keeps the way back, and three updates keep two versions", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  at.at_.used_by("1.0");
+  static_cast<void>(at.backup()); // before the first update
+  at.at_.used_by("1.1");
+  CHECK(at.pruned(at.backup()) == std::vector{false}); // by hand, on the newer
+  CHECK(at.pruned(at.backup()) == std::vector{true, false});
+  at.at_.used_by("1.2");
+  // 1.0 now has backups of two newer versions.
+  CHECK(at.pruned(at.backup()) == std::vector{false, true});
+  auto versions = std::vector<std::string>{};
+  for (auto const& each : copies::candidates(at.at_.files())) {
+    versions.push_back(each.version_);
+  }
+  CHECK(versions == std::vector<std::string>{"1.2", "1.1"});
+  // 1.10 is newer than 1.9.
+  at.at_.used_by("1.9");
+  static_cast<void>(at.pruned(at.backup()));
+  at.at_.used_by("1.10");
+  static_cast<void>(at.pruned(at.backup()));
+  CHECK(copies::candidates(at.at_.files()).front().version_ == "1.10");
+  CHECK(copies::candidates(at.at_.files()).back().version_ == "1.9");
+}
+
+TEST_CASE("a backup that holds what the newer does not is kept", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  auto const early = at.backup();
+  at.add_run(2);
+  static_cast<void>(at.backup());
+  // An older backup is copied by hand over the database: the same file, with other runs.
+  fs::copy_file(early.folder_ / "engine.db", at.at_.database_, fs::copy_options::overwrite_existing);
+  CHECK(at.pruned(at.backup()) == std::vector{false, true});
+}
+
+TEST_CASE("a backup of another database or store, or one that was set aside, is kept", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  auto const first = at.backup();
+  REQUIRE(copies::restore(at.at_.files(), first.folder_, "9.0").has_value());
+  live{at.at_.store_}.run("UPDATE _centurion_migrations SET installed_on = 'again'");
+  CHECK(at.pruned(at.backup()) == std::vector{false});
+  CHECK(copies::kept(at.at_.files()).size() == 3);
+  live{at.at_.store_}.run("UPDATE _centurion_migrations SET installed_on = 'first'");
+  auto const second = at.backup();
+  fs::remove(at.at_.database_);
+  std::this_thread::sleep_for(std::chrono::milliseconds{1100});
+  at.begin_database();
+  at.add_run(1);
+  for (auto const gone : at.pruned(at.backup())) {
+    CHECK_FALSE(gone);
+  }
+  CHECK(fs::exists(second.folder_));
 }

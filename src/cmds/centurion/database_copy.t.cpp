@@ -194,8 +194,16 @@ TEST_CASE("a backup of another version is put back only after a yes", "[centurio
 TEST_CASE("when several backups are kept, none is taken without being named", "[centurion][database_copy]") {
   auto const at = installed{};
   CHECK(at.cli({"db", "restore"}).err_.starts_with("error: no_backup: "));
+  // Two versions, so both backups are kept.
+  auto* open = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
+  static_cast<void>(at.cli({"run", "list"}));
+  REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(open);
   REQUIRE(at.cli({"db", "backup"}).code_ == 0);
-  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  static_cast<void>(at.cli({"run", "list"}));
+  auto const second = at.cli({"db", "backup"});
+  CHECK(second.out_.contains("kept " + (at.root_ / "backups" / "centurion.db" / "000001").string() + ": "));
   auto const folder  = at.root_ / "backups" / "centurion.db";
   auto const refused = at.cli({"db", "restore", "--yes"});
   CHECK(refused.code_ == 1);
@@ -204,7 +212,22 @@ TEST_CASE("when several backups are kept, none is taken without being named", "[
   CHECK(refused.err_.contains((folder / "000002").string()));
   CHECK_FALSE(fs::exists(folder / "000003"));
   CHECK(at.cli({"--json", "db", "restore", "--check"}).out_.contains(R"("chosen":null)"));
-  CHECK(at.cli({"db", "restore", "--from", (folder / "000001").string()}).code_ == 0);
+  // The older one is of another version: it is put back when named and agreed to.
+  CHECK(at.cli({"db", "restore", "--from", (folder / "000001").string()}).err_.starts_with("error: unconfirmed: "));
+  CHECK(at.cli({"db", "restore", "--from", (folder / "000001").string(), "--yes"}).code_ == 0);
+}
+
+TEST_CASE("db backup says which older backup it removed", "[centurion][database_copy]") {
+  auto const at = installed{};
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  auto const first  = (at.root_ / "backups" / "centurion.db" / "000001").string();
+  auto const second = at.cli({"db", "backup"});
+  CHECK(second.code_ == 0);
+  CHECK(second.out_.contains("removed " + first + ", which this backup replaces"));
+  CHECK_FALSE(fs::exists(first));
+  auto const third = at.cli({"--json", "db", "backup"});
+  CHECK(field(third, "/format") == "centurion.db-backup.v1");
+  CHECK(third.err_.contains("removed "));
 }
 
 TEST_CASE("db backup names a file that was not there", "[centurion][database_copy]") {

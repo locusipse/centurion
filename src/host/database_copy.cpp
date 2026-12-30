@@ -16,6 +16,7 @@ module centurion.host.database_copy;
 
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.store;
 import centurion.store;
 import std;
 
@@ -537,6 +538,53 @@ auto version_of(sqlite3* engine, sqlite3* store) -> std::string {
              : std::string{unrecorded};
 }
 
+/// The last event of each run in the engine database of a backup, read from a copy of it in @p scratch: opening it
+/// brings it to this program's schema.
+auto runs_of(fs::path const& backed_up, fs::path const& scratch) -> std::optional<std::map<std::string, std::uint64_t>> {
+  auto out = std::map<std::string, std::uint64_t>{};
+  if (!is_file(backed_up)) {
+    return out;
+  }
+  auto error = std::error_code{};
+  fs::remove_all(scratch, error);
+  fs::create_directories(scratch, error);
+  auto const copy = scratch / engine_name;
+  fs::copy_file(backed_up, copy, error);
+  if (error) {
+    return std::nullopt;
+  }
+  auto opened = engine::store::database::open({.path_ = copy, .create_ = false});
+  if (!opened || !engine::store::migrate(*opened)) {
+    return std::nullopt;
+  }
+  auto runs   = engine::store::workflow_repository{*opened};
+  auto before = std::optional<std::string>{};
+  while (true) {
+    auto const page = runs.runs_page(before, 1000);
+    if (!page) {
+      return std::nullopt;
+    }
+    for (auto const& run : *page) {
+      out.emplace(run.id_, run.last_event_sequence_);
+    }
+    if (page->size() < 1000) {
+      return out;
+    }
+    before = page->back().id_;
+  }
+}
+
+/// A version's numbers, to order versions by.
+auto numbers(std::string_view version) -> std::vector<std::uint64_t> {
+  auto out = std::vector<std::uint64_t>{};
+  for (auto const part : std::views::split(version, '.')) {
+    auto number = std::uint64_t{0};
+    std::from_chars(part.data(), part.data() + part.size(), number);
+    out.push_back(number);
+  }
+  return out;
+}
+
 /// Writes a checked copy of the held databases into the new folder @p to. The locks are the caller's concern.
 auto write_copy(selection const& files, holds const& held, fs::path const& to, std::string_view version,
                 std::string_view written_by, bool set_aside, bool half, probes const& probe) -> std::expected<manifest, failure> {
@@ -876,6 +924,76 @@ auto candidates(selection const& files) -> std::vector<manifest> {
     return each.set_aside_ || each.version_ == unknown || each.files_[0].from_ != files.database_ ||
            each.files_[1].from_ != files.store_;
   });
+  return out;
+}
+
+auto prune(selection const& files, manifest const& newest, caller_locks const& locks)
+    -> std::expected<std::vector<older_backup>, failure> {
+  auto const held = take_locks(files, locks);
+  if (!held) {
+    return std::unexpected(held.error());
+  }
+  auto older = candidates(files);
+  std::erase_if(older, [&](manifest const& each) { return number_of(each.folder_) >= number_of(newest.folder_); });
+  auto out = std::vector<older_backup>{};
+  if (older.empty()) {
+    return out;
+  }
+  // The newer versions that have a backup, the newest among them.
+  auto versions = std::set<std::vector<std::uint64_t>>{};
+  for (auto const& each : candidates(files)) {
+    versions.insert(numbers(each.version_));
+  }
+  auto const scratch = backups_folder(files) / ".compare";
+  auto const sound   = usable(files, newest.folder_);
+  auto const held_now =
+      sound ? runs_of(newest.folder_ / engine_name, scratch) : std::optional<std::map<std::string, std::uint64_t>>{};
+  for (auto& each : older) {
+    auto const why = [&]() -> std::string {
+      if (!held_now || newest.version_ == unknown) {
+        return std::format("{} could not be read, or is of an unknown version", newest.folder_.string());
+      }
+      auto const newer = std::ranges::distance(versions.upper_bound(numbers(each.version_)), versions.end());
+      if (each.version_ != newest.version_ && newer < 2) {
+        return std::format("it is for Centurion {}, which cannot read a newer one", each.version_);
+      }
+      if (newest.database_id_.empty() || each.database_id_ != newest.database_id_) {
+        return "it is of another database";
+      }
+      if (newest.store_id_.empty() || each.store_id_ != newest.store_id_) {
+        return "it is of another store";
+      }
+      if (auto const read = usable(files, each.folder_); !read) {
+        return read.error().message_;
+      }
+      auto const runs = runs_of(each.folder_ / engine_name, scratch);
+      if (!runs) {
+        return "its runs cannot be read";
+      }
+      for (auto const& [id, events] : *runs) {
+        auto const found = held_now->find(id);
+        if (found == held_now->end() || found->second < events) {
+          return std::format("it holds more of run {} than {}", id, newest.folder_.string());
+        }
+      }
+      return {};
+    }();
+    auto removed = false;
+    if (why.empty()) {
+      auto error = std::error_code{};
+      // Without this file it is no backup, so a removal that stops half way leaves none that looks whole.
+      fs::remove(each.folder_ / manifest_name, error);
+      if (!error) {
+        fs::remove_all(each.folder_, error);
+      }
+      removed = !error;
+    }
+    out.push_back({.backup_  = std::move(each),
+                   .removed_ = removed,
+                   .why_     = removed ? std::string{} : (why.empty() ? std::string{"it could not be removed"} : why)});
+  }
+  auto ignored = std::error_code{};
+  fs::remove_all(scratch, ignored);
   return out;
 }
 

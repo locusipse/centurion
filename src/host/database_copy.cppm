@@ -122,6 +122,24 @@ struct probes {
 [[nodiscard]] auto backup(selection const& files, std::string_view written_by, caller_locks const& locks = {},
                           probes const& probe = {}) -> std::expected<manifest, failure>;
 
+/// An older backup that was looked at after a new one was made.
+struct older_backup {
+  manifest    backup_{};  ///< Which.
+  bool        removed_{}; ///< Whether it is gone.
+  std::string why_{};     ///< Why it was kept; empty when removed.
+};
+
+/// Removes the older backups that @p newest certainly replaces: it passes its check, both were made of the same database
+/// and store, it holds every run of the older one with at least as many events, and it is of the same version, or backups
+/// of two newer versions are there. Everything else is kept. What was set aside is never removed. No daemon may be at
+/// work, so it takes the locks a backup does.
+/// @param files The files.
+/// @param newest The backup just made.
+/// @param locks Locks the caller holds; the others are taken.
+/// @return What became of each older backup, the newest first; or why none was looked at.
+[[nodiscard]] auto prune(selection const& files, manifest const& newest, caller_locks const& locks = {})
+    -> std::expected<std::vector<older_backup>, failure>;
+
 /// The finished folders of `backups_folder`, backups and set aside, the newest first.
 /// @param files The files.
 /// @return Them.

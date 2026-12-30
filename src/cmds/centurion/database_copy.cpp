@@ -207,8 +207,25 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
   if (!made) {
     return refused(invocation, made.error());
   }
+  // The backup stands whatever becomes of the older ones. In JSON mode what became of them goes to stderr.
+  auto const older = copies::prune(*files, *made, locks(args.serve_, args.work_));
+  auto&      said  = invocation.json_ ? invocation.err_ : invocation.out_;
+  auto const tell  = [&] {
+    if (!older) {
+      said << std::format("the older backups were kept: {}\n", older.error().message_);
+      return;
+    }
+    for (auto const& each : *older) {
+      if (each.removed_) {
+        said << std::format("removed {}, which this backup replaces\n", each.backup_.folder_.string());
+      } else {
+        said << std::format("kept {}: {}\n", each.backup_.folder_.string(), each.why_);
+      }
+    }
+  };
   if (invocation.json_) {
     invocation.out_ << copies::to_json(*made) << '\n';
+    tell();
     return exit_code::ok;
   }
   for (auto const& each : made->files_) {
@@ -222,6 +239,7 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
   if (made->version_ == "unknown") {
     invocation.out_ << "which Centurion used these files last is not known, so it is restored only when named\n";
   }
+  tell();
   return exit_code::ok;
 }
 
