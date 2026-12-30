@@ -12,6 +12,23 @@ when it is installed or started, with the fields it is missing and the command
 that converts it. A run that was open before the update goes on, and still
 starts its old child bundles.
 
+## A step of the bundle's own
+
+A bundle may bring the Lua of a step: `activities` names the file, and the
+workflow calls it by its plain name (the engine's command reference says how;
+it needs `lua-5.5-v15`). Centurion runs it wherever it runs the bundle. It may
+call what its run was granted, except `agent.run`, `turn.call` and
+`git.publish`, which fail with `not_in_bundle_step`: a loop of model calls or a
+publication inside one step would show as one step of the run. Its file is part
+of the bundle's digest, so a change asks for approval again. `centurion script
+check` of such a file only parses it.
+
+A list blank, `{"from_input": "programs"}`, stands for the whole list of a
+grant's member. Each program it names is approved as a written one is. A grant
+can't mix fixed entries with a blank, and a manifest grants a capability once:
+a workflow that always runs one program beside a project's own takes the whole
+list from its caller.
+
 ## Rehearse
 
 ```sh
@@ -34,6 +51,11 @@ A case that would not end is stopped and reported as
 `case X did not end after ...`: after 200 runs, 4000 events of history, 500
 returns for answers and timers, or 30 seconds. Interrupting the command removes
 its temporary database.
+
+A step of the bundle's own that calls no capability runs for real, so its rule
+is tried. One whose code, or a module it names, mentions `capability` is
+answered like any activity, and so is any step the case gives an answer for.
+Its kind is `activity`.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.
