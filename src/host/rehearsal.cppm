@@ -36,7 +36,8 @@ export struct own_step {
   std::string name_;    ///< The name the manifest gives it.
   std::string module_;  ///< The module that holds its code.
   bool        calls_{}; ///< Its module, or one it names, mentions `capability`.
-  std::string refused_; ///< A capability no step may call today that it names beside that, or empty.
+  std::string refused_; ///< A capability no step may call today that its own module calls in so many words, or empty.
+  std::string named_;   ///< One that it, or a module it names, has in a string of its code, or empty.
 };
 
 /// The steps of the bundle in @p directory, read from the source: what a step does is not certain from it.
@@ -85,9 +86,10 @@ export struct case_record {
 
 /// What a rehearsal did.
 export struct record {
-  std::vector<case_record> cases_;    ///< In the script's order.
-  bool                     defaults_; ///< Whether there was no script, so one case with default answers ran.
-  std::vector<std::string> held_{};   ///< What the script's `holds` adds to the capabilities the manifest's `needs` lists.
+  std::vector<case_record> cases_;      ///< In the script's order.
+  bool                     defaults_;   ///< Whether there was no script, so one case with default answers ran.
+  std::vector<std::string> held_{};     ///< What the script's `holds` adds to the capabilities the manifest's `needs` lists.
+  std::vector<std::string> warnings_{}; ///< What a step that was answered or run may meet in a run.
 };
 
 /// Where the steps taken and the manifest's lists differ.

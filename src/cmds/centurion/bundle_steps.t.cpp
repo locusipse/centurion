@@ -258,8 +258,7 @@ TEST_CASE("workflow rehearse knows a step by its bundle, not by its name", "[cen
   auto const at    = write_bundle(space.root() / "flows", {.name_ = "mine", .step_ = R"lua(error("the rule is broken"))lua"});
   write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"five","input":{"n":5}}]})");
   // A bundle beside it, which `mine` never starts, has a step of the same name that calls a capability.
-  write_bundle(space.root() / "flows",
-               {.name_ = "unrelated", .step_ = R"lua(return { now = capability.call("clock", {}) })lua"});
+  write_bundle(space.root() / "flows", {.name_ = "unrelated", .step_ = R"lua(return { now = capability.call("clock", {}) })lua"});
   auto const ran = space.cli({"workflow", "rehearse", at.string()});
   INFO(ran.out_ << ran.err_);
   CHECK(ran.code_ != 0);
@@ -564,7 +563,7 @@ TEST_CASE("a start's input fills no part of a grant that its approval does not s
 
 // A bundle installed by a build that did not check is refused when it is started.
 TEST_CASE("an installed bundle with a blank that nothing shows is refused at its start", "[centurion][grant_list][blanks]") {
-  auto space = bench{};
+  auto       space = bench{};
   auto const needs = std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/ls"],)"
                                  R"("env":{{"pass":[{{"from_input":"given"}}]}},)"
                                  R"("max_deadline_ms":60000,"max_output_bytes":65536}}}}])",

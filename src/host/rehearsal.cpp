@@ -477,6 +477,7 @@ struct stage {
   std::map<std::string, std::string, std::less<>>            records_; // a gate's name, by run and key
   std::map<std::string, std::vector<own_step>, std::less<>>  steps_;   // each bundle's own steps, by `name@version`
   std::mutex                                                 mutex_;   // bundles' own steps are asked about on other threads
+  std::vector<std::string>                                   warnings_;
 
   auto next(std::string_view family, std::string const& pattern, std::size_t count) -> std::size_t {
     auto& used = used_[std::format("{}\n{}", family, pattern)];
@@ -502,19 +503,26 @@ public:
   // is given that answer or the default. Nothing lets the code run.
   auto step(st::activity const& activity, std::string_view bundle, std::string_view name)
       -> std::optional<engine::activity::execution_result> {
-    auto const lock  = std::scoped_lock{_stage->mutex_};
-    auto       calls = false;
+    auto const lock = std::scoped_lock{_stage->mutex_};
+    auto const scripted =
+        _stage->case_ != nullptr && find_for(_stage->case_->answers_, activity.command_key_) != _stage->case_->answers_.end();
+    auto calls = false;
     if (auto const steps = _stage->steps_.find(bundle); steps != _stage->steps_.end()) {
       auto const found = std::ranges::find(steps->second, name, &own_step::name_);
       if (found != steps->second.end()) {
-        if (!found->refused_.empty()) {
+        // An answer of the script stands in for the step, so it only warns.
+        if (!found->refused_.empty() && !scripted) {
           return failed("not_in_bundle_step", std::format("step {}: {}", name, refused_to_steps(found->refused_)));
+        }
+        if (!found->named_.empty()) {
+          auto line = std::format("step {} names {}: {}", name, found->named_, refused_to_steps(found->named_));
+          if (!std::ranges::contains(_stage->warnings_, line)) {
+            _stage->warnings_.push_back(std::move(line));
+          }
         }
         calls = found->calls_;
       }
     }
-    auto const scripted =
-        _stage->case_ != nullptr && find_for(_stage->case_->answers_, activity.command_key_) != _stage->case_->answers_.end();
     if (!scripted && !calls) {
       return std::nullopt;
     }
@@ -681,15 +689,94 @@ auto bundle_directories(fs::path const& directory) -> std::vector<fs::path> {
 
 namespace {
 
-// @p source without what follows `--` on a line, so that a comment that names a capability says nothing.
-auto uncommented(std::string_view source) -> std::string {
-  auto out = std::string{};
-  for (auto const line : std::views::split(source, '\n')) {
-    auto const text = std::string_view{line};
-    out += text.substr(0, text.find("--"));
-    out += '\n';
+// What a step may not call today.
+constexpr auto kept_from_steps = std::array<std::string_view, 3>{"turn.call", "agent.run", "git.publish"};
+
+// A word, a string's content or a mark of a module's Lua; comments leave nothing.
+struct lua_token {
+  enum class kind : std::uint8_t { word, text, mark };
+  kind             kind_;
+  std::string_view value_;
+};
+
+// The level of the long bracket `[=*[` that @p source opens at @p at, or nothing.
+auto long_bracket(std::string_view source, std::size_t at) -> std::optional<std::size_t> {
+  if (at >= source.size() || source[at] != '[') {
+    return std::nullopt;
+  }
+  auto const open = source.find_first_not_of('=', at + 1);
+  if (open == std::string_view::npos || source[open] != '[') {
+    return std::nullopt;
+  }
+  return open - at - 1;
+}
+
+auto lua_tokens(std::string_view source) -> std::vector<lua_token> {
+  auto       out  = std::vector<lua_token>{};
+  auto const word = [](char byte) {
+    return byte == '_' || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9');
+  };
+  // Where the long bracket of @p level that starts at @p at ends, and what it holds.
+  auto const bracketed = [&](std::size_t at, std::size_t level) {
+    auto const close = std::format("]{}]", std::string(level, '='));
+    auto const from  = at + level + 2;
+    auto const end   = std::min(source.find(close, from), source.size());
+    return std::pair{source.substr(from, end - from), std::min(end + close.size(), source.size())};
+  };
+  for (auto at = std::size_t{0}; at < source.size();) {
+    auto const byte = source[at];
+    if (source.substr(at).starts_with("--")) {
+      if (auto const level = long_bracket(source, at + 2)) {
+        at = bracketed(at + 2, *level).second;
+      } else {
+        at = std::min(source.find('\n', at), source.size());
+      }
+    } else if (auto const level = long_bracket(source, at)) {
+      auto const [held, end] = bracketed(at, *level);
+      out.push_back({lua_token::kind::text, held});
+      at = end;
+    } else if (byte == '"' || byte == '\'') {
+      auto end = at + 1;
+      while (end < source.size() && source[end] != byte && source[end] != '\n') {
+        end += source[end] == '\\' ? 2 : 1;
+      }
+      end = std::min(end, source.size());
+      out.push_back({lua_token::kind::text, source.substr(at + 1, end - at - 1)});
+      at = end + 1;
+    } else if (word(byte)) {
+      auto end = at;
+      while (end < source.size() && word(source[end])) {
+        ++end;
+      }
+      out.push_back({lua_token::kind::word, source.substr(at, end - at)});
+      at = end;
+    } else if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') {
+      ++at;
+    } else {
+      // `..` is not the `.` of a member.
+      auto const length = byte == '.' ? std::min(source.find_first_not_of('.', at), source.size()) - at : std::size_t{1};
+      out.push_back({lua_token::kind::mark, source.substr(at, length)});
+      at += length;
+    }
   }
   return out;
+}
+
+// The capability no step may call that @p tokens call as `capability.call("name", ...)`, written so and no other way.
+auto called_outright(std::span<lua_token const> tokens) -> std::string_view {
+  auto const is = [&](std::size_t at, lua_token::kind kind, std::string_view value) {
+    return tokens[at].kind_ == kind && tokens[at].value_ == value;
+  };
+  for (auto at = std::size_t{0}; at + 5 < tokens.size(); ++at) {
+    using enum lua_token::kind;
+    auto const member = at > 0 && (is(at - 1, mark, ".") || is(at - 1, mark, ":"));
+    if (!member && is(at, word, "capability") && is(at + 1, mark, ".") && is(at + 2, word, "call") && is(at + 3, mark, "(") &&
+        tokens[at + 4].kind_ == text && std::ranges::contains(kept_from_steps, tokens[at + 4].value_) &&
+        (is(at + 5, mark, ",") || is(at + 5, mark, ")"))) {
+      return tokens[at + 4].value_;
+    }
+  }
+  return {};
 }
 
 auto quoted(std::string_view source, std::string_view word) -> bool {
@@ -713,7 +800,8 @@ auto own_steps(std::filesystem::path const& directory, std::string_view manifest
       found.push_back({.name_    = text_at(each, "name").value_or(""),
                        .module_  = text_at(each, "module").value_or(""),
                        .calls_   = false,
-                       .refused_ = {}});
+                       .refused_ = {},
+                       .named_   = {}});
     }
   }
   if (found.empty()) {
@@ -724,9 +812,8 @@ auto own_steps(std::filesystem::path const& directory, std::string_view manifest
     return found;
   }
   for (auto& step : found) {
-    auto seen    = std::set<std::string_view>{};
-    auto next    = std::vector<std::string_view>{step.module_};
-    auto sources = std::string{};
+    auto seen = std::set<std::string_view>{};
+    auto next = std::vector<std::string_view>{step.module_};
     while (!next.empty()) {
       auto const wanted = next.back();
       next.pop_back();
@@ -734,18 +821,25 @@ auto own_steps(std::filesystem::path const& directory, std::string_view manifest
       if (at == modules->end() || !seen.insert(wanted).second) {
         continue;
       }
-      sources += uncommented(at->source_);
-      step.calls_ = step.calls_ || at->source_.contains("capability");
+      step.calls_       = step.calls_ || at->source_.contains("capability");
+      auto const tokens = lua_tokens(at->source_);
+      // A call in a module the step requires may stand in a function it never runs: that is only named.
+      if (wanted == step.module_) {
+        step.refused_ = called_outright(tokens);
+      }
+      for (auto const& token : tokens) {
+        if (step.named_.empty() && token.kind_ == lua_token::kind::text && std::ranges::contains(kept_from_steps, token.value_)) {
+          step.named_ = token.value_;
+        }
+      }
       for (auto const& other : *modules) {
         if (quoted(at->source_, other.name_)) {
           next.push_back(other.name_);
         }
       }
     }
-    for (auto const* name : {"turn.call", "agent.run", "git.publish"}) {
-      if (step.calls_ && step.refused_.empty() && quoted(sources, name)) {
-        step.refused_ = name;
-      }
+    if (!step.refused_.empty()) {
+      step.named_ = step.refused_;
     }
   }
   return found;
@@ -1407,6 +1501,7 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     }
     done.cases_.push_back(std::move(*one));
   }
+  done.warnings_ = shared->warnings_;
   return done;
 }
 

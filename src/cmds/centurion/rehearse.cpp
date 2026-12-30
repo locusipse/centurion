@@ -216,6 +216,9 @@ auto workflow_rehearse(engine::commands::context& invocation, workflow_folder_ar
                                    "its own is refused it\n",
                                    display(names));
   }
+  for (auto const& line : done->warnings_) {
+    invocation.err_ << std::format("warning: {}\n", display(line));
+  }
   for (auto const& line : found.unreached_) {
     invocation.out_ << std::format("not reached: {}\n", display(line));
   }

@@ -218,9 +218,9 @@ auto check_step_file(engine::commands::context& invocation, std::string_view fil
           bundle = given->get<std::string_view>().value_or("");
         }
       }
-      auto const warning = step.refused_.empty() ? std::string{}
-                                                 : std::format("it names {}: {} (not_in_bundle_step)", step.refused_,
-                                                               host::rehearsal::refused_to_steps(step.refused_));
+      auto const warning = step.named_.empty() ? std::string{}
+                                               : std::format("it names {}: {} (not_in_bundle_step)", step.named_,
+                                                             host::rehearsal::refused_to_steps(step.named_));
       if (!warning.empty()) {
         invocation.err_ << std::format("warning: {}\n", display(warning));
       }
