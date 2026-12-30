@@ -34,9 +34,9 @@ set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_eval_cpp}
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES grant_list.cppm workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
+  INTERFACES database_copy.cppm grant_list.cppm workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES grant_list.cpp workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
+  SOURCES database_copy.cpp grant_list.cpp workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion::capabilities
@@ -50,6 +50,7 @@ centurion_add_module(host
     centurion_engine::runtime
     centurion_engine::log
     centurion_engine::store
+    centurion_engine::store_sqlite
     centurion_engine::telemetry
     centurion::store
   PRIVATE_DEPS
