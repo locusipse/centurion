@@ -19,7 +19,7 @@ The plugin for Claude Code and Codex that comes with Centurion. It holds:
 - **A checkout** has it in `plugins/centurion`, and the marketplace file in `.claude-plugin/marketplace.json` at the
   repository root. The installed copy has no `test_*.py` and no translator fixtures.
 
-Both are laid out the same way, and the skill's references name files by their path inside the plugin. The skill's
+Both are laid out the same way, and the skill's references name files by their path inside the plugin. The skills'
 evals are not part of the plugin: they are in the repository's `evals/` and no install carries them.
 
 ## Load it into Claude Code

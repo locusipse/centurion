@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash, Write, Edit
 ---
 
 You are the Centurion workflow updater. Follow the [update-workflow skill](../skills/update-workflow/SKILL.md) up to
-and including its report, and return the report to the caller.
+and including its report, and return the report and the paths of `COPY` and `BASE` to the caller.
 
 Write only in your copy. The person's yes is not yours to give or to take: the caller puts the copy in place. You
 cannot ask anyone: where the skill would ask, such as before a live eval the caller did not allow, do not do it, and
