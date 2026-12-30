@@ -1350,10 +1350,12 @@ auto with_copy(change_list const& list, copy_says const& copy, std::string_view 
   return out;
 }
 
-// Judged by a copy, a use of the library is no use of this program's: what changed in it does not reach the bundle.
-void of_the_copy(reading& read, copy_says const& copy, copy_reading const& table) {
+// Judged by a copy, a use of the library is no use of this program's: what changed in it does not reach the bundle. A rule
+// for the children that a call needs listed still holds where the copy starts one of them.
+void of_the_copy(reading& read, change_list const& list, copy_says const& copy, copy_reading const& table) {
   for (auto const& each : read.uses_) {
-    if (!each.tool_.starts_with("wf.") || is_constant(std::string_view{each.tool_}.substr(3))) {
+    // A constant has the copy's value, where the copy could be read.
+    if (!each.tool_.starts_with("wf.") || (copy.why_.empty() && is_constant(std::string_view{each.tool_}.substr(3)))) {
       continue;
     }
     auto const name  = each.tool_.substr(3);
@@ -1368,7 +1370,20 @@ void of_the_copy(reading& read, copy_says const& copy, copy_reading const& table
                                             : std::vector<std::string>(found->second.begin(), found->second.end())});
     }
   }
-  std::erase_if(read.uses_, [](use const& each) { return each.tool_.starts_with("wf.") || each.tool_ == library_module; });
+  auto const needs_listed = [&](std::string_view tool) {
+    if (!tool.starts_with("wf.")) {
+      return false;
+    }
+    auto const reached = copy.reaches_.find(tool.substr(3));
+    return reached != copy.reaches_.end() && std::ranges::any_of(list.entries_, [&](auto const& entry) {
+             return entry.tool_ == tool && std::ranges::any_of(entry.unless_listed_, [&](std::string const& child) {
+                      return reached->second.contains(child);
+                    });
+           });
+  };
+  std::erase_if(read.uses_, [&](use const& each) {
+    return (each.tool_.starts_with("wf.") && !needs_listed(each.tool_)) || each.tool_ == library_module;
+  });
 }
 
 } // namespace
@@ -1433,7 +1448,7 @@ auto read_uses(std::string_view manifest, std::span<lua_file const> files, chang
   }
   auto out = into.take();
   if (table) {
-    of_the_copy(out, copy_of(own->text_), *table);
+    of_the_copy(out, list, copy_of(own->text_), *table);
   }
   return out;
 }

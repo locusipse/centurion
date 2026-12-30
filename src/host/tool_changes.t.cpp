@@ -590,6 +590,34 @@ TEST_CASE("a bundle with its own copy of the library is judged by that copy", "[
   CHECK(says(of_copy(removed("centurion-agent-call@3", "bundle"), older, current, call)) == "fine");
 }
 
+TEST_CASE("a child that a copy of the library starts has to be listed", "[tool_changes]") {
+  auto const [older, current] = older_library();
+  auto const list             = changes::built_in();
+  REQUIRE(list.has_value());
+  auto const call = with_library("wf.parallel({ function() return 'p' end })");
+  auto const copy = current + "\n-- this bundle's own\n";
+
+  auto const unlisted = of_copy(*list, copy, current, call);
+  REQUIRE(says(unlisted) == "must_change");
+  CHECK(unlisted[0].tool_ == "wf.parallel");
+  CHECK(unlisted[0].stops_);
+  auto const files =
+      std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = call}, {.path_ = "centurion/workflow.lua", .text_ = copy}};
+  auto const read = changes::read_uses(manifest_of(R"("children":["centurion-agent-call@5"])"), files, *list, current);
+  REQUIRE(read.has_value());
+  CHECK(says(changes::judge(*read, *list, "9.0.0")) == "fine");
+  // An older copy starts other children, so the rule of this program's says nothing of it.
+  CHECK_FALSE(std::ranges::contains(of_copy(*list, older, current, call), std::string{"wf.parallel"}, &changes::finding::tool_));
+}
+
+TEST_CASE("a constant of a copy that cannot be followed is never fine", "[tool_changes]") {
+  auto const [older, current] = older_library();
+  auto const call             = with_library("return workflow.activity('a', wf.AGENT_ACTIVITY, '{}')");
+  auto const found            = of_copy(removed("centurion.agent@1"), "wf = {}\nfunction wf.parallel(", current, call);
+  REQUIRE(says(found) == "cannot_tell");
+  CHECK(found[0].what_.contains("copy of the library"));
+}
+
 TEST_CASE("a copy of the library that cannot be followed is never fine", "[tool_changes]") {
   auto const [older, current] = older_library();
   auto const call             = with_library("wf.parallel({ function() return 'p' end })");

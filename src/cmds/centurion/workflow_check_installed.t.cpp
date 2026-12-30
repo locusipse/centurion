@@ -180,8 +180,9 @@ TEST_CASE("workflow check --installed reads the database's bundles, names the ru
   sqlite3_close(writer);
 }
 
-// `testdata/database-0.4.0.sql` is what the released 0.4.0 program left: a bundle installed and published, and a run of it
-// that waits for a signal. It calls `wf.parallel`, and runs with the copy of the library of that release.
+// `testdata/database-0.4.0.sql` has the rows that the released 0.4.0 program left for a bundle installed and published and
+// a run of it that waits for a signal, with a short stand-in for that release's copy of the library. The bundle calls
+// `wf.parallel`.
 TEST_CASE("a database of 0.4.0 is read: what stops, what its waiting run calls, and nothing is changed", "[tool_changes]") {
   auto const at   = bench{};
   auto const text = [](fs::path const& file) {

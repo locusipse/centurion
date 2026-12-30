@@ -65,8 +65,11 @@ Each installed bundle carries the copy of `centurion.workflow` it was installed
 with, and is judged by it: `wf.parallel` of an older copy starts that copy's child
 bundles, and a removed one is `must change` with that child's name. What changed
 in this program's library is not said of it. Where the check cannot follow what a
-function of the copy calls, it says `cannot tell`, and why. A folder with a file
-`centurion/workflow.lua` is read the same way, though an install refuses it.
+function of the copy calls, or what a constant of a copy it cannot read holds, it
+says `cannot tell`, and why. A copy is followed by the tools its functions name:
+a change only to which argument chooses among them is not seen. A child that the
+copy's `wf.parallel` starts has to be listed, as for this program's. A folder with
+a file `centurion/workflow.lua` is read the same way, though an install refuses it.
 
 A daemon that stops during a check may leave its `-wal` and `-shm` files, which
 the check was still reading; the next command that opens the database removes
@@ -119,7 +122,7 @@ Of a folder, this; of an installed bundle, the same from what was stored.
 The manifest, the entry it names (whatever its name), and the modules that the
 entry requires, one through another, also those named `*_eval.lua` or kept
 under `testdata/`. Every `.lua` file is read when a module may be required that
-the text does not name. The library is not read from the folder.
+the text does not name. The library's text is not read for what it uses: it is judged as above.
 
 - The manifest has `schema_version` 1 or 2, an `engine_version` this program
   serves, an `entry` in the folder, `needs` (or `grants`) as a list of objects
