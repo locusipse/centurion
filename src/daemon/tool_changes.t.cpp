@@ -313,14 +313,14 @@ TEST_CASE("the check reads every surface this build serves, and no other", "[too
     auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = "return 1"}};
     return changes::read_uses(manifest, files, known).has_value();
   };
-  auto newest = 0;
-  for (auto const& [at, digest] : served()) {
-    if (at.first == "surface" && !at.second.contains("activity")) {
-      CHECK(reads(at.second));
-      ++newest;
-    }
+  auto const now = served();
+  // A number may be skipped, so each one is asked for by itself, past the newest too.
+  for (auto number = 1; number < 40; ++number) {
+    auto const surface = std::format("lua-5.5-v{}", number);
+    INFO(surface);
+    CHECK(reads(surface) == now.contains({"surface", surface}));
   }
-  CHECK_FALSE(reads(std::format("lua-5.5-v{}", newest)));
+  CHECK(reads("lua-5.5"));
 }
 
 TEST_CASE("the reader reads every Lua file of the repository", "[tool_changes]") {

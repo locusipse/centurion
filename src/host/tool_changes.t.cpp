@@ -154,6 +154,16 @@ TEST_CASE("what is put together at run time is never fine", "[tool_changes]") {
   CHECK(says(judged(one, "local name = 'centurion.check@1'\nworkflow.activity('a', name, '{}')")) == "fine");
 }
 
+TEST_CASE("a bundle with steps of its own is never fine while their files are not read", "[tool_changes]") {
+  auto const list = removed("centurion.agent@1");
+  auto const own  = std::string_view{
+      R"("engine_version":"lua-5.5-v15","activities":[{"name":"rank","module":"steps.rank","surface":"lua-5.5-activity-v2"}])"};
+  auto const found = judged(list, "local x = 1", own);
+  REQUIRE(says(found) == "cannot_tell");
+  CHECK(found[0].what_.contains("activities"));
+  CHECK(says(judged(list, "local x = 1", R"("activities":[])")) == "fine");
+}
+
 TEST_CASE("an entry says how a workflow stands: announced, listed already or able to use a new tool", "[tool_changes]") {
   auto const built = changes::built_in();
   REQUIRE(built.has_value());
