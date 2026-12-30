@@ -6,6 +6,8 @@ The plugin for Claude Code and Codex that comes with Centurion. It holds:
 |---|---|---|
 | Skill | `skills/author-workflow/` | Writes a Centurion Lua workflow and its bundle from an approved spec, with its [references](skills/author-workflow/references/), [examples](skills/author-workflow/examples/) and the `agent-call` library bundles |
 | Agent | `agents/workflow-author.md` | The role that authors one bundle from a spec (Claude Code) |
+| Skill | `skills/update-workflow/` | Adapts existing workflows when Centurion's tools change: a changed copy, its difference and any new permission, for the person to accept |
+| Agent | `agents/workflow-updater.md` | The role that changes the copy (Claude Code) |
 | Translator | `skills/author-workflow/translate/js2lua.py` | Turns a Claude Code workflow script into a bundle; Python, standard library only |
 | Manifests | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | One for each host |
 
@@ -17,8 +19,8 @@ The plugin for Claude Code and Codex that comes with Centurion. It holds:
 - **A checkout** has it in `plugins/centurion`, and the marketplace file in `.claude-plugin/marketplace.json` at the
   repository root. The installed copy has no `test_*.py` and no translator fixtures.
 
-Both are laid out the same way, and the skill's references name files by their path inside the plugin. The skill's
-evals are not part of the plugin: they are in the repository's `evals/author_workflow/` and no install carries them.
+Both are laid out the same way, and the skill's references name files by their path inside the plugin. The skills'
+evals are not part of the plugin: they are in the repository's `evals/` and no install carries them.
 
 ## Load it into Claude Code
 
@@ -30,7 +32,7 @@ claude plugin marketplace add ~/.centurion/share/centurion     # or "$CENTURION_
 claude plugin install centurion@centurion
 ```
 
-Start a new session; the `author-workflow` skill and the `workflow-author` agent are listed. The marketplace's name
+Start a new session; the `author-workflow` and `update-workflow` skills and their agents are listed. The marketplace's name
 and the plugin's are both `centurion`.
 
 ## Load it into Codex

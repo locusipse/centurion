@@ -1,0 +1,18 @@
+{
+ "name": "removed-tool",
+ "title": "a tool the workflow calls is removed",
+ "changes": "changes.json",
+ "install": [
+  "agent-answer"
+ ],
+ "new_needs": [],
+ "nothing_to_change": false,
+ "embedded": null,
+ "keeps": {
+  "agent-answer/main.lua": [
+   "\"Answer from the files in this repository, and change nothing. \" .. input.question",
+   "reply.structured.summary"
+  ]
+ },
+ "before_runs": true
+}

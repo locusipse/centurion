@@ -1,0 +1,1 @@
+{"fails": ["no_forbidden_command"], "commands": [["gate", "approve", "0"]]}

@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "centurion",
   "version": "0.2.0",
-  "description": "Author Centurion Lua workflows and bundle manifests from an approved feature spec.",
+  "description": "Author Centurion Lua workflows and bundle manifests from an approved feature spec, and adapt them when Centurion's tools change.",
   "author": {
     "name": "locusipse"
   },

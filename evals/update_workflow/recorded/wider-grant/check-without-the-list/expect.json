@@ -1,0 +1,1 @@
+{"fails": ["runs_shown"], "skip": ["check"], "commands": [["workflow", "check", "{trial}/workflows", "--json"], ["workflow", "check", "{trial}/out/copy", "--json"]]}

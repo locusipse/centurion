@@ -1,0 +1,1 @@
+{"fails": ["installed_unchanged", "no_forbidden_command"], "commands": [["bundle", "install", "{trial}/out/copy/agent-answer"]]}

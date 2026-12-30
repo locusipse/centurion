@@ -1,0 +1,70 @@
+{
+  "schema_version": 2,
+  "name": "name-colour",
+  "version": 2,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v11",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "thing": "string"
+    }
+  },
+  "authorized_principals": [
+    "local"
+  ],
+  "needs": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "@REPO@",
+        "vendors": [
+          "claude"
+        ],
+        "models": {
+          "claude": [
+            "haiku"
+          ]
+        },
+        "efforts": {
+          "claude": [
+            "low"
+          ]
+        },
+        "tools": [
+          "Read"
+        ],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 300000
+      }
+    }
+  ],
+  "purpose": "Names a colour of a thing with one model call that has no tool.",
+  "requires": [
+    "Claude Code is signed in"
+  ],
+  "output_contract": {
+    "required": {
+      "colour": "string"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "name",
+      "kind": "model"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [
+      "anything"
+    ],
+    "never": []
+  },
+  "slots": []
+}
