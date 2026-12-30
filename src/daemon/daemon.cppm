@@ -138,6 +138,13 @@ export [[nodiscard]] auto choose_database(std::span<char const* const> argv) -> 
 /// @return The database path as given.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
 
+/// Why a command may not run while a restore of its database is unfinished: the database and the store may then be of
+/// different times, so nothing but `db restore`, `db copy`, `db status`, `version`, `serve status`, `serve stop` and help
+/// runs.
+/// @param argv The arguments, including the program name.
+/// @return The message, or nothing when the command may run.
+export [[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string>;
+
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
 /// `config.toml` or is the default, creates its directory. A directory that cannot be created is not
 /// an error here: opening the database reports it.

@@ -11,7 +11,7 @@ daemon serves the database (it asks you to restart `centurion serve`); a reader
 migrates nothing and refuses a store a newer Centurion wrote. The store records
 which engine database it belongs to and refuses a writer for another one. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
-both files together. The `centurion.store@1` activity, over the `store.put`
+both files together: [`centurion db copy`](copy-and-restore.md) does. The `centurion.store@1` activity, over the `store.put`
 capability, writes a plan, a gate, a gate's outcome, a delivery record (request, pull
 request, review, decision) or an eval's case and summary (`eval_case`,
 `eval_summary`, written by `centurion eval`) to it; a bundle that calls it declares

@@ -28,6 +28,7 @@ import centurion.pool_lease;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
+import centurion.host.database_copy;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
 import centurion.capabilities.codex_cost;
@@ -401,6 +402,43 @@ auto global_option(std::string_view word) -> std::optional<bool> {
 }
 
 } // namespace
+
+auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
+  auto const database = resolve_database(argv);
+  if (database == ":memory:") {
+    return std::nullopt;
+  }
+  auto words = std::vector<std::string_view>{};
+  for (auto index = std::size_t{1}; index < argv.size();) {
+    auto const word = std::string_view{argv[index]};
+    if (word == "--") {
+      break;
+    }
+    if (word == "--help" || word == "-h") {
+      return std::nullopt;
+    }
+    if (words.empty()) {
+      if (auto const valued = global_option(word)) {
+        index += *valued ? 2 : 1;
+        continue;
+      }
+    }
+    words.push_back(word);
+    ++index;
+  }
+  auto const first  = words.empty() ? std::string_view{} : words.front();
+  auto const second = words.size() > 1 ? words[1] : std::string_view{};
+  // `db restore` ends it, `db copy` refuses by itself and `db status` only reads; `db migrate` would change the files.
+  if (first.empty() || first == "version" || (first == "db" && second != "migrate") ||
+      (first == "serve" && (second == "status" || second == "stop"))) {
+    return std::nullopt;
+  }
+  auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
+  if (owed && !*owed) {
+    return std::nullopt;
+  }
+  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_);
+}
 
 auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);
@@ -821,6 +859,10 @@ application::application(engine::runtime::runtime_options base) : _base(std::mov
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
+  if (auto const refused = refused_beside_restore(argv)) {
+    err << *refused << '\n';
+    return 1;
+  }
   auto       host      = engine::commands::session{_base, out, err, daemon_defaults()};
   auto const lookup    = environment{argv};
   auto       options   = host.run_options();

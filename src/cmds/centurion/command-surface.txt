@@ -33,7 +33,9 @@ command colours
 command colours inspect
 command colours preflight
 command db
+command db copy
 command db migrate
+command db restore
 command db status
 command definition
 command definition modules
@@ -161,6 +163,18 @@ option annotate send --local
 option annotate show --conductor
 option colours preflight --profile
 option colours preflight --sha256
+option db copy --of
+option db copy --serve-lock-fd
+option db copy --to
+option db copy --work-lock-fd
+option db restore --check
+option db restore --for
+option db restore --from
+option db restore --keep-aside
+option db restore --serve-lock-fd
+option db restore --standing
+option db restore --status
+option db restore --work-lock-fd
 option definition modules --source
 option delivery start --effects
 option delivery start --input
