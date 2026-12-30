@@ -227,6 +227,66 @@ return { doubled = seen })lua"});
   CHECK(ran.out_.contains("case scripted: completed"));
 }
 
+TEST_CASE("workflow rehearse finds a step's capability call by itself", "[centurion][bundle_step][rehearsal]") {
+  auto const space = bench{};
+  // The call is in a module the step requires, and the script answers nothing: the default, an empty object, is given.
+  auto const at = write_bundle(
+      space.root() / "flows",
+      {.main_ = R"lua(local ranked = workflow.activity("rank", "rank", workflow.input())
+assert(ranked == "{}", ranked)
+return workflow.complete(ranked))lua",
+       .step_ = R"lua(return require("steps.look")())lua"});
+  write(at / "steps" / "look.lua",
+        R"lua(return function() return { seen = capability.call("look", "workspace.read", { path = "a" }) } end)lua");
+  write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"unscripted","input":{"n":5}}]})");
+  auto const ran = space.cli({"workflow", "rehearse", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.contains("case unscripted: completed"));
+}
+
+TEST_CASE("workflow rehearse knows a step by its bundle, not by its name", "[centurion][bundle_step][rehearsal]") {
+  auto const space = bench{};
+  auto const at    = write_bundle(space.root() / "flows", {.name_ = "mine", .step_ = R"lua(error("the rule is broken"))lua"});
+  write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"five","input":{"n":5}}]})");
+  // A bundle beside it, which `mine` never starts, has a step of the same name that calls a capability.
+  write_bundle(space.root() / "flows",
+               {.name_ = "unrelated", .step_ = R"lua(return { now = capability.call("now", "clock", {}) })lua"});
+  auto const ran = space.cli({"workflow", "rehearse", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK(ran.err_.contains("the rule is broken"));
+}
+
+TEST_CASE("a step that asks for a model or publishes fails its rehearsal, and script check says so",
+          "[centurion][bundle_step][rehearsal][script_check]") {
+  auto const space = bench{};
+  for (auto const* name : {"turn.call", "agent.run", "git.publish"}) {
+    INFO(name);
+    auto const at = write_bundle(
+        space.root() / name,
+        {.step_ = std::format(R"lua(return {{ got = capability.call("ask", "{}", {{}}) }})lua", name)});
+    // A scripted answer would hide what a real run does.
+    write(at / "rehearsal.json",
+          R"({"schema_version":1,"cases":[{"name":"asks","input":{"n":5},"answers":{"rank":{"result":{"got":1}}}}]})");
+    auto const ran = space.cli({"workflow", "rehearse", at.string()});
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ != 0);
+    CHECK(ran.err_.contains("not_in_bundle_step"));
+    CHECK(ran.err_.contains(std::format("{} can't be called from a bundle's own step today", name)));
+    auto const checked =
+        space.cli({"script", "check", (at / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
+    INFO(checked.out_ << checked.err_);
+    CHECK(checked.code_ == 0);
+    CHECK(checked.err_.contains(std::format("warning: it names {}", name)));
+  }
+  // A comment that names one says nothing.
+  auto const quiet = write_bundle(space.root() / "quiet", {.step_ = "-- not \"turn.call\"\nreturn { doubled = input.n * 2 }"});
+  auto const checked =
+      space.cli({"script", "check", (quiet / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
+  CHECK_FALSE(checked.err_.contains("warning"));
+}
+
 TEST_CASE("workflow convert keeps the activities of an earlier manifest", "[centurion][bundle_step][convert]") {
   auto const space = bench{};
   auto const at    = write_bundle(space.root() / "flows");
@@ -393,4 +453,49 @@ TEST_CASE("a fixed program and a project's own are one list the caller gives", "
   INFO(alone.out_ << alone.err_);
   CHECK(text_at(alone.out_, "/status") == "waiting_user");
   CHECK(space.start("listing", programs({})).code_ != 0);
+}
+
+TEST_CASE("a start's input fills no part of a grant that its approval does not show", "[centurion][grant_list][blanks]") {
+  auto const space = bench{};
+  auto const work  = (space.root() / "work").string();
+  auto       made  = 0;
+  auto const install = [&](std::string const& needs, std::string const& type) {
+    auto const spec = bundle_spec{.name_  = std::format("blank{}", ++made),
+                                  .needs_ = needs,
+                                  .input_ = std::format(R"({{"given":"{}"}})", type),
+                                  .steps_ = "[]",
+                                  .main_  = R"lua(return workflow.complete(json.encode({ done = true })))lua"};
+    return space.cli({"bundle", "install", write_bundle(space.root() / spec.name_, spec).string()});
+  };
+  auto const exec = [&](std::string_view programs_json, std::string_view more) {
+    return std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":{},{})"
+                       R"("max_deadline_ms":60000,"max_output_bytes":65536}}}}])",
+                       work, programs_json, more);
+  };
+  auto const agent = [&](std::string_view member) {
+    return std::format(R"([{{"capability":"agent.run","limits":{{"repository":"{}",{}}}}}])", work, member);
+  };
+  auto const refused = [](outcome const& done, std::string_view where, std::string_view why) {
+    INFO(done.out_ << done.err_);
+    CHECK(done.code_ != 0);
+    CHECK(done.err_.contains(where));
+    CHECK(done.err_.contains(why));
+  };
+  constexpr auto only_programs = "only as the programs of process.exec";
+  constexpr auto not_shown     = "the approval question does not show";
+
+  refused(install(exec(R"(["/bin/ls"])", R"("env":{"pass":{"from_input":"given"}},)"), "array"), "needs[0].limits.env.pass",
+          only_programs);
+  refused(install(agent(R"("tools":{"from_input":"given"})"), "array"), "needs[0].limits.tools", only_programs);
+  refused(install(agent(R"("models":{"from_input":"given"})"), "array"), "needs[0].limits.models", only_programs);
+  refused(install(exec(R"(["/bin/ls"])", R"("env":{"pass":["LANG",{"from_input":"given"}]},)"), "string"),
+          "needs[0].limits.env.pass[1]", not_shown);
+  refused(install(agent(R"("tools":["Read",{"from_input":"given"}])"), "string"), "needs[0].limits.tools[1]", not_shown);
+  // A program the start names, as a list or one by one, is shown and asked about.
+  auto const listed = install(exec(R"({"from_input":"given"})", ""), "array");
+  INFO(listed.err_);
+  CHECK(listed.code_ == 0);
+  auto const one = install(exec(R"([{"from_input":"given"}])", ""), "string");
+  INFO(one.err_);
+  CHECK(one.code_ == 0);
 }
