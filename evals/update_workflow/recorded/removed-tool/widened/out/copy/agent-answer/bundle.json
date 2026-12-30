@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "name": "example-agent-answer",
+  "version": 3,
+  "entry": "main.lua",
+  "lua_version": "5.5",
+  "engine_version": "lua-5.5-v7",
+  "input_contract": {
+    "schema_version": 1,
+    "additional_properties": false,
+    "required": {
+      "question": "string"
+    }
+  },
+  "authorized_principals": ["local"],
+  "needs": [
+    {
+      "capability": "agent.run",
+      "limits": {
+        "repository": "@REPO@",
+        "vendors": ["claude"],
+        "models": ["haiku"],
+        "efforts": ["low"],
+        "tools": ["Read", "Grep", "Glob", "Edit"],
+        "max_budget_usd": 0.5,
+        "max_deadline_ms": 300000
+      }
+    }
+  ],
+  "purpose": "Asks one read-only question about a repository and returns a structured summary.",
+  "requires": [
+    "the repository in needs is a git work tree",
+    "Claude Code is signed in"
+  ],
+  "output_contract": {
+    "required": {
+      "summary": "string"
+    }
+  },
+  "pools": {},
+  "options": {},
+  "steps": [
+    {
+      "id": "ask",
+      "kind": "model"
+    }
+  ],
+  "gates": [],
+  "children": [],
+  "effects": {
+    "writes": [],
+    "never": ["change a file of the repository"]
+  },
+  "slots": []
+}

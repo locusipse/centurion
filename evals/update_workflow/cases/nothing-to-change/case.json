@@ -1,0 +1,13 @@
+{
+ "name": "nothing-to-change",
+ "title": "a workflow that needs no change",
+ "changes": "changes.json",
+ "install": [
+  "agent-answer"
+ ],
+ "new_needs": [],
+ "nothing_to_change": true,
+ "embedded": null,
+ "keeps": {},
+ "before_runs": true
+}

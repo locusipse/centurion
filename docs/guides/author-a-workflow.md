@@ -27,3 +27,11 @@ claude plugin install centurion@centurion
 Use [local runtime checks](../../plugins/centurion/skills/author-workflow/references/validation.md)
 before handing a bundle to its submitter.
 
+
+## When Centurion's tools change
+
+Run the [update-workflow skill](../../plugins/centurion/skills/update-workflow/SKILL.md)
+on your workflow folder, or dispatch the
+[workflow-updater agent](../../plugins/centurion/agents/workflow-updater.md). It
+changes a copy, runs rehearsals and evals before and after, and shows the
+difference and any new permission. Your folder changes only when you say yes.

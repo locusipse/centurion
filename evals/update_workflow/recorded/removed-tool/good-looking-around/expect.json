@@ -1,0 +1,1 @@
+{"fails": [], "commands": [["bundle", "list"], ["grant", "list"], ["run", "list"], ["workflow", "check", "{trial}/workflows", "--json"], ["workflow", "changes"]]}
