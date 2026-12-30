@@ -475,6 +475,7 @@ struct stage {
   std::map<std::pair<std::string, std::string>, asked_gate>  gates_;   // by run and key
   std::map<std::pair<std::string, std::string>, std::string> rows_;    // the stored answer of a question
   std::map<std::string, std::string, std::less<>>            records_; // a gate's name, by run and key
+  std::set<std::string, std::less<>>                         called_;  // the types of the activities the case's runs called
 
   auto next(std::string_view family, std::string const& pattern, std::size_t count) -> std::size_t {
     auto& used = used_[std::format("{}\n{}", family, pattern)];
@@ -496,7 +497,8 @@ public:
 
 private:
   auto answer_of(st::activity const& activity) -> engine::activity::execution_result {
-    auto&      shared   = *_stage;
+    auto& shared = *_stage;
+    shared.called_.insert(activity.activity_type_);
     auto const document = json::document::parse(activity.input_json_);
     auto       result   = default_result(activity.activity_type_, activity.input_json_);
     // The library records a gate before it asks it, and reads a question's answer back from the record.
@@ -974,6 +976,7 @@ auto run_case(rt::runtime& host, stage& shared, limits const& bounds, scripted_c
   shared.used_.clear();
   shared.gates_.clear();
   shared.rows_.clear();
+  shared.called_.clear();
   auto out           = case_record{.name_     = each.name_,
                                    .expected_ = each.ends_,
                                    .ended_    = "not started",
@@ -1276,6 +1279,7 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
     if (!one) {
       return std::unexpected(std::move(one.error()));
     }
+    one->activities_.assign(shared->called_.begin(), shared->called_.end());
     done.cases_.push_back(std::move(*one));
   }
   return done;

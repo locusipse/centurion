@@ -1,0 +1,90 @@
+{
+  "release": "0.4.0",
+  "tools": {
+    "activity": {
+      "centurion.agent@1": "409ca77a615013e75a7e18906956f4ffe913b81ef6e765593bee4c3d99afb711",
+      "centurion.agent@2": "6dcb4ecc3e6d6d271ffbc6ab8a401c73e0dc27812355f9d111a5b83f693dc9c3",
+      "centurion.agent@3": "44133fbd58fba1c3496c05a31a0e2011710642538486cbfdc1124986cf1383fd",
+      "centurion.check@1": "5b34c0e5d7d004965661f35c6a7dde773542f45b86182fe57143db9ba2f5505a",
+      "centurion.commit@1": "d3b88e79443e3e6e81faf0983a8bac3d2fc47eff945ac7d015a3ad47d8a0db71",
+      "centurion.publish-prepare@1": "3b3ebb5b7f64237946caa0228708cc79151f437a2062edb0110fb58e3e2f7b98",
+      "centurion.publish@1": "eeecfe84fc442961c588e30177fa4c83cc669a7f4b159c52ed29c3285c608607",
+      "centurion.read_file@1": "81e27a5bb25323be9e75d27d65886cc630d2dd57e4d2bfd91d703f2c2a9707a9",
+      "centurion.review@1": "b83d86a7b2dce21e6e5d4135aa5bf8fa20921e2773cc51d14591539caeafcf39",
+      "centurion.store-document@1": "18d1522ba51e545b575ad89d3f059b17b4c2408152a22a381aff1e7e71f54876",
+      "centurion.store-read@1": "d3d79a9b017efb47d5d667fdc8bc924b33de4f8d59cbe483aeac530de973732d",
+      "centurion.store@1": "209325daaf643cd577aca7d810a7b0a13e31355e37ff2473c7a1330c18ac556a",
+      "centurion.take@1": "7731998f3cdfa89b1f1352a6a9314fa31689334139c307547a26835d11428b81",
+      "centurion.turn@1": "303d44f0506e4751ebb3413c2ed5f3c45b33a09cdc50413e229fe7ad7afa0880",
+      "centurion.workspace@1": "c0aa365ee77cde943357404b0e355889bbe13b406a20a04fe2eee394b57ca30e"
+    },
+    "bundle": {
+      "centurion-agent-call@1": "e430f9869297e4ab96fdf5c77dba7457afa36b0a3c0526fd2124507a8a1c9518",
+      "centurion-agent-call@2": "af81006f515874c2718826935a7b5df91d689ecb92fa291dd65561e0d7977c1a",
+      "centurion-agent-call@3": "1e5b667c8c9266f4ae793f36ac6efef289b0647026edde0ec4d68931c4bbaa91"
+    },
+    "capability": {
+      "agent.run": "4b7486190ecb62bac5a1b8bbe59fc1ef7ad9042c6fec86c094b2a41c2e02e801",
+      "clock": "8cd03fd05f799283afefcc67a53a03573dfe6b9a24611dd758c61c2f7d641ef6",
+      "git.publish": "70d7e9a49d5d9ce487d3a54237946e7a9dc31f3a3ed6e6eb440821bca89cef0e",
+      "process.exec": "d94186c6d6eb39402d5de7863ac3af6cdaf4c0d07217a36a86a6cac88a8da2e4",
+      "spec.review": "1b0ae40794dc9ebf95a54e5930bd3c70cb91a8b330ecff03cb3c26093eaa021d",
+      "store.document": "18b977d420e1c99189566fbb54c012860dbe8cad8f0b72cb48963093acd5b76f",
+      "store.put": "4ee7d113c209ba11cc564ac2567e482f99279e7ebcd78e722b45c7bb9d650889",
+      "store.read": "3c111d84c5c0058e0eda01cad08ea0b41976dfa4e146bab0605352a546bb89f8",
+      "turn.call": "c00b5e856c156e43d5021c28349b70deca46e1d8f984e4cc33320a4f6e8d9f1c",
+      "workspace.changes": "022c5b7fa38dd0c1345bef31c1237b252bcdabfecce13b50520ed74b3640f7ec",
+      "workspace.read": "2e6f2c3c4b3631bc0f73dd6618c03fa355cd212a264eb301eab72930479bde03",
+      "workspace.take": "9fd2e482f6ae5ee46f138b6af70f98ef913aeabb1e3f32bcaaa926362313b83a"
+    },
+    "library": {
+      "centurion.workflow": "f328b7c9d1f01d707f3616649e9fb37c7a70e3802e461bf623255c961861fa16",
+      "wf.add_refusals": "",
+      "wf.agent": "",
+      "wf.ask": "",
+      "wf.changes": "",
+      "wf.compact": "",
+      "wf.defaults": "",
+      "wf.fail": "",
+      "wf.finish": "",
+      "wf.gate": "",
+      "wf.log": "",
+      "wf.logs": "",
+      "wf.model": "",
+      "wf.parallel": "",
+      "wf.phase": "",
+      "wf.publish": "",
+      "wf.publish_prepare": "",
+      "wf.ready": "",
+      "wf.refusals": "",
+      "wf.run_child": "",
+      "wf.spec_batch": "",
+      "wf.spec_version": "",
+      "wf.steering": "",
+      "wf.take": "",
+      "wf.tool": "",
+      "wf.tool_loop": "",
+      "wf.tools.read_file": "",
+      "wf.validate_batch": ""
+    },
+    "manifest": {
+      "manifest@1": ""
+    },
+    "surface": {
+      "lua-5.5": "",
+      "lua-5.5-activity-v1": "",
+      "lua-5.5-v1": "",
+      "lua-5.5-v10": "",
+      "lua-5.5-v11": "",
+      "lua-5.5-v12": "",
+      "lua-5.5-v2": "",
+      "lua-5.5-v3": "",
+      "lua-5.5-v4": "",
+      "lua-5.5-v5": "",
+      "lua-5.5-v6": "",
+      "lua-5.5-v7": "",
+      "lua-5.5-v8": "",
+      "lua-5.5-v9": ""
+    }
+  }
+}

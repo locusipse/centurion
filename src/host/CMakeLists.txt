@@ -25,18 +25,22 @@ centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/workflow.lua" centurion_host_work
 set(_centurion_eval_cpp "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp")
 centurion_embed_lua("${PROJECT_SOURCE_DIR}/lua/eval.lua" centurion_host_eval_lua "${_centurion_eval_cpp}")
 
+# The list of tool changes a release carries (src/tools/changes.json), embedded the same way.
+set(_centurion_changes_cpp "${CMAKE_CURRENT_BINARY_DIR}/changes_json.cpp")
+centurion_embed_lua("${PROJECT_SOURCE_DIR}/src/tools/changes.json" centurion_host_changes_json "${_centurion_changes_cpp}")
+
 # The embedded Lua sources are one raw string each. A module that passes the 64 KiB a conforming compiler must accept (the
 # workflow library does) is still a plain string literal to clang, so the pedantic length warning is off for these two files.
-set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_eval_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
+set_source_files_properties("${_centurion_workflow_cpp}" "${_centurion_eval_cpp}" "${_centurion_changes_cpp}" PROPERTIES COMPILE_OPTIONS "-Wno-overlength-strings")
 
 # Centurion's composition of the engine: the extension registry that serves its activities, and the runtime
 # options a Centurion process opens the engine with. The capabilities it registers are `centurion.capabilities`.
 centurion_add_module(host
   LAYER domain
   DOMAIN host
-  INTERFACES grant_list.cppm workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm host.cppm colours_session.cppm session_run.cppm
+  INTERFACES grant_list.cppm workflow_folders.cppm rehearsal.cppm start_choices.cppm model_override.cppm resume.cppm recording.cppm replay.cppm tool_changes.cppm host.cppm colours_session.cppm session_run.cppm
     ${_centurion_host_session_interfaces}
-  SOURCES grant_list.cpp workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" colours_session.cpp session_run.cpp
+  SOURCES grant_list.cpp workflow_folders.cpp rehearsal.cpp conversion.cpp start_choices.cpp model_override.cpp resume.cpp recording.cpp replay.cpp host.cpp "${CMAKE_CURRENT_BINARY_DIR}/workflow_lua.cpp" "${CMAKE_CURRENT_BINARY_DIR}/eval_lua.cpp" tool_changes.cpp tool_changes_lua.cpp "${_centurion_changes_cpp}" colours_session.cpp session_run.cpp
     ${_centurion_host_session_sources}
   DEPS
     centurion::capabilities
