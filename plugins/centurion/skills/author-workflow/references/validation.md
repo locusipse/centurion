@@ -119,7 +119,7 @@ a call.
 
 Which capabilities refuse a script run: `agent.run`, `turn.call`,
 `workspace.read`, `workspace.changes`, `store.put`, `store.read`,
-`store.document`, `spec.review` and `process.exec` do, each with its own
+`store.document`, `spec.review`, `git.publish` and `process.exec` do, each with its own
 admission code (`exec_admission_refused` for `process.exec`, so a check or
 commit loop must be an installed bundle too). `clock` does not: it reads the
 time, changes nothing and reads no file, so a script run that holds its grant
@@ -184,8 +184,7 @@ A version 2 grant names the vendors a bundle may call, keys `models` and
 Every command runs with the network off, and no key turns it on. Grant
 `commands` only for the calls that need them, and the fewest prefixes. The
 prefixes state intent and catch mistakes; they are not a boundary, because
-an agent that can edit the repository can change what `make test` runs
-(SEC-008). In the handoff, list each vendor's calls, the prefixes, the Codex
+an agent that can edit the repository can change what `make test` runs. In the handoff, list each vendor's calls, the prefixes, the Codex
 token ceiling, and which calls write.
 
 A version 1 grant (`vendors` `["claude"]` with flat `models` and `efforts`)
@@ -256,7 +255,10 @@ keeps every rule of the previous section and adds these:
   section. Never use `script run`: `agent.run` admission refuses a generated origin, and
   the first call fails with `agent_admission_refused`, and a `process.exec`
   call with `exec_admission_refused`. Never check against a
-  real `claude` or `codex`.
+  real `claude` or `codex`. A start whose `needs` name a folder or program
+  waits for a typed `yes` first; check in a throwaway `CENTURION_HOME` whose
+  `config.toml` lists the trial's own folders and programs
+  ([folders and programs](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md)).
 - **Tree-wide bounds.** The engine bounds the run and its children together,
   and the library counts none of it: 16 calls (each `agent` call and each
   `parallel` item is one), 4 live at once, a 30-minute run deadline (about
@@ -303,8 +305,9 @@ keeps the rules above and adds these:
 - **Sequential only.** Neither call runs inside a `parallel` thunk
   (`gate_in_thunk`, `steering_in_thunk`). Gates are allowed in child runs, and
   steering is drained by the root run, between stages.
-- **Run it to the gate.** With the fake `claude`, `run start ... --wait --local`
-  returns with the run `waiting_user`. List the gates with
+- **Run it to the gate.** With the fake `claude`, and the folders and programs
+  listed (else the first gate met is `grants`, before any step),
+  `run start ... --wait --local` returns with the run `waiting_user`. List the gates with
   `centurion --json gate list RUN`, answer one with `centurion gate approve ID`
   or `centurion gate reject ID --reason '...'`, and run the run again. Exercise
   an approval, a reject with a reason (which the workflow reads from the store)

@@ -2,7 +2,7 @@
 
 This guide records how the maintainers link a pull-request check to a run; it
 needs a hosted Centurion Explorer deployment, which is not published.
-Centurion Explorer is a separate run viewer that is not yet public. A hosted
+[Centurion Explorer](https://github.com/locusipse/centurion-explorer), a separate run viewer, is public. A hosted
 deployment serves Explorer over HTTPS for the Centurion runtime that CI submits
 workflows to, and signs reviewers in before it shows a run.
 

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import js2lua  # noqa: E402
+import trial_list  # noqa: E402
 
 REPO = HERE.parents[4]
 LIBRARY = HERE.parent / "library" / "agent-call"
@@ -2156,13 +2158,24 @@ class AllowModelTest(unittest.TestCase):
                          [("claude", "sonnet"), ("codex", "gpt-6.3-terra")])
 
 
-def listed(root, *programs):
-    """A home's `config.toml` that lists the folder @p root and the programs the agents' command prefixes name, so
-    that no start of a test waits for a person."""
-    lines = ['[grant_folder."test"]\npath = %s\n' % json.dumps(str(Path(root).resolve()))]
-    for name in programs:
-        lines.append('[grant_program."%s"]\npath = %s\n' % (name, json.dumps(os.path.realpath(shutil.which(name, path="/usr/bin:/bin")))))
-    return "".join(lines)
+def allow(database, env):
+    """Lists, in the home of a test, its folder and the programs the agents' command prefixes name for every installed
+    workflow, so that no start waits for a person."""
+    programs = [p for p in (shutil.which(n, path="/usr/bin:/bin") for n in ("make", "cc")) if p]
+    trial_list.write(CENTURION, database, env, [env["CENTURION_HOME"]], programs)
+
+
+def run_allowed(run, database, env):
+    """`run(database)`, a `js2lua.py --run`, after the list its start needs is written. A list entry names a workflow by
+    the digest of what is installed, so the command runs first on a copy of the database, where its start waits."""
+    with TemporaryDirectory(dir=Path(database).parent) as scratch:
+        trial = str(Path(scratch) / "trial.db")
+        with contextlib.closing(sqlite3.connect(database)) as source:
+            with contextlib.closing(sqlite3.connect(trial)) as copy:
+                source.backup(copy)
+        if trial_list.waits(run(trial)):
+            allow(trial, env)
+    return run(database)
 
 
 class RunTest(unittest.TestCase):
@@ -2184,6 +2197,8 @@ class RunTest(unittest.TestCase):
         # The home is the database's directory, so nothing here reads or writes the real ~/.centurion.
         environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(database).parent))
         environ.update(env)
+        if args[:2] == ("run", "start"):
+            allow(database, environ)
         return subprocess.run([str(CENTURION), "--database", database, *args], capture_output=True, text=True,
                               env=environ, check=False)
 
@@ -2253,7 +2268,6 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             self.assertEqual(self.centurion(database, "bundle", "install", str(LIBRARY), **env).returncode, 0)
@@ -2303,7 +2317,6 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
             env = {"CENTURION_WORKTREES": str(worktrees)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2332,7 +2345,6 @@ class RunTest(unittest.TestCase):
             worktrees = root / "worktrees"
             worktrees.mkdir()
             database = str(root / "centurion.db")
-            (root / "config.toml").write_text(listed(root, "make"))
             env = {"CENTURION_WORKTREES": str(worktrees), "CENTURION_CODEX": str(FAKE_CODEX)}
             self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
             out = root / "bundle"
@@ -2361,8 +2373,6 @@ class RunTest(unittest.TestCase):
         worktrees = root / "worktrees"
         worktrees.mkdir()
         database = str(root / "centurion.db")
-        # Everything the runs of a test reach lies under its root, which the home lists so that no start waits.
-        (root / "config.toml").write_text(f'[grant_folder."test"]\npath = {json.dumps(str(root.resolve()))}\n')
         env = {"CENTURION_WORKTREES": str(worktrees), **extra}
         self.assertEqual(self.centurion(database, "db", "migrate", **env).returncode, 0)
         return repo, database, env
@@ -2527,10 +2537,10 @@ class RunTest(unittest.TestCase):
             items = json.dumps({"items": list("abcdefghi")})
             environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
                            CENTURION_BIN=str(CENTURION), **env)
-            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "pipeline.js"),
-                                  "--run", "--repository", str(repo), "--database", database, "--local",
-                                  "--input", items, "--timeout", "120"],
-                                 capture_output=True, text=True, env=environ, check=False)
+            run = run_allowed(lambda database: subprocess.run(
+                [sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "pipeline.js"), "--run", "--repository",
+                 str(repo), "--database", database, "--local", "--input", items, "--timeout", "120"],
+                capture_output=True, text=True, env=environ, check=False), database, environ)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             lines = run.stdout.splitlines()
             grant = next(i for i, line in enumerate(lines) if line.startswith("grant"))
@@ -2676,10 +2686,10 @@ class RunTest(unittest.TestCase):
             repo, database, env = self.run_env(root)
             environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
                            CENTURION_BIN=str(CENTURION), **env)
-            run = subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "read-args.js"),
-                                  "--run", "--repository", str(repo), "--database", database, "--local",
-                                  "--input", '{"name":"ada"}', "--timeout", "120"],
-                                 capture_output=True, text=True, env=environ, check=False)
+            run = run_allowed(lambda database: subprocess.run(
+                [sys.executable, str(HERE / "js2lua.py"), str(HERE / "fixtures" / "read-args.js"), "--run", "--repository",
+                 str(repo), "--database", database, "--local", "--input", '{"name":"ada"}', "--timeout", "120"],
+                capture_output=True, text=True, env=environ, check=False), database, environ)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             lines = run.stdout.splitlines()
             warned = [i for i, line in enumerate(lines) if line.startswith("warning: ")]
@@ -2696,9 +2706,10 @@ class RunTest(unittest.TestCase):
         """`js2lua.py SCRIPT --run` against the fake claude, in its own process; the process's output."""
         environ = dict(os.environ, CENTURION_CLAUDE=str(FAKE_CLAUDE), CENTURION_HOME=str(Path(root)),
                        CENTURION_BIN=str(CENTURION), **env)
-        return subprocess.run([sys.executable, str(HERE / "js2lua.py"), str(script), "--run", "--repository", str(repo),
-                               "--database", database, "--local", "--timeout", "120", *flags],
-                              capture_output=True, text=True, env=environ, check=False)
+        return run_allowed(lambda database: subprocess.run(
+            [sys.executable, str(HERE / "js2lua.py"), str(script), "--run", "--repository", str(repo), "--database",
+             database, "--local", "--timeout", "120", *flags],
+            capture_output=True, text=True, env=environ, check=False), database, environ)
 
     def test_an_install_without_a_version_reuses_an_unchanged_script_and_takes_the_next_free_one_for_an_edit(self):
         """Without `--version` the install walks 1, 2, ... to the first version that is new or unchanged: the same script

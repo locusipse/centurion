@@ -79,6 +79,13 @@ auto sources_of_this_test() -> fs::path {
   return fs::path{__FILE__}.parent_path();
 }
 
+/// A digest of the right shape for a start a test tells the check of.
+std::string const sample_digest(64, 'a');
+
+auto flow(std::string digest = std::string(64, 'a')) -> grants::workflow {
+  return {.name_ = "team/flow", .version_ = 3, .digest_ = std::move(digest), .children_ = {}};
+}
+
 auto read_grant(std::string_view repository) -> st::capability_grant {
   return {"workspace.read", std::format(R"({{"repository":{}}})", quoted(repository))};
 }
@@ -180,31 +187,37 @@ TEST_CASE("a folder covers what is under it by whole parts, and never a program"
   auto const needed =
       std::vector{item(grants::kind::folder, "/a/bc"), item(grants::kind::folder, "/a/b/c"), item(grants::kind::folder, "/a/b"),
                   item(grants::kind::program, "/a/b/tool"), item(grants::kind::program, "/p/tool")};
-  auto const listed = std::vector{grants::entry{.label_ = "b", .kind_ = grants::kind::folder, .path_ = "/a/b"},
-                                  grants::entry{.label_ = "t", .kind_ = grants::kind::program, .path_ = "/p/tool"}};
-  CHECK(paths(grants::missing(needed, listed)) == std::vector<std::string>{"/a/bc", "/a/b/tool"});
+  auto const mine = [](std::string label, grants::kind what, std::string path) {
+    return grants::entry{.label_    = std::move(label),
+                         .kind_     = what,
+                         .path_     = std::move(path),
+                         .workflow_ = "team/flow@3",
+                         .digest_   = std::string(64, 'a')};
+  };
+  auto const listed = std::vector{mine("b", grants::kind::folder, "/a/b"), mine("t", grants::kind::program, "/p/tool")};
+  CHECK(paths(grants::missing(needed, listed, flow())) == std::vector<std::string>{"/a/bc", "/a/b/tool"});
 }
 
 TEST_CASE("approvals are added once, listed and taken out", "[grant_list]") {
   auto const at = place{};
   std::ofstream{at.config()} << "# mine\n[pools]\nheavy = 1\n";
   auto const needed = asked({exec_grant(at.work(), (at.root() / "tool").string()), read_grant((at.root() / "other").string())});
-  REQUIRE(grants::add(at.config(), needed, patient).has_value());
+  REQUIRE(grants::add(at.config(), flow(), needed, patient).has_value());
   auto const once = text_of(at.config());
   CHECK(once.starts_with("# mine\n[pools]\nheavy = 1\n"));
   auto const listed = grants::load(at.config());
   REQUIRE(listed.has_value());
   REQUIRE(listed->size() == 3);
-  CHECK(grants::missing(needed, *listed).empty());
-  REQUIRE(grants::add(at.config(), needed, patient).has_value());
+  CHECK(grants::missing(needed, *listed, flow()).empty());
+  REQUIRE(grants::add(at.config(), flow(), needed, patient).has_value());
   CHECK(text_of(at.config()) == once);
 
-  auto const removed = grants::remove(at.config(), "work", patient);
+  auto const removed = grants::remove(at.config(), "team/flow work", patient);
   REQUIRE(removed.has_value());
   REQUIRE(removed->size() == 1);
   CHECK(removed->front().path_ == at.work());
-  CHECK(grants::missing(needed, *grants::load(at.config())).size() == 1);
-  auto const again = grants::remove(at.config(), "work", patient);
+  CHECK(grants::missing(needed, *grants::load(at.config()), flow()).size() == 1);
+  auto const again = grants::remove(at.config(), "team/flow work", patient);
   REQUIRE(again.has_value());
   CHECK(again->empty());
 }
@@ -215,12 +228,12 @@ TEST_CASE("two folders of one name get two labels, and odd names are plain ones"
   auto const b  = at.root() / "two" / "my work";
   fs::create_directories(a);
   fs::create_directories(b);
-  REQUIRE(grants::add(at.config(), asked({read_grant(a.string()), read_grant(b.string())}), patient).has_value());
+  REQUIRE(grants::add(at.config(), flow(), asked({read_grant(a.string()), read_grant(b.string())}), patient).has_value());
   auto const listed = grants::load(at.config());
   REQUIRE(listed.has_value());
   REQUIRE(listed->size() == 2);
-  CHECK((*listed)[0].label_ == "my-work");
-  CHECK((*listed)[1].label_ == "my-work-2");
+  CHECK((*listed)[0].label_ == "team/flow my-work");
+  CHECK((*listed)[1].label_ == "team/flow my-work-2");
 }
 
 TEST_CASE("an entry without an absolute path stops the list", "[grant_list]") {
@@ -237,40 +250,46 @@ TEST_CASE("an entry without an absolute path stops the list", "[grant_list]") {
 TEST_CASE("an approval adds only what the question named", "[grant_list]") {
   auto const at   = place{};
   auto const held = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
-  auto const text = grants::question("flow@1", asked(held), held, at.config());
-  CHECK(text.starts_with("flow@1 asks to be allowed, on this machine:\n"));
+  auto const text = grants::question(flow(), asked(held), held, at.config());
+  CHECK(text.starts_with("team/flow@3 (digest aaaaaaaaaaaa) asks to be allowed, on this machine.\n"));
   CHECK(text.contains("  to work in the folder  " + at.work() + "\n"));
   CHECK(text.contains("  to run the program     " + (at.root() / "tool").string() + "\n"));
   CHECK(text.contains("does not stop a program from reading or changing files elsewhere"));
-  auto const adds = grants::approvable(text, held, at.config());
+  auto const adds = grants::approvable(text, held, at.config(), flow());
   REQUIRE(adds.has_value());
   CHECK(adds->size() == 2);
 
   // The same grants, after a link has come to lead elsewhere.
   fs::create_directory_symlink(at.root() / "work", at.root() / "link");
   auto const through    = std::vector{exec_grant((at.root() / "link").string(), (at.root() / "tool").string())};
-  auto const asked_then = grants::question("flow@1", asked(through), through, at.config());
+  auto const asked_then = grants::question(flow(), asked(through), through, at.config());
   CHECK(asked_then.contains("(the grant names it " + (at.root() / "link").string() + ")"));
   fs::remove(at.root() / "link");
   fs::create_directory_symlink(at.root() / "other", at.root() / "link");
-  auto const stale = grants::approvable(asked_then, through, at.config());
+  auto const stale = grants::approvable(asked_then, through, at.config(), flow());
   REQUIRE_FALSE(stale.has_value());
   CHECK(stale.error().contains((at.root() / "other").string()));
 
   // What the list has come to cover needs no line.
-  REQUIRE(grants::add(at.config(), asked(held), patient).has_value());
-  auto const none = grants::approvable(text, held, at.config());
+  REQUIRE(grants::add(at.config(), flow(), asked(held), patient).has_value());
+  auto const none = grants::approvable(text, held, at.config(), flow());
   REQUIRE(none.has_value());
   CHECK(none->empty());
 }
 
 TEST_CASE("the check of a start records one question for all that is missing", "[grant_list]") {
-  auto const at    = place{};
-  auto const store = at.root() / "store.db";
-  auto const check = grants::start_check(at.config(), store, "identity");
-  auto const held  = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
-  auto const ask   = [&](std::string_view run, std::vector<st::capability_grant> const& what) {
-    return check({.run_id_ = run, .principal_ = "local", .bundle_name_ = "flow", .bundle_version_ = 3, .grants_ = what});
+  auto const at     = place{};
+  auto const store  = at.root() / "store.db";
+  auto const check  = grants::start_check(at.config(), store, "identity");
+  auto const digest = std::string(64, 'a');
+  auto const held   = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
+  auto const ask    = [&](std::string_view run, std::vector<st::capability_grant> const& what) {
+    return check({.run_id_         = run,
+                  .principal_      = "local",
+                  .bundle_name_    = "flow",
+                  .bundle_version_ = 3,
+                  .grants_         = what,
+                  .content_sha256_ = sample_digest});
   };
 
   auto const nothing = ask("run-0", {{"store.put", R"({"records":["gate"]})"}});
@@ -290,17 +309,18 @@ TEST_CASE("the check of a start records one question for all that is missing", "
   auto const gate = centurion::store::get_gate(*database, "run-1", "run-1", grants::gate_key);
   REQUIRE(gate.has_value());
   REQUIRE(gate->has_value());
-  CHECK((*gate)->content_.summary_.starts_with("flow@3 asks to be allowed"));
+  CHECK((*gate)->content_.summary_.starts_with("flow@3 (digest "));
   CHECK((*gate)->content_.answers_ == std::vector<std::string>{"approve", "reject"});
 
   // Asked again for the same run, after half was listed: still a question, and the text a person saw stays.
-  REQUIRE(grants::add(at.config(), std::vector{asked(held)[0]}, patient).has_value());
+  auto const started = grants::workflow_of("flow", 3, digest, {});
+  REQUIRE(grants::add(at.config(), started, std::vector{asked(held)[0]}, patient).has_value());
   auto const again = ask("run-1", held);
   REQUIRE(again.has_value());
   CHECK(again->has_value());
   CHECK(centurion::store::get_gate(*database, "run-1", "run-1", grants::gate_key)->value().content_.summary_ ==
         (*gate)->content_.summary_);
-  REQUIRE(grants::add(at.config(), asked(held), patient).has_value());
+  REQUIRE(grants::add(at.config(), started, asked(held), patient).has_value());
   auto const listed = ask("run-1", held);
   REQUIRE(listed.has_value());
   CHECK_FALSE(listed->has_value());
@@ -314,7 +334,7 @@ TEST_CASE("the home folder, the disk and what holds home are asked about in plai
   auto const held = [](fs::path const& folder) { return std::vector{read_grant(folder.string())}; };
   auto const said = [&](fs::path const& folder) {
     auto const at = place{};
-    return grants::question("flow@1", asked(held(folder)), held(folder), at.config());
+    return grants::question(flow(), asked(held(folder)), held(folder), at.config());
   };
 
   auto const in_home = std::string{"This gives everything in your home folder"};
@@ -325,7 +345,7 @@ TEST_CASE("the home folder, the disk and what holds home are asked about in plai
   // No grant can name `/` itself, so no start asks for it; the words are there for a disk reached by another path.
   CHECK_FALSE(grants::asks(held("/")).has_value());
   auto const root = std::vector{grants::item{.kind_ = grants::kind::folder, .path_ = "/", .asked_ = "/"}};
-  CHECK(grants::question("flow@1", root, held("/"), place{}.config()).contains(on_disk));
+  CHECK(grants::question(flow(), root, held("/"), place{}.config()).contains(on_disk));
   CHECK_FALSE(said(sources_of_this_test()).contains("This gives everything"));
 
   // The same folders by the path of the data volume, which no comparison of text would know.
@@ -337,17 +357,21 @@ TEST_CASE("the home folder, the disk and what holds home are asked about in plai
   }
 
   // Asked, approved and listed, like any folder.
-  auto const at    = place{};
-  auto const check = grants::start_check(at.config(), at.root() / "store.db", "identity");
-  auto const above = held(home.parent_path());
-  auto const asked_start =
-      check({.run_id_ = "r", .principal_ = "local", .bundle_name_ = "flow", .bundle_version_ = 1, .grants_ = above});
-  auto const why = asked_start ? std::string{} : asked_start.error();
+  auto const at          = place{};
+  auto const check       = grants::start_check(at.config(), at.root() / "store.db", "identity");
+  auto const above       = held(home.parent_path());
+  auto const asked_start = check({.run_id_         = "r",
+                                  .principal_      = "local",
+                                  .bundle_name_    = "flow",
+                                  .bundle_version_ = 1,
+                                  .grants_         = above,
+                                  .content_sha256_ = sample_digest});
+  auto const why         = asked_start ? std::string{} : asked_start.error();
   INFO(why);
   REQUIRE(asked_start.has_value());
   CHECK(asked_start->has_value());
-  REQUIRE(grants::add(at.config(), asked(above), patient).has_value());
-  CHECK(grants::missing(asked(held(home)), grants::load(at.config()).value()).empty());
+  REQUIRE(grants::add(at.config(), flow(), asked(above), patient).has_value());
+  CHECK(grants::missing(asked(held(home)), grants::load(at.config()).value(), flow()).empty());
 }
 
 TEST_CASE("the programs an agent grant's prefixes name are programs of the start", "[grant_list]") {
@@ -369,7 +393,7 @@ TEST_CASE("the programs an agent grant's prefixes name are programs of the start
   CHECK(std::ranges::contains(paths(found), tool));
   CHECK(std::ranges::contains(paths(found), shell));
 
-  auto const text = grants::question("flow@1", found, prefixed, at.config());
+  auto const text = grants::question(flow(), found, prefixed, at.config());
   CHECK(text.contains("to run the program     " + shell));
   CHECK(text.contains("(the grant names it sh)"));
   CHECK(text.contains("claude, codex"));
@@ -378,11 +402,11 @@ TEST_CASE("the programs an agent grant's prefixes name are programs of the start
   CHECK(text.contains("for commands that begin: sh -c"));
   CHECK(text.contains("for commands that begin: " + tool + " x"));
   auto const wrapped = agent(R"(,"commands":{"claude":{"prefixes":[["env","python3","x.py"]]}})");
-  CHECK(grants::question("flow@1", asked(wrapped), wrapped, at.config()).contains("for commands that begin: env python3 x.py"));
+  CHECK(grants::question(flow(), asked(wrapped), wrapped, at.config()).contains("for commands that begin: env python3 x.py"));
   CHECK(text.contains("The codex agent can run commands in a read-only sandbox with no network."));
 
   auto const open      = agent(R"(,"commands":{"codex":{"any_in_sandbox":true}})");
-  auto const open_text = grants::question("flow@1", asked(open), open, at.config());
+  auto const open_text = grants::question(flow(), asked(open), open, at.config());
   CHECK(open_text.contains("claude, codex"));
   CHECK(open_text.contains("any command inside its sandbox"));
   CHECK_FALSE(open_text.contains("This fixes which program runs"));
@@ -405,15 +429,20 @@ TEST_CASE("the programs an agent grant's prefixes name are programs of the start
   }
 
   // Listing the folder alone leaves the programs to be asked about.
-  REQUIRE(grants::add(at.config(), std::vector{found[0]}, patient).has_value());
-  CHECK(grants::missing(found, grants::load(at.config()).value()).size() == 2);
+  REQUIRE(grants::add(at.config(), flow(), std::vector{found[0]}, patient).has_value());
+  CHECK(grants::missing(found, grants::load(at.config()).value(), flow()).size() == 2);
 }
 
 TEST_CASE("a broken list stops what needs it", "[grant_list]") {
   auto const at    = place{};
   auto const check = grants::start_check(at.config(), at.root() / "store.db", "identity");
   auto const ask   = [&](std::vector<st::capability_grant> const& what) {
-    return check({.run_id_ = "r", .principal_ = "local", .bundle_name_ = "flow", .bundle_version_ = 1, .grants_ = what});
+    return check({.run_id_         = "r",
+                  .principal_      = "local",
+                  .bundle_name_    = "flow",
+                  .bundle_version_ = 1,
+                  .grants_         = what,
+                  .content_sha256_ = sample_digest});
   };
   std::ofstream{at.config()} << "[grant_folder.\"x\"\n";
   auto const broken = ask({read_grant(at.work())});
@@ -435,7 +464,8 @@ TEST_CASE("every process of Centurion that starts runs sets the start check", "[
                              .principal_      = "local",
                              .bundle_name_    = "b",
                              .bundle_version_ = 1,
-                             .grants_         = std::vector{read_grant(sources_of_this_test().string())}});
+                             .grants_         = std::vector{read_grant(sources_of_this_test().string())},
+                             .content_sha256_ = sample_digest});
   REQUIRE_FALSE(asked.has_value());
   CHECK(asked.error().contains("could not be recorded"));
   auto const sources = fs::path{__FILE__}.parent_path().parent_path();
@@ -455,5 +485,333 @@ TEST_CASE("every process of Centurion that starts runs sets the start check", "[
     }
   }
   CHECK(builds == std::set<std::string>{"host.cpp", "rehearsal.cpp"});
-  CHECK(touches == std::set<std::string>{"host.cpp"});
+  // `centurion eval` puts the check of what its command allows in place of the list's.
+  CHECK(touches == std::set<std::string>{"eval.cpp", "host.cpp"});
+}
+
+TEST_CASE("an approval holds for one workflow in exactly the form it has", "[grant_list]") {
+  auto const at     = place{};
+  auto const held   = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
+  auto const needed = asked(held);
+  auto       mine   = flow();
+  mine.children_    = {{.name_ = "team/step", .version_ = 1, .digest_ = std::string(64, 'b')}};
+  REQUIRE(grants::add(at.config(), mine, needed, patient).has_value());
+  auto const listed = grants::load(at.config()).value();
+  REQUIRE(listed.size() == 2);
+  CHECK(listed[0].workflow_ == "team/flow@3");
+  CHECK(listed[0].digest_ == mine.digest_);
+  CHECK(listed[0].children_ == grants::children_digest(mine.children_));
+  CHECK(listed[0].children_.size() == 64);
+  CHECK(grants::missing(needed, listed, mine).empty());
+
+  auto other_digest                = mine;
+  other_digest.digest_             = std::string(64, 'c');
+  auto other_name                  = mine;
+  other_name.name_                 = "other/flow";
+  auto other_version               = mine;
+  other_version.version_           = 4;
+  auto other_child                 = mine;
+  other_child.children_[0].digest_ = std::string(64, 'd');
+  auto more_children               = mine;
+  more_children.children_.push_back({.name_ = "team/more", .version_ = 1, .digest_ = std::string(64, 'e')});
+  auto no_children = mine;
+  no_children.children_.clear();
+  for (auto const& each : {other_digest, other_name, other_version, other_child, more_children, no_children}) {
+    INFO(each.qualified() << ' ' << each.digest_ << ' ' << each.children_.size());
+    CHECK(grants::missing(needed, listed, each).size() == 2);
+  }
+
+  // The order the children come in makes no difference.
+  auto two    = more_children;
+  auto turned = more_children;
+  std::ranges::reverse(turned.children_);
+  CHECK(grants::children_digest(two.children_) == grants::children_digest(turned.children_));
+}
+
+TEST_CASE("an entry that does not say which workflow it is for holds for nothing", "[grant_list]") {
+  auto const at     = place{};
+  auto const held   = std::vector{read_grant(at.work())};
+  auto const needed = asked(held);
+  auto const digest = std::string(64, 'a');
+  auto const path   = std::format("path = {}\n", quoted(std::string_view{at.work()}));
+  auto const owner  = std::string{"workflow = \"team/flow@3\"\n"};
+  auto const whole  = std::format("digest = \"{}\"\n", digest);
+  auto const read   = [&](std::string const& keys) {
+    std::ofstream{at.config()} << "[grant_folder.\"x\"]\n" << path << keys;
+    auto listed = grants::load(at.config());
+    REQUIRE(listed.has_value());
+    REQUIRE(listed->size() == 1);
+    return *listed;
+  };
+  CHECK(grants::missing(needed, read(owner + whole), flow()).empty());
+  for (auto const& [keys, why] : std::vector<std::pair<std::string, std::string>>{
+           {"", "names no workflow"},
+           {whole, "names no workflow"},
+           {"workflow = \"team/flow\"\n" + whole, "names no workflow"},
+           {owner, "no digest of 64"},
+           {owner + std::format("digest = \"{}\"\n", digest.substr(0, 12)), "no digest of 64"},
+           {owner + "digest = 3\n", "no digest of 64"},
+           {owner + whole + "children = \"x\"\n", "children is not a digest"},
+           {owner + whole + "project = \"p\"\n", "does not know: project"}}) {
+    auto const listed = read(keys);
+    INFO(keys);
+    CHECK(listed.front().unusable_.contains(why));
+    CHECK(grants::missing(needed, listed, flow()).size() == 1);
+  }
+}
+
+TEST_CASE("a workflow with a child that is not installed gets no approval", "[grant_list]") {
+  auto mine        = flow();
+  mine.children_   = {{.name_ = "team/step", .version_ = 2, .digest_ = ""}};
+  auto const whole = grants::complete(mine);
+  REQUIRE_FALSE(whole.has_value());
+  CHECK(whole.error().contains("team/step@2"));
+  auto const at = place{};
+  CHECK_FALSE(grants::add(at.config(), mine, asked({read_grant(at.work())}), patient).has_value());
+  CHECK_FALSE(fs::exists(at.config()));
+  CHECK_FALSE(grants::complete(flow("")).has_value());
+  CHECK(grants::complete(flow()).has_value());
+}
+
+TEST_CASE("the question names the workflow, what it starts and what changed", "[grant_list]") {
+  auto const at     = place{};
+  auto const held   = std::vector{exec_grant(at.work(), (at.root() / "tool").string())};
+  auto const needed = asked(held);
+  auto       mine   = flow("0123456789abcdef" + std::string(48, '0'));
+  for (auto number = 10; number < 33; ++number) {
+    mine.children_.push_back({.name_ = std::format("team/step{}", number), .version_ = 1, .digest_ = std::string(64, 'b')});
+  }
+  auto const text = grants::question(mine, needed, held, at.config());
+  CHECK(text.starts_with("team/flow@3 (digest 0123456789ab) asks"));
+  CHECK(text.contains("With those it starts (digest " + grants::children_digest(mine.children_).substr(0, 12) +
+                      "): team/step10@1, "));
+  CHECK(text.contains("team/step29@1, and 3 more."));
+  CHECK_FALSE(text.contains("team/step30"));
+  CHECK(text.contains("hold for this workflow exactly as it is now, with those it starts. Changed, it asks again."));
+  CHECK_FALSE(text.contains("every workflow"));
+  CHECK_FALSE(text.contains("another"));
+
+  REQUIRE(grants::add(at.config(), mine, needed, patient).has_value());
+  auto const listed = grants::load(at.config()).value();
+  auto       edited = mine;
+  edited.digest_    = std::string(64, 'c');
+  CHECK(grants::question(edited, needed, held, at.config(), listed).contains("team/flow was approved in another form."));
+  auto below                 = mine;
+  below.children_[0].digest_ = std::string(64, 'd');
+  CHECK(grants::question(below, needed, held, at.config(), listed).contains("a workflow it starts is another one"));
+  auto stranger  = mine;
+  stranger.name_ = "other/flow";
+  CHECK_FALSE(grants::question(stranger, needed, held, at.config(), listed).contains("another"));
+
+  // An approval of a text shown for one form adds nothing for another.
+  std::ofstream{at.config()} << "";
+  auto const stale = grants::approvable(text, held, at.config(), below);
+  REQUIRE(stale.has_value() == false);
+  CHECK(stale.error().contains("no longer matches"));
+  CHECK(grants::approvable(text, held, at.config(), mine).value().size() == 2);
+}
+
+TEST_CASE("two approvals of one path at once make one entry for each workflow", "[grant_list]") {
+  auto const at     = place{};
+  auto const needed = asked({read_grant(at.work())});
+  auto       other  = flow();
+  other.name_       = "other/flow";
+  {
+    auto const write = [&](grants::workflow const& who) { CHECK(grants::add(at.config(), who, needed, patient).has_value()); };
+    auto       first = std::jthread{write, flow()};
+    auto       again = std::jthread{write, flow()};
+    auto       third = std::jthread{write, other};
+  }
+  auto const listed = grants::load(at.config()).value();
+  REQUIRE(listed.size() == 2);
+  CHECK(grants::missing(needed, listed, flow()).empty());
+  CHECK(grants::missing(needed, listed, other).empty());
+}
+
+TEST_CASE("an entry's state says whether the workflows of some folders have it, and one workflow's entries go together",
+          "[grant_list]") {
+  auto const at     = place{};
+  auto const needed = asked({exec_grant(at.work(), (at.root() / "tool").string())});
+  auto       next   = flow(std::string(64, 'c'));
+  next.version_     = 4;
+  auto other        = flow();
+  other.name_       = "other/flow";
+  for (auto const& who : {flow(), next, other}) {
+    REQUIRE(grants::add(at.config(), who, needed, patient).has_value());
+  }
+  auto const listed = grants::load(at.config()).value();
+  REQUIRE(listed.size() == 6);
+  auto const mine = *std::ranges::find(listed, "team/flow@3", &grants::entry::workflow_);
+  CHECK(grants::state_of(mine, std::vector{flow()}) == grants::state::holds);
+  CHECK(grants::state_of(mine, std::vector{next}) == grants::state::other_form);
+  CHECK(grants::state_of(mine, std::vector{other}) == grants::state::unlisted);
+  auto nothing      = mine;
+  nothing.unusable_ = "no";
+  CHECK(grants::state_of(nothing, std::vector{flow()}) == grants::state::nothing);
+
+  CHECK(grants::remove_workflow(at.config(), "team/flow@4", patient).value().size() == 2);
+  CHECK(grants::remove_workflow(at.config(), "team/flow", patient).value().size() == 2);
+  CHECK(grants::remove_workflow(at.config(), "team", patient).value().empty());
+  CHECK(grants::load(at.config()).value().size() == 2);
+}
+
+TEST_CASE("what a command allows covers what it names and no more, and is never stored", "[grant_list]") {
+  auto const at     = place{};
+  auto const tool   = (at.root() / "tool").string();
+  auto const needed = asked({exec_grant(at.work(), tool)});
+  auto const item   = [](grants::kind what, std::string const& path) { return grants::allowed_item(what, path).value(); };
+
+  CHECK(grants::not_allowed(needed, {}).size() == 2);
+  CHECK(grants::not_allowed(needed, std::vector{item(grants::kind::folder, at.root().string())}).size() == 1);
+  CHECK(
+      grants::not_allowed(needed, std::vector{item(grants::kind::folder, at.work()), item(grants::kind::program, tool)}).empty());
+  // A folder does not cover a program in it, and a program covers that one file.
+  CHECK(grants::not_allowed(needed, std::vector{item(grants::kind::program, at.program("second"))}).size() == 2);
+
+  fs::create_directory_symlink(at.work(), at.root() / "link");
+  CHECK(item(grants::kind::folder, (at.root() / "link").string()).path_ == at.work());
+  CHECK_FALSE(grants::allowed_item(grants::kind::folder, "/").has_value());
+  CHECK_FALSE(grants::allowed_item(grants::kind::folder, tool).has_value());
+  CHECK_FALSE(grants::allowed_item(grants::kind::program, at.work()).has_value());
+  CHECK_FALSE(grants::allowed_item(grants::kind::program, "").has_value());
+  CHECK_FALSE(grants::allowed_item(grants::kind::folder, "no-such-folder").has_value());
+
+  auto const held  = std::vector{exec_grant(at.work(), tool)};
+  auto const check = grants::allowance_check(std::vector{item(grants::kind::folder, at.work())});
+  auto const ask   = [&](grants::workflow const&) {
+    return check({.run_id_         = "r",
+                  .principal_      = "local",
+                  .bundle_name_    = "flow",
+                  .bundle_version_ = 1,
+                  .grants_         = held,
+                  .content_sha256_ = sample_digest});
+  };
+  auto const refused = ask(flow());
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().contains(tool));
+  CHECK(refused.error().contains("not allowed for this command"));
+  auto const whole = grants::allowance_check(needed)({.run_id_         = "r",
+                                                      .principal_      = "local",
+                                                      .bundle_name_    = "flow",
+                                                      .bundle_version_ = 1,
+                                                      .grants_         = held,
+                                                      .content_sha256_ = sample_digest});
+  REQUIRE(whole.has_value());
+  CHECK_FALSE(whole->has_value());
+
+  auto const by   = std::vector<std::string>{"the eval a", "the eval b"};
+  auto const text = grants::eval_question(needed, held, by);
+  CHECK(text.starts_with("centurion eval asks to be allowed, on this machine, for this command only:\n"));
+  CHECK(text.contains("needed by the eval b"));
+  CHECK(text.contains("stored nowhere"));
+  CHECK_FALSE(text.contains("config.toml"));
+  CHECK_FALSE(text.contains("grant remove"));
+}
+
+TEST_CASE("a start whose child is missing, or that has no digest, is refused when it needs a folder", "[grant_list]") {
+  namespace rt       = centurion::engine::runtime;
+  auto const at      = place{};
+  auto const check   = grants::start_check(at.config(), at.root() / "store.db", "identity");
+  auto const needs   = std::vector{read_grant(at.work())};
+  auto const nothing = std::vector<st::capability_grant>{{"store.put", R"({"records":["gate"]})"}};
+  auto       children =
+      std::vector<rt::child_content>{{.name_ = "team/step", .version_ = 2, .installed_ = false, .content_sha256_ = ""}};
+  auto const ask = [&](std::vector<st::capability_grant> const& what, std::string_view digest) {
+    return check({.run_id_         = "r",
+                  .principal_      = "local",
+                  .bundle_name_    = "flow",
+                  .bundle_version_ = 1,
+                  .grants_         = what,
+                  .content_sha256_ = digest,
+                  .children_       = children});
+  };
+  auto const absent = ask(needs, sample_digest);
+  REQUIRE_FALSE(absent.has_value());
+  CHECK(absent.error().contains("team/step@2, which is not installed"));
+  CHECK(ask(nothing, sample_digest).has_value()); // It has no approval to protect.
+
+  children[0].installed_ = true;
+  auto const old_child   = ask(needs, sample_digest);
+  REQUIRE_FALSE(old_child.has_value());
+  CHECK(old_child.error().contains("team/step@2 has no content digest, so no approval holds for it"));
+  children.clear();
+  auto const old = ask(needs, "");
+  REQUIRE_FALSE(old.has_value());
+  CHECK(old.error().contains("flow@1 has no content digest"));
+  CHECK_FALSE(fs::exists(at.config()));
+}
+
+TEST_CASE("a digest that is not 64 lowercase hex characters matches nothing and takes no approval", "[grant_list]") {
+  auto const at     = place{};
+  auto const config = at.config();
+  auto const needed = std::vector{grants::allowed_item(grants::kind::folder, at.work()).value()};
+  auto const good   = std::string(64, 'a');
+  for (auto const& bad : {std::string{}, std::string(64, 'A'), std::string{"zz\x1b[2J"}, std::string(63, 'a')}) {
+    auto const itself = grants::workflow{.name_ = "flow", .version_ = 1, .digest_ = bad, .children_ = {}};
+    auto const below  = grants::workflow{
+        .name_ = "flow", .version_ = 1, .digest_ = good, .children_ = {{.name_ = "step", .version_ = 1, .digest_ = bad}}};
+    for (auto const& asking : {itself, below}) {
+      // What someone could write by hand to fit that form.
+      auto const entries = std::vector{grants::entry{.label_    = "by hand",
+                                                     .kind_     = needed[0].kind_,
+                                                     .path_     = needed[0].path_,
+                                                     .line_     = 1,
+                                                     .workflow_ = "flow@1",
+                                                     .digest_   = asking.digest_,
+                                                     .children_ = grants::children_digest(asking.children_),
+                                                     .unusable_ = {}}};
+      CHECK(grants::missing(needed, entries, asking).size() == 1);
+      CHECK_FALSE(grants::complete(asking).has_value());
+      CHECK_FALSE(grants::add(config, asking, needed, std::chrono::seconds{5}).has_value());
+    }
+  }
+  CHECK_FALSE(fs::exists(config));
+}
+
+TEST_CASE("the question says which workflow runs with an older copy of Centurion's modules", "[grant_list]") {
+  namespace rt        = centurion::engine::runtime;
+  auto const at       = place{};
+  auto const digest   = std::string(64, 'a');
+  auto const children = std::vector<rt::child_content>{
+      {.name_ = "step", .version_ = 2, .installed_ = true, .content_sha256_ = digest, .kept_host_modules_ = true}};
+  auto const items = std::vector{grants::allowed_item(grants::kind::folder, at.work()).value()};
+  auto const needs = std::vector{read_grant(at.work())};
+  auto const old   = grants::question(grants::workflow_of("flow", 1, digest, children, true), items, needs, at.config());
+  CHECK(old.contains("flow@1 runs with an older copy of Centurion's modules; a new version of it takes the current ones."));
+  CHECK(old.contains("step@2 runs with an older copy of Centurion's modules"));
+  auto const current = grants::question(grants::workflow_of("flow", 1, digest, {}), items, needs, at.config());
+  CHECK_FALSE(current.contains("older copy"));
+}
+
+TEST_CASE("an approval a person takes out while a carry waits for the file does not come back", "[grant_list]") {
+  auto const at     = place{};
+  auto const config = at.config();
+  auto const item   = grants::allowed_item(grants::kind::folder, at.work()).value();
+  auto const old    = grants::workflow{.name_ = "flow", .version_ = 1, .digest_ = std::string(64, 'a'), .children_ = {}};
+  auto const next   = grants::workflow{.name_ = "flow", .version_ = 2, .digest_ = std::string(64, 'b'), .children_ = {}};
+  REQUIRE(grants::add(config, old, std::vector{item}, std::chrono::seconds{5}).has_value());
+  auto const before = grants::load(config);
+  REQUIRE(before.has_value());
+  REQUIRE(before->size() == 1);
+
+  // The removal holds the file while the carry is begun; it is taken out before the carry gets the file.
+  auto       carrier = std::thread{};
+  auto       carried = false;
+  auto const removal =
+      [&](centurion::config::document const&) -> std::expected<std::vector<centurion::config::change>, std::string> {
+    if (!carrier.joinable()) {
+      carrier = std::thread{[&] {
+        auto const from = std::vector{old};
+        auto const to   = std::vector{next};
+        carried         = grants::carry(config, from, to, to, std::chrono::seconds{20}).has_value();
+      }};
+      std::this_thread::sleep_for(std::chrono::milliseconds{500});
+    }
+    return std::vector<centurion::config::change>{{.kind_  = centurion::config::change_kind::remove_table,
+                                                   .table_ = {.bare_ = "grant_folder", .quoted_ = before->front().label_}}};
+  };
+  REQUIRE(centurion::config::edit(config, removal, {}, std::chrono::seconds{5}).has_value());
+  carrier.join();
+  CHECK(carried);
+  CHECK(grants::load(config).value().empty());
 }

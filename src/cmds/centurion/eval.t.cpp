@@ -643,7 +643,7 @@ return {
   CHECK(tree.daemon_untouched());
 }
 
-TEST_CASE("an eval asks once, before its first case, for what no list holds", "[eval][grants]") {
+TEST_CASE("an eval asks once, before its first case, for what its flags do not allow", "[eval][grants]") {
   auto const tree = space{};
   for (auto const* name : {"first", "second"}) {
     auto const directory = std::string{name};
@@ -663,20 +663,23 @@ return {
   auto const first  = tree.path("first/testdata/main_eval/repo").string();
   auto const second = tree.path("second/testdata/main_eval/repo").string();
 
-  // With no terminal nothing runs, and the message says what to add.
+  // A list that names the folders for some workflow counts for nothing here, and is never written.
+  tree.write("home/config.toml",
+             std::format("[grant_folder.\"x\"]\npath = \"{}\"\nworkflow = \"centurion.eval@1\"\ndigest = \"{}\"\n", first,
+                         std::string(64, 'a')));
+  auto const before = read(config);
+
+  // With no terminal and no flag nothing runs, and the message says what to add to the command.
   {
     auto const nobody = typed{std::nullopt};
     auto const result = tree.eval({"--out", "out", "./..."});
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 1);
     CHECK(result.err_.contains("nothing was run"));
-    CHECK(result.err_.contains(first));
-    CHECK(result.err_.contains(second));
-    CHECK(result.err_.contains(config.string()));
-    CHECK(result.err_.contains("[grant_folder.\"repo\"]\npath = \"" + first + "\""));
-    CHECK(result.err_.contains("[grant_folder.\"repo-2\"]\npath = \"" + second + "\""));
+    CHECK(result.err_.contains("--allow-folder " + first));
+    CHECK(result.err_.contains("--allow-folder " + second));
+    CHECK_FALSE(result.err_.contains("config.toml"));
     CHECK_FALSE(fs::exists(tree.path("out")));
-    CHECK_FALSE(fs::exists(config));
   }
   // Anything but yes is a no.
   {
@@ -685,16 +688,15 @@ return {
     CHECK(refused.asked_ == 1);
     CHECK(result.code_ == 1);
     CHECK_FALSE(fs::exists(tree.path("out")));
-    CHECK_FALSE(fs::exists(config));
   }
-  // One question for both evals, then they run; what was approved is listed and not asked again.
+  // One question for both evals, then they run; nothing is stored, so the next command asks again.
   {
     auto const approved = typed{"yes"};
     auto const result   = tree.eval({"--out", "out", "./..."});
     INFO(result.out_ << result.err_);
     CHECK(approved.asked_ == 1);
-    CHECK(approved.question_.contains(first));
-    CHECK(approved.question_.contains(second));
+    CHECK(approved.question_.contains("for this command only"));
+    CHECK(approved.question_.contains("stored nowhere"));
     // Each folder is followed by the evals that need it, and by no other.
     auto const one = approved.question_.find(first);
     auto const two = approved.question_.find(second);
@@ -707,12 +709,37 @@ return {
     CHECK(under_second.contains("needed by "));
     CHECK(under_second.contains("second/main"));
     CHECK(result.code_ == 0);
-    CHECK(read(config).contains(second));
     auto const again = tree.eval({"--out", "again", "./..."});
     INFO(again.out_ << again.err_);
-    CHECK(approved.asked_ == 1);
+    CHECK(approved.asked_ == 2);
     CHECK(again.code_ == 0);
   }
+  // A flag allows what it names and no more.
+  {
+    auto const half   = typed{std::nullopt};
+    auto const result = tree.eval({"--allow-folder", first, "--out", "half", "./..."});
+    INFO(result.out_ << result.err_);
+    CHECK(half.asked_ == 1);
+    CHECK_FALSE(half.question_.contains(first));
+    CHECK(half.question_.contains(second));
+    CHECK(result.code_ == 1);
+    CHECK_FALSE(fs::exists(tree.path("half")));
+  }
+  // What the flags cover, also by a folder above, asks nothing and needs no terminal.
+  {
+    auto const nobody = typed{std::nullopt};
+    auto const result =
+        tree.eval({"--allow-folder", tree.path("first").string(), "--allow-folder", second, "--out", "flags", "./..."});
+    INFO(result.out_ << result.err_);
+    CHECK(nobody.asked_ == 0);
+    CHECK(result.code_ == 0);
+  }
+  for (auto const* wrong : {"/", "no-such-folder"}) {
+    auto const result = tree.eval({"--allow-folder", wrong, "--out", "wrong", "./..."});
+    CHECK(result.code_ == 2);
+    CHECK_FALSE(fs::exists(tree.path("wrong")));
+  }
+  CHECK(read(config) == before);
   CHECK(tree.daemon_untouched());
 }
 

@@ -303,8 +303,47 @@ auto install(engine::store::bundle_repository& bundles, workflow const& found, s
   if (!report) {
     return failed(report.error().message());
   }
-  return installed{
-      .qualified_name_ = report->qualified_name_, .source_sha256_ = report->source_sha256_, .reinstalled_ = report->reinstalled_};
+  return installed{.qualified_name_    = report->qualified_name_,
+                   .source_sha256_     = report->source_sha256_,
+                   .reinstalled_       = report->reinstalled_,
+                   .kept_host_modules_ = report->kept_host_modules_};
+}
+
+auto kept_modules_note(engine::runtime::runtime& host, std::string_view qualified) -> std::string {
+  auto const at      = qualified.rfind('@');
+  auto       version = std::uint64_t{};
+  if (at == std::string_view::npos ||
+      std::from_chars(qualified.data() + at + 1, qualified.data() + qualified.size(), version).ec != std::errc{}) {
+    return {};
+  }
+  auto const bundle = host.bundles().find(qualified.substr(0, at), version);
+  if (!bundle || !*bundle) {
+    return {};
+  }
+  auto const definition = host.workflows().definition((**bundle).definition_id_);
+  if (!definition || !*definition) {
+    return {};
+  }
+  auto lacks   = std::string{};
+  auto changed = std::string{};
+  for (auto const& module : host.lua_modules()) {
+    auto const stored = std::ranges::find((**definition).modules_, module.name_, &engine::store::definition_module::name_);
+    auto&      list   = stored == (**definition).modules_.end() ? lacks : changed;
+    if (stored == (**definition).modules_.end() || stored->source_ != module.source_) {
+      list += (list.empty() ? "" : ", ") + module.name_;
+    }
+  }
+  if (!lacks.empty()) {
+    return std::format("note: {} keeps what it was first installed with, which lacks {}: a run that requires one of them "
+                       "fails. Install it under a new version",
+                       qualified, lacks);
+  }
+  if (!changed.empty()) {
+    return std::format("note: {} keeps the copy of {} it was first installed with, and runs with that one. To give it the "
+                       "new one, install it under a new version",
+                       qualified, changed);
+  }
+  return {};
 }
 
 auto unfilled_fields(std::string_view manifest) -> std::vector<std::string> {

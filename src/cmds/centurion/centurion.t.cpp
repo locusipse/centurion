@@ -967,11 +967,14 @@ struct agent_bench {
   }
 
   // Writes a bundle named `name`. `granted` is its manifest's `needs` array, or empty for none.
-  auto bundle(std::string const& name, std::string_view main, std::string const& granted) const -> void {
+  auto bundle(std::string const& name, std::string_view main, std::string const& granted,
+              std::string_view children =
+                  R"("agent-ask@1","codex-call@1","mixed-call@1","centurion-agent-call@5","centurion-agent-call@6")") const
+      -> void {
     write_file(
         bundles_ / name / "bundle.json",
-        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":["agent-ask@1","codex-call@1","mixed-call@1","centurion-agent-call@5","centurion-agent-call@6"],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":")" +
-            name +
+        R"({"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{"required":{}},"options":{},"steps":[],"gates":[],"children":[)" +
+            std::string{children} + R"(],"effects":{"writes":[],"never":[]},"slots":[],"pools":{},"name":")" + name +
             R"(","version":1,"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v7",)"
             R"("input_contract":{"schema_version":1,"additional_properties":true,"required":{"prompt":"string"}},)"
             R"("authorized_principals":["local"])" +
@@ -4850,7 +4853,6 @@ auto write_needs_module(agent_bench const& bench) -> void {
 
 } // namespace
 
-// The engine records the same words for every error a script raises: the message does not say which module was missing.
 TEST_CASE("a workflow that requires centurion.delivery fails at its first evaluation", "[centurion][agent][library]") {
   auto bench = agent_bench{};
   write_needs_module(bench);
@@ -4860,7 +4862,7 @@ TEST_CASE("a workflow that requires centurion.delivery fails at its first evalua
   auto const doc = parsed(ran);
   CHECK(text_field(doc, "/status") == "failed");
   CHECK(text_field(doc, "/error/code") == "lua_runtime_error");
-  CHECK(text_field(doc, "/error/message") == "Lua workflow evaluation failed");
+  CHECK(text_field(doc, "/error/message").contains("module 'centurion.delivery' is not in this workflow's definition"));
   CHECK(pending_questions(bench).empty());
 }
 
@@ -4935,7 +4937,7 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   // The check reads the home it was built with.
   bench.base_ = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
   bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
-               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])", "");
   bench.install();
 
   auto const began = bench.start("reads", R"({"prompt":"x"})");
@@ -4981,7 +4983,8 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
     INFO(approved.out_ << approved.err_);
     CHECK(approved.code_ == 0);
   }
-  CHECK(file_text(config).contains("[grant_folder.\"repo\"]\n"));
+  CHECK(file_text(config).contains("[grant_folder.\"reads repo\"]\n"));
+  CHECK(file_text(config).contains("workflow = \"reads@1\"\n"));
   CHECK(text_field(parsed(settle(bench, run)), "/status") == "completed");
   CHECK(text_field(parsed(bench.start("reads", R"({"prompt":"y"})")), "/status") == "completed");
 
@@ -4989,7 +4992,12 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(shown.out_.contains(bench.repository_.string()));
   CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("format":"centurion.grants.v1")"));
   CHECK(bench.cli({"grant", "remove", "nothing"}).err_.contains("no approval is named nothing; see centurion grant list"));
-  CHECK(bench.cli({"grant", "remove", "repo"}).code_ == 0);
+  CHECK(shown.out_.starts_with("reads@1  "));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("workflow":"reads@1")"));
+  CHECK(bench.cli({"grant", "remove"}).code_ == 2);
+  CHECK(bench.cli({"grant", "remove", "x", "--workflow", "reads"}).code_ == 2);
+  CHECK(bench.cli({"grant", "remove", "--workflow", "other"}).err_.contains("no approval is for other"));
+  CHECK(bench.cli({"grant", "remove", "--workflow", "reads"}).code_ == 0);
   CHECK(bench.cli({"grant", "list"}).out_.empty());
 
   auto const nobody = prompted{std::nullopt};
@@ -5008,6 +5016,12 @@ TEST_CASE("a start that needs an unlisted folder waits, and only a typed yes adm
   CHECK(both.code_ == 0);
   CHECK(both.out_.contains("removed folder x: /opt/one"));
   CHECK(both.out_.contains("removed program x: /opt/two"));
+  // An entry that names no workflow is listed as one that holds for nothing, with why.
+  std::ofstream{config} << "[grant_folder.\"old\"]\npath = \"/opt/one\"\n";
+  auto const nothing = bench.cli({"grant", "list"});
+  CHECK(nothing.out_.starts_with("holds for nothing\n"));
+  CHECK(nothing.out_.contains("it names no workflow"));
+  CHECK(bench.cli({"--json", "grant", "list"}).out_.contains(R"("state":"holds for nothing")"));
 }
 
 TEST_CASE("a start nobody answers fails at the run's time limit and lists nothing", "[centurion][grant_list]") {
@@ -5018,7 +5032,7 @@ TEST_CASE("a start nobody answers fails at the run's time limit and lists nothin
   bench.base_       = centurion::host::runtime_options(bench.space_.path_ / "centurion.db", bench.registry_, bench.settings());
   bench.base_.budget_.run_deadline_ = std::chrono::milliseconds{1000};
   bench.bundle("reads", R"lua(return workflow.complete(json.encode({ done = true })))lua",
-               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])");
+               R"([{"capability":"workspace.read","limits":{"repository":")" + bench.repository_.string() + R"("}}])", "");
   bench.install();
 
   auto const held = parsed(bench.start("reads", R"({"prompt":"x"})"));
@@ -5036,4 +5050,416 @@ TEST_CASE("a start nobody answers fails at the run's time limit and lists nothin
   CHECK(text_field(doc, "/status") == "failed");
   CHECK(finished.out_.contains("grant_unanswered"));
   CHECK_FALSE(std::filesystem::exists(config));
+}
+
+namespace {
+
+/// A bench whose starts ask the list of a home of its own, with a bundle that reads one folder.
+struct listed_bench {
+  agent_bench          bench_;
+  environment_variable home_{"CENTURION_HOME", (bench_.space_.path_ / "home").string()};
+
+  listed_bench() {
+    std::filesystem::create_directories(bench_.space_.path_ / "home");
+    bench_.base_ = centurion::host::runtime_options(bench_.space_.path_ / "centurion.db", bench_.registry_, bench_.settings());
+  }
+
+  // A bundle that needs to read the repository and lists `children`, a JSON array's elements.
+  auto reader(std::string const& name, int version, std::string_view children, std::string_view main = "") const -> void {
+    write_file(
+        bench_.bundles_ / name / "bundle.json",
+        std::format(R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},)"
+                    R"("options":{{}},"steps":[],"gates":[],"children":[{}],"effects":{{"writes":[],"never":[]}},)"
+                    R"("slots":[],"pools":{{}},"name":"{}","version":{},"entry":"main.lua","lua_version":"5.5",)"
+                    R"("engine_version":"lua-5.5-v11","input_contract":{{"schema_version":1,"additional_properties":true,)"
+                    R"("required":{{}}}},"authorized_principals":["local"],)"
+                    R"("needs":[{{"capability":"workspace.read","limits":{{"repository":"{}"}}}}]}})",
+                    children, name, version, bench_.repository_.string()));
+    write_file(bench_.bundles_ / name / "main.lua",
+               main.empty() ? std::string_view{"return workflow.complete(json.encode({ done = true }))"} : main);
+  }
+
+  // Installs one bundle's directory alone.
+  auto install(std::string const& name) const -> void {
+    auto const done = bench_.cli({"bundle", "install", (bench_.bundles_ / name).string()});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+  }
+
+  auto begin(std::string const& name) const -> engine::json::document {
+    return parsed(bench_.start(name, "{}"));
+  }
+
+  auto approve(std::string const& run) const -> void {
+    auto const yes      = prompted{std::string{"yes"}};
+    auto const approved = bench_.cli({"gate", "approve", run, "--local"});
+    INFO(approved.out_ << approved.err_);
+    REQUIRE(approved.code_ == 0);
+    REQUIRE(text_field(parsed(settle(bench_, run)), "/status") == "completed");
+  }
+
+  auto question(std::string const& run) const -> std::string {
+    auto const nobody = prompted{std::nullopt};
+    static_cast<void>(bench_.cli({"gate", "approve", run, "--local"}));
+    return nobody.question_;
+  }
+};
+
+} // namespace
+
+TEST_CASE("an approval holds for the workflow that asked, not for another with the same needs", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("first", 1, "");
+  at.reader("second", 1, "");
+  at.install("first");
+  at.install("second");
+  auto const held = at.begin("first");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  at.approve(text_field(held, "/id"));
+  CHECK(text_field(at.begin("first"), "/status") == "completed");
+  CHECK(text_field(at.begin("second"), "/status") == "waiting_user");
+}
+
+TEST_CASE("a start with a missing child is refused, and another child under its name is asked about", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.install("top");
+  auto const without = at.bench_.start("top", "{}");
+  CHECK(without.code_ != 0);
+  CHECK(without.err_.contains("step@1, which is not installed, or is retired"));
+
+  at.reader("step", 1, "");
+  at.install("step");
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run = text_field(held, "/id");
+  CHECK(at.question(run).contains("With those it starts (digest "));
+  at.approve(run);
+  CHECK(text_field(at.begin("top"), "/status") == "completed");
+
+  // A second database with the same list: the same workflow, and another one under the child's name.
+  auto       other         = listed_bench{};
+  auto const kept          = environment_variable{"CENTURION_HOME", (at.bench_.space_.path_ / "home").string()};
+  other.bench_.repository_ = at.bench_.repository_;
+  other.bench_.base_       = centurion::host::runtime_options(other.bench_.space_.path_ / "centurion.db", other.bench_.registry_,
+                                                              other.bench_.settings());
+  other.reader("top", 1, R"("step@1")");
+  other.reader("step", 1, "", "return workflow.complete(json.encode({ done = false }))");
+  other.install("step");
+  other.install("top");
+  auto const again = other.begin("top");
+  REQUIRE(text_field(again, "/status") == "waiting_user");
+  CHECK(other.question(text_field(again, "/id")).contains("top was approved, but a workflow it starts is another one"));
+}
+
+TEST_CASE("a held start approved after a newer version is installed is approved for its own version", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("reads", 1, "");
+  at.install("reads");
+  auto const held = at.begin("reads");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  at.reader("reads", 2, "", "return workflow.complete(json.encode({ done = false }))");
+  at.install("reads");
+  at.approve(text_field(held, "/id"));
+  CHECK(file_text(at.bench_.space_.path_ / "home" / "config.toml").contains("workflow = \"reads@1\""));
+  auto const newer = at.begin("reads");
+  CHECK(text_field(newer, "/status") == "waiting_user");
+}
+
+TEST_CASE("an install that keeps another copy of the host's modules says so", "[centurion][workflow]") {
+  auto bench = agent_bench{};
+  bench.bundle("plain", R"lua(return workflow.complete(json.encode({ done = true })))lua", "", "");
+  auto const bundle   = (bench.bundles_ / "plain").string();
+  auto       manifest = file_text(bench.bundles_ / "plain" / "bundle.json");
+  manifest.replace(manifest.find("lua-5.5-v7"), 10, "lua-5.5-v11");
+  write_file(bench.bundles_ / "plain" / "bundle.json", manifest);
+
+  auto without         = bench.base_;
+  without.lua_modules_ = {};
+  auto const first     = run_app(without, {"--database", bench.base_.database_.path_, "bundle", "install", bundle});
+  INFO(first.out_ << first.err_);
+  REQUIRE(first.code_ == 0);
+  CHECK(first.out_.starts_with("installed plain@1 ("));
+
+  auto const again = bench.cli({"bundle", "install", bundle});
+  INFO(again.out_ << again.err_);
+  REQUIRE(again.code_ == 0);
+  CHECK(again.out_.starts_with("unchanged plain@1 ("));
+  CHECK(again.out_.contains("note: plain@1 keeps what it was first installed with, which lacks "));
+  CHECK(again.out_.contains("Install it under a new version"));
+  auto const json = bench.cli({"--json", "bundle", "install", bundle});
+  CHECK(json.out_.contains(R"("kept_host_modules":true)"));
+  CHECK_FALSE(json.out_.contains("note:"));
+}
+
+namespace {
+
+/// Folders of workflows, each with one `reads`, and a home whose `config.toml` lists the one in use.
+struct released_bench {
+  listed_bench          at_;
+  std::filesystem::path home_   = at_.bench_.space_.path_ / "home";
+  std::filesystem::path config_ = home_ / "config.toml";
+
+  // Writes a folder of workflows under `release` whose `acme/reads` has `version`, and returns it.
+  auto folder(std::string const& release, int version, std::string_view main = "", std::string_view children = "") const
+      -> std::filesystem::path {
+    auto const root = at_.bench_.space_.path_ / release;
+    at_.reader("reads", version, children, main);
+    std::filesystem::create_directories(root);
+    std::filesystem::remove_all(root / "reads");
+    std::filesystem::rename(at_.bench_.bundles_ / "reads", root / "reads");
+    write_file(root / "workflows.json", R"({"schema_version":1,"prefix":"acme"})");
+    return std::filesystem::canonical(root);
+  }
+
+  // Makes `folder` the listed one, keeping the approvals.
+  auto use(std::filesystem::path const& folder) const -> void {
+    auto text = file_text(config_);
+    if (auto const at = text.find("[workflow_folder.\"acme\"]"); at != std::string::npos) {
+      auto const path = text.find("path = \"", at) + 8;
+      text.replace(path, text.find('"', path) - path, folder.string());
+    } else {
+      text += std::format("[workflow_folder.\"acme\"]\npath = \"{}\"\n", folder.string());
+    }
+    write_file(config_, text);
+  }
+
+  // Starts `acme/reads` from the listed folder and says yes to it.
+  auto approve_reads() const -> void {
+    auto const held = at_.begin("acme/reads");
+    REQUIRE(text_field(held, "/status") == "waiting_user");
+    at_.approve(text_field(held, "/id"));
+  }
+
+  // Writes one more workflow into the folder `release`, under the prefix `prefix`, and returns the folder.
+  auto put(std::string const& release, std::string const& name, int version, std::string_view main = "",
+           std::string_view children = "", std::string_view prefix = "acme") const -> std::filesystem::path {
+    auto const root = at_.bench_.space_.path_ / release;
+    at_.reader(name, version, children, main);
+    std::filesystem::create_directories(root);
+    std::filesystem::remove_all(root / name);
+    std::filesystem::rename(at_.bench_.bundles_ / name, root / name);
+    write_file(root / "workflows.json", std::format(R"({{"schema_version":1,"prefix":"{}"}})", prefix));
+    return std::filesystem::canonical(root);
+  }
+
+  auto approve(std::string const& name) const -> void {
+    auto const held = at_.begin(name);
+    REQUIRE(text_field(held, "/status") == "waiting_user");
+    at_.approve(text_field(held, "/id"));
+  }
+
+  auto carry(std::filesystem::path const& from, std::filesystem::path const& to) const -> outcome {
+    return at_.bench_.cli({"grant", "carry", "--from", from.string(), "--to", to.string()});
+  }
+};
+
+constexpr std::string_view second_release = "return workflow.complete(json.encode({ done = false }))";
+
+} // namespace
+
+TEST_CASE("a folder and the bundle installed from it have one digest", "[centurion][grant_list]") {
+  auto const at     = released_bench{};
+  auto const folder = at.folder("one", 1, "", R"("acme/absent@3")");
+  auto const read   = at.at_.bench_.cli({"--json", "workflow", "digest", folder.string()});
+  INFO(read.out_ << read.err_);
+  REQUIRE(read.code_ == 0);
+  auto const digests = parsed(read);
+  CHECK(text_field(digests, "/format") == "centurion.workflow-digests.v1");
+  CHECK(text_field(digests, "/workflows/0/name") == "acme/reads");
+  CHECK(text_field(digests, "/workflows/0/children_sha256").empty());
+  CHECK(text_field(digests, "/workflows/0/missing/0") == "acme/absent@3");
+  CHECK_FALSE(std::filesystem::exists(at.at_.bench_.space_.path_ / "centurion.db"));
+  CHECK_FALSE(std::filesystem::exists(at.config_));
+
+  // One bundle's directory is its own folder's workflow.
+  auto const one = at.at_.bench_.cli({"workflow", "digest", (folder / "reads").string()});
+  CHECK(one.out_.starts_with("acme/reads@1  "));
+  CHECK(one.out_.contains("missing: acme/absent@3"));
+
+  auto const plain = at.folder("two", 1);
+  auto const alone = parsed(at.at_.bench_.cli({"--json", "workflow", "digest", plain.string()}));
+  at.use(plain);
+  REQUIRE(at.at_.bench_.cli({"workflow", "install", "acme/reads"}).code_ == 0);
+  auto const listed = at.at_.bench_.cli({"--json", "bundle", "list"});
+  CHECK(listed.out_.contains(text_field(alone, "/workflows/0/content_sha256")));
+}
+
+TEST_CASE("grant carry gives an approval to the listed folder's next form, and only adds", "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const old = at.folder("old", 1);
+  auto const now = at.folder("new", 2, second_release);
+  at.use(old);
+  at.approve_reads();
+  CHECK(at.at_.bench_.cli({"grant", "list"}).out_.contains("  holds\n"));
+  at.use(now);
+  CHECK(at.at_.bench_.cli({"grant", "list"}).out_.contains("  other form\n"));
+  CHECK(at.at_.bench_.cli({"--json", "grant", "list"}).out_.contains(R"("state":"other form")"));
+  auto const before  = file_text(at.config_);
+  auto const carried = at.carry(old, now);
+  INFO(carried.out_ << carried.err_);
+  REQUIRE(carried.code_ == 0);
+  CHECK(carried.out_.starts_with("added folder "));
+  CHECK(carried.out_.contains("for acme/reads@2"));
+  CHECK(file_text(at.config_).starts_with(before));
+  CHECK(text_field(at.at_.begin("acme/reads"), "/status") == "completed");
+
+  auto const again = at.carry(old, now);
+  CHECK(again.code_ == 0);
+  CHECK(again.out_ == "nothing to carry\n");
+  // And back.
+  at.use(old);
+  CHECK(at.carry(now, old).out_ == "nothing to carry\n");
+  CHECK(text_field(at.at_.begin("acme/reads"), "/status") == "completed");
+  CHECK(at.at_.bench_.cli({"grant", "carry", "--from", old.string()}).code_ == 2);
+}
+
+TEST_CASE("grant carry refuses a target that no listed folder holds", "[centurion][grant_list]") {
+  auto const at      = released_bench{};
+  auto const old     = at.folder("old", 1);
+  auto const checked = at.folder("new", 2, second_release);
+  auto const own     = at.folder("own", 2, "return workflow.complete(json.encode({ done = 'mine' }))");
+  at.use(old);
+  at.approve_reads();
+  auto const before = file_text(at.config_);
+
+  // A program approved for one workflow names a folder of its own.
+  auto const from_outside = at.carry(old, own);
+  CHECK(from_outside.code_ == 0);
+  CHECK(from_outside.out_.starts_with("not carried: acme/reads@1 -> acme/reads@2: "));
+  CHECK(file_text(at.config_) == before);
+
+  // The listed copy was edited, and the checked one passed.
+  at.use(own);
+  auto const edited = file_text(at.config_);
+  CHECK(at.carry(old, checked).out_.starts_with("not carried: acme/reads@1 -> acme/reads@2: "));
+  CHECK(file_text(at.config_) == edited);
+
+  // A folder that only claims the name is not the one that was approved.
+  at.use(checked);
+  auto const claimed = file_text(at.config_);
+  auto const hostile = at.folder("hostile", 1, "return workflow.complete(json.encode({ done = 'other' }))");
+  auto const nothing = at.carry(hostile, checked);
+  CHECK(nothing.code_ == 0);
+  CHECK(nothing.out_ == "nothing to carry\n");
+  CHECK(file_text(at.config_) == claimed);
+}
+
+TEST_CASE("a yes still counts when only Centurion's own modules changed while it waited", "[centurion][grant_list]") {
+  auto at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run = text_field(held, "/id");
+  CHECK_FALSE(at.question(run).contains("older copy"));
+  REQUIRE_FALSE(at.bench_.base_.lua_modules_.empty());
+  at.bench_.base_.lua_modules_.front().source_ += "\n-- a later release";
+  at.approve(run);
+}
+
+TEST_CASE("a yes counts for a workflow that already kept older modules when it was asked, with its child",
+          "[centurion][grant_list]") {
+  auto at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  REQUIRE_FALSE(at.bench_.base_.lua_modules_.empty());
+  at.bench_.base_.lua_modules_.front().source_ += "\n-- a later release";
+  auto const held = at.begin("top");
+  REQUIRE(text_field(held, "/status") == "waiting_user");
+  auto const run      = text_field(held, "/id");
+  auto const question = at.question(run);
+  CHECK(question.contains("top@1 runs with an older copy"));
+  CHECK(question.contains("step@1 runs with an older copy"));
+  at.approve(run);
+}
+
+TEST_CASE("a start whose child was retired says that it may be retired", "[centurion][grant_list]") {
+  auto const at = listed_bench{};
+  at.reader("top", 1, R"("step@1")");
+  at.reader("step", 1, "");
+  at.install("step");
+  at.install("top");
+  REQUIRE(at.bench_.cli({"bundle", "retire", "step@1"}).code_ == 0);
+  auto const refused = at.bench_.start("top", "{}");
+  CHECK(refused.code_ != 0);
+  CHECK(refused.err_.contains("step@1, which is not installed, or is retired (a retired version cannot be installed again)"));
+}
+
+TEST_CASE("grant carry carries each workflow by itself and names what it did not", "[centurion][grant_list]") {
+  auto const at = released_bench{};
+  static_cast<void>(at.put("old", "a", 1));
+  auto const old = at.put("old", "b", 1);
+  static_cast<void>(at.put("new", "a", 2, second_release));
+  auto const now = at.put("new", "b", 2, second_release);
+  static_cast<void>(at.put("live", "a", 2, second_release));
+  auto const live = at.put("live", "b", 2, "return workflow.complete(json.encode({ done = 'edited' }))");
+  at.use(old);
+  at.approve("acme/a");
+  at.approve("acme/b");
+  at.use(live);
+  auto const json = at.at_.bench_.cli({"--json", "grant", "carry", "--from", old.string(), "--to", now.string()});
+  INFO(json.out_ << json.err_);
+  REQUIRE(json.code_ == 0);
+  auto const doc = parsed(json);
+  CHECK(text_field(doc, "/format") == "centurion.grant-carry.v1");
+  CHECK(text_field(doc, "/added/0/workflow") == "acme/a@2");
+  CHECK(text_field(doc, "/not_carried/0/workflow") == "acme/b@1");
+  CHECK(text_field(doc, "/not_carried/0/to") == "acme/b@2");
+  CHECK(text_field(doc, "/not_carried/0/reason") == "not_listed");
+  CHECK_FALSE(file_text(at.config_).contains("workflow = \"acme/b@2\""));
+  CHECK(text_field(at.at_.begin("acme/a"), "/status") == "completed");
+  auto const plain = at.carry(old, now);
+  CHECK(plain.code_ == 0);
+  CHECK(plain.out_.starts_with("not carried: acme/b@1 -> acme/b@2: "));
+}
+
+TEST_CASE("grant carry names a workflow whose child is in another folder, and the child", "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const lib = at.put("lib", "kid", 1, "", "", "lib");
+  auto const old = at.put("old", "top", 1, "", R"("lib/kid@1")");
+  static_cast<void>(at.put("old", "solo", 1));
+  auto const now = at.put("new", "top", 2, second_release, R"("lib/kid@1")");
+  // `solo` had no child and takes one that is elsewhere.
+  static_cast<void>(at.put("new", "solo", 2, second_release, R"("lib/kid@1")"));
+  write_file(at.config_, std::format("[workflow_folder.\"lib\"]\npath = \"{}\"\n", lib.string()));
+  at.use(old);
+  REQUIRE(at.at_.bench_.cli({"workflow", "install", "lib/kid"}).code_ == 0);
+  at.approve("acme/top");
+  at.approve("acme/solo");
+  at.use(now);
+  auto const before = file_text(at.config_);
+  auto const json   = at.at_.bench_.cli({"--json", "grant", "carry", "--from", old.string(), "--to", now.string()});
+  INFO(json.out_ << json.err_);
+  REQUIRE(json.code_ == 0);
+  auto const doc = parsed(json);
+  // In name order: `solo`, then `top`.
+  CHECK(text_field(doc, "/not_carried/0/workflow") == "acme/solo@1");
+  CHECK(text_field(doc, "/not_carried/0/to") == "acme/solo@2");
+  CHECK(text_field(doc, "/not_carried/0/reason") == "child_missing");
+  CHECK(text_field(doc, "/not_carried/0/missing/0") == "lib/kid@1");
+  CHECK(text_field(doc, "/not_carried/1/workflow") == "acme/top@1");
+  CHECK(text_field(doc, "/not_carried/1/reason") == "child_missing");
+  CHECK(text_field(doc, "/not_carried/1/missing/0") == "lib/kid@1");
+  CHECK(at.carry(old, now).out_.contains("starts lib/kid@1, which is not in the --from folder"));
+  CHECK(file_text(at.config_) == before);
+}
+
+TEST_CASE("grant list does not call an approval another form when only a child is in no listed folder",
+          "[centurion][grant_list]") {
+  auto const at  = released_bench{};
+  auto const old = at.put("old", "top", 1, "", R"("kid@1")");
+  at.at_.reader("kid", 1, "");
+  at.at_.install("kid");
+  at.use(old);
+  at.approve("acme/top");
+  auto const listed = at.at_.bench_.cli({"grant", "list"});
+  INFO(listed.out_);
+  CHECK(listed.out_.contains("  child not in a listed folder\n"));
+  CHECK_FALSE(listed.out_.contains("other form"));
+  CHECK(text_field(at.at_.begin("acme/top"), "/status") == "completed");
 }

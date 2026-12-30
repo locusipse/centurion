@@ -16,7 +16,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
 Set the endpoint for `centuriond` and `centurion`. If you have Centurion
-Explorer, a separate run viewer that is not yet public, set it for Explorer
+[Centurion Explorer](https://github.com/locusipse/centurion-explorer), a separate run viewer, set it for Explorer
 too, and also set
 `EXPLORER_TRACE_URL` to Grafana's trace view, such as
 `http://127.0.0.1:3000/explore?...{trace_id}...`, so each step on the run

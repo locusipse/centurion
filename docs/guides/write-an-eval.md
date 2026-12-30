@@ -133,10 +133,11 @@ named by its path from the current directory without `_eval.lua`; `--run`
 matches that name (every case of it) or `name:case`.
 
 An eval, replayed or live, starts only with the folders and programs its grants
-name listed in `config.toml`
-([folders and programs a run may be granted](grants.md)). What is missing is
-asked about once, before the first case, at a terminal; with none, nothing runs
-and the message gives the lines to add.
+name allowed for this command: `--allow-folder DIR` and `--allow-program FILE`,
+which repeat. What they do not cover is asked about once, before the first case,
+at a terminal; with none, nothing runs and the message gives the flags to add.
+`config.toml`'s list is neither read nor written
+([folders and programs a run may be granted](grants.md#evals)).
 
 A replay answers each `turn.call` from
 `testdata/<name>_eval/recordings.jsonl` and spends nothing. A turn the file does

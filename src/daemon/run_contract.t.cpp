@@ -580,7 +580,8 @@ TEST_CASE("a held start is shown as a gate and answered through the daemon", "[d
     CHECK(string_at(answered, "/outcome") == "answered");
     CHECK(string_at(answered, "/run_id") == run);
     CHECK(wait_for_end(owner, run).contains(R"("status":"completed")"));
-    CHECK(text_of(config).contains("[grant_folder.\"work\"]\npath = \"" + (home / "work").string() + "\"\n"));
+    CHECK(text_of(config).contains("[grant_folder.\"reads work\"]\npath = \"" + (home / "work").string() +
+                                   "\"\nworkflow = \"reads@1\"\n"));
     // A lost reply, sent again.
     auto const again = owner.ok(daemon::gate_answer_operation, answer_args(question, "decision", "approve", "a-2"));
     CHECK(string_at(again, "/outcome") == "replayed");
@@ -599,7 +600,7 @@ TEST_CASE("a held start is shown as a gate and answered through the daemon", "[d
     CHECK(kept.error().details_json_.contains("still_held"));
     CHECK(kept.error().message_.contains("are in " + config.string()));
     CHECK(kept.error().message_.contains("centurion grant remove <label>"));
-    CHECK(text_of(config).contains("[grant_folder.\"work\"]"));
+    CHECK(text_of(config).contains(" work\"]\n"));
   }
   before.empty() ? ::unsetenv("CENTURION_HOME") : ::setenv("CENTURION_HOME", before.c_str(), 1);
 }

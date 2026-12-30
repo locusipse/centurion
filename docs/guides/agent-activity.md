@@ -34,7 +34,9 @@ Every capability that touches the world refuses a script run this way, each
 with its own code, `process.exec` too (`exec_admission_refused`). Only `clock`,
 which reads the time and nothing else, is open to a script run.
 
-**Run.** Install the bundle and start it with its input. `--local` runs it in
+**Run.** Install the bundle and start it with its input. The first start of a
+bundle that needs a folder or program waits until a person approves it
+([folders and programs a run may be granted](grants.md)). `--local` runs it in
 this process, so no daemon is needed. A start that waits in-process runs the
 database's work alone: a second one on the same database, or a daemon, is
 refused with `conflict` until it returns; run several at once through the
@@ -412,7 +414,8 @@ is the worked example of a two-vendor run: Claude (`sonnet`, `medium`) implement
 (`gpt-6.2-astra`, `high`) reviews the uncommitted change in its read-only
 sandbox and returns findings in a strict schema. Replace the repository
 placeholder in its `bundle.json` and the model names with ones your logins
-use, then run it with `--local`:
+use, then run it with `--local`, and approve what it asks for
+([folders and programs](grants.md)):
 
 ```sh
 centurion --database /absolute/agent.db bundle install /absolute/build-then-review
@@ -573,7 +576,8 @@ rm -r "$(dirname "$root")/states/ROOT_RUN_ID.git"
 **Live smoke.** Not part of any test and not yet run. It checks the points
 the fake `claude` cannot: the flags and exit codes of the installed Claude
 Code and the login under the explicit environment. Run it once against a scratch
-repository and record the output in the pull request:
+repository, approving its folders and programs when asked
+([folders and programs](grants.md)), and record the output in the pull request:
 
 ```sh
 repo=$(mktemp -d) && git -C "$repo" init -q && echo hello > "$repo/README.md" \

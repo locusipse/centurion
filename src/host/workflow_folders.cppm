@@ -106,10 +106,17 @@ export [[nodiscard]] auto find(catalogue const& found, std::string_view name) ->
 
 /// What installing one workflow did.
 export struct installed {
-  std::string qualified_name_; ///< `<prefix>/<name>@<version>`.
-  std::string source_sha256_;  ///< Digest of the entry's source.
-  bool        reinstalled_{};  ///< An identical bundle was already installed.
+  std::string qualified_name_;      ///< `<prefix>/<name>@<version>`.
+  std::string source_sha256_;       ///< Digest of the entry's source.
+  bool        reinstalled_{};       ///< An identical bundle was already installed.
+  bool        kept_host_modules_{}; ///< It keeps the copy of the host's modules it was first installed with.
 };
+
+/// What to tell a person whose install kept another copy of the host's modules than the host has now.
+/// @param host The runtime that installed it.
+/// @param qualified The installed `name@version`.
+/// @return One line, without its newline; empty when the stored copy cannot be compared or is the host's.
+export [[nodiscard]] auto kept_modules_note(engine::runtime::runtime& host, std::string_view qualified) -> std::string;
 
 /// Installs and publishes a workflow under its prefixed name, frozen as the files are now. A changed bundle under an
 /// installed name and version is refused, as `bundle install` refuses it.

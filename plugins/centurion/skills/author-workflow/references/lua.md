@@ -1105,6 +1105,14 @@ present, is `{activity = "type@N"}`; `target.bundle` is refused.
 
 ## Run the examples
 
+A start whose bundle needs a folder or program that is not listed waits for a typed `yes`
+([folders and programs](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md)): the check, review,
+build-then-review and agent-answer runs below all do, with `--local --wait` returning the run `waiting_user`. A person
+approves it with `centurion gate approve ID` at a terminal. For a trial without one, set `CENTURION_HOME` to a
+throwaway directory whose `config.toml` lists the trial's own folders and programs for each installed workflow, with its
+digest and the digest over its children ([what an entry holds](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md#what-is-listed));
+`translate/trial_list.py` writes one for a trial.
+
 Put the Centurion executable on your path and use the example bundles in a fresh
 database. `SKILL` is the skill's directory inside the plugin:
 `<home>/share/centurion/plugins/centurion/skills/author-workflow` for an install, and
@@ -1149,7 +1157,7 @@ centurion --database "$checkdb" bundle install "$check"
 centurion --database "$checkdb" --json run start example-check@2 --wait --local
 ```
 
-It completes with `passed: true`, `build: "building\n"` and
+Once approved, it completes with `passed: true`, `build: "building\n"` and
 `test: "testing\n"`. A `test.sh` that exits nonzero makes the run fail with
 `test_failed`.
 

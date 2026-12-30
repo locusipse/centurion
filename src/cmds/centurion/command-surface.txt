@@ -47,6 +47,7 @@ command gate list
 command gate reject
 command grant
 command grant list
+command grant carry
 command grant remove
 command interaction
 command interaction answer
@@ -98,6 +99,7 @@ command workflow list
 command workflow install
 command workflow rehearse
 command workflow convert
+command workflow digest
 command pool
 command pool list
 command pool run
@@ -168,6 +170,8 @@ option delivery start --model
 option delivery start --resume
 option delivery start --timeout
 option delivery start --wait
+option eval --allow-folder
+option eval --allow-program
 option eval --concurrency
 option eval --live
 option eval --max-usd
@@ -189,6 +193,9 @@ option gate reject --gate
 option gate reject --key
 option gate reject --local
 option gate reject --reason
+option grant remove --workflow
+option grant carry --from
+option grant carry --to
 option interaction answer --key
 option interaction answer --lineage
 option interaction list --lineage
@@ -303,5 +310,6 @@ positional workspace history <root>
 positional workflow install <name>
 positional workflow rehearse <folder>
 positional workflow convert <folder>
+positional workflow digest <folder>
 option workflow rehearse --with
 option workflow convert --with

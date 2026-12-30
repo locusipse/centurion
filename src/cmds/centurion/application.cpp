@@ -8,6 +8,7 @@ import etcli;
 import etcli.run;
 import centurion.engine.commands;
 import centurion.engine.commands.handlers.shared;
+import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.version;
 import centurion.daemon;
@@ -185,7 +186,16 @@ auto action_entries(cmd::session& host) {
       etcli::on<"grant">(cmd::group(host, "grant")),
       etcli::on<"grant list">(cmd::handle(host, &grant_list)),
       etcli::on<"grant remove">(cmd::handle(
-          host, &grant_remove, [](auto const& call) { return grant_remove_arguments{.label_ = cmd::field<"label">(call)}; })),
+          host, &grant_remove,
+          [](auto const& call) {
+            return grant_remove_arguments{.label_    = some(!cmd::field<"label">(call).empty(), cmd::field<"label">(call)),
+                                          .workflow_ = some(cmd::given<"--workflow">(call), cmd::field<"--workflow">(call))};
+          })),
+      etcli::on<"grant carry">(cmd::handle(host, &grant_carry,
+                                           [](auto const& call) {
+                                             return grant_carry_arguments{.from_ = cmd::field<"--from">(call),
+                                                                          .to_   = cmd::field<"--to">(call)};
+                                           })),
       etcli::on<"gate answer">(cmd::handle(host, &gate_answer,
                                            [](auto const& call) {
                                              return gate_answer_arguments{
@@ -280,14 +290,15 @@ auto action_entries(cmd::session& host) {
                                                                               .local_ = cmd::field<"--local">(call)};
                                              })),
       etcli::on<"spec">(cmd::group(host, "spec")),
-      etcli::on<"spec ready">(cmd::handle(
-          host, &spec_ready,
-          [](auto const& call) {
-            return spec_ready_arguments{.run_       = cmd::field<"run">(call),
-                                        .conductor_ = some(cmd::given<"--conductor">(call), cmd::field<"--conductor">(call)),
-                                        .key_       = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
-                                        .local_     = cmd::field<"--local">(call)};
-          })),
+      etcli::on<"spec ready">(cmd::handle(host, &spec_ready,
+                                          [](auto const& call) {
+                                            return spec_ready_arguments{
+                                                .run_ = cmd::field<"run">(call),
+                                                .conductor_ =
+                                                    some(cmd::given<"--conductor">(call), cmd::field<"--conductor">(call)),
+                                                .key_   = some(cmd::given<"--key">(call), cmd::field<"--key">(call)),
+                                                .local_ = cmd::field<"--local">(call)};
+                                          })),
   };
 }
 
@@ -307,6 +318,9 @@ auto tool_entries(cmd::session& host) {
                                                    return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
                                                                                     .with_   = all(cmd::field<"--with">(call))};
                                                  })),
+      etcli::on<"workflow digest">(
+          cmd::handle(host, &workflow_digest,
+                      [](auto const& call) { return workflow_digest_arguments{.folder_ = cmd::field<"folder">(call)}; })),
       etcli::on<"workflow convert">(cmd::handle(host, &workflow_convert,
                                                 [](auto const& call) {
                                                   return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
@@ -329,16 +343,18 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"eval">(cmd::handle(
           host, &eval,
           [](auto const& call) {
-            return eval_arguments{.live_        = cmd::field<"--live">(call),
-                                  .update_      = cmd::field<"--update">(call),
-                                  .models_      = all(cmd::field<"--model">(call)),
-                                  .max_usd_     = some(cmd::given<"--max-usd">(call), cmd::field<"--max-usd">(call)),
-                                  .concurrency_ = some(cmd::given<"--concurrency">(call), cmd::field<"--concurrency">(call)),
-                                  .run_         = some(cmd::given<"--run">(call), cmd::field<"--run">(call)),
-                                  .out_         = some(cmd::given<"--out">(call), cmd::field<"--out">(call)),
-                                  .verbose_     = cmd::field<"--verbose">(call),
-                                  .new_         = some(cmd::given<"--new">(call), cmd::field<"--new">(call)),
-                                  .packages_    = all(cmd::field<"package">(call))};
+            return eval_arguments{.live_           = cmd::field<"--live">(call),
+                                  .update_         = cmd::field<"--update">(call),
+                                  .models_         = all(cmd::field<"--model">(call)),
+                                  .max_usd_        = some(cmd::given<"--max-usd">(call), cmd::field<"--max-usd">(call)),
+                                  .concurrency_    = some(cmd::given<"--concurrency">(call), cmd::field<"--concurrency">(call)),
+                                  .run_            = some(cmd::given<"--run">(call), cmd::field<"--run">(call)),
+                                  .out_            = some(cmd::given<"--out">(call), cmd::field<"--out">(call)),
+                                  .verbose_        = cmd::field<"--verbose">(call),
+                                  .new_            = some(cmd::given<"--new">(call), cmd::field<"--new">(call)),
+                                  .packages_       = all(cmd::field<"package">(call)),
+                                  .allow_folders_  = all(cmd::field<"--allow-folder">(call)),
+                                  .allow_programs_ = all(cmd::field<"--allow-program">(call))};
           })),
       etcli::on<"terminal">(cmd::group(host, "terminal")),
       etcli::on<"terminal list">(cmd::handle(host, &terminal_list,
@@ -516,6 +532,55 @@ auto load_on_start(auto entries) {
   return entries;
 }
 
+// `bundle install`'s plain lines, and a note for a bundle that keeps another copy of the host's modules. The engine's
+// command says so only as JSON, so it is run that way and its report is printed here.
+template <typename Arguments>
+auto install_with_notes(cmd::context& invocation, Arguments const& arguments,
+                        cmd::exit_code (*install)(cmd::context&, Arguments const&)) -> cmd::exit_code {
+  if (invocation.json_) {
+    return install(invocation, arguments);
+  }
+  auto       report   = std::ostringstream{};
+  auto       inner    = cmd::context{.options_   = invocation.options_,
+                                     .principal_ = invocation.principal_,
+                                     .json_      = true,
+                                     .out_       = report,
+                                     .err_       = invocation.err_,
+                                     .daemon_    = invocation.daemon_,
+                                     .failure_   = {}};
+  auto const code     = install(inner, arguments);
+  invocation.failure_ = inner.failure_;
+  auto const document = engine::json::document::parse(report.str());
+  if (!document) {
+    invocation.out_ << report.str();
+    return code;
+  }
+  auto const bundles = document->root().get_array();
+  if (!bundles) {
+    invocation.out_ << report.str();
+    return code;
+  }
+  auto host = engine::commands::handlers::open_runtime(invocation);
+  for (auto const bundle : *bundles) {
+    auto const text = [&](std::string_view key) {
+      return bundle.at_key(key)
+          .and_then([](engine::json::value value) { return value.template get<std::string_view>(); })
+          .value_or("");
+    };
+    auto const flag = [&](std::string_view key) {
+      return bundle.at_key(key).and_then([](engine::json::value value) { return value.template get<bool>(); }).value_or(false);
+    };
+    invocation.out_ << std::format("{} {} ({})\n", flag("reinstalled") ? "unchanged" : "installed", text("bundle"),
+                                   text("source_sha256").substr(0, 12));
+    if (host && flag("kept_host_modules")) {
+      if (auto const note = host::workflow_folders::kept_modules_note(*host, text("bundle")); !note.empty()) {
+        invocation.out_ << note << '\n';
+      }
+    }
+  }
+  return code;
+}
+
 // `bundle install` refuses a bundle whose manifest still holds the converter's placeholders.
 template <typename Arguments> struct filled_first {
   static inline cmd::exit_code (*command_)(cmd::context&, Arguments const&) = nullptr;
@@ -524,7 +589,7 @@ template <typename Arguments> struct filled_first {
     if (auto const unfilled = host::workflow_folders::unfilled_problem(arguments.path_)) {
       return engine::commands::handlers::fail(invocation, *unfilled);
     }
-    return command_(invocation, arguments);
+    return install_with_notes(invocation, arguments, command_);
   }
 };
 

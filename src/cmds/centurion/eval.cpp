@@ -116,6 +116,7 @@ struct options {
   std::optional<std::regex>                       run_;
   fs::path                                        out_;
   std::vector<std::string>                        packages_;
+  std::vector<grant_list::item>                   allowed_; ///< What the command allows the evals' runs.
 };
 
 auto split(std::string_view text, char separator) -> std::vector<std::string> {
@@ -158,6 +159,16 @@ auto parse_options(eval_arguments const& args) -> std::expected<options, std::st
       if (!out.models_.emplace(vendor, model).second) {
         return std::unexpected(std::format("--model names {} twice", vendor));
       }
+    }
+  }
+  for (auto const& [paths, what] :
+       {std::pair{&args.allow_folders_, grant_list::kind::folder}, std::pair{&args.allow_programs_, grant_list::kind::program}}) {
+    for (auto const each : *paths) {
+      auto item = grant_list::allowed_item(what, each);
+      if (!item) {
+        return std::unexpected(std::move(item.error()));
+      }
+      out.allowed_.push_back(std::move(*item));
     }
   }
   if (!out.models_.empty() && !out.live_) {
@@ -883,8 +894,9 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   if (!composed) {
     return fail(composed.error());
   }
-  composed->options_.budget_ = eval_budget();
-  auto host                  = engine::runtime::runtime::open(composed->options_);
+  composed->options_.budget_      = eval_budget();
+  composed->options_.start_check_ = grant_list::allowance_check(chosen.allowed_);
+  auto host                       = engine::runtime::runtime::open(composed->options_);
   if (!host) {
     return fail(std::string{host.error().message()});
   }
@@ -964,11 +976,29 @@ auto run_one(prepared const& each, options const& chosen, std::string_view princ
   return result;
 }
 
-/// Asks, once and before any case runs, for every folder and program the evals need that `config.toml` does not list, and
-/// lists them on a typed `yes`. Each eval's runtime holds an unlisted start as any other does, so nothing runs without
-/// this. An eval whose grants cannot be read for this is left to its start, which says why.
+/// @p path as one word of a shell command.
+auto shell_word(std::string_view path) -> std::string {
+  auto const plain = std::ranges::all_of(path, [](char byte) {
+    auto const value = static_cast<unsigned char>(byte);
+    return (value < 0x80 && std::isalnum(value) != 0) || std::string_view{"/._-+=:@,"}.contains(byte);
+  });
+  if (plain) {
+    return std::string{path};
+  }
+  auto out = std::string{"'"};
+  for (auto const byte : path) {
+    out += byte == '\'' ? std::string{"'\\''"} : std::string(1, byte);
+  }
+  return out + "'";
+}
+
+/// Asks, once and before any case runs, for every folder and program the evals need that the command line does not
+/// allow. A typed `yes` adds them to @p allowed for this command; nothing is stored, and `config.toml` is neither read
+/// nor written. Each eval's runtime refuses a start that needs anything else. An eval whose grants cannot be read for this
+/// is left to its start, which says why.
 /// @return Nothing when the evals may run, else the exit code after saying why nothing ran.
-auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared> const& evals) -> std::optional<exit_code> {
+auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared> const& evals,
+                    std::vector<grant_list::item>& allowed) -> std::optional<exit_code> {
   auto       needed = std::vector<grant_list::item>{};
   auto       held   = std::vector<engine::store::capability_grant>{};
   auto       askers = std::vector<std::string>{}; // The evals that need each of `needed`, in words.
@@ -1002,19 +1032,7 @@ auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared>
     }
     held.insert(held.end(), grants.begin(), grants.end());
   }
-  if (needed.empty()) {
-    return std::nullopt;
-  }
-  auto const config  = ::centurion::config::home() / ::centurion::config::file_name;
-  auto const refused = [&](std::string_view why) {
-    invocation.err_ << "error: grant list: nothing was run: " << why << '\n';
-    return exit_code::failure;
-  };
-  auto const listed = grant_list::load(config);
-  if (!listed) {
-    return refused(display(listed.error()));
-  }
-  auto const wanted = grant_list::missing(needed, *listed);
+  auto const wanted = grant_list::not_allowed(needed, allowed);
   if (wanted.empty()) {
     return std::nullopt;
   }
@@ -1023,19 +1041,26 @@ auto ask_for_grants(engine::commands::context& invocation, std::vector<prepared>
     auto const found = std::ranges::find_if(needed, [&](auto const& seen) { return same(seen, item); });
     needed_by.push_back(askers[static_cast<std::size_t>(found - needed.begin())]);
   }
-  auto const question = grant_list::question("centurion eval", wanted, held, config, needed_by);
+  auto const refused = [&](std::string_view why) {
+    invocation.err_ << "error: grant list: nothing was run: " << why << '\n';
+    return exit_code::failure;
+  };
+  auto const question = grant_list::eval_question(wanted, held, needed_by);
   auto const typed    = typed_approval(invocation.err_, question);
   if (!typed) {
+    auto flags = std::string{};
+    for (auto const& item : wanted) {
+      flags += std::format(" {} {}", item.kind_ == grant_list::kind::folder ? "--allow-folder" : "--allow-program",
+                           shell_word(item.path_));
+    }
     return refused(std::format("there is no terminal to approve at.\n{}\nRun this at a terminal and type yes, or add to "
-                               "{}:\n{}",
-                               question, config.string(), grant_list::table_lines(wanted, *listed)));
+                               "the command:\n {}",
+                               question, flags));
   }
   if (*typed != "yes") {
     return refused("not approved");
   }
-  if (auto added = grant_list::add(config, wanted, grant_list::terminal_wait); !added) {
-    return refused(display(added.error()));
-  }
+  allowed.insert(allowed.end(), wanted.begin(), wanted.end());
   return std::nullopt;
 }
 
@@ -1604,7 +1629,7 @@ auto eval(engine::commands::context& invocation, eval_arguments const& args) -> 
     }
   }
 
-  if (auto const stopped = ask_for_grants(invocation, evals)) {
+  if (auto const stopped = ask_for_grants(invocation, evals, chosen.allowed_)) {
     return *stopped;
   }
 

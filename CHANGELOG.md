@@ -5,10 +5,18 @@ What changed in each tagged release of this repository, newest first.
 ## Unreleased
 
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
-  `config.toml` lists it. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant list` and
-  `grant remove` show and take back approvals. `centurion eval` asks the same, once, before its first case. The programs
-  that an agent grant's command prefixes name are asked about too. Stop an older daemon after updating. See
-  [docs/guides/grants.md](docs/guides/grants.md).
+  `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
+  it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant
+  list` and `grant remove` show and take back approvals. `centurion eval` allows what `--allow-folder` and
+  `--allow-program` name, for that command only, and asks about the rest. The programs that an agent grant's command
+  prefixes name are asked about too. A start that needs a folder or program is refused when a listed child is not
+  installed, or when a bundle with Lua modules was installed before digests were kept: install it under a new version.
+  Stop an older daemon after updating. See [docs/guides/grants.md](docs/guides/grants.md).
+- `centurion workflow digest <folder>` prints the digests approvals are held by, and `centurion grant carry --from
+  <folder> --to <folder>` gives the approvals of one folder's workflows to the listed folder's next form, each
+  workflow by itself, and names those it cannot carry.
+- `bundle install` and `workflow install` say when an installed version keeps a copy of Centurion's modules that
+  differs from the present one.
 - Under `--daemon join`, a command sends nothing to a daemon that serves another database schema: it says to stop it.
   A `centurion` 0.4.0 command under `--daemon join` beside a new daemon still creates its run, and prints a migration
   error. The start of a bundle that needs something unlisted is held for a typed yes; a script run, or a bundle whose
