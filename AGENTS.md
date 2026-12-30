@@ -38,6 +38,7 @@ gRPC.
 | The folders and programs a run may be granted: the question at a start, the typed `yes`, `centurion grant` | [docs/guides/grants.md](docs/guides/grants.md), then `src/host/grant_list.cpp` |
 | A bundle's manifest, `rehearsal.json`, `centurion workflow rehearse` and `convert` | [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md) |
 | Workflow folders: the setting, `workflows.json`, prefixed names, `centurion workflow list` and `install` | [docs/guides/workflow-folders.md](docs/guides/workflow-folders.md) |
+| What changed in the tools a workflow can use, `centurion workflow changes` and `check`; adding an entry when you change a tool | [docs/guides/tool-changes.md](docs/guides/tool-changes.md), then `src/tools/changes.json` |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md) |
 | Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [diff-summary example](plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua) (Claude, Codex, Claude in one run) |
@@ -154,6 +155,10 @@ Register every new README or spec in this table or from a linked document.
   `eval_summary` and `store.read` reads `model_calls` for the spend), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
+- `src/tools/`: `changes.json`, the list of changes of the tools a workflow can
+  use, built into the program, and `released.json`, what the last release
+  served ([the guide](docs/guides/tool-changes.md)). `centurion.host.tool_changes`
+  reads workflows against the list.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
@@ -452,6 +457,11 @@ design documents are answered in the issue.
   [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the capabilities
   library, whose `centurion.capabilities.https` is the only code that includes curl's
   headers ([docs/engine.md](docs/engine.md#the-systems-libcurl)).
+- **A change of a tool adds its entry** to `src/tools/changes.json` in the same
+  change: an activity, a capability, a function or the code of the library, a
+  library child, a surface or the manifest form. A test fails without it, except
+  for changed behaviour of a capability under the same schemas, which only you
+  can write there ([the guide](docs/guides/tool-changes.md)).
 - **Docs** change in the same commit as what they describe. The design
   documents (spec, architecture, ADRs) are the maintainers', kept privately,
   and change in step with the change here. One source of truth per fact: link,
