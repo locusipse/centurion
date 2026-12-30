@@ -90,6 +90,20 @@ export enum class migration_mode {
 /// @return The identity.
 export [[nodiscard]] auto identity_of(std::filesystem::path const& engine_database) -> std::string;
 
+/// The version last written by `record_use`, read without migrating; nothing when there is none.
+/// @param path The store's file.
+/// @return The version.
+export [[nodiscard]] auto last_use(std::filesystem::path const& path) -> std::optional<std::string>;
+
+/// Writes down that @p version is about to use the engine database, when the last one written is another. The store is
+/// created and migrated as a writer does, and only then.
+/// @param path The store's file.
+/// @param identity The engine database, as `identity_of` gives it.
+/// @param version The Centurion.
+/// @return Nothing, or why it could not be written.
+export [[nodiscard]] auto record_use(std::filesystem::path const& path, std::string_view identity, std::string_view version)
+    -> std::expected<void, error>;
+
 /// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600). With
 /// `migration_mode::apply` it migrates the store and then records @p identity when the store has none. With
 /// `migration_mode::require` it changes no schema: an absent store or one with a pending migration is

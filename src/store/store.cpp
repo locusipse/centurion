@@ -805,6 +805,48 @@ auto open_writer(std::filesystem::path const& path, std::string_view identity, m
   return opened;
 }
 
+/// The version that used the database last.
+constexpr auto last_version = "select version from version_uses order by id desc limit 1";
+
+auto last_use(std::filesystem::path const& path) -> std::optional<std::string> {
+  auto failure = std::error_code{};
+  if (!std::filesystem::exists(path, failure)) {
+    return std::nullopt;
+  }
+  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false});
+  if (!opened) {
+    return std::nullopt;
+  }
+  auto* statement = static_cast<sqlite3_stmt*>(nullptr);
+  auto  out       = std::optional<std::string>{};
+  // A store without the table has none.
+  if (sqlite3_prepare_v2(opened->native_handle(), last_version, -1, &statement, nullptr) == SQLITE_OK &&
+      sqlite3_step(statement) == SQLITE_ROW) {
+    if (auto const* text = sqlite3_column_text(statement, 0)) {
+      out = reinterpret_cast<char const*>(text);
+    }
+  }
+  sqlite3_finalize(statement);
+  return out;
+}
+
+auto record_use(std::filesystem::path const& path, std::string_view identity, std::string_view version)
+    -> std::expected<void, error> {
+  // Read first, so that a command that changes nothing takes no write lock.
+  if (last_use(path) == version) {
+    return {};
+  }
+  auto writer = open_writer(path, identity);
+  if (!writer) {
+    return std::unexpected(std::move(writer.error()));
+  }
+  auto const insert = std::format("insert into version_uses (version) select ?1 where ?1 is not ({})", last_version);
+  if (auto done = execute(writer->native_handle(), insert, {version}, "record the version that uses the database"); !done) {
+    return std::unexpected(storage(done.error()));
+  }
+  return {};
+}
+
 auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {
   auto       failure = std::error_code{};
   auto const exists  = std::filesystem::exists(path, failure);
