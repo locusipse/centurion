@@ -31,6 +31,11 @@ export inline constexpr std::string_view gate_kind     = "gate";     ///< A stop
 export inline constexpr std::string_view child_kind    = "child";    ///< One or more child runs under one key.
 export inline constexpr std::string_view activity_kind = "activity"; ///< Any other activity.
 
+/// A bundle's own Lua activities, as its manifest lists them under `activities`.
+/// @param manifest The text of `bundle.json`; one that does not read lists none.
+/// @return Each entry's name and module.
+export [[nodiscard]] auto own_steps(std::string_view manifest) -> std::vector<std::pair<std::string, std::string>>;
+
 /// What the host serves, which a rehearsal stands in for.
 export struct served {
   std::vector<engine::store::activity_contract_identity> activities_; ///< Its activities.

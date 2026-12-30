@@ -204,6 +204,24 @@ return { doubled = seen })lua"});
   CHECK(ran.out_.contains("case scripted: completed"));
 }
 
+TEST_CASE("workflow convert keeps the activities of an earlier manifest", "[centurion][bundle_step][convert]") {
+  auto const space = bench{};
+  auto const at    = write_bundle(space.root() / "flows");
+  write(at / "bundle.json",
+        R"({"schema_version":1,"name":"ranked","version":1,"entry":"main.lua","lua_version":"5.5",)"
+        R"("engine_version":"lua-5.5-v15","input_contract":{"schema_version":1,"additional_properties":false,)"
+        R"("required":{"n":"number"}},"authorized_principals":["local"],)"
+        R"("activities":[{"name":"rank","module":"steps.rank","surface":"lua-5.5-activity-v2"}]})");
+  auto const ran = space.cli({"workflow", "convert", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  auto in   = std::ifstream{at / "bundle.json", std::ios::binary};
+  auto text = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  INFO(text);
+  CHECK(text.contains(R"("module": "steps.rank")"));
+  CHECK(text.contains(R"("kind": "activity")"));
+}
+
 TEST_CASE("one byte changed in a step's file asks for approval again", "[centurion][bundle_step][grant_list]") {
   auto const space  = bench{};
   auto const needs  = std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/ls"],)"

@@ -472,9 +472,11 @@ struct asked_gate {
 struct stage {
   scripted_case const*                                       case_{};
   std::map<std::string, std::size_t, std::less<>>            used_;
-  std::map<std::pair<std::string, std::string>, asked_gate>  gates_;   // by run and key
-  std::map<std::pair<std::string, std::string>, std::string> rows_;    // the stored answer of a question
-  std::map<std::string, std::string, std::less<>>            records_; // a gate's name, by run and key
+  std::map<std::pair<std::string, std::string>, asked_gate>  gates_;          // by run and key
+  std::map<std::pair<std::string, std::string>, std::string> rows_;           // the stored answer of a question
+  std::map<std::string, std::string, std::less<>>            records_;        // a gate's name, by run and key
+  std::set<std::string, std::less<>>                         scripted_steps_; // bundles' own steps that call a capability
+  std::mutex                                                 mutex_; // bundles' own steps are asked about on other threads
 
   auto next(std::string_view family, std::string const& pattern, std::size_t count) -> std::size_t {
     auto& used = used_[std::format("{}\n{}", family, pattern)];
@@ -491,7 +493,20 @@ public:
 
   auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
       -> engine::async::task<engine::activity::execution_result> override {
+    auto const lock = std::scoped_lock{_stage->mutex_};
     co_return answer_of(context.claim_.activity_);
+  }
+
+  // What answers a bundle's own step @p name in the place of its code: the script's answer for the call, or, for a step
+  // that calls a capability, which a rehearsal does not have, the default. Nothing lets the code run.
+  auto step(st::activity const& activity, std::string_view name) -> std::optional<engine::activity::execution_result> {
+    auto const lock = std::scoped_lock{_stage->mutex_};
+    auto const scripted =
+        _stage->case_ != nullptr && find_for(_stage->case_->answers_, activity.command_key_) != _stage->case_->answers_.end();
+    if (!scripted && !_stage->scripted_steps_.contains(name)) {
+      return std::nullopt;
+    }
+    return answer_of(activity);
   }
 
 private:
@@ -646,6 +661,61 @@ auto bundle_directories(fs::path const& directory) -> std::vector<fs::path> {
   return found;
 }
 
+} // namespace
+
+auto own_steps(std::string_view manifest) -> std::vector<std::pair<std::string, std::string>> {
+  auto       found    = std::vector<std::pair<std::string, std::string>>{};
+  auto const document = json::document::parse(manifest);
+  if (!document) {
+    return found;
+  }
+  if (auto const list = document->root().at_key("activities").and_then([](json::value v) { return v.get_array(); })) {
+    for (auto const each : *list) {
+      found.emplace_back(text_at(each, "name").value_or(""), text_at(each, "module").value_or(""));
+    }
+  }
+  return found;
+}
+
+namespace {
+
+// The names of the steps of @p bundle's own whose module, or a module it names, mentions `capability`.
+auto steps_that_call(candidate const& bundle) -> std::vector<std::string> {
+  auto const declared = own_steps(bundle.manifest_);
+  auto const document = json::document::parse(bundle.manifest_);
+  if (declared.empty() || !document) {
+    return {};
+  }
+  auto const modules =
+      rt::read_lua_modules(bundle.directory_, bundle.directory_ / text_at(document->root(), "entry").value_or(""));
+  if (!modules) {
+    return {};
+  }
+  auto found = std::vector<std::string>{};
+  for (auto const& [name, module] : declared) {
+    auto seen = std::set<std::string_view>{};
+    auto next = std::vector<std::string_view>{module};
+    while (!next.empty()) {
+      auto const wanted = next.back();
+      next.pop_back();
+      auto const at = std::ranges::find(*modules, wanted, &st::definition_module::name_);
+      if (at == modules->end() || !seen.insert(wanted).second) {
+        continue;
+      }
+      if (at->source_.contains("capability")) {
+        found.push_back(name);
+        break;
+      }
+      for (auto const& other : *modules) {
+        if (at->source_.contains(std::format("\"{}\"", other.name_)) || at->source_.contains(std::format("'{}'", other.name_))) {
+          next.push_back(other.name_);
+        }
+      }
+    }
+  }
+  return found;
+}
+
 // The manifest a bundle is rehearsed under: the current form whatever form it is written in, naming every bundle there is
 // as a child, so that the engine refuses none and the listed ones can be compared with those taken.
 auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> children, std::span<std::string const> holds)
@@ -686,6 +756,9 @@ auto rehearsal_manifest(candidate const& bundle, std::span<std::string const> ch
   out.end_array();
   copy("pools", "pools", "{}");
   copy("options", "options", "{}");
+  if (auto const own = root.at_key("activities")) {
+    out.key("activities").value(*own);
+  }
   out.key("authorized_principals").begin_array().value(principal).end_array();
   out.key("purpose").value("rehearsal").key("requires").begin_array().end_array();
   out.key("steps").begin_array().end_array().key("gates").begin_array().end_array();
@@ -1249,14 +1322,28 @@ auto rehearse(std::filesystem::path const& folder, std::optional<std::string> co
       done.held_.push_back(held);
     }
   }
+  for (auto& name : steps_that_call(*target)) {
+    shared->scripted_steps_.insert(std::move(name));
+  }
+  for (auto const& each : others) {
+    for (auto& name : steps_that_call(each)) {
+      shared->scripted_steps_.insert(std::move(name));
+    }
+  }
   // A database for each case: what an earlier one left open is not answered or counted by the next.
   for (auto index = std::size_t{0}; index < cases.size(); ++index) {
     auto const database = scratch / std::format("case-{}.db", index);
-    auto       opened   = rt::runtime::open(rt::runtime_options{.database_    = {.path_ = database.string()},
-                                                                .extensions_  = *registry,
-                                                                .worker_id_   = std::string{principal},
-                                                                .lua_modules_ = host.modules_,
-                                                                .pools_       = pools});
+    auto       options  = rt::runtime_options{.database_    = {.path_ = database.string()},
+                                              .extensions_  = *registry,
+                                              .worker_id_   = std::string{principal},
+                                              .lua_modules_ = host.modules_,
+                                              .pools_       = pools};
+    // A bundle's own step runs for real, so its rule is tried, unless the script or its capability calls say otherwise.
+    options.runs_bundle_activities_   = true;
+    options.bundle_activity_stand_in_ = [shared](rt::bundle_activity_attempt const& asked) {
+      return stand_in{shared}.step(asked.context_.claim_.activity_, asked.name_);
+    };
+    auto opened = rt::runtime::open(std::move(options));
     if (!opened) {
       return std::unexpected(std::string{opened.error().message()});
     }
