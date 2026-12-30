@@ -752,6 +752,15 @@ auto select(std::filesystem::path const& database) -> std::expected<selection, f
                    .named_store_ = fs::absolute(*store).lexically_normal()};
 }
 
+auto snapshot(std::filesystem::path const& database, std::filesystem::path const& to) -> std::expected<void, failure> {
+  auto open = open_database(database.string(), SQLITE_OPEN_READONLY);
+  if (!open) {
+    return fail(code::failed, std::format("cannot open {}: {}", database.string(), open.error()));
+  }
+  sqlite3_busy_timeout(open->get(), static_cast<int>(std::chrono::milliseconds{busy_wait}.count()));
+  return backup(open->get(), database, to);
+}
+
 auto copy(selection const& files, std::filesystem::path const& to, std::string_view of, std::string_view written_by,
           caller_locks const& locks, probes const& probe) -> std::expected<manifest, failure> {
   auto const held = take_locks(files, locks);

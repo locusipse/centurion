@@ -548,3 +548,20 @@ TEST_CASE("a child named without a version that the manifest does not list canno
   }
   CHECK(says(judged(five, "workflow.child('k', 'mine', '{}')", R"("children":["mine@2"])")) == "fine");
 }
+
+TEST_CASE("a kept copy of the library may call what this program's library does not", "[tool_changes]") {
+  auto const library = [](std::string_view child) {
+    return std::format("wf.CHILD_BUNDLE = \"{}\"\nfunction wf.parallel(t)\n  return workflow.children('k', "
+                       "{{ workflow = wf.CHILD_BUNDLE, items = t }})\nend\n",
+                       child);
+  };
+  auto const old  = library("centurion-agent-call@2");
+  auto const now  = library("centurion-agent-call@5");
+  auto const list = removed("centurion-agent-call@2", "bundle");
+  auto found      = changes::reading{.uses_ = {{.tool_ = "wf.parallel", .where_ = "main.lua:1"}}, .doubts_ = {}, .children_ = {}};
+  auto same       = found;
+  changes::kept_library(found, old, now);
+  changes::kept_library(same, now, now);
+  CHECK(says(changes::judge(found, list, "9.0.0")) == "cannot_tell");
+  CHECK(says(changes::judge(same, list, "9.0.0")) == "fine");
+}

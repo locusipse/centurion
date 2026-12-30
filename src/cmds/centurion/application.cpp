@@ -327,6 +327,7 @@ auto tool_entries(cmd::session& host) {
                                               [](auto const& call) {
                                                 return workflow_check_arguments{.folders_    = all(cmd::field<"folder">(call)),
                                                                                 .configured_ = cmd::field<"--configured">(call),
+                                                                                .installed_  = cmd::field<"--installed">(call),
                                                                                 .changes_ = some(cmd::given<"--changes">(call),
                                                                                                  cmd::field<"--changes">(call))};
                                               })),

@@ -3,13 +3,14 @@
 Centurion's tools grow, split and go: activities, capabilities, functions of the
 `centurion.workflow` library, the library's child bundles, Lua surfaces and the
 manifest form. Each release carries a list of those changes, and a check reads
-your workflows against it. Neither calls a model, runs a workflow or opens a
-database.
+your workflows against it. Neither calls a model or runs a workflow, and only
+`check --installed` looks at a database, without changing it.
 
 ```sh
 centurion workflow changes                  # the list this program was built with; --json
 centurion workflow check ./bundles/flow     # a bundle, or a folder of bundles; several may be given
 centurion workflow check --configured       # the folders config.toml lists
+centurion workflow check --installed        # the bundles the database holds; with or without folders
 centurion --json workflow check ./bundles   # centurion.workflow-check.v1
 centurion workflow check ./bundles --changes changes.json   # another list, such as a later release's
 ```
@@ -27,14 +28,62 @@ centurion workflow check ./bundles --changes changes.json   # another list, such
 **Exit status 0 does not mean that every workflow is fine.** It exits 0 when
 nothing is known to stop working in this program: also when a change is
 announced, and when it says `cannot tell`. It exits 1 when a workflow no longer
-works or a bundle cannot be read, and 2 for a wrong command line. A program that
-updates Centurion or a workflow reads the JSON, `workflows[].verdict` and
-`unread`, and treats `cannot_tell` as not checked.
+works, a bundle cannot be read or the database asked for could not be checked,
+and 2 for a wrong command line. A program that updates Centurion or a workflow
+reads the JSON, not the exit status alone.
 
 A workflow that starts a child workflow of yours is checked by itself: name the
 child's folder too. The parent of a workflow that stops can be `fine`.
 
+## Installed bundles
+
+`--installed` reads the database that any other command would use: `--database`,
+else the one configured. It takes the bundles that admit a run, and a retired one
+while a run of it has not ended, each with the Lua and the manifest it was
+installed with.
+
+The database is not written and not migrated. SQLite's backup reads it, through a
+connection that may only read, into a folder of the command's own that is removed
+again; only that copy is opened and brought to this program's schema. So it works
+beside a daemon, and with the database of an earlier release.
+
+Each installed bundle carries the copy of `centurion.workflow` it was installed
+with. Where a function it uses calls another tool in that copy than in this
+program's library, the answer is `cannot tell` for that tool.
+
+## Ask before an update
+
+Run the **new** program over what the old one has installed:
+
+```sh
+new/centurion --json workflow check --installed --configured
+```
+
+A release before 0.5.0 has no such command, and the new program needs no daemon
+and no migration for it. Read the answer in this order.
+
+| In the JSON | Meaning |
+|---|---|
+| No JSON, exit status not 0 | Could not check at all: nothing is known |
+| `installed.state` is `not_checked` | The database could not be read, and `installed.why` says why; a newer program may have used it. Could not check |
+| `installed.state` is `no_database` | Nothing is installed |
+| `installed.state` is `read` | `installed.workflows` is complete. `installed.older` is true for a database of an earlier release |
+| A `verdict` of `must_change` with a finding whose `stops` is true | It stops working with this program |
+| `must_change` with no `stops` | It works now and must change before `before` |
+| `cannot_tell` | Not checked. It does not mean fine |
+| `cannot_be_read` | `why` says why |
+| `could_use`, `fine` | Nothing to do |
+| `waiting_runs` of a bundle | Runs of it that have not ended, each with its `run` and `status` |
+| `unread[]` | Folders that could not be read |
+
+Each of `installed.workflows` has `name`, `version`, `admission` (`installed`,
+`published` or `retired`), `digest`, `children`, `verdict`, `findings` and
+`waiting_runs`. `installed_read` is true when the state is `read` or
+`no_database`. The findings have the same fields as those of folders.
+
 ## What is read
+
+Of a folder, this; of an installed bundle, the same from what was stored.
 
 The manifest, the entry it names (whatever its name), and the modules that the
 entry requires, one through another, also those named `*_eval.lua` or kept
@@ -100,9 +149,9 @@ helper and is `cannot tell`. `wf.agent` calls `centurion.agent@3` only with
 
 ## What the check cannot see
 
-- **Installed bundles.** It reads folders. A workflow installed with
-  `bundle install` from a folder you do not give it is not read, and an installed
-  workflow keeps the copy of the library it was installed with.
+- **Installed bundles without `--installed`.** A workflow installed with
+  `bundle install` from a folder you do not give it is not read.
+- **Other databases.** `--installed` reads one; `--database` names another.
 - **Changed behaviour.** A capability that behaves differently under the same
   name and schemas, or a grant's limit that is now read differently, is in the
   list only when someone wrote it there.

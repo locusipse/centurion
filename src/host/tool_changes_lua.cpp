@@ -1357,4 +1357,37 @@ auto library_reaches(std::string_view source_text) -> std::map<std::string, std:
   return out;
 }
 
+void kept_library(reading& read, std::string_view kept, std::string_view current) {
+  if (kept == current) {
+    return;
+  }
+  auto const before = library_reaches(kept);
+  auto const now    = library_reaches(current);
+  for (auto const& each : read.uses_) {
+    if (!each.tool_.starts_with("wf.")) {
+      continue;
+    }
+    auto const name  = each.tool_.substr(3);
+    auto const found = before.find(name);
+    if (found == before.end()) {
+      continue;
+    }
+    auto const ours  = now.find(name);
+    auto       other = std::vector<std::string>{};
+    for (auto const& tool : found->second) {
+      if (ours == now.end() || !ours->second.contains(tool)) {
+        other.push_back(tool);
+      }
+    }
+    if (!other.empty()) {
+      read.doubts_.push_back(
+          {.why_ =
+               std::format("it runs with the copy of the library it was installed with, where {} calls another tool", each.tool_),
+           .where_ = each.where_,
+           .kinds_ = {},
+           .tools_ = std::move(other)});
+    }
+  }
+}
+
 } // namespace centurion::host::tool_changes

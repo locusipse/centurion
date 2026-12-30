@@ -9,8 +9,9 @@ What changed in each tagged release of this repository, newest first.
   See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
 - `centurion workflow changes` lists what changed in the tools a workflow can use, and `centurion workflow check
   <folder>... | --configured` reads workflows against that list and says of each: fine, must change before a version,
-  could use something new, or cannot tell. It reads text, runs nothing and opens no database; installed bundles are not
-  read. Exit status 0 does not mean fine: a workflow it cannot tell about leaves it 0. A tool that goes after 0.5.0 is announced one release before. See
+  could use something new, or cannot tell. It reads text and runs nothing. With `--installed` it also reads the bundles
+  the database holds, those of an earlier release too, names the runs that wait on them, and neither writes nor migrates
+  the database. Exit status 0 does not mean fine: a workflow it cannot tell about leaves it 0. A tool that goes after 0.5.0 is announced one release before. See
   [docs/guides/tool-changes.md](docs/guides/tool-changes.md).
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
