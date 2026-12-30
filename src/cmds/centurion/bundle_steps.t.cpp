@@ -97,6 +97,15 @@ public:
     REQUIRE(done.code_ == 0);
   }
 
+  // As a build that judged no blank put it there.
+  auto install_unchecked(fs::path const& bundle) -> void {
+    auto host = engine::runtime::runtime::open(_options);
+    REQUIRE(host.has_value());
+    auto const done = engine::runtime::install_bundles(
+        host->bundles(), bundle, [&host] { return host->new_identifier(); }, engine::runtime::utc_now(), host->lua_modules());
+    REQUIRE(done.has_value());
+  }
+
   [[nodiscard]] auto start(std::string const& name, std::string const& input) const -> outcome {
     return cli({"--json", "run", "start", name, "--input", input, "--wait", "--timeout", "60", "--local"});
   }
@@ -217,7 +226,7 @@ TEST_CASE("workflow rehearse answers a step that calls a capability from the scr
                                   {.main_ = R"lua(local ranked = json.decode(workflow.activity("rank", "rank", workflow.input()))
 assert(ranked.doubled == 42, "the script's answer was not given")
 return workflow.complete(json.encode(ranked)))lua",
-                                   .step_ = R"lua(local seen = capability.call("look", "workspace.read", { path = "a" })
+                                   .step_ = R"lua(local seen = capability.call("workspace.read", { path = "a" })
 return { doubled = seen })lua"});
   write(at / "rehearsal.json",
         R"({"schema_version":1,"cases":[{"name":"scripted","input":{"n":5},"answers":{"rank":{"result":{"doubled":42}}}}]})");
@@ -236,7 +245,7 @@ assert(ranked == "{}", ranked)
 return workflow.complete(ranked))lua",
                                             .step_ = R"lua(return require("steps.look")())lua"});
   write(at / "steps" / "look.lua",
-        R"lua(return function() return { seen = capability.call("look", "workspace.read", { path = "a" }) } end)lua");
+        R"lua(return function() return { seen = capability.call("workspace.read", { path = "a" }) } end)lua");
   write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"unscripted","input":{"n":5}}]})");
   auto const ran = space.cli({"workflow", "rehearse", at.string()});
   INFO(ran.out_ << ran.err_);
@@ -250,7 +259,7 @@ TEST_CASE("workflow rehearse knows a step by its bundle, not by its name", "[cen
   write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"five","input":{"n":5}}]})");
   // A bundle beside it, which `mine` never starts, has a step of the same name that calls a capability.
   write_bundle(space.root() / "flows",
-               {.name_ = "unrelated", .step_ = R"lua(return { now = capability.call("now", "clock", {}) })lua"});
+               {.name_ = "unrelated", .step_ = R"lua(return { now = capability.call("clock", {}) })lua"});
   auto const ran = space.cli({"workflow", "rehearse", at.string()});
   INFO(ran.out_ << ran.err_);
   CHECK(ran.code_ != 0);
@@ -263,15 +272,20 @@ TEST_CASE("a step that asks for a model or publishes fails its rehearsal, and sc
   for (auto const* name : {"turn.call", "agent.run", "git.publish"}) {
     INFO(name);
     auto const at = write_bundle(space.root() / name,
-                                 {.step_ = std::format(R"lua(return {{ got = capability.call("ask", "{}", {{}}) }})lua", name)});
-    // A scripted answer would hide what a real run does.
-    write(at / "rehearsal.json",
-          R"({"schema_version":1,"cases":[{"name":"asks","input":{"n":5},"answers":{"rank":{"result":{"got":1}}}}]})");
+                                 {.step_ = std::format(R"lua(return {{ got = capability.call("{}", {{}}) }})lua", name)});
+    write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"asks","input":{"n":5}}]})");
     auto const ran = space.cli({"workflow", "rehearse", at.string()});
     INFO(ran.out_ << ran.err_);
     CHECK(ran.code_ != 0);
     CHECK(ran.err_.contains("not_in_bundle_step"));
     CHECK(ran.err_.contains(std::format("{} can't be called from a bundle's own step today", name)));
+    // An answer of the script stands in for the step, and the rehearsal says what a run would meet.
+    write(at / "rehearsal.json",
+          R"({"schema_version":1,"cases":[{"name":"asks","input":{"n":5},"answers":{"rank":{"result":{"got":1}}}}]})");
+    auto const answered = space.cli({"workflow", "rehearse", at.string()});
+    INFO(answered.out_ << answered.err_);
+    CHECK(answered.code_ == 0);
+    CHECK(answered.err_.contains(std::format("warning: step rank names {}", name)));
     auto const checked = space.cli({"script", "check", (at / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
     INFO(checked.out_ << checked.err_);
     CHECK(checked.code_ == 0);
@@ -281,6 +295,34 @@ TEST_CASE("a step that asks for a model or publishes fails its rehearsal, and sc
   auto const quiet   = write_bundle(space.root() / "quiet", {.step_ = "-- not \"turn.call\"\nreturn { doubled = input.n * 2 }"});
   auto const checked = space.cli({"script", "check", (quiet / "steps" / "rank.lua").string(), "--engine-version", "lua-5.5-v15"});
   CHECK_FALSE(checked.err_.contains("warning"));
+}
+
+TEST_CASE("workflow rehearse fails a step only for a call it can see", "[centurion][bundle_step][rehearsal]") {
+  auto const space = bench{};
+  auto const steps = std::vector<std::pair<std::string_view, std::string_view>>{
+      {"data", R"lua(local now = capability.call("clock", {}) return { kind = "agent.run", now = now })lua"},
+      {"compare", R"lua(capability.call("clock", {}) return { same = input.n == "turn.call" })lua"},
+      {"string", "-- no capability is called\nreturn { kind = \"git.publish\" }"},
+      {"block", "--[[\n  capability.call(\"agent.run\", {})\n]]\ncapability.call(\"clock\", {})\nreturn {}"},
+      {"quoted", R"lua(capability.call("clock", {}) return { text = 'capability.call("turn.call", {})' })lua"},
+      {"module", R"lua(return require("steps.other").used())lua"},
+  };
+  for (auto const& [name, source] : steps) {
+    INFO(name);
+    auto const at = write_bundle(space.root() / name, {.step_ = std::string{source}});
+    write(at / "steps" / "other.lua", R"lua(local other = {}
+function other.used() return { now = capability.call("clock", {}) } end
+function other.unused() return capability.call("agent.run", {}) end
+return other)lua");
+    write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"runs","input":{"n":5}}]})");
+    auto const ran = space.cli({"workflow", "rehearse", at.string()});
+    INFO(ran.out_ << ran.err_);
+    CHECK(ran.code_ == 0);
+  }
+  // A name in long brackets is a call like any other.
+  auto const long_name = write_bundle(space.root() / "long", {.step_ = "return capability.call([[turn.call]], {})"});
+  write(long_name / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"runs","input":{"n":5}}]})");
+  CHECK(space.cli({"workflow", "rehearse", long_name.string()}).code_ != 0);
 }
 
 TEST_CASE("workflow convert keeps the activities of an earlier manifest", "[centurion][bundle_step][convert]") {
@@ -487,6 +529,30 @@ TEST_CASE("a start's input fills no part of a grant that its approval does not s
   refused(install(exec(R"(["/bin/ls"])", R"("env":{"pass":["LANG",{"from_input":"given"}]},)"), "string"),
           "needs[0].limits.env.pass[1]", not_shown);
   refused(install(agent(R"("tools":["Read",{"from_input":"given"}])"), "string"), "needs[0].limits.tools[1]", not_shown);
+  auto const needs = [&](std::string_view capability, std::string_view limits) {
+    return std::format(R"([{{"capability":"{}","limits":{{{}}}}}])", capability, limits);
+  };
+  auto const one_string = [&](std::string const& grant, std::string_view where) {
+    refused(install(grant, "string"), where, not_shown);
+  };
+  one_string(exec(R"(["/bin/ls"])", R"("env":{"allow":[{"from_input":"given"}]},)"), "needs[0].limits.env.allow[0]");
+  one_string(exec(R"(["/bin/ls"])", R"("env":{"secret":[{"from_input":"given"}]},)"), "needs[0].limits.env.secret[0]");
+  one_string(agent(R"("commands":{"claude":{"prefixes":[["git",{"from_input":"given"}]]}})"),
+             "needs[0].limits.commands.claude.prefixes[0][1]");
+  one_string(agent(R"("models":{"claude":[{"from_input":"given"}]})"), "needs[0].limits.models.claude[0]");
+  one_string(agent(R"("efforts":{"claude":[{"from_input":"given"}]})"), "needs[0].limits.efforts.claude[0]");
+  one_string(needs("git.publish", R"("base":{"from_input":"given"})"), "needs[0].limits.base");
+  one_string(needs("git.publish", R"("branch_prefix":{"from_input":"given"})"), "needs[0].limits.branch_prefix");
+  one_string(needs("turn.call", R"("models":{"claude":[{"from_input":"given"}]})"), "needs[0].limits.models.claude[0]");
+  one_string(needs("store.put", R"("records":[{"from_input":"given"}])"), "needs[0].limits.records[0]");
+  one_string(needs("clock", R"("later":{"from_input":"given"})"), "needs[0].limits.later");
+  // The program an agent's command begins with is shown, and a folder.
+  auto const first = install(agent(R"("commands":{"claude":{"prefixes":[[{"from_input":"given"},"status"]]}})"), "string");
+  INFO(first.err_);
+  CHECK(first.code_ == 0);
+  auto const folder = install(needs("workspace.read", R"("repository":{"from_input":"given"})"), "string");
+  INFO(folder.err_);
+  CHECK(folder.code_ == 0);
   // A program the start names, as a list or one by one, is shown and asked about.
   auto const listed = install(exec(R"({"from_input":"given"})", ""), "array");
   INFO(listed.err_);
@@ -494,4 +560,23 @@ TEST_CASE("a start's input fills no part of a grant that its approval does not s
   auto const one = install(exec(R"([{"from_input":"given"}])", ""), "string");
   INFO(one.err_);
   CHECK(one.code_ == 0);
+}
+
+// A bundle installed by a build that did not check is refused when it is started.
+TEST_CASE("an installed bundle with a blank that nothing shows is refused at its start", "[centurion][grant_list][blanks]") {
+  auto space = bench{};
+  auto const needs = std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/ls"],)"
+                                 R"("env":{{"pass":[{{"from_input":"given"}}]}},)"
+                                 R"("max_deadline_ms":60000,"max_output_bytes":65536}}}}])",
+                                 (space.root() / "work").string());
+  auto const spec  = bundle_spec{.name_  = "stored",
+                                 .needs_ = needs,
+                                 .input_ = R"({"given":"string"})",
+                                 .steps_ = "[]",
+                                 .main_  = R"lua(return workflow.complete(json.encode({ done = true })))lua"};
+  space.install_unchecked(write_bundle(space.root() / "flows", spec));
+  auto const started = space.start("stored", R"({"given":"LANG"})");
+  INFO(started.out_ << started.err_);
+  CHECK(started.code_ != 0);
+  CHECK((started.out_ + started.err_).contains("limits.env.pass[0]"));
 }
