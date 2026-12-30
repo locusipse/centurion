@@ -1,0 +1,196 @@
+// A bundle's own Lua step through `centurion`: it runs wherever Centurion runs the bundle, the rehearsal and
+// `script check` treat its file as a step, and what a start asks approval for covers it. With it, a list a start's input
+// gives for the programs of a grant.
+#include <catch2/catch_test_macros.hpp>
+
+#include <stdlib.h>
+#include <unistd.h>
+
+import std;
+import centurion.cmd.centurion.application;
+import centurion.engine.async;
+import centurion.engine.commands;
+import centurion.engine.extension;
+import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.host;
+import centurion.capabilities.agent_run;
+import centurion.process.install;
+
+namespace {
+
+namespace app    = centurion::cmd::centurion;
+namespace engine = centurion::engine;
+namespace json   = centurion::engine::json;
+namespace fs     = std::filesystem;
+
+struct outcome {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+auto write(fs::path const& path, std::string_view text) -> void {
+  fs::create_directories(path.parent_path());
+  auto file = std::ofstream{path, std::ios::binary | std::ios::trunc};
+  file << text;
+  REQUIRE(file.good());
+}
+
+// A temporary home with a folder of bundles, and `centurion` over a database in it, built as the binary builds it: the
+// process install applied and a start held for what the list of folders and programs does not hold.
+class bench {
+  fs::path                         _root;
+  std::optional<std::string>       _home;
+  engine::async::thread_executor   _executor;
+  engine::runtime::runtime_options _options;
+
+public:
+  explicit bench() {
+    auto pattern = (fs::temp_directory_path() / "centurion-steps-XXXXXX").string();
+    REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+    _root = fs::canonical(pattern);
+    fs::create_directories(_root / "home");
+    fs::create_directories(_root / "work");
+    if (auto const* value = std::getenv("CENTURION_HOME")) {
+      _home = value;
+    }
+    ::setenv("CENTURION_HOME", (_root / "home").c_str(), 1);
+    auto extensions = centurion::host::make_extensions(_executor);
+    REQUIRE(extensions.has_value());
+    _options = centurion::host::runtime_options(_root / "centurion.db", *extensions);
+    auto installed =
+        centurion::process::install(**extensions, _options,
+                                    {.worktree_for_root_run_ = centurion::host::worktree_resolver(
+                                         centurion::capabilities::agent_run::options{.worktrees_root_ = _root / "worktrees"})});
+    REQUIRE(installed.has_value());
+  }
+  bench(bench const&)                    = delete;
+  auto operator=(bench const&) -> bench& = delete;
+  ~bench() {
+    _home ? ::setenv("CENTURION_HOME", _home->c_str(), 1) : ::unsetenv("CENTURION_HOME");
+    auto error = std::error_code{};
+    fs::remove_all(_root, error);
+  }
+
+  [[nodiscard]] auto root() const -> fs::path const& {
+    return _root;
+  }
+
+  [[nodiscard]] auto cli(std::vector<std::string> words) const -> outcome {
+    words.insert(words.begin(), {"centurion", "--database", (_root / "centurion.db").string()});
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto application = app::make_application(_options, engine::commands::daemon_mode::join);
+    REQUIRE(application.has_value());
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  auto install(fs::path const& bundle) const -> void {
+    auto const done = cli({"bundle", "install", bundle.string()});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+  }
+
+  [[nodiscard]] auto start(std::string const& name, std::string const& input) const -> outcome {
+    return cli({"--json", "run", "start", name, "--input", input, "--wait", "--timeout", "60", "--local"});
+  }
+
+  // What the held start of @p run asks, with nobody there to answer.
+  [[nodiscard]] auto question(std::string const& run) const -> std::string {
+    auto asked = std::string{};
+    app::set_approval_prompt([&asked](std::ostream&, std::string_view text) -> std::optional<std::string> {
+      asked = text;
+      return std::nullopt;
+    });
+    static_cast<void>(cli({"gate", "approve", run, "--local"}));
+    app::set_approval_prompt({});
+    return asked;
+  }
+
+  auto approve(std::string const& run) const -> void {
+    app::set_approval_prompt([](std::ostream&, std::string_view) -> std::optional<std::string> { return "yes"; });
+    auto const done = cli({"gate", "approve", run, "--local"});
+    app::set_approval_prompt({});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+  }
+};
+
+auto text_at(std::string const& text, std::string_view pointer) -> std::string {
+  auto const document = json::document::parse(text);
+  INFO(text);
+  REQUIRE(document.has_value());
+  auto const found = document->root().at_pointer(pointer).and_then([](json::value v) { return v.get<std::string_view>(); });
+  return std::string{found.value_or("")};
+}
+
+constexpr auto rank_main = std::string_view{R"lua(local ranked = workflow.activity("rank", "rank", workflow.input())
+return workflow.complete(ranked)
+)lua"};
+constexpr auto rank_step = std::string_view{R"lua(return { doubled = input.n * 2 })lua"};
+
+struct bundle_spec {
+  std::string name_{"ranked"};
+  int         version_{1};
+  std::string needs_{"[]"};
+  std::string input_{R"({"n":"number"})"};
+  std::string steps_{R"([{"id":"rank","kind":"activity"}])"};
+  std::string main_{rank_main};
+  std::string step_{rank_step};
+};
+
+auto manifest_of(bundle_spec const& spec) -> std::string {
+  return std::format(
+      R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},)"
+      R"("options":{{}},"steps":{},"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},)"
+      R"("name":"{}","version":{},"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v15",)"
+      R"("input_contract":{{"schema_version":1,"additional_properties":false,"required":{}}},)"
+      R"("authorized_principals":["local"],"needs":{},)"
+      R"("activities":[{{"name":"rank","module":"steps.rank","surface":"lua-5.5-activity-v2"}}]}})",
+      spec.steps_, spec.name_, spec.version_, spec.input_, spec.needs_);
+}
+
+auto write_bundle(fs::path const& folder, bundle_spec const& spec = {}) -> fs::path {
+  auto const at = folder / spec.name_;
+  write(at / "bundle.json", manifest_of(spec));
+  write(at / "main.lua", spec.main_);
+  write(at / "steps" / "rank.lua", spec.step_);
+  return at;
+}
+
+} // namespace
+
+TEST_CASE("workflow rehearse runs a step that calls no capability", "[centurion][bundle_step][rehearsal]") {
+  auto const space = bench{};
+  auto const at = write_bundle(space.root() / "flows",
+                               {.main_ = R"lua(local ranked = json.decode(workflow.activity("rank", "rank", workflow.input()))
+assert(ranked.doubled == 10, "the step's rule did not run")
+return workflow.complete(json.encode(ranked)))lua"});
+  write(at / "rehearsal.json", R"({"schema_version":1,"cases":[{"name":"five","input":{"n":5}}]})");
+  auto const ran = space.cli({"workflow", "rehearse", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.contains("case five: completed"));
+}
+
+TEST_CASE("workflow rehearse answers a step that calls a capability from the script", "[centurion][bundle_step][rehearsal]") {
+  auto const space = bench{};
+  auto const at    = write_bundle(space.root() / "flows",
+                                  {.main_ = R"lua(local ranked = json.decode(workflow.activity("rank", "rank", workflow.input()))
+assert(ranked.doubled == 42, "the script's answer was not given")
+return workflow.complete(json.encode(ranked)))lua",
+                                   .step_ = R"lua(local seen = capability.call("look", "workspace.read", { path = "a" })
+return { doubled = seen })lua"});
+  write(at / "rehearsal.json",
+        R"({"schema_version":1,"cases":[{"name":"scripted","input":{"n":5},"answers":{"rank":{"result":{"doubled":42}}}}]})");
+  auto const ran = space.cli({"workflow", "rehearse", at.string()});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ == 0);
+  CHECK(ran.out_.contains("case scripted: completed"));
+}
