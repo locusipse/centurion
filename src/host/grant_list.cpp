@@ -696,7 +696,7 @@ auto stored_blank(fs::path const& engine_database, std::string_view name, std::u
   for (auto const& grant : (**bundle).identity_.grants_) {
     if (auto const refused =
             workflow_folders::unshown_blank(grant.capability_, grant.limits_json_, (**bundle).identity_.input_contract_json_)) {
-      return refusal(*refused);
+      return refusal(std::format("{} {}", grant.capability_, *refused));
     }
     grants.emplace_back(grant.capability_, grant.limits_json_);
   }

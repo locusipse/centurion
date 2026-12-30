@@ -401,6 +401,12 @@ auto blank_at(engine::json::value element, engine::json::value required, std::st
           required.at_key(field).and_then([](engine::json::value v) { return v.get<std::string_view>(); }).value_or("") ==
           "array";
       auto const here = std::pair{capability, std::string_view{at.shape_}};
+      // A list among the programs: the author wants some fixed and some given, which one list from the caller is.
+      if (list && here == std::pair{listed_place.first, std::string_view{"programs[]"}}) {
+        return std::format("{}: the list {} can't be an item of an array. Take the whole programs from the start's input, "
+                           R"({{"from_input":"{}"}}, and let the caller put the fixed programs in that list)",
+                           at.written_, field, field);
+      }
       if (list && here != listed_place) {
         return std::format("{}: from_input takes the list {}, which is not taken here: Centurion takes a list from the "
                            "start's input only as the programs of process.exec, which the approval question shows one by one",
@@ -533,9 +539,8 @@ auto swapped(std::span<named_place const> places) -> std::optional<std::string> 
 
 auto swapped_blank(std::span<std::pair<std::string_view, std::string_view> const> grants) -> std::optional<std::string> {
   auto places = std::vector<named_place>{};
-  auto index  = std::size_t{0};
   for (auto const& [capability, limits_json] : grants) {
-    auto const path = std::format("needs[{}].limits", index++);
+    auto const path = std::format("{} limits", capability);
     if (auto const limits = engine::json::document::parse(limits_json)) {
       collect_places(limits->root(), capability, {.written_ = path, .shape_ = ""}, places);
     }
