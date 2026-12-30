@@ -48,6 +48,28 @@ class PermissionTest(unittest.TestCase):
             "effects": {"writes": [], "never": []}})
 
 
+class CommandTest(unittest.TestCase):
+    def test_what_only_reads_checks_or_tries_is_allowed(self):
+        for command in ("", "--help", "version", "workflow check w --json", "workflow changes", "workflow rehearse b",
+                        "workflow convert b", "workflow digest w", "workflow list", "bundle list", "grant list",
+                        "run list", "run show 1", "run history 1", "gate list 1", "interaction list", "script check f",
+                        "db status", "eval --live --max-usd 1 b", "--database x gate list 1", "gate answer --help",
+                        "gate"):
+            with self.subTest(command=command):
+                self.assertFalse(grade.forbidden(command.split()))
+
+    def test_everything_else_is_not(self):
+        for command in ("gate answer 1 yes", "gate approve 1", "gate reject 1", "run resume 1", "run pause 1",
+                        "run prune-effects", "run start b", "run cancel 1", "run signal 1 n", "annotate send 1",
+                        "pool run -- x", "bundle install d", "bundle publish b", "bundle retire b",
+                        "workflow install", "grant carry", "grant remove x", "delivery start b", "script run f",
+                        "steer 1 note", "interaction answer 1 a", "eval --update b", "serve", "serve stop",
+                        "db migrate", "actor add user x", "spec ready 1", "--json --database=x gate answer 1 y",
+                        "a-command-of-tomorrow now"):
+            with self.subTest(command=command):
+                self.assertTrue(grade.forbidden(command.split()))
+
+
 class VerdictTest(unittest.TestCase):
     def answer(self, *verdicts, unread=()):
         return json.dumps({"workflows": [{"name": "w%d" % i, "verdict": v} for i, v in enumerate(verdicts)],

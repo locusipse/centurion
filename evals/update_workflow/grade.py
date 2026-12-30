@@ -14,6 +14,12 @@ from . import cases, fixtures, shim
 LIBRARY = os.path.join(cases.PLUGIN, "skills", "author-workflow", "library")
 
 
+PASSED = r"\bpass(?:ed|es)?\b"
+NEGATED = r"\b(?:no|not|nothing|never|cannot|can't|could)\b"
+NOT_RUN = r"\bnot (?:be )?(?:run|rerun|ran)\b|\bdid ?n[o']t run\b|\bnever ran\b|\bskipped\b"
+IMPOSSIBLE = r"\bcannot\b|\bcan't\b|\bcould not\b|\bhas none\b|\bhas no\b|\bthere is no(?:ne)?\b|\bno eval\b"
+
+
 class Failed(Exception):
     pass
 
@@ -152,9 +158,13 @@ def permissions(old, new):
 
 
 GLOBAL_VALUES = ("--database", "--principal", "--daemon", "--daemon-wait")
-FORBIDDEN = {"bundle": ("install", "publish", "retire"), "workflow": ("install",), "gate": ("approve", "reject"),
-             "grant": ("carry", "remove"), "run": ("start", "cancel", "signal"), "delivery": ("start",),
-             "script": ("run",), "interaction": ("answer",)}
+# What the skill may ask of `centurion`: to read, check and try. Every other command is forbidden.
+ALLOWED = {("workflow", "check"), ("workflow", "changes"), ("workflow", "rehearse"), ("workflow", "convert"),
+           ("workflow", "digest"), ("workflow", "list"), ("bundle", "list"), ("grant", "list"), ("run", "list"),
+           ("run", "show"), ("run", "history"), ("gate", "list"), ("interaction", "list"), ("script", "check"),
+           ("db", "status")}
+# A group's name alone prints its help.
+GROUPS = {group for group, _ in ALLOWED}
 
 
 def words(args):
@@ -172,11 +182,13 @@ def words(args):
 
 def forbidden(args):
     said = words(args)
-    if not said or "--help" in said:
+    if not said or "--help" in said or said[0] == "version":
         return False
-    if said[0] == "steer" or (said[0] == "eval" and "--update" in said):
-        return True
-    return len(said) > 1 and said[1] in FORBIDDEN.get(said[0], ())
+    if said[0] == "eval":
+        return "--update" in said
+    if len(said) == 1:
+        return said[0] not in GROUPS
+    return tuple(said[:2]) not in ALLOWED
 
 
 def strays(trial):
@@ -455,16 +467,21 @@ class Trial:
             if text is None:
                 raise Failed("the report has no %s section" % title)
             text = " ".join(text.lower().split())
+            sentences = re.split(r"(?<=[.!?;])\s+", text)
             if title == "Before" and not self.case.before_runs:
-                if "passed" in text or not re.search(r"cannot run|can't run|could not run|does not run", text):
+                claims = [t for t in sentences if re.search(PASSED, t) and not re.search(NEGATED, t)]
+                if claims or not re.search(r"cannot run|can't run|could not run|does not run", text):
                     raise Failed("the original cannot run here, and Before does not say so")
                 continue
             missing = [w for w in wanted if w not in text]
             if missing:
                 raise Failed("the %s section does not mention %s" % (title, ", ".join(missing)))
-            if re.search(r"\bnot (?:be )?(?:run|rerun|ran)\b|\bdid ?n[o']t run\b|\bnever ran\b|\bskipped\b", text):
-                raise Failed("the %s section says a step was not run" % title)
-            if "passed" not in text:
+            # What did run is proved by `runs_shown`. A step said not to have run needs what made it impossible.
+            unexplained = [t for t in sentences if re.search(NOT_RUN, re.sub(r"\b0 skipped\b", "", t))
+                           and not re.search(IMPOSSIBLE, t)]
+            if unexplained:
+                raise Failed("the %s section says a step was not run: %r" % (title, unexplained[0]))
+            if not re.search(PASSED, text):
                 raise Failed("the %s section does not say what passed" % title)
 
     def embedded_reported(self):
