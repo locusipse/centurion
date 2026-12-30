@@ -55,6 +55,7 @@ struct manifest {
   std::string           made_{};        ///< When, in UTC.
   std::string           database_id_{}; ///< When the engine database was begun.
   std::string           store_id_{};    ///< When the store was begun.
+  std::string           store_mark_{};  ///< The store's random mark; empty from a store that had none yet.
   std::vector<record>   files_{};       ///< The database, then the store.
   bool                  set_aside_{};   ///< What stood before a restore, not a backup.
   bool                  half_{};        ///< Set aside from an unfinished restore: its files may be of different times.

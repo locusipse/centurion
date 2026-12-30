@@ -4526,3 +4526,20 @@ TEST_CASE("the gate kinds migration keeps records and gives person approvers the
   REQUIRE(store::migrate(*db).has_value());
   CHECK(scalar(*db, "select count(*) from action_records where source is null") == 1);
 }
+
+TEST_CASE("a store is given one random mark, which a later open keeps", "[store][migrate]") {
+  directory const first;
+  directory const second;
+  auto const      mark = [](directory const& dir) {
+    auto db = store::open_writer(dir.path(), identity);
+    REQUIRE(db.has_value());
+    CHECK(scalar(*db, "select count(*) from store_marks where length(value) = 32") == 1);
+    sqlite::statement statement;
+    REQUIRE(statement.prepare(db->native_handle(), "select value from store_marks").has_value());
+    REQUIRE(sqlite3_step(statement.get()) == SQLITE_ROW);
+    return std::string{reinterpret_cast<char const*>(sqlite3_column_text(statement.get(), 0))};
+  };
+  auto const one = mark(first);
+  CHECK(mark(first) == one);
+  CHECK(mark(second) != one);
+}

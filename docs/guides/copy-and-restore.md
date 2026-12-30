@@ -59,7 +59,8 @@ different times, so it is never put back.
 
 After it, `db backup` removes the older backups that the new one certainly
 replaces, and says of each what became of it. All of these must hold: the new one
-passes its check; both were made of the same database and the same store; the new
+passes its check; both were made of the same database and the same store (by when each was begun and, where the
+older has one, the store's random mark); the new
 one holds every run of the older with at least as many events; and both are of the
 same version, or backups of two newer versions are there. So the newest backup of
 each of the last two versions stays. Anything else is kept, and what a restore

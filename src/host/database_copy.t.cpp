@@ -828,3 +828,14 @@ TEST_CASE("a backup of another database or store, or one that was set aside, is 
   }
   CHECK(fs::exists(second.folder_));
 }
+
+TEST_CASE("two stores begun in the same second are told apart by their random mark", "[database_copy]") {
+  auto const at = working{};
+  // A backup with no run is held by every newer one, so only the files' identity can keep it.
+  static_cast<void>(at.backup());
+  live{at.at_.store_}.run("CREATE TABLE store_marks(id INTEGER, value TEXT); INSERT INTO store_marks VALUES(1, 'one')");
+  // The first was made before the store had a mark, as with a store of an earlier release: the times decide.
+  CHECK(at.pruned(at.backup()) == std::vector{true});
+  live{at.at_.store_}.run("UPDATE store_marks SET value = 'another'");
+  CHECK(at.pruned(at.backup()) == std::vector{false});
+}

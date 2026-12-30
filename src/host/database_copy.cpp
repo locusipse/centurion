@@ -611,6 +611,7 @@ auto write_copy(selection const& files, holds const& held, fs::path const& to, s
                              .made_        = now_text(),
                              .database_id_ = value_of(held[0].get(), engine_begun).value_or(""),
                              .store_id_    = value_of(held[1].get(), store_begun).value_or(""),
+                             .store_mark_  = value_of(held[1].get(), "select value from store_marks").value_or(""),
                              .files_       = {},
                              .set_aside_   = set_aside,
                              .half_        = half};
@@ -742,6 +743,7 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
                              .made_        = *made,
                              .database_id_ = *engine,
                              .store_id_    = *store,
+                             .store_mark_  = text_of(root, "store_mark").value_or(""),
                              .files_       = {},
                              .set_aside_   = *kind == "set-aside",
                              .half_        = half.value_or(false)};
@@ -960,7 +962,9 @@ auto prune(selection const& files, manifest const& newest, caller_locks const& l
       if (newest.database_id_.empty() || each.database_id_ != newest.database_id_) {
         return "it is of another database";
       }
-      if (newest.store_id_.empty() || each.store_id_ != newest.store_id_) {
+      // A backup made before the store had a mark has only its time to go by.
+      if (newest.store_id_.empty() || each.store_id_ != newest.store_id_ ||
+          (!each.store_mark_.empty() && each.store_mark_ != newest.store_mark_)) {
         return "it is of another store";
       }
       if (auto const read = usable(files, each.folder_); !read) {
@@ -1299,7 +1303,12 @@ auto to_json(manifest const& copied) -> std::string {
   out.begin_object().key("format").value(copy_format).key("folder").value(copied.folder_.string());
   out.key("version").value(copied.version_).key("written_by").value(copied.written_by_).key("made").value(copied.made_);
   out.key("kind").value(copied.set_aside_ ? "set-aside" : "backup");
-  out.key("database_id").value(copied.database_id_).key("store_id").value(copied.store_id_);
+  out.key("database_id")
+      .value(copied.database_id_)
+      .key("store_id")
+      .value(copied.store_id_)
+      .key("store_mark")
+      .value(copied.store_mark_);
   if (copied.half_) {
     out.key("half").value(true);
   }
