@@ -8,8 +8,9 @@ What changed in each tagged release of this repository, newest first.
   `agent.run`, `turn.call` or `git.publish`. `workflow rehearse` runs a step that calls no capability and answers the
   others; `script check` of a step's file only parses it. See
   [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md#a-step-of-the-bundles-own).
-- A start's input may give the whole list of programs of a `process.exec` grant, each approved as a written one is. An
-  install refuses a list anywhere else, and a single string from the input in `env.pass` or an agent's `tools`.
+- A start's input may give the whole list of programs of a `process.exec` grant, each approved as a written one is.
+  Any other blank stands only for a program or a folder that the approval question names; an install refuses it
+  elsewhere, and so does the start of a bundle installed before.
 - `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
   one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
   See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).

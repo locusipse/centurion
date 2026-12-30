@@ -64,9 +64,11 @@ the form. Centurion's limits for them today:
 - `script check` of a step's file only parses it.
 
 A start's input can fill a grant with `{"from_input": "<field>"}`, a field the
-input contract requires. A list (`array`) is taken only as the whole
-`programs` of `process.exec`, and fixed programs can't be mixed into it. A
-string is refused in `env.pass` and in an agent's `tools`.
+input contract requires, only where the approval question shows the value: the
+programs and folders a grant names. A list (`array`) is taken only as the whole
+`programs` of `process.exec`, and fixed programs can't be mixed into it. An
+environment variable's name, a tool, a model, a branch or a later word of a
+command can't come from the input.
 
 ## Check in a disposable database
 

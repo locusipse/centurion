@@ -32,9 +32,14 @@ it names is approved as a written one is. A grant can't mix fixed entries with
 such a list, and a manifest grants a capability once: a workflow that always
 runs one program beside a project's own takes the whole list from its caller.
 
-A start fills only what the approval question shows. A list is taken nowhere
-else, and a single string from the input is refused in `env.pass` and in an
-agent's `tools`: an install names the place and says why.
+A start fills only what the approval question shows: a blank stands only for a
+program or a folder that the question names. These are `worktree`,
+`worktree.repository` and `programs` of `process.exec`; `repository`,
+`read_dirs` and the first word of a command of `agent.run`; `repository` of the
+`workspace.*` capabilities and of `store.document`; and `repository`, `git` and
+`gh` of `git.publish`. A blank anywhere else is refused, by an install and, for
+a bundle installed before this was checked, by a start: the message names the
+place.
 
 ## Rehearse
 
@@ -62,10 +67,10 @@ its temporary database.
 A step of the bundle's own that calls no capability runs for real, so its rule
 is tried. One whose code, or a module it names, mentions `capability` is
 answered like any activity, and so is any step the case gives an answer for.
-One that also names `agent.run`, `turn.call` or `git.publish` fails as it would
-in a run, whatever the case answers. All this is read from the source, so it
-can be wrong for a name that is built while the step runs. A step's kind is
-`activity`.
+A step whose own file calls `capability.call("agent.run", ...)`, `turn.call`
+or `git.publish` written so, fails as it would in a run, unless the case answers
+the step. Anything less plain, such as one of the three names in a string or in
+a required module, only warns. A step's kind is `activity`.
 
 A child run may name a bundle beside this one, or one under a `--with`
 directory.
