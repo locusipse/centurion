@@ -574,3 +574,41 @@ TEST_CASE("folder names may end in a separator, and left files are cleared away"
   CHECK_FALSE(fs::exists(at.database_.string() + "-journal"));
   CHECK(at.state() == "old;|old;");
 }
+
+TEST_CASE("a file moved over a database while it is restored is not replaced", "[database_copy]") {
+  for (auto const* step : {"checkpointed", "cleared"}) {
+    INFO(step);
+    auto const at = home{};
+    static_cast<void>(at.copy("one"));
+    at.write("new");
+    auto const other = at.root_ / "other.db";
+    live{other}.add("other");
+    auto const swap = copies::probes{.free_ = {}, .reached_ = [&](std::string_view reached) {
+                                       if (reached == step && fs::exists(other)) {
+                                         fs::rename(other, at.database_);
+                                       }
+                                       return true;
+                                     }};
+    auto const put  = at.back("one", "aside", swap);
+    REQUIRE_FALSE(put.has_value());
+    CHECK(put.error().code_ == copies::code::unfinished);
+    CHECK(put.error().message_.contains("replaced by another file"));
+    CHECK(values(at.database_) == "other;");
+    REQUIRE(at.back("one", "aside-2").has_value());
+    CHECK(at.state() == "old;|old;");
+    CHECK(values(at.root_ / "aside-2" / "engine.db") == "other;");
+  }
+}
+
+TEST_CASE("where nothing stood, the words say how to do without a copy that is gone", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  fs::remove(at.database_);
+  fs::remove(at.store_);
+  REQUIRE_FALSE(at.back("one", "aside", stop_at("journal")).has_value());
+  fs::remove_all(at.root_ / "one");
+  auto const owed = copies::unfinished(at.database_);
+  REQUIRE(owed.has_value());
+  REQUIRE(owed->has_value());
+  CHECK(copies::advice(**owed).contains("delete the database, the store and " + copies::journal_file(at.database_).string()));
+}

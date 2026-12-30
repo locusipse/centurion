@@ -214,6 +214,9 @@ auto hold(fs::path const& path) -> std::expected<connection, failure> {
   if (result != SQLITE_OK) {
     return wrong(result, sqlite3_errstr(result));
   }
+  if (sqlite3_db_readonly(raw, "main") != 0) {
+    return fail(code::failed, std::format("{} cannot be written to, which holding it needs", path.string()));
+  }
   sqlite3_busy_timeout(raw, static_cast<int>(std::chrono::milliseconds{open_wait}.count()));
   sqlite3_db_config(raw, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr);
   result = sqlite3_exec(raw,
@@ -423,6 +426,15 @@ auto drop_staged(selection const& files) -> void {
     auto ignored = std::error_code{};
     fs::remove(with_suffix(target, staging), ignored);
   }
+}
+
+/// Which file a name leads to; nothing when there is none.
+auto identity(fs::path const& path) -> std::optional<std::pair<::dev_t, ::ino_t>> {
+  struct ::stat found{};
+  if (::stat(path.c_str(), &found) != 0) {
+    return std::nullopt;
+  }
+  return std::pair{found.st_dev, found.st_ino};
 }
 
 using holds = std::array<connection, 2>;
@@ -842,6 +854,8 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
   if (auto enough = room(needs, probe); !enough) {
     return std::unexpected(std::move(enough.error()));
   }
+  // What is replaced must be what is set aside here, so a file moved over one of these later stops the restore.
+  auto const found = std::array{identity(files.database_), identity(files.store_)};
   // Before the first change: nothing else has the files open, under this name or another.
   auto open   = holds{};
   auto damage = std::optional<failure>{};
@@ -908,7 +922,11 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     return stopped();
   }
   if (!*owed) {
-    *owed    = journal{.from_ = copied->folder_, .for_ = asked.for_, .set_aside_ = aside, .standing_ = asked.standing_};
+    *owed    = journal{.from_      = copied->folder_,
+                       .for_       = asked.for_,
+                       .set_aside_ = aside,
+                       .standing_  = asked.standing_,
+                       .file_      = journal_file(files.database_)};
     auto out = json::writer{};
     out.begin_object().key("format").value("centurion.db-restore-journal.v1");
     out.key("from").value((**owed).from_.string()).key("for").value((**owed).for_);
@@ -927,7 +945,12 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     return half("stopped");
   }
   for (auto at = std::size_t{0}; at < 2; ++at) {
-    auto const target = both(files)[at].second;
+    auto const target  = both(files)[at].second;
+    auto const changed = [&] { return identity(target) != found[at]; };
+    auto const swapped = [&] { return std::format("{} was replaced by another file while the restore ran", target.string()); };
+    if (changed()) {
+      return half(swapped());
+    }
     // What is still in the log goes into the file first, so that the file is whole by itself whenever this is stopped. A
     // damaged file's log is kept in what was set aside.
     if (open[at] &&
@@ -947,6 +970,9 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     }
     if (!reached("cleared")) {
       return half("stopped");
+    }
+    if (changed()) {
+      return half(swapped());
     }
     auto moved = std::error_code{};
     if (copied->files_[at].sha256_.empty()) {
@@ -1009,7 +1035,7 @@ auto unfinished(std::filesystem::path const& database) -> std::expected<std::opt
   if (!from || !for_name || !set_aside || !standing) {
     return wrong();
   }
-  return journal{.from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing};
+  return journal{.from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file};
 }
 
 auto advice(journal const& owed) -> std::string {
@@ -1019,6 +1045,9 @@ auto advice(journal const& owed) -> std::string {
   if (!owed.set_aside_.empty()) {
     out += std::format(", or undo it with `db restore --from {} --for {} --standing {} --keep-aside <new folder>`",
                        owed.set_aside_.string(), owed.standing_, owed.standing_);
+  } else {
+    out += std::format(". Nothing stood before it began, so if that copy is gone, delete the database, the store and {}",
+                       owed.file_.string());
   }
   return out;
 }

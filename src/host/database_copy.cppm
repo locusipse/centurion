@@ -68,6 +68,7 @@ struct journal {
   std::string           for_{};       ///< Its Centurion.
   std::filesystem::path set_aside_{}; ///< What stood before the first file was replaced; empty when nothing did.
   std::string           standing_{};  ///< Its Centurion.
+  std::filesystem::path file_{};      ///< The note of it; set when read.
 };
 
 /// Open descriptors of the two lock files that a caller holds and passes on.

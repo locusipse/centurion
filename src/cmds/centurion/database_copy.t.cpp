@@ -115,6 +115,15 @@ TEST_CASE("db copy and db restore say what they did, as text and as JSON", "[cen
   CHECK(listed.code_ == 0);
 }
 
+TEST_CASE("db copy names a file that was not there", "[centurion][database_copy]") {
+  auto const at = installed{};
+  fs::remove(at.root_ / "centurion-store.db");
+  auto const made = at.cli({"db", "copy", "--to", (at.root_ / "kept").string(), "--of", "1.0"});
+  INFO(made.out_ << made.err_);
+  CHECK(made.code_ == 0);
+  CHECK(made.out_.contains(std::format("there is no file at {}", (at.root_ / "centurion-store.db").string())));
+}
+
 TEST_CASE("while a restore is unfinished, only the commands that change nothing or end it run", "[centurion][database_copy]") {
   auto const at      = installed{};
   auto const journal = fs::path{at.root_ / "centurion.db.restore.json"};

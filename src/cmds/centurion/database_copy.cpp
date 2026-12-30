@@ -122,7 +122,9 @@ auto database_copy(engine::commands::context& invocation, database_copy_argument
     return exit_code::ok;
   }
   for (auto const& each : made->files_) {
-    if (!each.sha256_.empty()) {
+    if (each.sha256_.empty()) {
+      invocation.out_ << std::format("there is no file at {}; the copy holds none\n", each.from_.string());
+    } else {
       invocation.out_ << std::format("copied {}\n", each.from_.string());
     }
   }

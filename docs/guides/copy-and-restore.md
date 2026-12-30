@@ -90,6 +90,11 @@ damaged, its files are kept as they are, with no `copy.json`, and the restore
 goes on: the copy and the first set-aside folder are whole. A nearly full disk
 can stop the way out; the message says how much free space is needed.
 
+When nothing stood before the restore began, there is no folder to undo it from.
+If the copy is gone too, delete the database, the store and
+`<database>.restore.json` (beside the file a link leads to): that is the state
+there was.
+
 An earlier `centurion` without these commands does not know the note and is not
 stopped by it.
 
@@ -97,17 +102,23 @@ stopped by it.
 
 Both commands refuse while a daemon or a run is at work, and stop neither: use
 `centurion serve stop` first. They take the locks of the name given and of the
-file it leads to, and they also refuse when another program has a database open,
-so a daemon started under a third name is found too. A hard link to the database
-is not followed to the note of an unfinished restore: give the database one name. Waiting runs stay in the database. A program that
+file it leads to, and they also refuse when a program has read from a database
+and still holds it open, so a daemon started under a third name is found too. A
+hard link to the database is not followed to the note of an unfinished restore:
+give the database one name. Waiting runs stay in the database. A program that
 has to keep daemons off across a step of its own locks
 `<database>.serve.lock` and `<database>.centuriond.lock` with `flock` and passes
 the open descriptors with `--serve-lock-fd` and `--work-lock-fd`; the locks stay
 with it when the command ends.
 
-A program that opens the database while the files are being replaced is kept out
-of the old file, but the moment of the replacement itself is not guarded: do not
-start one during a restore.
+Centurion's own commands are kept out while a restore runs. Another program that
+uses SQLite on these files is not: one that opened a database before the restore
+without reading from it, or opens it during the restore, is not noticed, and what
+it writes can damage the restored file. Close such programs first. What stood
+before stays whole in `--keep-aside`.
+
+A database or store that another file is moved over while the restore runs stops
+it before that file is replaced; finishing it sets the file aside.
 
 ## Exit codes
 
