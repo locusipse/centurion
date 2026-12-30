@@ -52,7 +52,7 @@ auto composed() -> centurion::daemon::composition {
 }
 
 // Every tool this build serves, with the digest of its contract and code.
-auto served() -> changes::served_tools {
+auto served(std::string_view added = "") -> changes::served_tools {
   auto       out  = changes::served_tools{};
   auto       all  = composed();
   auto const sha  = [](std::string_view text) { return engine::crypto::sha256_hex(text); };
@@ -99,7 +99,8 @@ auto served() -> changes::served_tools {
   for (auto const& folder : *folders) {
     auto const read = changes::read_bundle(folder);
     REQUIRE(read.has_value());
-    auto text = std::string{};
+    // The child's manifest is part of it: its contract and what it needs.
+    auto text = read->manifest_ + std::string{added};
     for (auto const& file : read->files_) {
       text += file.path_ + "\n" + file.text_;
     }
@@ -292,4 +293,54 @@ TEST_CASE("after 0.5.0 a tool goes only when a release before announced it", "[t
   CHECK(gone(true, "0.7.0").contains("announced"));
   // Naming a release that did not say it is no notice.
   CHECK(gone(false, "0.6.0").contains("announced"));
+}
+
+TEST_CASE("after a release, a changed manifest of a library child needs its entry", "[tool_changes]") {
+  auto const now      = served();
+  auto const released = changes::write_released(CENTURION_VERSION, now, list());
+  auto const listed   = list();
+  auto       quiet    = changes::change_list{};
+  CHECK(lines(changes::unaccounted(now, released, quiet, CENTURION_VERSION)) == "");
+  CHECK(lines(changes::unaccounted(served(" "), released, quiet, CENTURION_VERSION))
+            .contains("bundle centurion-agent-call@6 changed"));
+}
+
+TEST_CASE("the check reads every surface this build serves, and no other", "[tool_changes]") {
+  auto const known = list();
+  auto const reads = [&](std::string const& surface) {
+    auto const manifest =
+        std::format(R"({{"schema_version":2,"name":"x","version":1,"engine_version":"{}","entry":"main.lua"}})", surface);
+    auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = "return 1"}};
+    return changes::read_uses(manifest, files, known).has_value();
+  };
+  auto newest = 0;
+  for (auto const& [at, digest] : served()) {
+    if (at.first == "surface" && !at.second.contains("activity")) {
+      CHECK(reads(at.second));
+      ++newest;
+    }
+  }
+  CHECK_FALSE(reads(std::format("lua-5.5-v{}", newest)));
+}
+
+TEST_CASE("the reader reads every Lua file of the repository", "[tool_changes]") {
+  auto const known = list();
+  auto       count = 0;
+  for (auto const* folder : {"lua", "plugins", "src"}) {
+    for (auto const& each : fs::recursive_directory_iterator{fs::path{CENTURION_SOURCE} / folder}) {
+      if (!each.is_regular_file() || each.path().extension() != ".lua") {
+        continue;
+      }
+      auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = text_of(each.path())}};
+      auto const read  = changes::read_uses(
+          R"({"schema_version":2,"name":"x","version":1,"engine_version":"lua-5.5-v12","entry":"main.lua"})", files, known);
+      INFO(each.path().string());
+      // A file that requires a module of its own folder is not whole here; nothing else may stop the reading.
+      if (!read) {
+        CHECK(read.error().contains("which is not in the folder"));
+      }
+      ++count;
+    }
+  }
+  CHECK(count > 20);
 }
