@@ -88,16 +88,11 @@ export struct reading {
 /// @param manifest The text of `bundle.json`.
 /// @param files Its files, as `read_bundle` gives them.
 /// @param list Gives the tools behind each function of the library.
+/// @param library This program's `lua/workflow.lua`. A file `centurion/workflow.lua` among @p files that differs from it
+/// is the copy the bundle runs with: its functions are judged by what that copy names, not by this program's library.
 /// @return What the text shows, or why it cannot be read: an unknown form, a missing file or one that is not Lua.
-export [[nodiscard]] auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list)
-    -> std::expected<reading, std::string>;
-
-/// Adds what a kept copy of the library may call that this program's library does not: a bundle runs with the copy it
-/// was installed with, and the list gives the tools of this program's functions.
-/// @param read A reading of the bundle; it gets one doubt for each function it uses whose copy names another tool.
-/// @param kept The copy the bundle runs with.
-/// @param current This program's `lua/workflow.lua`.
-export void kept_library(reading& read, std::string_view kept, std::string_view current);
+export [[nodiscard]] auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list,
+                                    std::string_view library = {}) -> std::expected<reading, std::string>;
 
 /// One thing the check says of a workflow.
 export struct finding {

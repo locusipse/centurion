@@ -62,8 +62,15 @@ and `stored_manifest` is false. That form lists no children, and its `digest`
 is empty.
 
 Each installed bundle carries the copy of `centurion.workflow` it was installed
-with. Where a function it uses calls another tool in that copy than in this
-program's library, the answer is `cannot tell` for that tool.
+with, and is judged by it: `wf.parallel` of an older copy starts that copy's child
+bundles, and a removed one is `must change` with that child's name. What changed
+in this program's library is not said of it. Where the check cannot follow what a
+function of the copy calls, it says `cannot tell`, and why. A folder with a file
+`centurion/workflow.lua` is read the same way, though an install refuses it.
+
+A daemon that stops during a check may leave its `-wal` and `-shm` files, which
+the check was still reading; the next command that opens the database removes
+them.
 
 ## Ask before an update
 
@@ -83,12 +90,22 @@ and no migration for it. Read the answer in this order.
 | `installed.state` is `no_database` | Nothing is installed |
 | `installed.state` is `read` | `installed.workflows` is complete. `installed.older` is true for a database of an earlier release |
 | A `verdict` of `must_change` with a finding whose `stops` is true | It stops working with this program. A run that waits on it may still go on: the other findings say what that run can reach |
-| `must_change` with no `stops` | It works now and must change before `before` |
+| `must_change` with no `stops` | The change it names does not stop it yet and is due before `before`. A `cannot_tell` finding may stand beside it |
 | `cannot_tell` | Not checked. It does not mean fine |
 | `cannot_be_read` | `why` says why |
 | `could_use`, `fine` | Nothing to do |
 | `waiting_runs` of a bundle | Runs of it that have not ended, each with its `run` and `status` |
 | `unread[]` | Folders that could not be read |
+
+A `verdict` is the strongest of a workflow's findings, and `must_change` stands
+above `cannot_tell`: **read `findings`**, each with its own `finding`, to know
+whether part of a workflow was not checked.
+
+Telling a person's workflows from those Centurion ships: a folder has its path.
+An installed bundle has only its name, and nothing stored says where it came
+from. What Centurion ships is named `centurion-agent-call` (the library child
+bundles) and `example-…` (the examples); a person may use such a name too, and
+the `digest` of a bundle installed by 0.4.0 is empty.
 
 Each of `installed.workflows` has `name`, `version`, `admission` (`installed`,
 `published` or `retired`), `digest`, `stored_manifest`, `children`, `verdict`, `findings` and

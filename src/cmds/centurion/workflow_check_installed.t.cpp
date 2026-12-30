@@ -184,11 +184,29 @@ TEST_CASE("workflow check --installed reads the database's bundles, names the ru
 // that waits for a signal. It calls `wf.parallel`, and runs with the copy of the library of that release.
 TEST_CASE("a database of 0.4.0 is read: what stops, what its waiting run calls, and nothing is changed", "[tool_changes]") {
   auto const at   = bench{};
-  auto       sql  = std::ifstream{fs::path{CENTURION_LUA} / "../src/host/testdata/database-0.4.0.sql"};
-  auto       text = std::string{std::istreambuf_iterator<char>{sql}, std::istreambuf_iterator<char>{}};
-  REQUIRE_FALSE(text.empty());
+  auto const text = [](fs::path const& file) {
+    auto in  = std::ifstream{file};
+    auto out = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    INFO(file.string());
+    REQUIRE_FALSE(out.empty());
+    return out;
+  };
+  // The engine's migrations 1 to 13 are the schema of that release.
+  auto const source     = fs::path{CENTURION_LUA} / "..";
+  auto       migrations = std::vector<fs::path>{};
+  for (auto const& entry : fs::directory_iterator{source / "extern/centurion-engine/migrations"}) {
+    auto const name = entry.path().filename().string();
+    if (name.ends_with(".up.sql") && name < "0014") {
+      migrations.push_back(entry.path());
+    }
+  }
+  std::ranges::sort(migrations);
+  REQUIRE(migrations.size() == 13);
   at.sql("PRAGMA journal_mode=WAL;");
-  at.sql(text);
+  for (auto const& migration : migrations) {
+    at.sql(text(migration));
+  }
+  at.sql(text(source / "src/host/testdata/database-0.4.0.sql"));
   auto const before = at.bytes();
 
   auto const found = at.cli({"--json", "workflow", "check", "--installed"});
@@ -199,8 +217,9 @@ TEST_CASE("a database of 0.4.0 is read: what stops, what its waiting run calls, 
   CHECK(found.out_.contains(R"("stored_manifest":false)"));
   CHECK(found.out_.contains(R"("verdict":"must_change")"));
   CHECK(found.out_.contains(R"("tool":"manifest@1","before":"0.5.0","stops":true)"));
-  CHECK(found.out_.contains(R"("tool":"wf.parallel")"));
-  CHECK(found.out_.contains(R"("may_be":["centurion-agent-call@2","centurion-agent-call@3"])"));
+  // The child that its copy of the library starts, and nothing of what this program's library would.
+  CHECK(found.out_.contains(R"("tool":"centurion-agent-call@2","before":"0.5.0","stops":true)"));
+  CHECK_FALSE(found.out_.contains(R"("tool":"wf.parallel")"));
   CHECK(found.out_.contains(R"("status":"waiting_signal")"));
   CHECK_FALSE(found.out_.contains("cannot_be_read"));
   CHECK(fs::is_empty(at.temporary()));

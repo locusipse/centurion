@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -88,4 +89,34 @@ TEST_CASE("only a folder that no process holds is removed as left over", "[insta
   CHECK(fs::exists(used / "engine.db"));
   CHECK(fs::exists(unknown / "engine.db"));
   CHECK(fs::exists(other / "engine.db"));
+}
+
+TEST_CASE("the owner's mark is removed last, so a folder half removed is still found", "[installed_bundles]") {
+  auto const at     = temporary{};
+  auto const folder = at.left("centurion-check.half", true);
+  fs::create_directories(folder / "zz");
+  std::ofstream{folder / "zz" / "file"};
+  // What cannot be removed stands for a check that is killed while it removes.
+  fs::permissions(folder / "zz", fs::perms::owner_read | fs::perms::owner_exec);
+  {
+    auto const made = held::private_folder{};
+  }
+  CHECK(fs::exists(folder / "owner"));
+  fs::permissions(folder / "zz", fs::perms::owner_all);
+  {
+    auto const made = held::private_folder{};
+  }
+  CHECK_FALSE(fs::exists(folder));
+}
+
+TEST_CASE("an owner's mark that is no file does not hold the check up", "[installed_bundles]") {
+  auto const at     = temporary{};
+  auto const folder = at.left("centurion-check.pipe", false);
+  REQUIRE(::mkfifo((folder / "owner").c_str(), 0600) == 0);
+  ::alarm(20); // Waiting on the pipe ends the test program.
+  {
+    auto const made = held::private_folder{};
+  }
+  ::alarm(0);
+  CHECK(fs::exists(folder / "engine.db"));
 }

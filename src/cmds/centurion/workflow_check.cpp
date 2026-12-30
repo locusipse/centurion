@@ -68,12 +68,13 @@ auto check_installed(held::inventory inventory, std::string_view library, change
   auto out = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
   for (auto& bundle : out.held_.bundles_) {
     auto each = checked_installed{.bundle_ = std::move(bundle), .children_ = {}, .findings_ = {}, .why_ = {}};
-    if (auto read = changes::read_uses(each.bundle_.manifest_, each.bundle_.files_, list); !read) {
+    // The copy of the library it was installed with, under the name the reading knows it by.
+    if (!each.bundle_.library_.empty()) {
+      each.bundle_.files_.push_back({.path_ = "centurion/workflow.lua", .text_ = each.bundle_.library_});
+    }
+    if (auto read = changes::read_uses(each.bundle_.manifest_, each.bundle_.files_, list, library); !read) {
       each.why_ = read.error();
     } else {
-      if (!each.bundle_.library_.empty()) {
-        changes::kept_library(*read, each.bundle_.library_, library);
-      }
       each.children_ = read->children_;
       each.findings_ = changes::judge(*read, list, CENTURION_VERSION);
     }
@@ -82,13 +83,14 @@ auto check_installed(held::inventory inventory, std::string_view library, change
   return out;
 }
 
-void check_folder(fs::path const& directory, std::string_view name, changes::change_list const& list, report& into) {
+void check_folder(fs::path const& directory, std::string_view name, changes::change_list const& list, std::string_view library,
+                  report& into) {
   auto const bundle = changes::read_bundle(directory);
   if (!bundle) {
     into.unread_.push_back({.folder_ = directory.string(), .why_ = bundle.error()});
     return;
   }
-  auto const read = changes::read_uses(bundle->manifest_, bundle->files_, list);
+  auto const read = changes::read_uses(bundle->manifest_, bundle->files_, list, library);
   if (!read) {
     into.unread_.push_back({.folder_ = directory.string(), .why_ = read.error()});
     return;
@@ -351,6 +353,12 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
     }
     list = std::move(*other);
   }
+  auto library = std::string_view{};
+  for (auto const& module : invocation.options_.lua_modules_) {
+    if (module.name_ == "centurion.workflow") {
+      library = module.source_;
+    }
+  }
   auto found = report{};
   if (args.configured_) {
     auto const catalogue = folders::load_configured();
@@ -365,7 +373,7 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
       }
     }
     for (auto const& each : catalogue->workflows_) {
-      check_folder(each.directory_, each.name_, *list, found);
+      check_folder(each.directory_, each.name_, *list, library, found);
     }
   } else {
     for (auto const folder : args.folders_) {
@@ -375,17 +383,11 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
         continue;
       }
       for (auto const& each : *bundles) {
-        check_folder(each, {}, *list, found);
+        check_folder(each, {}, *list, library, found);
       }
     }
   }
   if (args.installed_) {
-    auto library = std::string_view{};
-    for (auto const& module : invocation.options_.lua_modules_) {
-      if (module.name_ == "centurion.workflow") {
-        library = module.source_;
-      }
-    }
     found.installed_ = check_installed(held::read(invocation.options_.database_.path_), library, *list);
   }
   print(invocation, found);

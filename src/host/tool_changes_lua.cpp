@@ -18,6 +18,8 @@ using lua_syntax::token;
 using lua_syntax::token_kind;
 
 constexpr auto library_module = std::string_view{"centurion.workflow"};
+// Where a bundle that carries the library's source has it, named as the module is.
+constexpr auto library_copy = std::string_view{"centurion/workflow.lua"};
 
 // The most one Lua file may hold.
 constexpr auto largest_source = std::size_t{1} << 20U;
@@ -1252,10 +1254,133 @@ auto functions_of(source const& code) -> std::map<std::string, std::pair<bool, r
 
 } // namespace
 
-auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list)
+namespace {
+
+// A copy of the library, read once: many bundles of one database carry the same.
+struct copy_says {
+  std::string                                               why_;       // why it cannot be followed; else empty
+  std::map<std::string, std::string, std::less<>>           constants_; // its `wf.NAME = "…"`
+  std::map<std::string, std::set<std::string>, std::less<>> reaches_;   // what each of its functions names
+};
+
+auto copy_of(std::string_view text) -> copy_says const& {
+  static auto read  = std::map<std::string, copy_says, std::less<>>{};
+  auto        found = read.find(text);
+  if (found != read.end()) {
+    return found->second;
+  }
+  auto out = copy_says{};
+  if (text.size() > largest_source || !lua_syntax::parse(text)) {
+    out.why_ = "it is not Lua the check can read";
+  } else {
+    auto const code = source{text};
+    out.constants_  = constants_of(code);
+    out.reaches_    = library_reaches(text);
+    // A tool named anywhere else is one the functions' constants do not tell of.
+    for (auto i = std::size_t{0}; i < code.size(); ++i) {
+      auto const constant = i >= 4 && code.is(i - 4, "wf") && code.is(i - 3, ".") && code.is(i - 1, "=");
+      if (code.is_string(i) && !constant && names_a_version(code.text(i))) {
+        out.why_ = "it names a tool in a form the check does not follow";
+      }
+    }
+  }
+  return read.emplace(std::string{text}, std::move(out)).first->second;
+}
+
+// How the list reads a bundle that runs with a copy of the library: this program's rules, with each tool replaced by the
+// one the copy's constant of the same name holds. A function that names other than that is not followed.
+struct copy_reading {
+  change_list                                               list_;
+  std::map<std::string, std::set<std::string>, std::less<>> unfollowed_; // and what each may call
+};
+
+auto with_copy(change_list const& list, copy_says const& copy, std::string_view current) -> copy_reading {
+  auto const& now  = copy_of(current);
+  auto        same = std::map<std::string, std::string, std::less<>>{}; // this program's tool to the copy's
+  for (auto const& [name, tool] : now.constants_) {
+    if (auto const theirs = copy.constants_.find(name); theirs != copy.constants_.end()) {
+      same.emplace(tool, theirs->second);
+    }
+  }
+  auto const of = [](auto const& table, std::string_view name) {
+    auto const found = table.find(name);
+    return found == table.end() ? std::set<std::string>{} : found->second;
+  };
+  auto out   = copy_reading{.list_ = list, .unfollowed_ = {}};
+  auto names = std::set<std::string, std::less<>>{};
+  for (auto const* table : {&now.reaches_, &copy.reaches_}) {
+    for (auto const& [name, tools] : *table) {
+      names.insert(name);
+    }
+  }
+  for (auto const& name : names) {
+    auto expected = std::set<std::string>{};
+    auto missing  = false;
+    for (auto const& tool : of(now.reaches_, name)) {
+      auto const theirs = same.find(tool);
+      missing           = missing || theirs == same.end();
+      if (theirs != same.end()) {
+        expected.insert(theirs->second);
+      }
+    }
+    auto const actual = of(copy.reaches_, name);
+    if (!copy.why_.empty() || missing || actual != expected) {
+      auto may = actual;
+      may.insert_range(of(now.reaches_, name));
+      out.unfollowed_.emplace(name, std::move(may));
+      out.list_.library_.erase(name);
+    }
+  }
+  for (auto& [name, rules] : out.list_.library_) {
+    if (is_constant(name)) {
+      // A constant of the library is its own value in the copy.
+      if (auto const theirs = copy.constants_.find(name); theirs != copy.constants_.end()) {
+        for (auto& rule : rules) {
+          rule.tool_ = theirs->second;
+        }
+      }
+      continue;
+    }
+    for (auto& rule : rules) {
+      if (auto const theirs = same.find(rule.tool_); theirs != same.end()) {
+        rule.tool_ = theirs->second;
+      }
+    }
+  }
+  return out;
+}
+
+// Judged by a copy, a use of the library is no use of this program's: what changed in it does not reach the bundle.
+void of_the_copy(reading& read, copy_says const& copy, copy_reading const& table) {
+  for (auto const& each : read.uses_) {
+    if (!each.tool_.starts_with("wf.") || is_constant(std::string_view{each.tool_}.substr(3))) {
+      continue;
+    }
+    auto const name  = each.tool_.substr(3);
+    auto const found = table.unfollowed_.find(name);
+    if (!copy.why_.empty() || found != table.unfollowed_.end()) {
+      auto const why = !copy.why_.empty() ? copy.why_ : std::format("what {} calls in it is not followed", each.tool_);
+      read.doubts_.push_back({.why_   = std::format("it runs with its own copy of the library, and {}", why),
+                              .where_ = each.where_,
+                              .kinds_ = {"activity", "bundle", "capability"},
+                              .tools_ = found == table.unfollowed_.end()
+                                            ? std::vector<std::string>{}
+                                            : std::vector<std::string>(found->second.begin(), found->second.end())});
+    }
+  }
+  std::erase_if(read.uses_, [](use const& each) { return each.tool_.starts_with("wf.") || each.tool_ == library_module; });
+}
+
+} // namespace
+
+auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list, std::string_view library)
     -> std::expected<reading, std::string> {
-  auto into = reader{list};
-  auto said = read_manifest(manifest, into);
+  // The bundle's own copy of the library, where it has one that is not this program's.
+  auto const own    = std::ranges::find(files, library_copy, &lua_file::path_);
+  auto const copied = own != files.end() && !library.empty() && own->text_ != library;
+  auto       table  = copied ? std::optional{with_copy(list, copy_of(own->text_), library)} : std::nullopt;
+  auto       into   = reader{table ? table->list_ : list};
+  auto       said   = read_manifest(manifest, into);
   if (!said) {
     return std::unexpected(std::move(said.error()));
   }
@@ -1264,7 +1389,7 @@ auto read_uses(std::string_view manifest, std::span<lua_file const> files, chang
   auto modules = std::map<std::string, std::string, std::less<>>{};
   for (auto const& each : files) {
     by_path.emplace(each.path_, &each);
-    if (each.path_ != said->entry_ && each.path_.ends_with(".lua")) {
+    if (each.path_ != said->entry_ && each.path_ != library_copy && each.path_.ends_with(".lua")) {
       auto name = each.path_.substr(0, each.path_.size() - 4);
       std::ranges::replace(name, '/', '.');
       modules.emplace(std::move(name), each.path_);
@@ -1306,7 +1431,11 @@ auto read_uses(std::string_view manifest, std::span<lua_file const> files, chang
       }
     }
   }
-  return into.take();
+  auto out = into.take();
+  if (table) {
+    of_the_copy(out, copy_of(own->text_), *table);
+  }
+  return out;
 }
 
 auto library_functions(std::string_view source_text) -> std::vector<std::string> {
@@ -1355,53 +1484,6 @@ auto library_reaches(std::string_view source_text) -> std::map<std::string, std:
     }
   }
   return out;
-}
-
-namespace {
-
-// Many bundles of one database carry the same copy, and reading one takes a while.
-auto reaches_of(std::string_view source_text) -> std::map<std::string, std::set<std::string>, std::less<>> const& {
-  static auto kept  = std::map<std::string, std::map<std::string, std::set<std::string>, std::less<>>, std::less<>>{};
-  auto        found = kept.find(source_text);
-  if (found == kept.end()) {
-    found = kept.emplace(std::string{source_text}, library_reaches(source_text)).first;
-  }
-  return found->second;
-}
-
-} // namespace
-
-void kept_library(reading& read, std::string_view kept, std::string_view current) {
-  if (kept == current) {
-    return;
-  }
-  auto const& before = reaches_of(kept);
-  auto const& now    = reaches_of(current);
-  for (auto const& each : read.uses_) {
-    if (!each.tool_.starts_with("wf.")) {
-      continue;
-    }
-    auto const name  = each.tool_.substr(3);
-    auto const found = before.find(name);
-    if (found == before.end()) {
-      continue;
-    }
-    auto const ours  = now.find(name);
-    auto       other = std::vector<std::string>{};
-    for (auto const& tool : found->second) {
-      if (ours == now.end() || !ours->second.contains(tool)) {
-        other.push_back(tool);
-      }
-    }
-    if (!other.empty()) {
-      read.doubts_.push_back(
-          {.why_ =
-               std::format("it runs with the copy of the library it was installed with, where {} calls another tool", each.tool_),
-           .where_ = each.where_,
-           .kinds_ = {},
-           .tools_ = std::move(other)});
-    }
-  }
 }
 
 } // namespace centurion::host::tool_changes

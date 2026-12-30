@@ -549,19 +549,58 @@ TEST_CASE("a child named without a version that the manifest does not list canno
   CHECK(says(judged(five, "workflow.child('k', 'mine', '{}')", R"("children":["mine@2"])")) == "fine");
 }
 
-TEST_CASE("a kept copy of the library may call what this program's library does not", "[tool_changes]") {
-  auto const library = [](std::string_view child) {
-    return std::format("wf.CHILD_BUNDLE = \"{}\"\nfunction wf.parallel(t)\n  return workflow.children('k', "
-                       "{{ workflow = wf.CHILD_BUNDLE, items = t }})\nend\n",
-                       child);
-  };
-  auto const old  = library("centurion-agent-call@2");
-  auto const now  = library("centurion-agent-call@5");
-  auto const list = removed("centurion-agent-call@2", "bundle");
-  auto found      = changes::reading{.uses_ = {{.tool_ = "wf.parallel", .where_ = "main.lua:1"}}, .doubts_ = {}, .children_ = {}};
-  auto same       = found;
-  changes::kept_library(found, old, now);
-  changes::kept_library(same, now, now);
-  CHECK(says(changes::judge(found, list, "9.0.0")) == "cannot_tell");
-  CHECK(says(changes::judge(same, list, "9.0.0")) == "fine");
+// A copy of the library that a bundle carries: this one with the child bundles of an earlier release.
+auto older_library() -> std::pair<std::string, std::string> {
+  auto in      = std::ifstream{fs::path{CENTURION_TOOL_CHANGES_DATA} / "../../../../lua/workflow.lua"};
+  auto current = std::string{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  REQUIRE_FALSE(current.empty());
+  auto older = current;
+  for (auto const& [now, before] : {std::pair{"centurion-agent-call@5", "centurion-agent-call@2"},
+                                    std::pair{"centurion-agent-call@6", "centurion-agent-call@3"}}) {
+    auto const at = older.find(now);
+    REQUIRE(at != std::string::npos);
+    older.replace(at, std::string_view{now}.size(), before);
+  }
+  return {older, current};
+}
+
+auto of_copy(changes::change_list const& list, std::string const& copy, std::string const& current, std::string_view lua)
+    -> std::vector<changes::finding> {
+  auto const files = std::vector<changes::lua_file>{{.path_ = "main.lua", .text_ = std::string{lua}},
+                                                    {.path_ = "centurion/workflow.lua", .text_ = copy}};
+  auto const read  = changes::read_uses(manifest_of(""), files, list, current);
+  REQUIRE(read.has_value());
+  return changes::judge(*read, list, "9.0.0");
+}
+
+TEST_CASE("a bundle with its own copy of the library is judged by that copy", "[tool_changes]") {
+  auto const [older, current] = older_library();
+  auto const call             = with_library("wf.parallel({ function() return 'p' end })");
+
+  auto const gone = of_copy(removed("centurion-agent-call@2", "bundle"), older, current, call);
+  REQUIRE(says(gone) == "must_change");
+  CHECK(gone[0].tool_ == "centurion-agent-call@2");
+  CHECK(gone[0].stops_);
+  CHECK(gone[0].where_ == "main.lua:2");
+  // What this program's library starts is nothing to that copy.
+  CHECK(says(of_copy(removed("centurion-agent-call@5", "bundle"), older, current, call)) == "fine");
+  CHECK(says(of_copy(removed("wf.parallel", "library"), older, current, call)) == "fine");
+  CHECK(says(of_copy(removed("centurion-agent-call@5", "bundle"), current, current, call)) == "must_change");
+  // The options still decide which child it is.
+  CHECK(says(of_copy(removed("centurion-agent-call@3", "bundle"), older, current, call)) == "fine");
+}
+
+TEST_CASE("a copy of the library that cannot be followed is never fine", "[tool_changes]") {
+  auto const [older, current] = older_library();
+  auto const call             = with_library("wf.parallel({ function() return 'p' end })");
+  auto const gone             = removed("centurion.agent@1");
+  for (auto const* copy :
+       {"wf = {}\nfunction wf.parallel(", "return 1",
+        "local wf = {}\nfunction wf.parallel(t)\n  return workflow.child('k', 'x@1', '{}')\nend\nreturn wf",
+        "local wf = {}\nfunction wf.parallel(t)\n  return workflow.activity('k', 'a@' .. t.n)\nend\nreturn wf"}) {
+    INFO(copy);
+    auto const found = of_copy(gone, copy, current, call);
+    REQUIRE(says(found) == "cannot_tell");
+    CHECK(found[0].what_.contains("copy of the library"));
+  }
 }

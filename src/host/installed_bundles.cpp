@@ -52,6 +52,27 @@ extern "C" void remove_and_end(int number) {
   ::raise(number);
 }
 
+// Removes all a folder holds, its owner's mark last: one that is left half removed is still found by a later check. What
+// cannot be removed leaves the mark.
+void remove_folder(fs::path const& folder) {
+  auto error = std::error_code{};
+  auto held  = std::vector<fs::path>{};
+  for (auto entry = fs::directory_iterator{folder, error}; !error && entry != fs::directory_iterator{}; entry.increment(error)) {
+    if (entry->path().filename() != held_name) {
+      held.push_back(entry->path());
+    }
+  }
+  for (auto const& each : held) {
+    if (!error) {
+      fs::remove_all(each, error);
+    }
+  }
+  if (!error) {
+    ::unlink((folder / held_name).c_str());
+    ::rmdir(folder.c_str());
+  }
+}
+
 // A folder is left over when it is this user's and nothing holds its `owner`. That file appears only already held, so a
 // folder without it may be one that is being made, and is left alone.
 void remove_leftovers(fs::path const& parent) {
@@ -67,12 +88,14 @@ void remove_leftovers(fs::path const& parent) {
     if (::lstat(folder.c_str(), &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != ::getuid()) {
       continue;
     }
-    auto const lock = ::open((folder / held_name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    auto const lock = ::open((folder / held_name).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (lock < 0) {
       continue;
     }
-    if (::flock(lock, LOCK_EX | LOCK_NB) == 0) {
-      fs::remove_all(folder, error);
+    // Anything but a file, such as a pipe, is not a mark of ours.
+    struct stat mark{};
+    if (::fstat(lock, &mark) == 0 && S_ISREG(mark.st_mode) && ::flock(lock, LOCK_EX | LOCK_NB) == 0) {
+      remove_folder(folder);
     }
     ::close(lock);
   }
@@ -296,8 +319,7 @@ private_folder::~private_folder() {
   if (_path.empty()) {
     return;
   }
-  auto ignored = std::error_code{};
-  fs::remove_all(_path, ignored);
+  remove_folder(_path);
   for (auto i = std::size_t{0}; i < ending.size(); ++i) {
     ::sigaction(ending[i], &before_signal[i], nullptr);
   }
