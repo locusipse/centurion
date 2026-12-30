@@ -321,6 +321,15 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"workflow digest">(
           cmd::handle(host, &workflow_digest,
                       [](auto const& call) { return workflow_digest_arguments{.folder_ = cmd::field<"folder">(call)}; })),
+      etcli::on<"workflow changes">(
+          cmd::handle(host, &workflow_changes, [](auto const&) { return workflow_changes_arguments{}; })),
+      etcli::on<"workflow check">(cmd::handle(host, &workflow_check,
+                                              [](auto const& call) {
+                                                return workflow_check_arguments{.folders_    = all(cmd::field<"folder">(call)),
+                                                                                .configured_ = cmd::field<"--configured">(call),
+                                                                                .changes_ = some(cmd::given<"--changes">(call),
+                                                                                                 cmd::field<"--changes">(call))};
+                                              })),
       etcli::on<"workflow convert">(cmd::handle(host, &workflow_convert,
                                                 [](auto const& call) {
                                                   return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
@@ -381,22 +390,26 @@ auto tool_entries(cmd::session& host) {
                             .profile_    = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec"};
                       })),
 #ifdef CENTURION_IMPULSOR_SESSION
-      etcli::on<"colours run-reviewed">(cmd::handle(
-          host, &colours_run_reviewed,
-          [](auto const& call) {
-            return colours_run_reviewed_arguments{
-                .submission_      = cmd::field<"submission">(call),
-                .socket_          = cmd::field<"socket">(call),
-                .guest_           = cmd::field<"guest">(call),
-                .evidence_        = cmd::field<"evidence">(call),
-                .sha256_          = some(cmd::given<"--sha256">(call), cmd::field<"--sha256">(call)),
-                .profile_         = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec",
-                .estimated_cents_ = some(cmd::given<"--estimated-cost-cents">(call), cmd::field<"--estimated-cost-cents">(call)),
-                .approved_cents_  = some(cmd::given<"--approved-cost-cents">(call), cmd::field<"--approved-cost-cents">(call)),
-                .count_guest_     = some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
-                .green_guest_     = some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call)),
-                .live_terminals_  = cmd::field<"--live-terminals">(call)};
-          })),
+      etcli::on<"colours run-reviewed">(
+          cmd::handle(host, &colours_run_reviewed,
+                      [](auto const& call) {
+                        return colours_run_reviewed_arguments{
+                            .submission_ = cmd::field<"submission">(call),
+                            .socket_     = cmd::field<"socket">(call),
+                            .guest_      = cmd::field<"guest">(call),
+                            .evidence_   = cmd::field<"evidence">(call),
+                            .sha256_     = some(cmd::given<"--sha256">(call), cmd::field<"--sha256">(call)),
+                            .profile_    = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec",
+                            .estimated_cents_ =
+                                some(cmd::given<"--estimated-cost-cents">(call), cmd::field<"--estimated-cost-cents">(call)),
+                            .approved_cents_ =
+                                some(cmd::given<"--approved-cost-cents">(call), cmd::field<"--approved-cost-cents">(call)),
+                            .count_guest_ =
+                                some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
+                            .green_guest_ =
+                                some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call)),
+                            .live_terminals_ = cmd::field<"--live-terminals">(call)};
+                      })),
       etcli::on<"colours claude-print">(cmd::handle(host, &colours_client<host::colours_live::client::claude_print>,
                                                     [](auto const& call) {
                                                       return colours_run_arguments{.socket_   = cmd::field<"socket">(call),
@@ -677,6 +690,33 @@ auto cut_command(std::vector<char const*>& words) -> std::vector<std::string> {
   return command;
 }
 
+auto database_entries(cmd::session& host) {
+  return std::tuple{
+      etcli::on<"db copy">(cmd::handle(host, &database_copy,
+                                       [](auto const& call) {
+                                         return database_copy_arguments{.to_    = cmd::field<"--to">(call),
+                                                                        .of_    = cmd::field<"--of">(call),
+                                                                        .serve_ = some(cmd::given<"--serve-lock-fd">(call),
+                                                                                       cmd::field<"--serve-lock-fd">(call)),
+                                                                        .work_  = some(cmd::given<"--work-lock-fd">(call),
+                                                                                       cmd::field<"--work-lock-fd">(call))};
+                                       })),
+      etcli::on<"db restore">(cmd::handle(host, &database_restore,
+                                          [](auto const& call) {
+                                            return database_restore_arguments{.from_       = cmd::field<"--from">(call),
+                                                                              .for_        = cmd::field<"--for">(call),
+                                                                              .standing_   = cmd::field<"--standing">(call),
+                                                                              .keep_aside_ = cmd::field<"--keep-aside">(call),
+                                                                              .check_      = cmd::field<"--check">(call),
+                                                                              .status_     = cmd::field<"--status">(call),
+                                                                              .serve_ = some(cmd::given<"--serve-lock-fd">(call),
+                                                                                             cmd::field<"--serve-lock-fd">(call)),
+                                                                              .work_  = some(cmd::given<"--work-lock-fd">(call),
+                                                                                             cmd::field<"--work-lock-fd">(call))};
+                                          })),
+  };
+}
+
 auto pool_run_entry(cmd::session& host, std::vector<std::string> const& command, int& status) {
   return std::tuple{etcli::on<"pool run">(cmd::handle(host, &pool_run, [&command, &status](auto const& call) {
     return pool_run_arguments{.pool_    = some(cmd::given<"--pool">(call), cmd::field<"--pool">(call)),
@@ -727,6 +767,10 @@ application::application(engine::runtime::runtime_options base, engine::commands
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
+  if (auto const refused = daemon::refused_beside_restore<tree>(argv)) {
+    err << *refused << '\n';
+    return 1;
+  }
   auto naming = named_command{err};
   auto errors = std::ostream{&naming};
   errors.setf(std::ios::unitbuf);
@@ -743,8 +787,8 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   auto const command = cut_command(words);
   auto       status  = -1; // the status of `pool run`'s command line, which is not one of the commands' exit codes
   auto const table =
-      cmd::handlers_of<tree>(cmd::pool_entries(host), pool_run_entry(host, command, status), etcli::on<"">(cmd::group(host)),
-                             cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
+      cmd::handlers_of<tree>(cmd::pool_entries(host), pool_run_entry(host, command, status), database_entries(host),
+                             etcli::on<"">(cmd::group(host)), cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
                              hold_work<script_run_path>(cmd::script_entries(host)), cmd::definition_entries(host),
                              load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
                              daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));

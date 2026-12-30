@@ -43,13 +43,18 @@ centurion_add_module(daemon
     centurion_engine::runtime
     centurion_engine::client
     centurion_engine::store_sqlite
-    centurion_engine::wire)
+    centurion_engine::wire
+    centurion_engine::activity
+    centurion_engine::crypto
+    centurion_engine::lua
+    centurion_engine::workflow)
 
 target_compile_definitions(centurion_daemon PRIVATE CENTURION_VERSION="${PROJECT_VERSION}")
 if(TARGET centurion_daemon_tests)
   target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_VERSION="${PROJECT_VERSION}"
                              CENTURION_DAEMON_TEST_BUNDLES="${CMAKE_CURRENT_SOURCE_DIR}/testdata/bundles"
-                             CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude")
+                             CENTURION_FAKE_CLAUDE="${PROJECT_SOURCE_DIR}/src/host/testdata/fake-claude"
+                             CENTURION_SOURCE="${PROJECT_SOURCE_DIR}")
   if(CENTURION_IMPULSOR_SESSION)
     target_compile_definitions(centurion_daemon_tests PRIVATE CENTURION_IMPULSOR_SESSION)
   endif()

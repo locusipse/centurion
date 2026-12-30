@@ -38,6 +38,7 @@ gRPC.
 | The folders and programs a run may be granted: the question at a start, the typed `yes`, `centurion grant` | [docs/guides/grants.md](docs/guides/grants.md), then `src/host/grant_list.cpp` |
 | A bundle's manifest, `rehearsal.json`, `centurion workflow rehearse` and `convert` | [docs/guides/bundle-manifest.md](docs/guides/bundle-manifest.md) |
 | Workflow folders: the setting, `workflows.json`, prefixed names, `centurion workflow list` and `install` | [docs/guides/workflow-folders.md](docs/guides/workflow-folders.md) |
+| What changed in the tools a workflow can use, `centurion workflow changes` and `check`; adding an entry when you change a tool | [docs/guides/tool-changes.md](docs/guides/tool-changes.md), then `src/tools/changes.json` |
 | Authoring a Centurion bundle from a spec | [Author workflow skill](plugins/centurion/skills/author-workflow/SKILL.md), [Lua reference](plugins/centurion/skills/author-workflow/references/lua.md), [runtime checks](plugins/centurion/skills/author-workflow/references/validation.md) |
 | The agent activity's two vendors (Claude Code, Codex) and commands under a grant: the version 2 input, grant and result, and a run that mixes them | [Lua reference: version 2](plugins/centurion/skills/author-workflow/references/lua.md#version-2-claude-code-or-codex-and-commands), [the version 2 grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-two-vendors-and-commands), [build-then-review example](plugins/centurion/skills/author-workflow/examples/build-then-review/main.lua), [agent activity guide](docs/guides/agent-activity.md) |
 | Model turns with no vendor tool (Claude Code, Codex, or the Anthropic API as vendor `anthropic`), Centurion's tools and the tool loop: `centurion.turn@1`, `centurion.read_file@1`, `wf.model`, `wf.tool_loop` | [Lua reference: model turns and tools](plugins/centurion/skills/author-workflow/references/lua.md#model-turns-and-tools), [the grant](plugins/centurion/skills/author-workflow/references/validation.md#grant-model-turns-and-file-reads), [read-and-answer example](plugins/centurion/skills/author-workflow/examples/read-and-answer/main.lua), [diff-summary example](plugins/centurion/skills/author-workflow/examples/diff-summary/main.lua) (Claude, Codex, Claude in one run) |
@@ -48,6 +49,7 @@ gRPC.
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1) |
 | Taking the work an isolated call kept into the shared worktree (`wf.take`, `workspace.take`, `centurion.take@1`): the merge, its refusals, its resume | [Agent activity guide: Take kept work](docs/guides/agent-activity.md), [Lua reference: version 3](plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call) |
+| Copying the database and store and putting one back: `centurion db copy`, `db restore` | [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md), then `src/host/database_copy.cpp` |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | A run's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -155,6 +157,10 @@ Register every new README or spec in this table or from a linked document.
   `eval_summary` and `store.read` reads `model_calls` for the spend), and the writer and reader open rules (a
   reader never migrates). It never names an engine table or calls the
   engine's migrator.
+- `src/tools/`: `changes.json`, the list of changes of the tools a workflow can
+  use, built into the program, and `released.json`, what the last release
+  served ([the guide](docs/guides/tool-changes.md)). `centurion.host.tool_changes`
+  reads workflows against the list.
 - `migrations/`: the store's paired `NNNN_name.up.sql` and `.down.sql` scripts,
   embedded in `centurion.store` at build time. A shipped script is immutable:
   a change is the next pair.
@@ -224,7 +230,8 @@ Register every new README or spec in this table or from a linked document.
   span names the calling activity's type, a
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.
-- `src/host/`: `centurion.host`, Centurion's composition of the engine: `workflow_folders` reads the folders
+- `src/host/`: `centurion.host`, Centurion's composition of the engine: `database_copy` copies the engine's database
+  and the store and puts a copy back, on the files alone (`db copy`, `db restore`); `workflow_folders` reads the folders
   `config.toml` lists, without running their code, and installs a workflow under its prefixed name; `rehearsal` walks a
   bundle's scripted cases with every activity answered from the file, compares what they took with its manifest and
   converts a manifest of the earlier form; `grant_list`
@@ -455,6 +462,11 @@ design documents are answered in the issue.
   [cmake/libcurl.cmake](cmake/libcurl.cmake) and linked only by the capabilities
   library, whose `centurion.capabilities.https` is the only code that includes curl's
   headers ([docs/engine.md](docs/engine.md#the-systems-libcurl)).
+- **A change of a tool adds its entry** to `src/tools/changes.json` in the same
+  change: an activity, a capability, a function or the code of the library, a
+  library child, a surface or the manifest form. A test fails without it, except
+  for changed behaviour of a capability under the same schemas, which only you
+  can write there ([the guide](docs/guides/tool-changes.md)).
 - **Docs** change in the same commit as what they describe. The design
   documents (spec, architecture, ADRs) are the maintainers', kept privately,
   and change in step with the change here. One source of truth per fact: link,

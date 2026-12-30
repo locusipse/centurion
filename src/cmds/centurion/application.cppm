@@ -335,6 +335,41 @@ auto grant_list(engine::commands::context& invocation) -> engine::commands::exit
 /// @return The exit code.
 auto grant_remove(engine::commands::context& invocation, grant_remove_arguments const& args) -> engine::commands::exit_code;
 
+/// `db copy`.
+struct database_copy_arguments {
+  std::string_view             to_;      ///< `--to`.
+  std::string_view             of_;      ///< `--of`.
+  std::optional<std::uint64_t> serve_{}; ///< `--serve-lock-fd`.
+  std::optional<std::uint64_t> work_{};  ///< `--work-lock-fd`.
+};
+
+/// Copies the database and Centurion's store into a new folder, and checks the copy (`db copy`). Neither is opened
+/// through the engine, so no migration is applied.
+/// @param invocation The database and output streams; `--json` is `centurion.db-copy.v1`.
+/// @param args The folder, the Centurion that has been using the files, and any locks the caller holds.
+/// @return 0; 1 when refused or failed; 2 without `--to` and `--of`.
+auto database_copy(engine::commands::context& invocation, database_copy_arguments const& args) -> engine::commands::exit_code;
+
+/// `db restore`.
+struct database_restore_arguments {
+  std::string_view             from_;       ///< `--from`.
+  std::string_view             for_;        ///< `--for`.
+  std::string_view             standing_;   ///< `--standing`.
+  std::string_view             keep_aside_; ///< `--keep-aside`.
+  bool                         check_{};    ///< `--check`.
+  bool                         status_{};   ///< `--status`.
+  std::optional<std::uint64_t> serve_{};    ///< `--serve-lock-fd`.
+  std::optional<std::uint64_t> work_{};     ///< `--work-lock-fd`.
+};
+
+/// Puts a copy back after copying what stands (`db restore`), says whether one can be (`--check`), or whether a restore is
+/// unfinished (`--status`).
+/// @param invocation The database and output streams; `--json` is `centurion.db-restore.v1`.
+/// @param args What is asked.
+/// @return 0; 1 when refused or failed; 2 when the options do not go together.
+auto database_restore(engine::commands::context& invocation, database_restore_arguments const& args)
+    -> engine::commands::exit_code;
+
 /// `grant carry`.
 struct grant_carry_arguments {
   std::string_view from_; ///< `--from`.
@@ -542,6 +577,31 @@ struct workflow_folder_arguments {
 struct workflow_digest_arguments {
   std::string_view folder_; ///< A folder of workflows, or one bundle's directory.
 };
+
+/// `workflow changes`.
+struct workflow_changes_arguments {};
+
+/// `workflow check`.
+struct workflow_check_arguments {
+  std::vector<std::string_view>   folders_;    ///< Folders of workflows, or bundles' directories.
+  bool                            configured_; ///< Those of `config.toml` in place of folders.
+  std::optional<std::string_view> changes_;    ///< A list of changes in place of the built-in one.
+};
+
+/// Prints the list of changes of the tools this program was built with (`workflow changes`).
+/// @param invocation The output streams; `--json` gives `centurion.workflow-changes.v1`.
+/// @param args Nothing.
+/// @return 0.
+auto workflow_changes(engine::commands::context& invocation, workflow_changes_arguments const& args)
+    -> engine::commands::exit_code;
+
+/// Reads workflows' manifests and Lua files against the list of changes (`workflow check`). It runs nothing and opens no
+/// database, so what `bundle install` left in one is not read.
+/// @param invocation The output streams; `--json` gives `centurion.workflow-check.v1`.
+/// @param args The folders, and the list.
+/// @return 0; 1 when a workflow no longer works with this program or a folder cannot be read; 2 for folders and
+/// `--configured` both or neither.
+auto workflow_check(engine::commands::context& invocation, workflow_check_arguments const& args) -> engine::commands::exit_code;
 
 /// Prints what approvals are held by: each workflow's name, version and digests (`workflow digest`). It reads the folder
 /// alone, and opens no database and no `config.toml`.
