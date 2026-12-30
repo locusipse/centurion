@@ -166,6 +166,15 @@ auto write_bundle(fs::path const& folder, bundle_spec const& spec = {}) -> fs::p
 
 } // namespace
 
+TEST_CASE("a bundle's own step runs when Centurion runs the bundle", "[centurion][bundle_step]") {
+  auto const space = bench{};
+  space.install(write_bundle(space.root() / "flows"));
+  auto const ran = space.start("ranked", R"({"n":3})");
+  INFO(ran.out_ << ran.err_);
+  CHECK(text_at(ran.out_, "/status") == "completed");
+  CHECK(ran.out_.contains(R"("doubled":6)"));
+}
+
 TEST_CASE("workflow rehearse runs a step that calls no capability", "[centurion][bundle_step][rehearsal]") {
   auto const space = bench{};
   auto const at = write_bundle(space.root() / "flows",
@@ -193,4 +202,37 @@ return { doubled = seen })lua"});
   INFO(ran.out_ << ran.err_);
   CHECK(ran.code_ == 0);
   CHECK(ran.out_.contains("case scripted: completed"));
+}
+
+TEST_CASE("one byte changed in a step's file asks for approval again", "[centurion][bundle_step][grant_list]") {
+  auto const space  = bench{};
+  auto const needs  = std::format(R"([{{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/bin/ls"],)"
+                                  R"("max_deadline_ms":60000,"max_output_bytes":65536}}}}])",
+                                  (space.root() / "work").string());
+  auto const first  = write_bundle(space.root() / "one", {.needs_ = needs});
+  auto const next   = write_bundle(space.root() / "two", {.needs_ = needs, .step_ = "return { doubled = input.n * 3 }"});
+  auto const digest = [&](fs::path const& at) {
+    auto const read = space.cli({"--json", "workflow", "digest", at.string()});
+    INFO(read.out_ << read.err_);
+    return text_at(read.out_, "/workflows/0/content_sha256");
+  };
+  CHECK_FALSE(digest(first).empty());
+  CHECK(digest(first) != digest(next));
+
+  space.install(first);
+  auto const held = space.start("ranked", R"({"n":1})");
+  INFO(held.out_ << held.err_);
+  REQUIRE(text_at(held.out_, "/status") == "waiting_user");
+  space.approve(text_at(held.out_, "/id"));
+  CHECK(text_at(space.start("ranked", R"({"n":1})").out_, "/status") == "completed");
+
+  // The same version with that file changed, on a database that does not hold the first form: the list still does.
+  auto const other = bench{};
+  auto const list  = space.root() / "home" / "config.toml";
+  fs::copy_file(list, other.root() / "home" / "config.toml");
+  ::setenv("CENTURION_HOME", (other.root() / "home").c_str(), 1);
+  other.install(next);
+  auto const again = other.start("ranked", R"({"n":1})");
+  INFO(again.out_ << again.err_);
+  CHECK(text_at(again.out_, "/status") == "waiting_user");
 }

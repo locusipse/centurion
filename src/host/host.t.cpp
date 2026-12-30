@@ -61,6 +61,26 @@ auto add_echo(engine::extension::registry& registry, engine::async::executor& on
   REQUIRE(descriptor.qualified_name() == echo_activity);
 }
 
+auto call_into(engine::capability::capability& capability, engine::capability::capability_context context,
+               engine::json::value input, std::optional<engine::capability::call_outcome>& outcome) -> engine::async::task<void> {
+  outcome.emplace(co_await capability.call(std::move(context), input, input));
+}
+
+// The failure code of a call of @p capability made by a bundle's own step, with an empty input.
+auto called_from_step(engine::capability::capability& capability) -> std::string {
+  auto const empty = engine::json::document::parse("{}");
+  REQUIRE(empty.has_value());
+  auto context           = engine::capability::capability_context{};
+  context.activity_type_ = "bundle_step@1";
+  auto outcome           = std::optional<engine::capability::call_outcome>{};
+  auto executor          = engine::async::thread_executor{};
+  auto scope             = engine::async::task_scope{executor};
+  REQUIRE(scope.spawn(call_into(capability, std::move(context), empty->root(), outcome)));
+  CHECK(scope.join().failures_.empty());
+  REQUIRE(outcome.has_value());
+  return outcome->has_value() ? std::string{} : outcome->error().code_;
+}
+
 } // namespace
 
 TEST_CASE("a Lua workflow calls an activity on Centurion's registry and completes with its result", "[host]") {
@@ -242,4 +262,27 @@ TEST_CASE("the regular Centurion runtime checks agent.run's limits against their
   // The repository is checked on disk: it must exist as a non-bare work tree at its own real path.
   CHECK_FALSE(options.grant_policy_("local", grant(closed(R"(["Read"])", "2", (base / "missing").string()))).has_value());
   std::filesystem::remove_all(base);
+}
+
+// A loop of model calls, or a publication, inside one step would show as one step of the run.
+TEST_CASE("a bundle's own step may not call a model or publish", "[host][bundle_step]") {
+  auto executor = engine::async::thread_executor{};
+  auto made     = centurion::host::make_extensions(executor);
+  REQUIRE(made.has_value());
+  auto const database = std::filesystem::temp_directory_path() / "centurion-host-unused.db";
+  auto       live     = centurion::host::runtime_options(database, *made);
+  auto       replayed = centurion::host::replay_runtime_options(database, *made, nullptr);
+  for (auto const* options : {&live, &replayed}) {
+    auto seen = 0;
+    for (auto const& each : options->capabilities_) {
+      auto const& name = each->descriptor().name_;
+      if (name != "agent.run" && name != "turn.call" && name != "git.publish") {
+        continue;
+      }
+      ++seen;
+      INFO(name);
+      CHECK(called_from_step(*each) == "not_in_bundle_step");
+    }
+    CHECK(seen == 3);
+  }
 }

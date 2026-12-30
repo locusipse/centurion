@@ -1508,3 +1508,22 @@ TEST_CASE("eval --new writes an eval beside the bundle that loads, whose example
   }
   CHECK(tree.daemon_untouched());
 }
+
+TEST_CASE("an eval passes a bundle whose rule is a step of its own, with no model", "[eval][run][bundle_step]") {
+  auto const tree     = space{};
+  auto       manifest = std::string{double_manifest};
+  auto const from     = std::string_view{R"("engine_version":"lua-5.5-v11",)"};
+  manifest.replace(manifest.find(from), from.size(),
+                   R"("engine_version":"lua-5.5-v15","activities":[{"name":"rank","module":"steps.rank",)"
+                   R"("surface":"lua-5.5-activity-v2"}],)");
+  tree.write("ranked/bundle.json", manifest);
+  tree.write("ranked/main.lua", R"lua(return workflow.complete(workflow.activity("rank", "rank", workflow.input())))lua");
+  tree.write("ranked/steps/rank.lua", "return { doubled = input.n * 2 }");
+  tree.write("ranked/main_eval.lua", doubling_eval);
+  auto const result = tree.eval({"--out", "out", "ranked"});
+  INFO(result.out_ << result.err_);
+  CHECK(result.code_ == 0);
+  CHECK(result.out_.contains("2 passed, 0 failed"));
+  CHECK_FALSE(result.out_.contains("model calls"));
+  CHECK(tree.daemon_untouched());
+}
