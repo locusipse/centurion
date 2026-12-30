@@ -543,6 +543,31 @@ struct workflow_digest_arguments {
   std::string_view folder_; ///< A folder of workflows, or one bundle's directory.
 };
 
+/// `workflow changes`.
+struct workflow_changes_arguments {};
+
+/// `workflow check`.
+struct workflow_check_arguments {
+  std::vector<std::string_view>   folders_;    ///< Folders of workflows, or bundles' directories.
+  bool                            configured_; ///< Those of `config.toml` in place of folders.
+  std::optional<std::string_view> changes_;    ///< A list of changes in place of the built-in one.
+};
+
+/// Prints the list of changes of the tools this program was built with (`workflow changes`).
+/// @param invocation The output streams; `--json` gives `centurion.workflow-changes.v1`.
+/// @param args Nothing.
+/// @return 0.
+auto workflow_changes(engine::commands::context& invocation, workflow_changes_arguments const& args)
+    -> engine::commands::exit_code;
+
+/// Reads workflows' manifests and Lua files against the list of changes (`workflow check`). It runs nothing and opens no
+/// database, so what `bundle install` left in one is not read.
+/// @param invocation The output streams; `--json` gives `centurion.workflow-check.v1`.
+/// @param args The folders, and the list.
+/// @return 0; 1 when a workflow no longer works with this program or a folder cannot be read; 2 for folders and
+/// `--configured` both or neither.
+auto workflow_check(engine::commands::context& invocation, workflow_check_arguments const& args) -> engine::commands::exit_code;
+
 /// Prints what approvals are held by: each workflow's name, version and digests (`workflow digest`). It reads the folder
 /// alone, and opens no database and no `config.toml`.
 /// @param invocation The output streams; `--json` gives `centurion.workflow-digests.v1`.

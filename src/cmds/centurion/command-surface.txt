@@ -100,6 +100,8 @@ command workflow install
 command workflow rehearse
 command workflow convert
 command workflow digest
+command workflow changes
+command workflow check
 command pool
 command pool list
 command pool run
@@ -311,5 +313,8 @@ positional workflow install <name>
 positional workflow rehearse <folder>
 positional workflow convert <folder>
 positional workflow digest <folder>
+positional workflow check <folder>
 option workflow rehearse --with
 option workflow convert --with
+option workflow check --configured
+option workflow check --changes

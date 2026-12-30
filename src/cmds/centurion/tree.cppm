@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 94 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 96 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 90 without them), 27 subcommands of the root, eleven
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 92 without them), 27 subcommands of the root, eleven
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 27,
-                                                     .max_nodes_         = 96};
+                                                     .max_nodes_         = 98};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -267,7 +267,18 @@ consteval auto workflow() -> subtree {
           place("folder", "the bundle's directory"),
           texts("--with", "a bundle, or a folder of bundles, that a child run may name, besides those beside this one")),
       one("digest", "print the digests approvals are held by, of the workflows in a folder or of one (--json for JSON)",
-          place("folder", "a folder of workflows, or one bundle's directory")));
+          place("folder", "a folder of workflows, or one bundle's directory")),
+      declare::cmd({.name_ = "changes", .summary_ = "list what changed in the tools a workflow can use (--json for JSON)"}),
+      declare::cmd({.name_        = "check",
+                    .summary_     = "read workflows' text against the changes of the tools; runs nothing (--json for JSON)",
+                    .options_     = declare::options(flag("--configured", "check the workflows of the folders config.toml lists"),
+                                                     path("--changes", "read this list of changes in place of the built-in one")),
+                    .positionals_ = declare::positionals(declare::pos({.name_          = "folder",
+                                                                       .description_   = "workflows, or one bundle's directory",
+                                                                       .value_         = etcli::value_kind::text,
+                                                                       .required_      = false,
+                                                                       .maximum_count_ = 64,
+                                                                       .completion_    = declare::file_completion()}))}));
 }
 
 consteval auto gate() -> subtree {

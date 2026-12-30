@@ -321,6 +321,15 @@ auto tool_entries(cmd::session& host) {
       etcli::on<"workflow digest">(
           cmd::handle(host, &workflow_digest,
                       [](auto const& call) { return workflow_digest_arguments{.folder_ = cmd::field<"folder">(call)}; })),
+      etcli::on<"workflow changes">(
+          cmd::handle(host, &workflow_changes, [](auto const&) { return workflow_changes_arguments{}; })),
+      etcli::on<"workflow check">(cmd::handle(host, &workflow_check,
+                                              [](auto const& call) {
+                                                return workflow_check_arguments{.folders_    = all(cmd::field<"folder">(call)),
+                                                                                .configured_ = cmd::field<"--configured">(call),
+                                                                                .changes_ = some(cmd::given<"--changes">(call),
+                                                                                                 cmd::field<"--changes">(call))};
+                                              })),
       etcli::on<"workflow convert">(cmd::handle(host, &workflow_convert,
                                                 [](auto const& call) {
                                                   return workflow_folder_arguments{.folder_ = cmd::field<"folder">(call),
@@ -381,22 +390,26 @@ auto tool_entries(cmd::session& host) {
                             .profile_    = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec"};
                       })),
 #ifdef CENTURION_IMPULSOR_SESSION
-      etcli::on<"colours run-reviewed">(cmd::handle(
-          host, &colours_run_reviewed,
-          [](auto const& call) {
-            return colours_run_reviewed_arguments{
-                .submission_      = cmd::field<"submission">(call),
-                .socket_          = cmd::field<"socket">(call),
-                .guest_           = cmd::field<"guest">(call),
-                .evidence_        = cmd::field<"evidence">(call),
-                .sha256_          = some(cmd::given<"--sha256">(call), cmd::field<"--sha256">(call)),
-                .profile_         = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec",
-                .estimated_cents_ = some(cmd::given<"--estimated-cost-cents">(call), cmd::field<"--estimated-cost-cents">(call)),
-                .approved_cents_  = some(cmd::given<"--approved-cost-cents">(call), cmd::field<"--approved-cost-cents">(call)),
-                .count_guest_     = some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
-                .green_guest_     = some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call)),
-                .live_terminals_  = cmd::field<"--live-terminals">(call)};
-          })),
+      etcli::on<"colours run-reviewed">(
+          cmd::handle(host, &colours_run_reviewed,
+                      [](auto const& call) {
+                        return colours_run_reviewed_arguments{
+                            .submission_ = cmd::field<"submission">(call),
+                            .socket_     = cmd::field<"socket">(call),
+                            .guest_      = cmd::field<"guest">(call),
+                            .evidence_   = cmd::field<"evidence">(call),
+                            .sha256_     = some(cmd::given<"--sha256">(call), cmd::field<"--sha256">(call)),
+                            .profile_    = cmd::field<"--profile">(call).index_ == 0 ? "codex-interactive" : "codex-exec",
+                            .estimated_cents_ =
+                                some(cmd::given<"--estimated-cost-cents">(call), cmd::field<"--estimated-cost-cents">(call)),
+                            .approved_cents_ =
+                                some(cmd::given<"--approved-cost-cents">(call), cmd::field<"--approved-cost-cents">(call)),
+                            .count_guest_ =
+                                some(cmd::given<"--parallel-count-guest">(call), cmd::field<"--parallel-count-guest">(call)),
+                            .green_guest_ =
+                                some(cmd::given<"--parallel-green-guest">(call), cmd::field<"--parallel-green-guest">(call)),
+                            .live_terminals_ = cmd::field<"--live-terminals">(call)};
+                      })),
       etcli::on<"colours claude-print">(cmd::handle(host, &colours_client<host::colours_live::client::claude_print>,
                                                     [](auto const& call) {
                                                       return colours_run_arguments{.socket_   = cmd::field<"socket">(call),
