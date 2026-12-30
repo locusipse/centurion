@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 27,
-                                                     .max_nodes_         = 96};
+                                                     .max_nodes_         = 98};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -300,6 +300,25 @@ consteval auto grant() -> subtree {
                     text("--to", "the folder of the workflows as they are to be")));
 }
 
+consteval auto database_copy() -> subtree {
+  return leaf("copy", "copy the database and Centurion's store into a new folder, and check the copy (--json for JSON)",
+              text("--to", "a folder that does not exist yet"),
+              text("--of", "the version of Centurion that has been using the files"),
+              number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
+              number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
+}
+
+consteval auto database_restore() -> subtree {
+  return leaf("restore", "put a copy back, after copying what stands (--json for JSON)",
+              text("--from", "a folder that db copy wrote"), text("--for", "the version of Centurion the copy is for"),
+              text("--standing", "the version of Centurion that has been using what stands"),
+              text("--keep-aside", "a folder that does not exist yet, for what stands"),
+              flag("--check", "say whether the copy is sound, and change nothing"),
+              flag("--status", "say whether a restore is unfinished, and change nothing"),
+              number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
+              number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
+}
+
 consteval auto steer() -> subtree {
   return two("steer", "record a steering note for a run in the store and signal the run with its id (centurion.steer)",
              word("run", "workflow run identifier"), word("note", "the note"), key(), local());
@@ -385,8 +404,9 @@ export inline constexpr auto tree = declare::cmd(
      .summary_     = "Agent loops as Lua workflows on centurion-engine",
      .options_     = engine::commands::global_options<defaults, capacities>(),
      .subcommands_ = declare::subcommands(
-         engine::commands::db_family<capacities>(), engine::commands::bundle_family<capacities>(),
-         engine::commands::script_family<capacities>(), engine::commands::definition_family<capacities>(),
+         engine::commands::db_family<capacities>(detail::database_copy(), detail::database_restore()),
+         engine::commands::bundle_family<capacities>(), engine::commands::script_family<capacities>(),
+         engine::commands::definition_family<capacities>(),
          engine::commands::run_family<capacities>(detail::run_watch(), detail::run_metrics()),
          engine::commands::interaction_family<capacities>(), daemon::serve_family<capacities>(),
          engine::commands::pool_family<capacities>(detail::pool_run()), detail::terminal(), detail::colours(), detail::eval(),

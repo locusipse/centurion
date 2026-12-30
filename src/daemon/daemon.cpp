@@ -28,6 +28,7 @@ import centurion.pool_lease;
 import centurion.engine.transport;
 import centurion.engine.wire;
 import centurion.host;
+import centurion.host.database_copy;
 import centurion.capabilities.agent_run;
 import centurion.capabilities.anthropic_turn;
 import centurion.capabilities.codex_cost;
@@ -206,6 +207,13 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   auto const starting = work_lock::take(database, program);
   if (!starting) {
     return failed(invocation, starting.error());
+  }
+  // Asked again under the lock: a restore may have been killed since the command line was looked at.
+  if (database != ":memory:") {
+    auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
+    if (!owed || *owed) {
+      return failed(invocation, "unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_));
+    }
   }
   // The store first: a served database always has a current store, so a CLI writer,
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
@@ -401,6 +409,22 @@ auto global_option(std::string_view word) -> std::optional<bool> {
 }
 
 } // namespace
+
+auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  if (command.empty() || command == "db restore" || command == "version" || command == "serve status" ||
+      command == "serve stop") {
+    return std::nullopt;
+  }
+  auto const database = resolve_database(argv);
+  if (database == ":memory:") {
+    return std::nullopt;
+  }
+  auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
+  if (owed && !*owed) {
+    return std::nullopt;
+  }
+  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_);
+}
 
 auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);
@@ -821,6 +845,10 @@ application::application(engine::runtime::runtime_options base) : _base(std::mov
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
+  if (auto const refused = refused_beside_restore<command_tree>(argv)) {
+    err << *refused << '\n';
+    return 1;
+  }
   auto       host      = engine::commands::session{_base, out, err, daemon_defaults()};
   auto const lookup    = environment{argv};
   auto       options   = host.run_options();

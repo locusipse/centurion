@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
+  one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
+  See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
 - **Breaking:** a run whose bundle needs a folder or program waits at its start until a person approves it, unless
   `config.toml` lists it for that workflow. An approval holds for one workflow in exactly the form it had, with those
   it starts: changed, it asks again. `centurion gate approve` asks for a typed `yes` at a terminal; `centurion grant
