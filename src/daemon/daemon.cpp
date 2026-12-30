@@ -426,6 +426,55 @@ auto refusal_of(std::span<char const* const> argv, std::string_view command) -> 
   return "error: unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_);
 }
 
+namespace {
+
+/// Whether a daemon serves @p database: it holds its lock.
+auto served(std::filesystem::path database) -> bool {
+  database += ".serve.lock";
+  auto const open = ::open(database.c_str(), O_RDWR | O_CLOEXEC);
+  if (open < 0) {
+    return false;
+  }
+  auto const held = ::flock(open, LOCK_EX | LOCK_NB) != 0;
+  ::close(open);
+  return held;
+}
+
+} // namespace
+
+auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  if (command.empty() || command == "db restore" || command == "db backup" || command == "db status" || command == "version" ||
+      command == "serve status" || command == "serve stop") {
+    return std::nullopt;
+  }
+  auto const database = resolve_database(argv);
+  if (database == ":memory:" || database.starts_with("file:")) {
+    return std::nullopt;
+  }
+  auto const named = std::filesystem::absolute(database).lexically_normal();
+  auto       error = std::error_code{};
+  if (!std::filesystem::is_regular_file(named, error)) {
+    return std::nullopt;
+  }
+  auto const store = store::environment_location(named);
+  // No Centurion writes into a store whose folder is not there, so there is nothing to record in it.
+  if (!store || !std::filesystem::is_directory(store->parent_path(), error)) {
+    return std::nullopt;
+  }
+  // The daemon is looked for only when there is something to write, since looking takes its lock for a moment.
+  if (store::last_use(*store) == std::string_view{CENTURION_VERSION} || served(named)) {
+    return std::nullopt;
+  }
+  auto const written = store::record_use(*store, store::identity_of(named), CENTURION_VERSION);
+  // A store a newer Centurion wrote already names a newer one. One of another database says nothing about this one.
+  if (written || written.error().code() == store::error_code::version_skew ||
+      written.error().code() == store::error_code::store_mismatch) {
+    return std::nullopt;
+  }
+  return std::format("error: cannot write into {} which Centurion uses the database: {}", store->string(),
+                     written.error().message());
+}
+
 auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);
 }
@@ -847,6 +896,11 @@ application::application(engine::runtime::runtime_options base) : _base(std::mov
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
   if (auto const refused = refused_beside_restore<command_tree>(argv)) {
     err << *refused << '\n';
+    return 1;
+  }
+  // `centuriond` takes no command: it opens the database to serve it.
+  if (auto const failed = record_of(argv, "serve")) {
+    err << *failed << '\n';
     return 1;
   }
   auto       host      = engine::commands::session{_base, out, err, daemon_defaults()};

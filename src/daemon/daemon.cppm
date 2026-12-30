@@ -145,19 +145,17 @@ export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) ->
 /// @return The message to write, or nothing when the command may run.
 export [[nodiscard]] auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
-/// `refusal_of` for a command line of @p Tree, parsed as the command itself will parse it, so that an option's value is never
-/// taken for a word of the command and the place of an option changes nothing.
+/// The words of the command @p argv selects in @p Tree; nothing for a request for help.
 /// @tparam Tree The command tree.
 /// @param argv The command line.
-/// @return The message to write, or nothing when the command may run.
-export template <auto const& Tree>
-[[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
-  auto const parsed = etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
+/// @return The words.
+export template <auto const& Tree> [[nodiscard]] auto command_of(std::span<char const* const> argv) -> std::string {
+  auto const parsed  = etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
+  auto       command = std::string{};
   if (parsed.help_requested()) {
-    return std::nullopt;
+    return command;
   }
-  auto        command = std::string{};
-  auto const& path    = parsed.selection().path();
+  auto const& path = parsed.selection().path();
   // The path begins with the program's own name.
   for (auto at = std::size_t{1}; at < path.size(); ++at) {
     if (!command.empty()) {
@@ -165,8 +163,27 @@ export template <auto const& Tree>
     }
     command += path[at].view();
   }
+  return command;
+}
+
+/// `refusal_of` for a command line of @p Tree, parsed as the command itself will parse it, so that an option's value is never
+/// taken for a word of the command and the place of an option changes nothing.
+/// @tparam Tree The command tree.
+/// @param argv The command line.
+/// @return The message to write, or nothing when the command may run.
+export template <auto const& Tree>
+[[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
+  auto const command = command_of<Tree>(argv);
   return refusal_of(argv, command);
 }
+
+/// Writes this version into Centurion's store, for a command that may open the engine database, before it does. Nothing
+/// is written for a command that only looks after the daemon or the backups, without a database file, or while a daemon
+/// serves it: that daemon opens it, and wrote its own when it started.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return Why it could not be written, so that the command must not run.
+export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
 /// `config.toml` or is the default, creates its directory. A directory that cannot be created is not

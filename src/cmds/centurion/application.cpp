@@ -692,23 +692,19 @@ auto cut_command(std::vector<char const*>& words) -> std::vector<std::string> {
 
 auto database_entries(cmd::session& host) {
   return std::tuple{
-      etcli::on<"db copy">(cmd::handle(host, &database_copy,
-                                       [](auto const& call) {
-                                         return database_copy_arguments{.to_    = cmd::field<"--to">(call),
-                                                                        .of_    = cmd::field<"--of">(call),
-                                                                        .serve_ = some(cmd::given<"--serve-lock-fd">(call),
-                                                                                       cmd::field<"--serve-lock-fd">(call)),
-                                                                        .work_  = some(cmd::given<"--work-lock-fd">(call),
-                                                                                       cmd::field<"--work-lock-fd">(call))};
-                                       })),
+      etcli::on<"db backup">(cmd::handle(host, &database_backup,
+                                         [](auto const& call) {
+                                           return database_backup_arguments{.serve_ = some(cmd::given<"--serve-lock-fd">(call),
+                                                                                           cmd::field<"--serve-lock-fd">(call)),
+                                                                            .work_  = some(cmd::given<"--work-lock-fd">(call),
+                                                                                           cmd::field<"--work-lock-fd">(call))};
+                                         })),
       etcli::on<"db restore">(cmd::handle(host, &database_restore,
                                           [](auto const& call) {
-                                            return database_restore_arguments{.from_       = cmd::field<"--from">(call),
-                                                                              .for_        = cmd::field<"--for">(call),
-                                                                              .standing_   = cmd::field<"--standing">(call),
-                                                                              .keep_aside_ = cmd::field<"--keep-aside">(call),
-                                                                              .check_      = cmd::field<"--check">(call),
-                                                                              .status_     = cmd::field<"--status">(call),
+                                            return database_restore_arguments{.from_   = cmd::field<"--from">(call),
+                                                                              .yes_    = cmd::field<"--yes">(call),
+                                                                              .check_  = cmd::field<"--check">(call),
+                                                                              .status_ = cmd::field<"--status">(call),
                                                                               .serve_ = some(cmd::given<"--serve-lock-fd">(call),
                                                                                              cmd::field<"--serve-lock-fd">(call)),
                                                                               .work_  = some(cmd::given<"--work-lock-fd">(call),
@@ -771,6 +767,11 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     err << *refused << '\n';
     return 1;
   }
+  auto const words_of = daemon::command_of<tree>(argv);
+  if (auto const failed = daemon::record_of(argv, words_of)) {
+    err << *failed << '\n';
+    return 1;
+  }
   auto naming = named_command{err};
   auto errors = std::ostream{&naming};
   errors.setf(std::ios::unitbuf);
@@ -794,6 +795,10 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
                              daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   auto const code =
       etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
+  // A command that made the database: nothing could be written before it did.
+  if (auto const failed = daemon::record_of(argv, words_of)) {
+    err << *failed << '\n';
+  }
   return status >= 0 ? status : code;
 }
 

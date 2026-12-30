@@ -335,35 +335,38 @@ auto grant_list(engine::commands::context& invocation) -> engine::commands::exit
 /// @return The exit code.
 auto grant_remove(engine::commands::context& invocation, grant_remove_arguments const& args) -> engine::commands::exit_code;
 
-/// `db copy`.
-struct database_copy_arguments {
-  std::string_view             to_;      ///< `--to`.
-  std::string_view             of_;      ///< `--of`.
+/// `db backup`.
+struct database_backup_arguments {
   std::optional<std::uint64_t> serve_{}; ///< `--serve-lock-fd`.
   std::optional<std::uint64_t> work_{};  ///< `--work-lock-fd`.
 };
 
-/// Copies the database and Centurion's store into a new folder, and checks the copy (`db copy`). Neither is opened
-/// through the engine, so no migration is applied.
-/// @param invocation The database and output streams; `--json` is `centurion.db-copy.v1`.
-/// @param args The folder, the Centurion that has been using the files, and any locks the caller holds.
-/// @return 0; 1 when refused or failed; 2 without `--to` and `--of`.
-auto database_copy(engine::commands::context& invocation, database_copy_arguments const& args) -> engine::commands::exit_code;
+/// Backs up the database and Centurion's store into a new folder beside the database, and checks it (`db backup`).
+/// Neither is opened through the engine, so no migration is applied.
+/// @param invocation The database and output streams; `--json` is `centurion.db-backup.v1`.
+/// @param args Any locks the caller holds.
+/// @return 0; 1 when refused or failed.
+auto database_backup(engine::commands::context& invocation, database_backup_arguments const& args) -> engine::commands::exit_code;
 
 /// `db restore`.
 struct database_restore_arguments {
-  std::string_view             from_;       ///< `--from`.
-  std::string_view             for_;        ///< `--for`.
-  std::string_view             standing_;   ///< `--standing`.
-  std::string_view             keep_aside_; ///< `--keep-aside`.
-  bool                         check_{};    ///< `--check`.
-  bool                         status_{};   ///< `--status`.
-  std::optional<std::uint64_t> serve_{};    ///< `--serve-lock-fd`.
-  std::optional<std::uint64_t> work_{};     ///< `--work-lock-fd`.
+  std::string_view             from_;     ///< `--from`.
+  bool                         yes_{};    ///< `--yes`.
+  bool                         check_{};  ///< `--check`.
+  bool                         status_{}; ///< `--status`.
+  std::optional<std::uint64_t> serve_{};  ///< `--serve-lock-fd`.
+  std::optional<std::uint64_t> work_{};   ///< `--work-lock-fd`.
 };
 
-/// Puts a copy back after copying what stands (`db restore`), says whether one can be (`--check`), or whether a restore is
-/// unfinished (`--status`).
+/// What a person types when asked; nothing when nobody can be asked.
+export using restore_prompt_type = std::function<std::optional<std::string>(std::string_view question)>;
+
+/// Replaces the question at the terminal, for tests.
+/// @param prompt The replacement, or nothing to ask at the terminal again.
+export auto set_restore_prompt(restore_prompt_type prompt) -> void;
+
+/// Puts a backup back after setting aside what stands (`db restore`), says which can be (`--check`), or whether a restore
+/// is unfinished (`--status`). A backup of another version than this program's is asked about first.
 /// @param invocation The database and output streams; `--json` is `centurion.db-restore.v1`.
 /// @param args What is asked.
 /// @return 0; 1 when refused or failed; 2 when the options do not go together.

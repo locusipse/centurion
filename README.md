@@ -107,7 +107,7 @@ libcurl 7.85.0 or later with HTTPS (so not Ubuntu 22.04 or RHEL 9); see the
 | [Limit heavy work](docs/guides/pools.md) | Pools of slots: `[pools]`, `uses` in a workflow, `centurion pool run` and `pool list` |
 | [Watch a run](docs/guides/watch-a-run.md) | `run watch`, live terminals and Explorer on a local run |
 | [Comment on a spec a run waits on](docs/guides/comment-on-a-spec.md) | `centurion annotate` at a run's spec gate |
-| [Copy and restore the database](docs/guides/copy-and-restore.md) | `centurion db copy` and `db restore`, for updating and going back |
+| [Back up and restore the database](docs/guides/copy-and-restore.md) | `centurion db backup` and `db restore`, for updating and going back |
 | [Centurion's store](docs/guides/centurions-store.md) | The store file, its activities, `plan`, `pr`, `review`, `request show` and `run metrics` |
 | [Write an eval](docs/guides/write-an-eval.md) | `centurion eval`: cases, checks, scorers, a starting template, recordings, replayed and live runs |
 | [Run Codex exec through Impulsor](docs/guides/codex-exec.md) | The authenticated Codex exec and interactive qualifications (a maintainers' record: it needs an unpublished guest image) |

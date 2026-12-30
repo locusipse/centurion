@@ -311,20 +311,17 @@ consteval auto grant() -> subtree {
                     text("--to", "the folder of the workflows as they are to be")));
 }
 
-consteval auto database_copy() -> subtree {
-  return leaf("copy", "copy the database and Centurion's store into a new folder, and check the copy (--json for JSON)",
-              text("--to", "a folder that does not exist yet"),
-              text("--of", "the version of Centurion that has been using the files"),
+consteval auto database_backup() -> subtree {
+  return leaf("backup", "back up the database and Centurion's store beside the database, and check the backup (--json for JSON)",
               number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
               number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
 }
 
 consteval auto database_restore() -> subtree {
-  return leaf("restore", "put a copy back, after copying what stands (--json for JSON)",
-              text("--from", "a folder that db copy wrote"), text("--for", "the version of Centurion the copy is for"),
-              text("--standing", "the version of Centurion that has been using what stands"),
-              text("--keep-aside", "a folder that does not exist yet, for what stands"),
-              flag("--check", "say whether the copy is sound, and change nothing"),
+  return leaf("restore", "put a backup back, after setting aside what stands (--json for JSON)",
+              text("--from", "a backup, or a folder that was set aside"),
+              flag("--yes", "restore a backup of another version without asking"),
+              flag("--check", "say which backups can be put back, and change nothing"),
               flag("--status", "say whether a restore is unfinished, and change nothing"),
               number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
               number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
@@ -415,7 +412,7 @@ export inline constexpr auto tree = declare::cmd(
      .summary_     = "Agent loops as Lua workflows on centurion-engine",
      .options_     = engine::commands::global_options<defaults, capacities>(),
      .subcommands_ = declare::subcommands(
-         engine::commands::db_family<capacities>(detail::database_copy(), detail::database_restore()),
+         engine::commands::db_family<capacities>(detail::database_backup(), detail::database_restore()),
          engine::commands::bundle_family<capacities>(), engine::commands::script_family<capacities>(),
          engine::commands::definition_family<capacities>(),
          engine::commands::run_family<capacities>(detail::run_watch(), detail::run_metrics()),

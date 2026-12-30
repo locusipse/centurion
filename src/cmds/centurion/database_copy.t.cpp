@@ -1,10 +1,11 @@
-// `db copy` and `db restore` on the command line, and what else runs while a restore is unfinished. The files themselves
+// `db backup` and `db restore` on the command line, and what else runs while a restore is unfinished. The files themselves
 // are tested in `centurion.host.database_copy`. Every case works in a temporary folder of its own.
 #include <catch2/catch_test_macros.hpp>
 
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sqlite3.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -82,43 +83,134 @@ auto field(ran const& result, std::string_view pointer) -> std::string {
 
 } // namespace
 
-TEST_CASE("db copy and db restore say what they did, as text and as JSON", "[centurion][database_copy]") {
-  auto const at     = installed{};
-  auto const folder = at.root_ / "kept";
-  auto const aside  = at.root_ / "aside";
-  auto const made   = at.cli({"--json", "db", "copy", "--to", folder.string(), "--of", "1.0"});
+TEST_CASE("db backup and db restore say what they did, as text and as JSON", "[centurion][database_copy]") {
+  auto const at   = installed{};
+  auto const made = at.cli({"--json", "db", "backup"});
   INFO(made.out_ << made.err_);
   REQUIRE(made.code_ == 0);
-  CHECK(field(made, "/format") == "centurion.db-copy.v1");
-  CHECK(field(made, "/of") == "1.0");
+  CHECK(field(made, "/format") == "centurion.db-backup.v1");
+  CHECK(field(made, "/kind") == "backup");
   CHECK(field(made, "/files/0/name") == "engine.db");
+  auto const folder = field(made, "/folder");
+  CHECK(folder == (at.root_ / "backups" / "centurion.db" / "000001").string());
 
-  auto const checked = at.cli({"--json", "db", "restore", "--from", folder.string(), "--for", "1.0", "--check"});
+  auto const checked = at.cli({"--json", "db", "restore", "--check"});
   INFO(checked.out_ << checked.err_);
   REQUIRE(checked.code_ == 0);
-  CHECK(checked.out_.contains(R"("done":false)"));
-  CHECK_FALSE(fs::exists(aside));
+  CHECK(field(checked, "/chosen") == folder);
+  CHECK(field(checked, "/backups/0/version") == field(made, "/version"));
 
-  auto const other = at.cli({"db", "restore", "--from", folder.string(), "--for", "2.0", "--check"});
-  CHECK(other.code_ == 1);
-  CHECK(other.err_.starts_with("error: other_centurion: "));
-
-  auto const put = at.cli({"--json", "db", "restore", "--from", folder.string(), "--for", "1.0", "--standing", "2.0",
-                           "--keep-aside", aside.string()});
+  // The backup is of this version, so nothing is asked.
+  auto const put = at.cli({"--json", "db", "restore"});
   INFO(put.out_ << put.err_);
   REQUIRE(put.code_ == 0);
   CHECK(field(put, "/format") == "centurion.db-restore.v1");
-  CHECK(field(put, "/set_aside") == aside.string());
+  CHECK(field(put, "/set_aside") == (at.root_ / "backups" / "centurion.db" / "000002").string());
   CHECK(put.out_.contains(R"("done":true)"));
   auto const listed = at.cli({"bundle", "list"});
   INFO(listed.out_ << listed.err_);
   CHECK(listed.code_ == 0);
 }
 
-TEST_CASE("db copy names a file that was not there", "[centurion][database_copy]") {
+TEST_CASE("a command writes its version into the store before it opens the database", "[centurion][database_copy]") {
+  auto const at   = installed{};
+  auto const last = [&] { return field(at.cli({"--json", "db", "backup"}), "/version"); };
+  auto const own  = at.cli({"version"}).out_;
+  auto const mine = last();
+  CHECK(own.contains(mine));
+  auto const other = [&] {
+    auto* open = static_cast<sqlite3*>(nullptr);
+    REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(open);
+  };
+  // Every command that may open the database; each fails or not, but writes first.
+  for (auto const& words : std::vector<std::vector<std::string>>{{"run", "list"},
+                                                                 {"run", "show", "none"},
+                                                                 {"bundle", "list"},
+                                                                 {"definition", "list"},
+                                                                 {"gate", "list"},
+                                                                 {"actor", "list"},
+                                                                 {"grant", "list"},
+                                                                 {"pool", "list"},
+                                                                 {"plan", "show", "none"},
+                                                                 {"workspace", "history", "none"},
+                                                                 {"db", "migrate"},
+                                                                 {"serve", "--idle-exit", "0"}}) {
+    INFO(words.front() << " " << words.at(1));
+    other();
+    CHECK(last() == "0.1.0");
+    static_cast<void>(at.cli(words));
+    CHECK(last() == mine);
+  }
+  // What only looks after the daemon or the backups writes nothing.
+  for (auto const& words : std::vector<std::vector<std::string>>{{"version"},
+                                                                 {"serve", "status"},
+                                                                 {"serve", "stop"},
+                                                                 {"db", "status"},
+                                                                 {"db", "restore", "--check"},
+                                                                 {"run", "--help"}}) {
+    INFO(words.front() << " " << words.at(words.size() - 1));
+    other();
+    static_cast<void>(at.cli(words));
+    CHECK(last() == "0.1.0");
+  }
+}
+
+TEST_CASE("a backup of another version is put back only after a yes", "[centurion][database_copy]") {
+  auto const at   = installed{};
+  auto*      open = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
+  static_cast<void>(at.cli({"run", "list"}));
+  REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(open);
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  auto const aside = at.root_ / "backups" / "centurion.db" / "000002";
+
+  auto asked  = std::string{};
+  auto answer = std::optional<std::string>{};
+  app::set_restore_prompt([&](std::string_view question) {
+    asked = question;
+    return answer;
+  });
+  // Nobody to ask, then a no.
+  for (auto const& given : {std::optional<std::string>{}, std::optional<std::string>{"y"}}) {
+    answer             = given;
+    auto const refused = at.cli({"db", "restore"});
+    CHECK(refused.code_ == 1);
+    CHECK(refused.err_.starts_with("error: unconfirmed: This backup is from 0.1.0, but this is Centurion "));
+    CHECK_FALSE(fs::exists(aside));
+  }
+  CHECK(asked.starts_with("This backup is from 0.1.0"));
+  answer = "yes";
+  CHECK(at.cli({"db", "restore"}).code_ == 0);
+  CHECK(fs::exists(aside));
+  asked.clear();
+  CHECK(at.cli({"db", "restore", "--yes"}).code_ == 0);
+  CHECK(asked.empty());
+  app::set_restore_prompt({});
+}
+
+TEST_CASE("when several backups are kept, none is taken without being named", "[centurion][database_copy]") {
+  auto const at = installed{};
+  CHECK(at.cli({"db", "restore"}).err_.starts_with("error: no_backup: "));
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  auto const folder  = at.root_ / "backups" / "centurion.db";
+  auto const refused = at.cli({"db", "restore", "--yes"});
+  CHECK(refused.code_ == 1);
+  CHECK(refused.err_.starts_with("error: several: "));
+  CHECK(refused.err_.contains((folder / "000001").string()));
+  CHECK(refused.err_.contains((folder / "000002").string()));
+  CHECK_FALSE(fs::exists(folder / "000003"));
+  CHECK(at.cli({"--json", "db", "restore", "--check"}).out_.contains(R"("chosen":null)"));
+  CHECK(at.cli({"db", "restore", "--from", (folder / "000001").string()}).code_ == 0);
+}
+
+TEST_CASE("db backup names a file that was not there", "[centurion][database_copy]") {
   auto const at = installed{};
   fs::remove(at.root_ / "centurion-store.db");
-  auto const made = at.cli({"db", "copy", "--to", (at.root_ / "kept").string(), "--of", "1.0"});
+  auto const made = at.cli({"db", "backup"});
   INFO(made.out_ << made.err_);
   CHECK(made.code_ == 0);
   CHECK(made.out_.contains(std::format("there is no file at {}", (at.root_ / "centurion-store.db").string())));
@@ -139,16 +231,15 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
            // Where an option stands, and what its value is, change nothing.
            {"db", "--json", "migrate"},
            {"db", "status"},
-           {"db", "copy", "--to", "x", "--of", "1.0"},
-           {"db", "copy", "--to", "--help", "--of", "1.0"},
+           {"db", "backup"},
            {"run", "start", "first", "--key", "--help"},
            {"run", "start", "first", "--key", "-h", "--local"}}) {
     auto const refused = at.cli(words);
     INFO(refused.out_ << refused.err_);
     CHECK(refused.code_ == 1);
     CHECK(refused.err_.starts_with("error: unfinished: A restore is unfinished"));
-    CHECK(refused.err_.contains("db restore --from /a/copy --for 1.0"));
-    CHECK(refused.err_.contains("db restore --from /a/aside --for 2.0"));
+    CHECK(refused.err_.contains("Finish it with `db restore`"));
+    CHECK(refused.err_.contains("db restore --from /a/aside"));
   }
   for (auto const& words : std::vector<std::vector<std::string>>{{"version"},
                                                                  {"serve", "status"},
@@ -166,15 +257,10 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
   CHECK(at.cli({"bundle", "list"}).code_ == 0);
 }
 
-TEST_CASE("db copy and db restore say which options they miss", "[centurion][database_copy]") {
+TEST_CASE("db restore refuses options that do not go together", "[centurion][database_copy]") {
   auto const at = installed{};
-  for (auto const& words :
-       std::vector<std::vector<std::string>>{{"db", "copy"},
-                                             {"db", "copy", "--to", "x"},
-                                             {"db", "restore"},
-                                             {"db", "restore", "--from", "x", "--for", "1.0"},
-                                             {"db", "restore", "--from", "x", "--for", "1.0", "--standing", "2.0"},
-                                             {"db", "restore", "--status", "--from", "x"}}) {
+  for (auto const& words : std::vector<std::vector<std::string>>{{"db", "restore", "--status", "--from", "x"},
+                                                                 {"db", "restore", "--status", "--check"}}) {
     auto const result = at.cli(words);
     INFO(result.out_ << result.err_);
     CHECK(result.code_ == 2);
@@ -184,8 +270,8 @@ TEST_CASE("db copy and db restore say which options they miss", "[centurion][dat
 TEST_CASE("a daemon serving the database refuses a restore by any of its names", "[centurion][database_copy]") {
   auto const at     = installed{};
   auto const real   = at.root_ / "centurion.db";
-  auto const folder = at.root_ / "kept";
-  REQUIRE(at.cli({"db", "copy", "--to", folder.string(), "--of", "1.0"}).code_ == 0);
+  auto const folder = at.root_ / "backups" / "centurion.db" / "000001";
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
   fs::create_directory(at.root_ / "one");
   fs::create_directory(at.root_ / "two");
   fs::create_symlink(real, at.root_ / "one" / "link.db");
@@ -230,17 +316,15 @@ TEST_CASE("a daemon serving the database refuses a restore by any of its names",
     auto const before = inode();
     for (auto const& name : {real, at.root_ / "one" / "link.db", at.root_ / "two" / "link.db"}) {
       INFO(name);
-      auto const put = at.cli({"--database", name.string(), "db", "restore", "--from", folder.string(), "--for", "1.0",
-                               "--standing", "2.0", "--keep-aside", (at.root_ / "aside").string()});
+      auto const put = at.cli({"--database", name.string(), "db", "restore", "--from", folder.string(), "--yes"});
       INFO(put.out_ << put.err_);
       CHECK(put.code_ == 1);
       CHECK(put.err_.starts_with("error: busy: "));
-      auto const copied =
-          at.cli({"--database", name.string(), "db", "copy", "--to", (at.root_ / "other").string(), "--of", "1.0"});
+      auto const copied = at.cli({"--database", name.string(), "db", "backup"});
       CHECK(copied.err_.starts_with("error: busy: "));
     }
     CHECK(inode() == before);
-    CHECK_FALSE(fs::exists(at.root_ / "aside"));
+    CHECK_FALSE(fs::exists(folder.parent_path() / "000002"));
     CHECK(at.cli({"--database", served.string(), "bundle", "list"}).code_ == 0);
   }
   ::unsetenv("CENTURION_STORE");

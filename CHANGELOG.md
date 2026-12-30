@@ -4,9 +4,10 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
-- `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
-  one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
-  See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
+- `centurion db backup` backs up the database and Centurion's store beside the database, and `centurion db restore` puts
+  a backup back after setting aside what stands, asking first when it is of another version. Commands that may open the
+  database write their version into the store first. While a restore is unfinished, the commands that open the database
+  refuse. See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
 - `centurion workflow changes` lists what changed in the tools a workflow can use, and `centurion workflow check
   <folder>... | --configured` reads workflows against that list and says of each: fine, must change before a version,
   could use something new, or cannot tell. It reads text, runs nothing and opens no database; installed bundles are not

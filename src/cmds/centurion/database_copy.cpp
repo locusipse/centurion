@@ -1,5 +1,8 @@
-// `db copy` and `db restore`: the command line of `centurion.host.database_copy`.
+// `db backup` and `db restore`: the command line of `centurion.host.database_copy`.
 module;
+
+#include <cstdio>
+#include <unistd.h>
 
 module centurion.cmd.centurion.application;
 
@@ -12,6 +15,7 @@ namespace centurion::cmd::centurion {
 namespace {
 
 namespace copies = host::database_copy;
+namespace fs     = std::filesystem;
 using engine::commands::exit_code;
 
 constexpr auto restore_format = std::string_view{"centurion.db-restore.v1"};
@@ -64,56 +68,142 @@ auto status(engine::commands::context& invocation) -> exit_code {
   return exit_code::ok;
 }
 
-auto report_check(engine::commands::context& invocation, copies::checked const& found) -> exit_code {
-  auto const folder = found.copy_.folder_.string();
+auto whole(fs::path const& folder) -> std::string {
+  return folder.string();
+}
+
+/// The size of what a backup holds.
+auto bytes_of(copies::manifest const& each) -> std::uint64_t {
+  auto total = std::uint64_t{0};
+  for (auto const& file : each.files_) {
+    total += file.bytes_;
+  }
+  return total;
+}
+
+/// One line for each, for a person to choose from.
+auto lines(std::vector<copies::manifest> const& backups) -> std::string {
+  auto out = std::string{};
+  for (auto const& each : backups) {
+    out += std::format("  {}  for Centurion {}, made {}, {} MB, of {}\n", whole(each.folder_), each.version_, each.made_,
+                       (bytes_of(each) >> 20U) + 1, each.files_[0].from_.string());
+  }
+  return out;
+}
+
+auto report_check(engine::commands::context& invocation, copies::selection const& files, std::string_view from) -> exit_code {
+  auto const owed = copies::unfinished(files.named_);
+  if (!owed) {
+    return refused(invocation, owed.error());
+  }
+  auto const backups = from.empty() ? copies::candidates(files) : std::vector<copies::manifest>{};
+  auto       listed  = std::vector<fs::path>{};
+  for (auto const& each : backups) {
+    listed.push_back(each.folder_);
+  }
+  if (!from.empty()) {
+    listed.emplace_back(from);
+  }
+  // What a restore with no folder named would take.
+  auto const chosen   = !from.empty()        ? std::optional<fs::path>{fs::path{from}}
+                        : *owed              ? std::optional<fs::path>{(**owed).from_}
+                        : listed.size() == 1 ? std::optional<fs::path>{listed.front()}
+                                             : std::nullopt;
+  auto const standing = copies::standing_version(files);
+  auto       out      = engine::json::writer{};
+  out.begin_object().key("format").value(restore_format).key("done").value(false);
+  out.key("standing_version").value(standing).key("chosen");
+  if (chosen) {
+    out.value(chosen->string());
+  } else {
+    out.null();
+  }
+  out.key("backups").begin_array();
+  auto text      = std::string{};
+  auto condition = std::string{"none"};
+  auto failed    = std::optional<copies::failure>{};
+  for (auto const& folder : listed) {
+    auto const found   = copies::check(files, folder);
+    auto const named   = std::ranges::find(backups, folder, &copies::manifest::folder_);
+    auto const version = found ? found->copy_.version_ : (named == backups.end() ? std::string{"unknown"} : named->version_);
+    out.begin_object().key("folder").value(folder.string()).key("version").value(version);
+    out.key("made").value(found ? found->copy_.made_ : std::string{});
+    out.key("bytes").value(found ? bytes_of(found->copy_) : std::uint64_t{0});
+    out.key("sound").value(found.has_value());
+    out.key("problem").value(found ? std::string{} : found.error().message_);
+    out.key("room").value(found && found->no_room_.empty()).end_object();
+    if (found) {
+      condition = found->standing_;
+      text += std::format("{} is a sound backup of these files, for Centurion {}\n", folder.string(), version);
+      if (!found->no_room_.empty()) {
+        text += std::format("there is no room to put it back now: {}\n", found->no_room_);
+      }
+    } else {
+      failed = found.error();
+      text += std::format("{}: {}\n", folder.string(), found.error().message_);
+    }
+  }
+  out.end_array().key("standing").value(condition).end_object();
+  // A folder that was named and cannot be put back is a failure.
+  if (!from.empty() && failed) {
+    return refused(invocation, *failed);
+  }
   if (invocation.json_) {
-    auto out = engine::json::writer{};
-    out.begin_object().key("format").value(restore_format).key("done").value(false);
-    out.key("restored").value(folder).key("set_aside").value("").key("sound").value(true);
-    out.key("room").value(found.no_room_.empty()).key("standing").value(found.standing_).end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
-    return exit_code::ok;
-  }
-  invocation.out_ << std::format("{} is a sound copy of these files\n", folder);
-  if (!found.no_room_.empty()) {
-    invocation.out_ << std::format("there is no room to put it back now: {}\n", found.no_room_);
-  }
-  if (found.standing_ == "damaged") {
-    invocation.out_ << "the database that stands is damaged, and a restore will refuse to replace it\n";
+  } else {
+    invocation.out_ << (listed.empty() ? std::string{"there is no backup of these files\n"} : text);
   }
   return exit_code::ok;
 }
 
-auto report(engine::commands::context& invocation, std::string_view from, std::string_view aside) -> exit_code {
+auto report(engine::commands::context& invocation, std::string_view from, std::string_view version, std::string_view aside)
+    -> exit_code {
   auto error = std::error_code{};
   if (invocation.json_) {
     auto out = engine::json::writer{};
     out.begin_object().key("format").value(restore_format).key("done").value(true);
-    out.key("restored").value(from).key("set_aside").value(aside).end_object();
+    out.key("restored").value(from).key("version").value(version).key("set_aside").value(aside).end_object();
     invocation.out_ << out.finish().value_or("{}") << '\n';
-  } else if (aside.empty()) {
-    invocation.out_ << std::format("restored {}; nothing stood there\n", from);
-  } else {
-    invocation.out_ << std::format("restored {}; what stood is in {}\n", from, aside);
-    if (!std::filesystem::exists(std::filesystem::path{aside} / "copy.json", error)) {
-      invocation.out_ << "what stood was damaged: its files are kept as they were and are not a copy\n";
-    }
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("restored {}, a backup for Centurion {}", from, version);
+  if (aside.empty()) {
+    invocation.out_ << "; nothing stood there\n";
+    return exit_code::ok;
+  }
+  invocation.out_ << std::format("; what stood is in {}\n", aside);
+  if (!fs::exists(fs::path{aside} / "copy.json", error)) {
+    invocation.out_ << "what stood was damaged: its files are kept as they were and are not a backup\n";
   }
   return exit_code::ok;
 }
 
+// What a person types when asked at the terminal; none when there is no terminal to ask at.
+auto ask(std::ostream& out, std::string_view question) -> std::optional<std::string> {
+  if (::isatty(STDIN_FILENO) == 0 || ::isatty(STDERR_FILENO) == 0) {
+    return std::nullopt;
+  }
+  out << question << "\nType yes to restore it: " << std::flush;
+  auto line = std::string{};
+  return std::getline(std::cin, line) ? std::optional{line} : std::optional{std::string{}};
+}
+
+// The test seam of `set_restore_prompt`.
+restore_prompt_type restore_prompt;
+
 } // namespace
 
 /// @cond implementation
-auto database_copy(engine::commands::context& invocation, database_copy_arguments const& args) -> exit_code {
-  if (args.to_.empty() || args.of_.empty()) {
-    return usage(invocation, "give --to, a new folder, and --of, the Centurion that has been using the files");
-  }
+auto set_restore_prompt(restore_prompt_type prompt) -> void {
+  restore_prompt = std::move(prompt);
+}
+
+auto database_backup(engine::commands::context& invocation, database_backup_arguments const& args) -> exit_code {
   auto const files = selected(invocation);
   if (!files) {
     return refused(invocation, files.error());
   }
-  auto const made = copies::copy(*files, args.to_, args.of_, version(), locks(args.serve_, args.work_));
+  auto const made = copies::backup(*files, version(), locks(args.serve_, args.work_));
   if (!made) {
     return refused(invocation, made.error());
   }
@@ -123,49 +213,73 @@ auto database_copy(engine::commands::context& invocation, database_copy_argument
   }
   for (auto const& each : made->files_) {
     if (each.sha256_.empty()) {
-      invocation.out_ << std::format("there is no file at {}; the copy holds none\n", each.from_.string());
+      invocation.out_ << std::format("there is no file at {}; the backup holds none\n", each.from_.string());
     } else {
-      invocation.out_ << std::format("copied {}\n", each.from_.string());
+      invocation.out_ << std::format("backed up {}\n", each.from_.string());
     }
   }
-  invocation.out_ << std::format("into {}, for Centurion {}\n", made->folder_.string(), made->of_);
+  invocation.out_ << std::format("into {}, for Centurion {}\n", made->folder_.string(), made->version_);
+  if (made->version_ == "unknown") {
+    invocation.out_ << "which Centurion used these files last is not known, so it is restored only when named\n";
+  }
   return exit_code::ok;
 }
 
 auto database_restore(engine::commands::context& invocation, database_restore_arguments const& args) -> exit_code {
-  auto const writes = !args.standing_.empty() || !args.keep_aside_.empty();
   if (args.status_) {
-    if (args.check_ || writes || !args.from_.empty() || !args.for_.empty()) {
+    if (args.check_ || args.yes_ || !args.from_.empty()) {
       return usage(invocation, "--status takes no other option");
     }
     return status(invocation);
-  }
-  if (args.from_.empty() || args.for_.empty()) {
-    return usage(invocation, "give --from, the copy, and --for, the Centurion it is to be given to");
-  }
-  if (!args.check_ && (args.standing_.empty() || args.keep_aside_.empty())) {
-    return usage(invocation, "give --standing, the Centurion that has been using what stands, and --keep-aside, a new folder "
-                             "for it; or --check");
   }
   auto const files = selected(invocation);
   if (!files) {
     return refused(invocation, files.error());
   }
   if (args.check_) {
-    auto const found = copies::check(*files, args.from_, args.for_);
-    return found ? report_check(invocation, *found) : refused(invocation, found.error());
+    return report_check(invocation, *files, args.from_);
   }
-  auto const aside = copies::restore(*files,
-                                     {.from_       = args.from_,
-                                      .for_        = std::string{args.for_},
-                                      .standing_   = std::string{args.standing_},
-                                      .keep_aside_ = args.keep_aside_,
-                                      .written_by_ = std::string{version()}},
-                                     locks(args.serve_, args.work_));
+  auto const owed = copies::unfinished(files->named_);
+  if (!owed) {
+    return refused(invocation, owed.error());
+  }
+  auto from = fs::path{args.from_};
+  if (from.empty() && *owed) {
+    from = (**owed).from_;
+  }
+  if (from.empty()) {
+    auto const backups = copies::candidates(*files);
+    if (backups.empty()) {
+      return refused(invocation, {.code_    = copies::code::no_backup,
+                                  .message_ = std::format("there is no backup of these files in {}",
+                                                          copies::backups_folder(*files).string())});
+    }
+    if (backups.size() > 1) {
+      return refused(invocation,
+                     {.code_    = copies::code::several,
+                      .message_ = std::format("several backups could be meant; name one with --from:\n{}", lines(backups))});
+    }
+    from = backups.front().folder_;
+  }
+  // Checked before the question, so that nobody is asked about one that cannot be put back.
+  auto const found = copies::check(*files, from);
+  if (!found) {
+    return refused(invocation, found.error());
+  }
+  auto const of = found->copy_.version_;
+  if (of != version() && !args.yes_) {
+    auto const question = std::format("This backup is from {}, but this is Centurion {}.", of, version());
+    auto const answer   = restore_prompt ? restore_prompt(question) : ask(invocation.err_, question);
+    if (!answer || *answer != "yes") {
+      return refused(invocation, {.code_    = copies::code::unconfirmed,
+                                  .message_ = std::format("{} Nothing was changed; give --yes to restore it", question)});
+    }
+  }
+  auto const aside = copies::restore(*files, from, version(), locks(args.serve_, args.work_));
   if (!aside) {
     return refused(invocation, aside.error());
   }
-  return report(invocation, std::filesystem::weakly_canonical(args.from_).string(), aside->string());
+  return report(invocation, found->copy_.folder_.string(), of, aside->string());
 }
 /// @endcond
 
