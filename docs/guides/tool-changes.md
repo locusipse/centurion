@@ -46,8 +46,11 @@ the text does not name. The library is not read from the folder.
   with a `capability`, `children` as a list of names, and no key twice.
   Anything else is `unread`.
 - A file holds at most 1 MiB and the Lua of a bundle 8 MiB, a folder at most
-  10,000 entries, and code nests at most 200 levels. A `.lua` file that leads
-  out of the folder, as a link, is refused, as `bundle install` refuses it.
+  10,000 entries. Expressions and blocks nest at most 200 levels, so a table in
+  a table 199 deep is read; a function inside an expression counts as two. A
+  `.lua` file that leads out of the folder, as a link, is refused, as
+  `bundle install` refuses it. A line ends where Lua ends it, also at a carriage
+  return.
 
 ## The forms the check follows
 
@@ -59,17 +62,20 @@ Beyond that, the check follows these forms and no others. "A name" below is a
 string, a constant of the library (`wf.AGENT_ACTIVITY`), or a local that is
 declared with one of them and never assigned. "A table" is a constructor in
 place, or a local declared with one and never assigned, whose name otherwise
-stands only as `t.key = value`, `t[i] = value`, `table.insert(t, value)`, `#t`
-or one of the arguments below.
+stands only as `t.key = value`, `t[i] = value`, `table.insert(t, value)`, `#t`,
+`for _, v in ipairs(t)` where `v` is only asked for its fields (`v.key`), or one
+of the arguments below.
 
 | Form | What is followed |
 |---|---|
 | `local wf = require("centurion.workflow")` | The only way to hold the library |
 | `require("module.of.the.folder")` | With the name written as a string |
-| `wf.CONSTANT`, `wf.tools.name` | Read, wherever the value goes |
+| `wf.CONSTANT` | Read, wherever the value goes |
+| `wf.tools.name` | In the list of a tool loop, or a local that stands only there |
 | `wf.name(...)` | A direct call of a function |
-| `wf.agent(prompt, options)` | `options` is a table, or absent or `nil`; `isolation` is absent, `nil`, or a string written in the constructor |
-| `wf.parallel(list, ...)` | `list` is a table of functions written there, or locals of functions; each returns nothing, or a value and then options as for `wf.agent` |
+| `wf.agent(prompt, options)` | `options` is a table, or absent or `nil`; `isolation` is absent, `nil`, or a string written in the constructor. The prompt may be anything, but a call in last place may also give the options: `wf.agent(build())` is `cannot tell`, `wf.agent((build()))` and `table.concat`, `string.format`, `json.encode` and `tostring` are followed |
+| `local function f(p, o) ... wf.agent(p, o) ... end` | `o` stands nowhere else in `f`, which has at most nine parameters and is only called: what each call gives is read. The translator's `js_agent` is this |
+| `wf.parallel(list, ...)` | `list` is a table of functions written there, or locals of functions that stand only in such tables; each returns nothing, or a value and then options as for `wf.agent` |
 | `wf.run_child(n, ...)` | `n` is absent, `nil` or a number |
 | `wf.tool(definition)` | `definition` is a table whose `activity`, if any, is a name |
 | `wf.tool_loop(request, ...)` | `request` is a table; its `tools` is a table of `wf.tools.name`, `wf.tool(...)`, definitions as above, or locals of them |
@@ -79,13 +85,17 @@ or one of the arguments below.
 | `capability.call("name", ...)` | With the name written as a string |
 
 **Everything else is `cannot tell`**: the library, `require` or `workflow` held,
-passed, indexed with `[...]`, called as a method or assigned to; `_G`, `_ENV`,
-`load`, `dofile`, `package` and `debug`; a key or a name made at run time; a
+passed, indexed with `[...]`, called as a method or assigned to; `table`,
+`string` or `json` used other than as `name.member`, `tostring` or `ipairs` given
+another value; `_G`, `_ENV`, `load`, `dofile`, `package` and `debug`; a key or a name made at run time; a
 followed table that is also used in another way; `table.unpack` or `...` where an
 argument that decides the call would be.
 
 `wf.parallel` starts one child for all its thunks: `centurion-agent-call@6` when
-any sets `isolation`, else `@5`. `wf.agent` calls `centurion.agent@3` only with
+any sets `isolation`, else `@5`. The check asks for that one; for both only when
+it cannot be known before the run, such as a thunk that sets it on one path.
+A translated workflow's `parallel` hands its thunks to the library through a
+helper and is `cannot tell`. `wf.agent` calls `centurion.agent@3` only with
 `isolation`; `wf.run_child()` calls version 1 and `wf.run_child(2)` version 2.
 
 ## What the check cannot see
