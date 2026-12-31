@@ -8,10 +8,10 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `b780c3b` (the engine's branch `feat/p-279-read-only-open`, until it is merged). What the recent pins brought,
+**Pinned:** `62c519c`. What the recent pins brought,
 newest first:
 
-- `b780c3b`: a runtime may open its database for reading only (`runtime_options::read_only_`): nothing is migrated,
+- `62c519c`: a runtime may open its database for reading only (`runtime_options::read_only_`): nothing is migrated,
   recorded or configured, and an older schema is `schema_older`. The commands that only read open it so.
 - `846c5f7`: a bundle may bring its own Lua activity (`activities`, surface
   `lua-5.5-v15`), which a host allows and may answer in its place; `hash.sha256`
