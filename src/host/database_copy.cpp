@@ -865,7 +865,7 @@ auto usable(selection const& files, fs::path const& from) -> std::expected<manif
     return std::unexpected(std::move(owed.error()));
   }
   if (*owed && (!(**owed).moved_from_.empty() || (folder != (**owed).from_ && folder != (**owed).set_aside_))) {
-    return fail(code::unfinished, advice(**owed));
+    return fail(code::unfinished, advice(**owed, files.option_));
   }
   auto copied = read_manifest(folder);
   if (!copied) {
@@ -1201,7 +1201,7 @@ auto backup(selection const& files, std::string_view written_by, caller_locks co
     return std::unexpected(owed.error());
   }
   if (*owed) {
-    return fail(code::unfinished, advice(**owed));
+    return fail(code::unfinished, advice(**owed, files.option_));
   }
   drop_staged(files);
   auto open   = holds{};
@@ -1397,13 +1397,15 @@ auto restore(selection const& files, std::filesystem::path const& from, std::str
     if (auto written = write_file(journal_file(files.database_), out.finish().value_or("")); !written) {
       // It may be in place although the folder could not be written to the disk.
       if (fs::exists(journal_file(files.database_), error)) {
-        return fail(code::unfinished, std::format("{}. {}", written.error().message_, advice(**owed)));
+        return fail(code::unfinished, std::format("{}. {}", written.error().message_, advice(**owed, files.option_)));
       }
       drop();
       return std::unexpected(std::move(written.error()));
     }
   }
-  auto const half = [&](std::string_view words) { return fail(code::unfinished, std::format("{}. {}", words, advice(**owed))); };
+  auto const half = [&](std::string_view words) {
+    return fail(code::unfinished, std::format("{}. {}", words, advice(**owed, files.option_)));
+  };
   if (!reached("journal")) {
     return half("stopped");
   }
@@ -1567,14 +1569,16 @@ auto unfinished(std::filesystem::path const& database) -> std::expected<std::opt
       .from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file, .moved_from_ = moved};
 }
 
-auto advice(journal const& owed) -> std::string {
-  auto out = std::string{"A restore is unfinished, and the database and the store may be of different times. "};
+auto advice(journal const& owed, std::string_view option) -> std::string {
+  // The command in the words: spelled out whole where the database has to be named.
+  auto const restore = option.empty() ? std::string{"db restore"} : std::format("centurion {}db restore", option);
+  auto       out     = std::string{"A restore is unfinished, and the database and the store may be of different times. "};
   if (!owed.moved_from_.empty()) {
     out += std::format("The files were moved since it began: move them back to {} first. ", owed.moved_from_.string());
   }
-  out += "Finish it with `db restore`";
+  out += std::format("Finish it with `{}`", restore);
   if (!owed.set_aside_.empty()) {
-    out += std::format(", or undo it with `db restore --from {}`", owed.set_aside_.string());
+    out += std::format(", or undo it with `{} --from {}`", restore, owed.set_aside_.string());
   } else {
     out += std::format(". Nothing stood before it began, so if {} is gone, delete the database, the store and {}",
                        owed.from_.string(), owed.file_.string());

@@ -7,6 +7,7 @@ module;
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.daemon;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.host.database_copy;
@@ -40,7 +41,11 @@ auto locks(std::optional<std::uint64_t> serve, std::optional<std::uint64_t> work
 }
 
 auto selected(engine::commands::context& invocation) {
-  return copies::select(invocation.options_.database_.path_);
+  auto files = copies::select(invocation.options_.database_.path_);
+  if (files) {
+    files->option_ = daemon::named_option();
+  }
+  return files;
 }
 
 auto status(engine::commands::context& invocation) -> exit_code {
@@ -63,7 +68,7 @@ auto status(engine::commands::context& invocation) -> exit_code {
     }
     invocation.out_ << out.end_object().finish().value_or("{}") << '\n';
   } else {
-    invocation.out_ << (*owed ? copies::advice(**owed) : std::string{"no restore is unfinished"}) << '\n';
+    invocation.out_ << (*owed ? copies::advice(**owed, files->option_) : std::string{"no restore is unfinished"}) << '\n';
   }
   return exit_code::ok;
 }

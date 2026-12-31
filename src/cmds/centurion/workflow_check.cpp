@@ -568,12 +568,9 @@ class update {
     return each.change_ != "added" && each.must_change_;
   }
 
-  // The findings of a reading against the entries that @p keep takes.
-  template <class Keep>
-  [[nodiscard]] auto against(changes::reading const& read, Keep keep) const -> std::vector<changes::finding> {
-    auto some = changes::change_list{.entries_ = {}, .library_ = _list.library_};
-    std::ranges::copy_if(_list.entries_, std::back_inserter(some.entries_), keep);
-    return changes::judge(read, some, CENTURION_VERSION);
+  // The findings of a reading against one entry: the reading says a tool once, and every change of it is to be said.
+  [[nodiscard]] auto against(changes::reading const& read, changes::entry const& only) const -> std::vector<changes::finding> {
+    return changes::judge(read, {.entries_ = {only}, .library_ = _list.library_}, CENTURION_VERSION);
   }
 
   static void add(asking& into, std::string line) {
@@ -584,8 +581,23 @@ class update {
     }
   }
 
-  static auto in_place(changes::finding const& finding) -> std::string {
-    return finding.replaced_by_.empty() ? std::string{} : " In its place: " + listed(finding.replaced_by_);
+  // What a change names besides the tool: its successors, or the children a manifest is to list.
+  static auto in_place(changes::finding const& finding, changes::entry const& each) -> std::string {
+    if (finding.replaced_by_.empty()) {
+      return {};
+    }
+    return (each.unless_listed_.empty() ? " In its place: " : " To list in `children`: ") + listed(finding.replaced_by_);
+  }
+
+  // Each entry that @p keep takes and that asks something of the reading, with the finding it gives.
+  template <class Keep, class Say> void each_must(changes::reading const& read, Keep keep, Say say) const {
+    for (auto const& each : _list.entries_) {
+      if (must(each) && keep(each)) {
+        for (auto const& finding : against(read, each)) {
+          say(finding, each);
+        }
+      }
+    }
   }
 
 public:
@@ -609,36 +621,54 @@ public:
 
   [[nodiscard]] auto of(std::string_view subject, changes::reading const& read, std::span<changes::finding const> findings) const
       -> asking {
-    auto       out   = asking{};
-    auto       said  = std::set<std::string, std::less<>>{}; // tools
-    auto const line  = [&](std::string text) { add(out, std::format("{}: {}", subject, text)); };
-    auto const newer = [&](auto const& each) { return must(each) && !before(each) && now(each); };
-    for (auto const& finding : against(read, newer)) {
+    auto       out  = asking{};
+    auto const line = [&](std::string text) { add(out, std::format("{}: {}", subject, text)); };
+    // The tools named outright, and of each doubt what may be behind it, said after them.
+    auto       named  = std::set<std::string, std::less<>>{};
+    auto       doubts = std::map<std::pair<std::string, std::string>, std::vector<std::pair<std::string, std::string>>>{};
+    auto const newer  = [&](auto const& each) { return !before(each) && now(each); };
+    each_must(read, newer, [&](changes::finding const& finding, changes::entry const& each) {
       if (finding.finding_ == "must_change") {
         out.asks_ = true;
-        said.insert(finding.tool_);
-        line(std::format("{} changed in {}: {}{}", finding.tool_, finding.before_, finding.what_, in_place(finding)));
+        named.insert(finding.tool_);
+        line(std::format("{} changed in {}: {}{}", finding.tool_, finding.before_, finding.what_, in_place(finding, each)));
       } else if (finding.finding_ == "cannot_tell" && !finding.replaced_by_.empty()) {
+        doubts[{finding.where_, finding.what_}].emplace_back(each.tool_, each.what_);
+      }
+    });
+    for (auto const& [at, may] : doubts) {
+      auto what = std::string{};
+      for (auto const& [tool, why] : may) {
+        if (!named.contains(tool)) {
+          what += std::format("{}{}: {}", what.empty() ? "" : "; ", tool, why);
+        }
+      }
+      if (!what.empty()) {
         out.asks_ = true;
-        line(std::format("not all of it can be read ({}: {}), and it may use what changed: {}", finding.where_, finding.what_,
-                         listed(finding.replaced_by_)));
+        line(std::format("not all of it can be read ({}: {}), and it may use what changed: {}", at.first, at.second, what));
       }
     }
-    for (auto const& finding : against(read, [&](auto const& each) { return must(each) && before(each); })) {
-      if (finding.finding_ == "must_change" && said.insert(finding.tool_).second) {
-        line(std::format("already so before this update: {} changed in {}: {}{}", finding.tool_, finding.before_, finding.what_,
-                         in_place(finding)));
-      }
-    }
-    for (auto const& finding : against(read, [](auto const& each) { return must(each) && !now(each); })) {
-      if (finding.finding_ == "must_change" && said.insert(finding.tool_).second) {
-        line(std::format("to change before {}: {}: {}{}", finding.before_, finding.tool_, finding.what_, in_place(finding)));
-      }
-    }
-    // A change of behaviour asks nothing of a workflow, and is said once of each tool it uses.
+    // The release that used the database last may be this very one, stopped before the update was done.
+    each_must(
+        read, [&](auto const& each) { return before(each); },
+        [&](changes::finding const& finding, changes::entry const& each) {
+          if (finding.finding_ == "must_change") {
+            line(std::format("{} changed in {}, and this database has been used by that release or a later one: {}{}",
+                             finding.tool_, finding.before_, finding.what_, in_place(finding, each)));
+          }
+        });
+    each_must(
+        read, [](auto const& each) { return !now(each); },
+        [&](changes::finding const& finding, changes::entry const& each) {
+          if (finding.finding_ == "must_change") {
+            line(std::format("to change before {}: {}: {}{}", finding.before_, finding.tool_, finding.what_,
+                             in_place(finding, each)));
+          }
+        });
+    // A change of behaviour asks nothing of a workflow, and is said of each tool it uses.
     for (auto const& each : _list.entries_) {
       if (each.change_ != "added" && each.change_ != "announced" && !each.must_change_ && !before(each) && now(each) &&
-          std::ranges::contains(read.uses_, each.tool_, &changes::use::tool_) && said.insert(each.tool_).second) {
+          std::ranges::contains(read.uses_, each.tool_, &changes::use::tool_)) {
         line(std::format("{} behaves otherwise from {}: {}", each.tool_, each.in_, each.what_));
       }
     }

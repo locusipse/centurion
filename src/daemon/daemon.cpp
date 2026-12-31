@@ -219,7 +219,8 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (database != ":memory:") {
     auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
     if (!owed || *owed) {
-      return failed(invocation, "unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_));
+      return failed(invocation,
+                    "unfinished: " + (owed ? host::database_copy::advice(**owed, named_option()) : owed.error().message_));
     }
   }
   // Recorded before anything is migrated, so that a daemon that dies part of the way leaves no older version named, and
@@ -424,6 +425,26 @@ auto global_option(std::string_view word) -> std::optional<bool> {
 
 } // namespace
 
+namespace {
+
+// The commands to paste name the database when the command line or its step did.
+auto database_option(std::span<char const* const> argv) -> std::string {
+  auto const chosen = choose_database(argv);
+  if (chosen.source_ != database_source::flag && chosen.source_ != database_source::step) {
+    return {};
+  }
+  auto word = chosen.path_;
+  if (word.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") != std::string::npos) {
+    for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+      word.replace(at, 1, "'\\''");
+    }
+    word = "'" + word + "'";
+  }
+  return std::format("--database {} ", word);
+}
+
+} // namespace
+
 auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
   if (command.empty() || command == "db restore" || command == "version" || command == "serve status" ||
       command == "serve stop") {
@@ -437,7 +458,7 @@ auto refusal_of(std::span<char const* const> argv, std::string_view command) -> 
   if (owed && !*owed) {
     return std::nullopt;
   }
-  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_);
+  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed, database_option(argv)) : owed.error().message_);
 }
 
 namespace {
@@ -548,25 +569,13 @@ auto database_named(std::span<char const* const> argv) -> std::optional<std::fil
 
 namespace {
 
+std::string naming{};        // `database_option` of the command that runs.
 bool        reading_now{};   // Whether the command that runs only reads; one command runs at a time in a process.
 std::string reading_older{}; // What it says of an older database, when it names one.
 
 // What a person is told when a command that only reads finds the database of an earlier Centurion.
 auto older_words(std::span<char const* const> argv, std::filesystem::path const& named) -> std::string {
-  // The commands to paste name the database when the command line or its step did.
-  auto const chosen = choose_database(argv);
-  auto       with   = std::string{};
-  if (chosen.source_ == database_source::flag || chosen.source_ == database_source::step) {
-    auto const plain = chosen.path_.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") == std::string::npos;
-    auto       word  = chosen.path_;
-    if (!plain) {
-      for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
-        word.replace(at, 1, "'\\''");
-      }
-      word = "'" + word + "'";
-    }
-    with = std::format("--database {} ", word);
-  }
+  auto const with = database_option(argv);
   return std::format("older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
                      "Nothing was changed. Run `centurion {1}db backup`, then `centurion {1}db migrate`",
                      named.string(), with);
@@ -613,14 +622,20 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
 
 reading_scope::reading_scope(std::span<char const* const> argv, std::string_view command) {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
+  naming           = database_option(argv);
   reading_now      = found != uses.end() && found->use_ == database_use::reads;
   auto const named = reading_now ? database_named(argv) : std::nullopt;
   reading_older    = named ? older_words(argv, *named) : std::string{};
 }
 
 reading_scope::~reading_scope() {
+  naming.clear();
   reading_now = false;
   reading_older.clear();
+}
+
+auto named_option() -> std::string {
+  return naming;
 }
 
 auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options {

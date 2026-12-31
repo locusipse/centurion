@@ -15,6 +15,7 @@ struct selection {
   std::filesystem::path store_{};       ///< Centurion's store, links followed.
   std::filesystem::path named_{};       ///< The database as named, absolute: what a caller's lock files go by.
   std::filesystem::path named_store_{}; ///< The store as named.
+  std::string           option_{};      ///< What a command line names the database with, such as `--database x `, or empty.
 };
 
 /// Why a command was refused or failed.
@@ -221,8 +222,10 @@ struct use_hold {
 
 /// The words that say how to finish or undo an unfinished restore.
 /// @param owed It.
+/// @param option What a command line names the database with, as `selection::option_`; empty for the one a command takes by
+/// itself.
 /// @return The words.
-[[nodiscard]] auto advice(journal const& owed) -> std::string;
+[[nodiscard]] auto advice(journal const& owed, std::string_view option = {}) -> std::string;
 
 /// A backup as `centurion.db-backup.v1`.
 /// @param copied The backup.

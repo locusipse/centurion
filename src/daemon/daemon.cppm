@@ -138,6 +138,10 @@ export [[nodiscard]] auto choose_database(std::span<char const* const> argv) -> 
 /// @return The database path as given.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
 
+/// What the command that runs names its database with, to put in a command for a person to paste.
+/// @return `--database <path> `, or empty when neither its command line nor its step named one.
+export [[nodiscard]] auto named_option() -> std::string;
+
 /// Why the command @p command cannot run beside an unfinished restore of the database the command line selects. Only
 /// `db restore`, `version`, `serve status` and `serve stop` may, and help.
 /// @param argv The command line.
