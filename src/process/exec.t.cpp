@@ -3,7 +3,12 @@
 // ends the command at once.
 #include <catch2/catch_test_macros.hpp>
 
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <csignal>
+#include <fcntl.h>
 #include <unistd.h>
 
 import std;
@@ -953,4 +958,280 @@ TEST_CASE("a root-run grant gives each run its own HOME beside its worktree", "[
   host.paths_["33333333-3333-4333-8333-333333333333"] = third;
   refused(host.call("33333333-3333-4333-8333-333333333333", limits), "worktree_missing");
   CHECK_FALSE(fs::exists(third.string() + ".home"));
+}
+
+namespace {
+
+/// Writes an executable script of `/bin/sh` at @p file.
+auto script(fs::path const& file, std::string_view body) -> void {
+  fs::create_directories(file.parent_path());
+  std::ofstream{file, std::ios::trunc} << "#!/bin/sh\n" << body << "\n";
+  fs::permissions(file, fs::perms::owner_all);
+}
+
+constexpr auto checking = std::string_view{"PRJ-1/web:./scripts/check"};
+
+/// A grant of one script entry in `worktree`.
+auto script_grant(fs::path const& worktree, std::string entry = std::string{checking}) -> std::string {
+  return grant(worktree, {}, "600000", "1048576", {std::move(entry)});
+}
+
+/// A call whose `argv[0]` is @p entry, with `extra` members spliced in.
+auto script_input(std::string_view entry = checking, std::string_view extra = {}) -> std::string {
+  return std::format(R"({{"argv":[{}]{}{}}})", quote(entry), extra.empty() ? "" : ",", extra);
+}
+
+/// Whether someone else could take the folder for themselves now: what a caller asks before it removes it.
+auto folder_is_free(fs::path const& folder) -> bool {
+  auto const descriptor = ::open(folder.c_str(), O_RDONLY | O_CLOEXEC);
+  REQUIRE(descriptor >= 0);
+  auto const taken = ::flock(descriptor, LOCK_EX | LOCK_NB) == 0;
+  ::close(descriptor);
+  return taken;
+}
+
+/// The number the file holds, waiting for a command to write it.
+auto awaited_pid(fs::path const& file) -> pid_t {
+  auto const until = std::chrono::steady_clock::now() + 30s;
+  while (std::chrono::steady_clock::now() < until) {
+    auto pid = long{};
+    if (auto in = std::ifstream{file}; in >> pid) {
+      return static_cast<pid_t>(pid);
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return 0;
+}
+
+auto comes_free(fs::path const& folder) -> bool {
+  auto const until = std::chrono::steady_clock::now() + 10s;
+  while (std::chrono::steady_clock::now() < until) {
+    if (folder_is_free(folder)) {
+      return true;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  return false;
+}
+
+} // namespace
+
+TEST_CASE("a script of the folder is run as it is at the call", "[process][exec][script]") {
+  auto const dir    = tree{};
+  auto const limits = script_grant(dir.worktree());
+
+  // Made after the grant was read once, as a script a build creates is.
+  refused(run(script_input(), limits), "script_missing");
+  script(dir.worktree() / "scripts/check", R"(echo "first $0 $1")");
+  auto const first = run(std::format(R"({{"argv":[{},"a b"]}})", quote(checking)), limits);
+  REQUIRE(first.has_value());
+  CHECK(text(*first, "stdout") == "first ./scripts/check a b\n");
+  script(dir.worktree() / "scripts/check", "echo changed");
+  auto const changed = run(script_input(), limits);
+  REQUIRE(changed.has_value());
+  CHECK(text(*changed, "stdout") == "changed\n");
+
+  // The folder the command runs in, not the grant's.
+  script(dir.worktree() / "sub/scripts/check", "echo below");
+  auto const below = run(script_input(checking, R"("cwd":"sub")"), limits);
+  REQUIRE(below.has_value());
+  CHECK(text(*below, "stdout") == "below\n");
+}
+
+TEST_CASE("a script is named by its whole entry, label included", "[process][exec][script]") {
+  auto const dir = tree{};
+  script(dir.worktree() / "scripts/check", "echo ran");
+  auto const limits = script_grant(dir.worktree());
+  refused(run(script_input("PRJ-2/web:./scripts/check"), limits), "program_not_granted");
+  refused(run(script_input("check"), limits), "program_not_granted");
+  refused(run(script_input("./scripts/check"), limits), "program_not_granted");
+  refused(run(script_input((dir.worktree() / "scripts/check").string()), limits), "program_not_granted");
+
+  auto const two = grant(dir.worktree(), {}, "600000", "1048576", {std::string{checking}, "PRJ-1/api:./scripts/check"});
+  REQUIRE(run(script_input(), two).has_value());
+  REQUIRE(run(script_input("PRJ-1/api:./scripts/check"), two).has_value());
+}
+
+TEST_CASE("a script that leaves its folder, or is no program, is refused", "[process][exec][script]") {
+  auto const dir = tree{};
+  script(dir.root() / "outside", "echo outside");
+  fs::create_directories(dir.worktree() / "scripts");
+  auto const limits = script_grant(dir.worktree());
+  auto const target = dir.worktree() / "scripts/check";
+
+  fs::create_symlink(dir.root() / "outside", target);
+  refused(run(script_input(), limits), "script_outside_folder");
+  fs::remove(target);
+  // Inside the worktree and outside the folder the command runs in.
+  script(dir.worktree() / "shared", "echo shared");
+  script(dir.worktree() / "sub/placeholder", "true");
+  fs::create_directories(dir.worktree() / "sub/scripts");
+  fs::create_symlink("../../shared", dir.worktree() / "sub/scripts/check");
+  refused(run(script_input(checking, R"("cwd":"sub")"), limits), "script_outside_folder");
+
+  script(dir.worktree() / "tools/real", "echo real");
+  fs::create_symlink("../tools/real", target);
+  auto const inside = run(script_input(), limits);
+  REQUIRE(inside.has_value());
+  CHECK(text(*inside, "stdout") == "real\n");
+
+  fs::permissions(dir.worktree() / "tools/real", fs::perms::owner_read);
+  refused(run(script_input(), limits), "script_not_executable");
+  fs::remove(target);
+  fs::create_directories(target);
+  refused(run(script_input(), limits), "script_not_executable");
+
+  // A link to a vendor agent that lies in the folder.
+  fs::remove(target);
+  script(dir.worktree() / "claude", "echo no");
+  fs::create_symlink("../claude", target);
+  refused(run(script_input(), limits), "program_not_granted");
+}
+
+TEST_CASE("a script entry of another form is no grant", "[process][exec][script]") {
+  auto const dir = tree{};
+  for (auto const* entry : {":./a", "x:./", "x:./../a", "x:./a/../b", "x:./a/./b", "x:./a//b", "x:./a/", "a b:./c",
+                            "x:./scripts/claude", "x:./a\n", "x:./a ", "x:a"}) {
+    INFO(entry);
+    auto const escaped = std::string_view{entry} == "x:./a\n" ? std::string{R"(x:./a\n)"} : std::string{entry};
+    auto const limits  = std::format(R"({{"worktree":{},"programs":["{}"],"max_deadline_ms":1000,"max_output_bytes":10}})",
+                                     quote(dir.worktree().string()), escaped);
+    refused(run(script_input("x:./a"), limits), "invalid_grant");
+  }
+  script(dir.worktree() / "a:b", "echo colon");
+  auto const colon = run(script_input("p-1_x.y/z:./a:b"), script_grant(dir.worktree(), "p-1_x.y/z:./a:b"));
+  REQUIRE(colon.has_value());
+}
+
+TEST_CASE("a call keeps as many bytes of each output as it says, from the start or the end", "[process][exec][output]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+
+  auto const start = run(input({"--out", "headtail", "--err", "errhead-errtail"}, R"("output_bytes":4)"), limits);
+  REQUIRE(start.has_value());
+  CHECK(text(*start, "stdout") == "head");
+  CHECK(flag(*start, "/stdout/truncated"));
+
+  auto const end = run(
+      input({"--out", "headtail", "--err", "errhead-errtail"}, R"("output_bytes":4,"output_keep":"end")"), limits);
+  REQUIRE(end.has_value());
+  CHECK(text(*end, "stdout") == "tail");
+  CHECK(text(*end, "stderr") == "tail");
+  CHECK(flag(*end, "/stdout/truncated"));
+  CHECK(number(*end, "/stdout/bytes") == 8);
+
+  auto const whole = run(input({"--out", "tail"}, R"("output_bytes":4,"output_keep":"end")"), limits);
+  REQUIRE(whole.has_value());
+  CHECK(text(*whole, "stdout") == "tail");
+  CHECK_FALSE(flag(*whole, "/stdout/truncated"));
+
+  auto const big = run(input({"--bytes", "3000000", "--out", "END"}, R"("output_bytes":10,"output_keep":"end")"), limits);
+  REQUIRE(big.has_value());
+  CHECK(text(*big, "stdout") == "aaaaaaaEND");
+  CHECK(number(*big, "/stdout/bytes") == 3000003);
+
+  // The cut is at a character: two bytes each, and three fit one whole.
+  auto const cut = run(input({"--out", "éééé"}, R"("output_bytes":3,"output_keep":"end")"), limits);
+  REQUIRE(cut.has_value());
+  CHECK(text(*cut, "stdout") == "é");
+  CHECK_FALSE(flag(*cut, "/stdout/lossy"));
+
+  // Without a number, the grant's.
+  auto const granted = run(input({"--out", "headtail"}, R"("output_keep":"end")"), grant(dir.worktree(), {}, "600000", "4"));
+  REQUIRE(granted.has_value());
+  CHECK(text(*granted, "stdout") == "tail");
+
+  refused(run(input({}, R"("output_bytes":11)"), grant(dir.worktree(), {}, "600000", "10")), "output_over_ceiling");
+  refused(run(input({}, R"("output_bytes":0)"), limits), "invalid_input");
+  refused(run(input({}, R"("output_keep":"middle")"), limits), "invalid_input");
+}
+
+TEST_CASE("a secret at the cut of a kept end is never shown in part", "[process][exec][output]") {
+  auto const secret = host_variable{"CENTURION_TEST_TOKEN", "hunter2-secret-value"};
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree(), R"("env":{"pass":["CENTURION_TEST_TOKEN"],"secret":["CENTURION_TEST_TOKEN"]})");
+  auto const kept   = std::string{"head [redacted:CENTURION_TEST_TOKEN] tail"};
+  for (auto const bytes : {4, 6, 10, 20, 30, 38}) {
+    INFO(bytes);
+    auto const result = run(input({"--out", "head hunter2-secret-value tail"},
+                                  std::format(R"("output_bytes":{},"output_keep":"end")", bytes)),
+                            limits);
+    REQUIRE(result.has_value());
+    CHECK(text(*result, "stdout") == kept.substr(kept.size() - static_cast<std::size_t>(bytes)));
+  }
+}
+
+TEST_CASE("a command and Centurion hold the folder while they work in it", "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+
+  auto const seen = run(input({"--try-lock", "."}), limits);
+  REQUIRE(seen.has_value());
+  CHECK(text(*seen, "stdout") == "lock=held\n");
+  CHECK(folder_is_free(dir.worktree()));
+
+  // Centurion holds it too: a command that closes its files does not give it up.
+  auto const closed = run(input({"--close-all", "--try-lock", "."}), limits);
+  REQUIRE(closed.has_value());
+  CHECK(text(*closed, "stdout") == "lock=held\n");
+
+  // The folder the command runs in, not the one above it.
+  auto const below = run(input({"--try-lock", ".", "--try-lock", ".."}, R"("cwd":"sub")"), limits);
+  REQUIRE(below.has_value());
+  CHECK(text(*below, "stdout") == "lock=held\nlock=free\n");
+
+  // No file is made.
+  CHECK(std::ranges::distance(fs::directory_iterator{dir.worktree()}) == 1);
+}
+
+TEST_CASE("a second command in a folder runs beside the first, and none starts in a folder another has taken",
+          "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+  auto const held   = ::open(dir.worktree().c_str(), O_RDONLY | O_CLOEXEC);
+  REQUIRE(held >= 0);
+  REQUIRE(::flock(held, LOCK_SH | LOCK_NB) == 0);
+  CHECK(run(input({"--out", "beside"}), limits).has_value());
+  REQUIRE(::flock(held, LOCK_EX | LOCK_NB) == 0);
+  refused(run(input({"--out", "no"}), limits), "folder_in_use");
+  ::close(held);
+  CHECK(run(input({"--out", "again"}), limits).has_value());
+}
+
+TEST_CASE("a process left behind holds the folder until it ends", "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const result = run(input({"--setsid-child-holding-stdout"}), grant(dir.worktree()));
+  REQUIRE(result.has_value());
+  CHECK_FALSE(folder_is_free(dir.worktree()));
+  auto const said = text(*result, "stdout");
+  auto const pid  = static_cast<pid_t>(std::stol(said.substr(said.find('=') + 1)));
+  REQUIRE(pid > 1);
+  // The fixture's own child, started by this test.
+  ::kill(pid, SIGKILL);
+  CHECK(comes_free(dir.worktree()));
+}
+
+TEST_CASE("a command that outlives a killed Centurion still holds its folder", "[process][exec][lock]") {
+  auto const dir = tree{};
+  script(dir.worktree() / "wait", "echo $$ > pid.tmp && mv pid.tmp pid && exec /bin/sleep 60");
+  auto const limits = grant(dir.worktree(), {}, "600000", "1024", {(dir.worktree() / "wait").string()});
+
+  // The process that stands for Centurion: it runs the call and is killed during it.
+  auto const host = ::fork();
+  REQUIRE(host >= 0);
+  if (host == 0) {
+    static_cast<void>(run(std::format(R"({{"argv":["wait"]}})"), limits));
+    ::_exit(0);
+  }
+  auto const command = awaited_pid(dir.worktree() / "pid");
+  CHECK(command > 1);
+  ::kill(host, SIGKILL);
+  auto status = 0;
+  REQUIRE(::waitpid(host, &status, 0) == host);
+  CHECK_FALSE(folder_is_free(dir.worktree()));
+  if (command > 1) {
+    // The sleep this test's own command started.
+    ::kill(command, SIGKILL);
+  }
+  CHECK(comes_free(dir.worktree()));
 }

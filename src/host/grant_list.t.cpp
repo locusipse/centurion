@@ -816,3 +816,43 @@ TEST_CASE("an approval a person takes out while a carry waits for the file does 
   CHECK(carried);
   CHECK(grants::load(config).value().empty());
 }
+
+TEST_CASE("a script of the folder is asked about by its entry, and listed with its label", "[grant_list][script]") {
+  auto const at    = place{};
+  auto const entry = std::string{"PRJ-1/web:./scripts/check"};
+  auto const held  = std::vector{exec_grant(at.work(), entry)};
+  CHECK(paths(asked(held)) == std::vector<std::string>{at.work(), entry});
+
+  auto const text = grants::question(flow(), asked(held), held, at.config());
+  CHECK(text.contains("  to run the program     " + entry + "\n      (a script of the folder the command runs in, for "
+                                                            "PRJ-1/web; its content can change with each build)\n"));
+  auto const adds = grants::approvable(text, held, at.config(), flow());
+  auto const why  = adds ? std::string{} : adds.error();
+  INFO(why);
+  REQUIRE(adds.has_value());
+  REQUIRE(grants::add(at.config(), flow(), *adds, patient).has_value());
+  CHECK(text_of(at.config()).contains("path = \"" + entry + "\""));
+
+  auto const listed = grants::load(at.config());
+  REQUIRE(listed.has_value());
+  CHECK(grants::missing(asked(held), *listed, flow()).empty());
+  // Another project has another file at that path.
+  auto const other = std::vector{exec_grant(at.work(), "PRJ-2/web:./scripts/check")};
+  CHECK(paths(grants::missing(asked(other), *listed, flow())) == std::vector<std::string>{"PRJ-2/web:./scripts/check"});
+}
+
+TEST_CASE("a script entry stands only where a grant of process.exec or the program list names it", "[grant_list][script]") {
+  auto const at    = place{};
+  auto const entry = std::string{"PRJ-1/web:./scripts/check"};
+  auto const given = grants::allowed_item(grants::kind::program, entry);
+  REQUIRE(given.has_value());
+  CHECK(given->path_ == entry);
+  CHECK_FALSE(grants::allowed_item(grants::kind::folder, entry).has_value());
+  CHECK_FALSE(grants::asks(std::vector{read_grant(entry)}).has_value());
+  CHECK_FALSE(grants::asks(std::vector{exec_grant(at.work(), "PRJ-1/web:./../check")}).has_value());
+
+  auto const digest = std::string(64, 'a');
+  std::ofstream{at.config()} << "[grant_folder.\"x\"]\npath = \"" << entry << "\"\nworkflow = \"team/flow@3\"\ndigest = \""
+                             << digest << "\"\n";
+  CHECK_FALSE(grants::load(at.config()).has_value());
+}
