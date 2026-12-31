@@ -229,6 +229,10 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
         said << std::format("{} {}: {}\n", each.removed_ ? "removed" : "kept", each.backup_.folder_.string(), each.why_);
       }
     }
+    if (std::ranges::any_of(*older, [](copies::older_backup const& each) { return !each.removed_; })) {
+      said << "to delete a kept backup, remove its folder, named above, when no restore is unfinished and nobody needs what "
+              "only it holds\n";
+    }
   };
   if (invocation.json_) {
     auto listed = older ? *older : std::vector<copies::older_backup>{};
@@ -283,9 +287,21 @@ auto database_restore(engine::commands::context& invocation, database_restore_ar
   if (from.empty()) {
     auto const backups = copies::candidates(*files);
     if (backups.empty()) {
-      return refused(invocation, {.code_    = copies::code::no_backup,
-                                  .message_ = std::format("there is no backup of these files in {}",
-                                                          copies::backups_folder(*files).string())});
+      auto others = std::string{};
+      for (auto const& each : copies::kept(*files)) {
+        if (!each.set_aside_) {
+          others += std::format("\n  {}: {}", each.folder_.string(),
+                                each.version_ == "unknown" ? "which Centurion it is for is not known"
+                                                           : "it was made of other files");
+        }
+      }
+      auto const folder = copies::backups_folder(*files).string();
+      return refused(invocation,
+                     {.code_    = copies::code::no_backup,
+                      .message_ = others.empty()
+                                      ? std::format("there is no backup of these files in {}", folder)
+                                      : std::format("no backup in {} is taken without being named; name one with --from:{}",
+                                                    folder, others)});
     }
     if (backups.size() > 1) {
       return refused(invocation,
