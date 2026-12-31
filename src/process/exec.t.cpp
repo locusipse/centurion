@@ -1292,6 +1292,26 @@ TEST_CASE("a later attempt never starts beside another: it waits for the folder 
   CHECK(elapsed_since(began) >= 400ms);
 }
 
+TEST_CASE("a waiting attempt does not start when its folder was replaced or removed meanwhile", "[process][exec][lock]") {
+  for (auto const replaced : {true, false}) {
+    INFO(replaced);
+    auto const dir    = tree{};
+    auto const folder = dir.worktree() / "sub";
+    auto       survivor = other_holder{folder, LOCK_SH};
+    auto const moves    = std::jthread{[&] {
+      std::this_thread::sleep_for(400ms);
+      fs::rename(folder, dir.worktree() / "sub.old");
+      if (replaced) {
+        fs::create_directory(folder);
+      }
+      survivor.release();
+    }};
+    auto const outcome =
+        run(input({"--out", "started"}, R"("cwd":"sub","hold_folder":true)"), grant(dir.worktree()), attempting(2));
+    refused(outcome, "folder_replaced");
+  }
+}
+
 TEST_CASE("a held call that cannot take the lock, or cannot tell its attempt, does not run", "[process][exec][lock]") {
   auto const dir    = tree{};
   auto const limits = grant(dir.worktree());

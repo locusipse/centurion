@@ -574,6 +574,29 @@ return workflow.complete(workflow.activity("check", "centurion.check@1",
   CHECK(read(seen) == "lock=held\nlock=held\n");
 }
 
+TEST_CASE("a held check's git calls take no longer than the call's own time limit", "[check][lock]") {
+  auto const space = bench{};
+  auto const git   = space.root() / "bin/git";
+  write(git, "#!/bin/sh\nexec sleep 20\n");
+  fs::permissions(git, fs::perms::owner_all);
+  auto const bundle = space.root() / "slow";
+  write(bundle / "main.lua", std::format(R"lua(
+local input = json.decode(workflow.input())
+return workflow.complete(workflow.activity("check", "centurion.check@1",
+  json.encode({{ argv = {{ input.fixture, "--exit", "0" }}, remove_new_files = true, hold_folder = true,
+                deadline_ms = 500 }})))
+)lua"));
+  write(bundle / "bundle.json", space.manifest("check-slow", space.grant({std::string{fixture}, git.string()})));
+  REQUIRE(space.cli({"bundle", "install", bundle.string()}).code_ == 0);
+  auto const began = std::chrono::steady_clock::now();
+  auto const ran   = space.cli({"--json", "run", "start", "check-slow", "--input",
+                                std::format(R"({{"fixture":{}}})", quote(fixture)), "--wait", "--timeout", "60", "--local"});
+  INFO(ran.out_ << ran.err_);
+  CHECK(ran.code_ != 0);
+  CHECK(ran.out_.contains("git_failed"));
+  CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds{15});
+}
+
 TEST_CASE("a check before the first agent call has no worktree and fails without retrying", "[check][worktree]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = worktree_space{};
