@@ -198,6 +198,20 @@ struct older_backup {
 /// @return It, or nothing; or why the journal cannot be read.
 [[nodiscard]] auto unfinished(std::filesystem::path const& database) -> std::expected<std::optional<journal>, failure>;
 
+/// The lock between a restore and the commands that open the database, held while it lives.
+struct use_hold {
+  std::shared_ptr<void> held_{}; ///< Releases it.
+};
+
+/// Takes the lock at `<database>.use.lock`: shared by a command that opens the database, alone by a restore. A command
+/// asks what a restore changes only after it holds it, so that none comes between.
+/// @param database The file.
+/// @param alone Whether nobody else may hold it.
+/// @param wait How long to wait for the others.
+/// @return The hold, empty where no lock file can be made because there is no folder, or `busy`, or `failed`.
+[[nodiscard]] auto hold_use(std::filesystem::path const& database, bool alone, std::chrono::milliseconds wait)
+    -> std::expected<use_hold, failure>;
+
 /// The words that say how to finish or undo an unfinished restore.
 /// @param owed It.
 /// @return The words.

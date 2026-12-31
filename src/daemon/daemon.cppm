@@ -203,6 +203,15 @@ export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 /// @return Why the command must not run.
 export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
+/// Takes, for a command that opens the engine database, the lock that keeps a restore from coming between what the
+/// command asks first and its opening; `refused_beside_restore` and `record_of` are asked while it is held. Refuses a
+/// database named as a `file:` URI, which none of them can guard.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return What to keep while the command runs, or why it may not run.
+export [[nodiscard]] auto hold_database(std::span<char const* const> argv, std::string_view command)
+    -> std::expected<std::shared_ptr<void>, std::string>;
+
 /// Whether the database the command line selects is a file that is not there yet.
 /// @param argv The command line.
 /// @return Whether it is absent.

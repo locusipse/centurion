@@ -36,6 +36,7 @@ constexpr auto unknown       = std::string_view{"unknown"};
 constexpr auto unrecorded        = std::string_view{"0.4.0"};
 constexpr auto unrecorded_engine = 13;
 constexpr auto unrecorded_store  = 20;
+constexpr auto use_wait          = std::chrono::seconds{5};
 constexpr auto staging           = std::string_view{".restore-new"};
 constexpr auto busy_wait         = std::chrono::seconds{10};
 constexpr auto open_wait         = std::chrono::seconds{2};
@@ -1260,6 +1261,11 @@ auto restore(selection const& files, std::filesystem::path const& from, std::str
   if (!held) {
     return std::unexpected(held.error());
   }
+  // No command may be between asking and opening while the files are replaced.
+  auto const alone = hold_use(files.database_, true, use_wait);
+  if (!alone) {
+    return std::unexpected(alone.error());
+  }
   auto owed = unfinished(files.database_);
   if (!owed) {
     return std::unexpected(owed.error());
@@ -1451,6 +1457,37 @@ auto restore(selection const& files, std::filesystem::path const& from, std::str
     return std::unexpected(std::move(written.error()));
   }
   return aside;
+}
+
+auto hold_use(std::filesystem::path const& database, bool alone, std::chrono::milliseconds wait)
+    -> std::expected<use_hold, failure> {
+  auto error = std::error_code{};
+  auto real  = fs::weakly_canonical(database, error);
+  if (error) {
+    real = database;
+  }
+  auto const path = with_suffix(real, ".use.lock");
+  auto const open = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (open < 0) {
+    if (errno == ENOENT || errno == EROFS) {
+      return use_hold{};
+    }
+    return fail(code::failed, std::format("cannot open {}: {}", path.string(), system_words(errno)));
+  }
+  auto       out   = use_hold{.held_ = std::shared_ptr<void>{nullptr, [open](void*) { ::close(open); }}};
+  auto const until = std::chrono::steady_clock::now() + wait;
+  while (::flock(open, (alone ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+    if (errno != EWOULDBLOCK && errno != EINTR) {
+      return fail(code::failed, std::format("cannot lock {}: {}", path.string(), system_words(errno)));
+    }
+    if (std::chrono::steady_clock::now() >= until) {
+      return fail(code::busy, alone ? "a command is using the database: stop what asks it over and over, such as a watch, "
+                                      "and try again"
+                                    : "a restore is at work on the database; try again when it has ended");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  return out;
 }
 
 auto journal_file(std::filesystem::path const& database) -> std::filesystem::path {

@@ -597,6 +597,28 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
   return std::nullopt;
 }
 
+auto hold_database(std::span<char const* const> argv, std::string_view command)
+    -> std::expected<std::shared_ptr<void>, std::string> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  if (found == uses.end() || found->use_ == database_use::none) {
+    return std::shared_ptr<void>{};
+  }
+  auto const database = resolve_database(argv);
+  if (database.starts_with("file:") && !database.contains("memory")) {
+    return std::unexpected(std::string{"error: database_uri: give the database as a path, not a file: URI, which cannot be "
+                                       "guarded against a restore or labelled"});
+  }
+  auto const named = database_named(argv);
+  if (!named || found->use_ == database_use::serves) {
+    return std::shared_ptr<void>{}; // The daemon holds the locks a restore asks for.
+  }
+  auto held = host::database_copy::hold_use(*named, false, std::chrono::seconds{5});
+  if (!held) {
+    return std::unexpected(std::format("error: busy: {}", held.error().message_));
+  }
+  return std::move(held->held_);
+}
+
 auto database_absent(std::span<char const* const> argv) -> bool {
   auto const named = database_named(argv);
   auto       error = std::error_code{};

@@ -796,11 +796,16 @@ application::application(engine::runtime::runtime_options base, engine::commands
 }
 
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
+  auto const words_of = daemon::command_of<tree>(argv);
+  auto const held     = daemon::hold_database(argv, words_of); // kept until the command has ended
+  if (!held) {
+    err << held.error() << '\n';
+    return 1;
+  }
   if (auto const refused = daemon::refused_beside_restore<tree>(argv)) {
     err << *refused << '\n';
     return 1;
   }
-  auto const words_of = daemon::command_of<tree>(argv);
   if (auto const failed = daemon::record_of(argv, words_of)) {
     err << *failed << '\n';
     return 1;
