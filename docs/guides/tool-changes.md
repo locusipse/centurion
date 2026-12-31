@@ -129,8 +129,42 @@ Run the **new** program over what the old one has installed:
 new/centurion --json workflow check --installed --configured
 ```
 
+Run it before the new program does anything else with the database: once the new
+version has used it, nothing is new to it and nothing is asked.
+
 A release before 0.5.0 has no such command, and the new program needs no daemon
 and no migration for it. Read the answer in this order.
+
+**The check says whether to ask.** At the top, `asks` is true when a person has
+to decide about something. Each of `workflows[]`, `unread[]`,
+`installed.workflows[]` and `installed` has its own `asks` and its own `say`:
+whole lines, each naming the workflow as `name@version` with its folder or
+`installed`, what there is to decide or to know, and the runs that wait on it,
+as `id (status)`. A subject with `asks` false may still have lines to show. The
+text output ends with the same lines, after `ask:` or `note:`.
+
+"The last version" is the Centurion that used the database last, which its store
+records; a command that only reads records nothing, and neither does the check.
+A database of 0.4.0, which records nothing, is read as 0.4.0. It is unknown
+where there is no database, the store is damaged or of another database, a newer
+program has used the database, or the record is of a release after this one; then
+every change up to this release is new.
+
+| A workflow | Asks |
+|---|---|
+| Uses a tool that the list says it must change for, of a release after the last version and not after this one | yes |
+| Cannot be read in full, and what may be behind it is such a tool | yes |
+| Cannot be read at all (`unread`, `cannot_be_read`), and there is such a tool in the list | yes |
+| Is refused by an install or a start | yes, unless this release used the database last: a refusal has no release, so it may ask again at each update |
+| Could not be checked (`could not check what …`) | yes |
+| Uses what was gone before the last version, or what goes after this release | no, and it is said |
+| Uses a tool that only behaves otherwise | no, and it is said once of each tool |
+| Names a folder or program that is not there, has a blank a start decides, or lists a child that is not installed | no, and it is said |
+
+`installed.asks` is true when the database could not be checked. A run that waits
+never makes a question by itself.
+
+The other fields say what was found. Read them in this order.
 
 | In the JSON | Meaning |
 |---|---|

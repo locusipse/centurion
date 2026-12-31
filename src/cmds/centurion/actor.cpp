@@ -125,18 +125,33 @@ auto run_operation(engine::commands::context& invocation, std::optional<std::str
     }
     // Under `join` the daemon went away: go ahead in this process, as the engine's commands do.
   }
-  auto opened = open_store_writer(invocation.options_.database_.path_, store_write::action);
+  auto const answer = [&](store::database& target) {
+    auto result = daemon::actor_operation(target, invocation.principal_, operation, args_json);
+    if (!result) {
+      invocation.err_ << std::format("error: {}: {}\n", engine::wire::to_string(result.error().code_),
+                                     display(result.error().message_));
+      return result.error().code_ == engine::wire::status::invalid ? exit_code::usage : exit_code::failure;
+    }
+    return print(invocation, operation, *result);
+  };
+  // Listing reads the store as it is: only a store that is not there yet is made.
+  auto const database = invocation.options_.database_.path_;
+  if (auto const where = store::environment_location(database); where && operation == daemon::actor_list_operation) {
+    auto opened = store::open_reader(*where, store::identity_of(database));
+    if (!opened) {
+      invocation.err_ << "error: " << display(opened.error().message()) << '\n';
+      return store_exit_code(opened.error());
+    }
+    if (*opened) {
+      return answer((*opened)->connection_);
+    }
+  }
+  auto opened = open_store_writer(database, store_write::action);
   if (!opened) {
     invocation.err_ << "error: " << display(opened.error().message()) << '\n';
     return store_exit_code(opened.error());
   }
-  auto result = daemon::actor_operation(*opened, invocation.principal_, operation, args_json);
-  if (!result) {
-    invocation.err_ << std::format("error: {}: {}\n", engine::wire::to_string(result.error().code_),
-                                   display(result.error().message_));
-    return result.error().code_ == engine::wire::status::invalid ? exit_code::usage : exit_code::failure;
-  }
-  return print(invocation, operation, *result);
+  return answer(*opened);
 }
 
 } // namespace

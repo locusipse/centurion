@@ -184,6 +184,13 @@ auto work_lock::take(std::filesystem::path const& database, std::string_view hol
 // ---------------------------------------------------------------------------
 // handlers
 
+namespace {
+
+/// Writes this version into the store of @p named, unless it is there; gives why it could not be.
+auto record(std::filesystem::path const& named) -> std::optional<std::string>;
+
+} // namespace
+
 /// @cond implementation
 // `serve`: take the start lock, migrate the store, take the daemon lock, recover, serve
 // until stopped or idle.
@@ -212,7 +219,15 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   if (database != ":memory:") {
     auto const owed = host::database_copy::unfinished(std::filesystem::absolute(database).lexically_normal());
     if (!owed || *owed) {
-      return failed(invocation, "unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_));
+      return failed(invocation,
+                    "unfinished: " + (owed ? host::database_copy::advice(**owed, named_option()) : owed.error().message_));
+    }
+  }
+  // Recorded before anything is migrated, so that a daemon that dies part of the way leaves no older version named, and
+  // before a database that is not there yet exists.
+  if (database != ":memory:" && !database.string().starts_with("file:")) {
+    if (auto const failure = record(std::filesystem::absolute(database).lexically_normal())) {
+      return failed(invocation, failure->substr(std::string_view{"error: "}.size()));
     }
   }
   // The store first: a served database always has a current store, so a CLI writer,
@@ -410,6 +425,26 @@ auto global_option(std::string_view word) -> std::optional<bool> {
 
 } // namespace
 
+namespace {
+
+// The commands to paste name the database when the command line or its step did.
+auto database_option(std::span<char const* const> argv) -> std::string {
+  auto const chosen = choose_database(argv);
+  if (chosen.source_ != database_source::flag && chosen.source_ != database_source::step) {
+    return {};
+  }
+  auto word = chosen.path_;
+  if (word.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") != std::string::npos) {
+    for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+      word.replace(at, 1, "'\\''");
+    }
+    word = "'" + word + "'";
+  }
+  return std::format("--database {} ", word);
+}
+
+} // namespace
+
 auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
   if (command.empty() || command == "db restore" || command == "version" || command == "serve status" ||
       command == "serve stop") {
@@ -423,8 +458,299 @@ auto refusal_of(std::span<char const* const> argv, std::string_view command) -> 
   if (owed && !*owed) {
     return std::nullopt;
   }
-  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_);
+  return "error: unfinished: " + (owed ? host::database_copy::advice(**owed, database_option(argv)) : owed.error().message_);
 }
+
+namespace {
+
+/// Whether a daemon serves @p database and answers.
+auto answered(std::filesystem::path const& database) -> bool {
+  // The lock alone does not say it: a backup holds it too, and so does a daemon that is still starting.
+  return engine::transport::served_by(database) &&
+         engine::client::connection::open(engine::client::daemon_socket(database),
+                                          {.scope_ = "default", .client_ = std::string{program}})
+             .has_value();
+}
+
+} // namespace
+
+namespace {
+
+constexpr auto uses = std::array{
+    command_use{"actor add", database_use::writes},
+    command_use{"actor grant", database_use::writes},
+    command_use{"actor list", database_use::reads},
+    command_use{"actor revoke", database_use::writes},
+    command_use{"annotate add", database_use::none},
+    command_use{"annotate drop", database_use::none},
+    command_use{"annotate history", database_use::none},
+    command_use{"annotate list", database_use::reads},
+    command_use{"annotate send", database_use::writes},
+    command_use{"annotate show", database_use::none},
+    command_use{"bundle install", database_use::writes},
+    command_use{"bundle list", database_use::reads},
+    command_use{"bundle publish", database_use::writes},
+    command_use{"bundle retire", database_use::writes},
+    command_use{"colours inspect", database_use::none},
+    command_use{"colours preflight", database_use::none},
+    command_use{"db backup", database_use::none},
+    command_use{"db migrate", database_use::writes},
+    command_use{"db restore", database_use::none},
+    command_use{"db status", database_use::none},
+    command_use{"definition modules", database_use::reads},
+    command_use{"delivery start", database_use::writes},
+    command_use{"eval", database_use::none},
+    command_use{"gate answer", database_use::writes},
+    command_use{"gate approve", database_use::writes},
+    command_use{"gate list", database_use::reads},
+    command_use{"gate reject", database_use::writes},
+    command_use{"grant list", database_use::none},
+    command_use{"grant carry", database_use::writes},
+    command_use{"grant remove", database_use::writes},
+    command_use{"interaction answer", database_use::writes},
+    command_use{"interaction list", database_use::reads},
+    command_use{"plan show", database_use::none},
+    command_use{"pr show", database_use::none},
+    command_use{"recording export", database_use::reads},
+    command_use{"request show", database_use::none},
+    command_use{"review show", database_use::none},
+    command_use{"run cancel", database_use::writes},
+    command_use{"run effects", database_use::reads},
+    command_use{"run export", database_use::reads},
+    command_use{"run history", database_use::reads},
+    command_use{"run list", database_use::reads},
+    command_use{"run metrics", database_use::reads},
+    command_use{"run pause", database_use::writes},
+    command_use{"run prune-effects", database_use::writes},
+    command_use{"run replay", database_use::reads},
+    command_use{"run resume", database_use::writes},
+    command_use{"run show", database_use::reads},
+    command_use{"run signal", database_use::writes},
+    command_use{"run start", database_use::writes},
+    command_use{"run watch", database_use::reads},
+    command_use{"script check", database_use::reads},
+    command_use{"script run", database_use::writes},
+    command_use{"serve status", database_use::none},
+    command_use{"serve stop", database_use::none},
+    command_use{"spec ready", database_use::writes},
+    command_use{"steer", database_use::writes},
+    command_use{"terminal attach", database_use::none},
+    command_use{"terminal list", database_use::none},
+    command_use{"turn progress", database_use::reads},
+    command_use{"version", database_use::none},
+    command_use{"workspace history", database_use::reads},
+    command_use{"workflow list", database_use::none},
+    command_use{"workflow install", database_use::writes},
+    command_use{"workflow rehearse", database_use::none},
+    command_use{"workflow convert", database_use::none},
+    command_use{"workflow digest", database_use::none},
+    command_use{"workflow changes", database_use::none},
+    command_use{"workflow check", database_use::none},
+    command_use{"pool list", database_use::reads},
+    command_use{"pool run", database_use::writes},
+};
+} // namespace
+
+auto command_uses() -> std::span<command_use const> {
+  return uses;
+}
+
+namespace {
+
+auto database_named(std::span<char const* const> argv) -> std::optional<std::filesystem::path> {
+  auto const database = resolve_database(argv);
+  if (database == ":memory:" || database.starts_with("file:")) {
+    return std::nullopt;
+  }
+  return std::filesystem::absolute(database).lexically_normal();
+}
+
+} // namespace
+
+namespace {
+
+std::string naming{};        // `database_option` of the command that runs.
+bool        reading_now{};   // Whether the command that runs only reads; one command runs at a time in a process.
+std::string reading_older{}; // What it says of an older database, when it names one.
+
+// What a person is told when a command that only reads finds the database of an earlier Centurion.
+auto older_words(std::span<char const* const> argv, std::filesystem::path const& named) -> std::string {
+  auto const with = database_option(argv);
+  return std::format("older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
+                     "Nothing was changed. Run `centurion {1}db backup`, then `centurion {1}db migrate`",
+                     named.string(), with);
+}
+
+} // namespace
+
+auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  if (found == uses.end() || (found->use_ != database_use::writes && found->use_ != database_use::reads)) {
+    return std::nullopt;
+  }
+  auto const named = database_named(argv);
+  if (!named) {
+    return std::nullopt;
+  }
+  auto error = std::error_code{};
+  if (found->use_ == database_use::writes) {
+    // The actor commands open the store alone, and on a new home one refused for its arguments must not create it.
+    auto const store = store::environment_location(*named);
+    if (command.starts_with("actor ") && !std::filesystem::exists(*named, error) && store &&
+        !std::filesystem::exists(*store, error)) {
+      return std::nullopt;
+    }
+    return record(*named);
+  }
+  // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
+  if (std::filesystem::is_regular_file(*named, error)) {
+    auto const behind = host::database_copy::behind(*named);
+    if (!behind) {
+      return std::format("error: unreadable_database: {}. Nothing was changed", behind.error().message_);
+    }
+    if (*behind) {
+      return "error: " + older_words(argv, *named);
+    }
+  }
+  // `actor list` on a home with no store makes one, so it is labelled like a new database.
+  if (auto const store = store::environment_location(*named);
+      command == "actor list" && store && !std::filesystem::exists(*store, error)) {
+    return record(*named);
+  }
+  return std::nullopt;
+}
+
+reading_scope::reading_scope(std::span<char const* const> argv, std::string_view command) {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  naming           = database_option(argv);
+  reading_now      = found != uses.end() && found->use_ == database_use::reads;
+  auto const named = reading_now ? database_named(argv) : std::nullopt;
+  reading_older    = named ? older_words(argv, *named) : std::string{};
+}
+
+reading_scope::~reading_scope() {
+  naming.clear();
+  reading_now = false;
+  reading_older.clear();
+}
+
+auto named_option() -> std::string {
+  return naming;
+}
+
+auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options {
+  auto error = std::error_code{};
+  // One that is not there is made, as a reader always has; one that is there it may only read.
+  if (reading_now && std::filesystem::is_regular_file(options.database_.path_, error)) {
+    options.read_only_ = true;
+  }
+  return options;
+}
+
+auto older_refusal(std::filesystem::path const& database) -> std::optional<std::string> {
+  if (!reading_now || reading_older.empty()) {
+    return std::nullopt;
+  }
+  auto const behind = host::database_copy::behind(database);
+  return behind && *behind ? std::optional{reading_older} : std::nullopt;
+}
+
+auto open_runtime(engine::runtime::runtime_options const& options)
+    -> std::expected<engine::runtime::runtime, engine::runtime::error> {
+  auto host = engine::runtime::runtime::open(opening(options));
+  if (!host && host.error().code() == engine::runtime::error_code::schema_older) {
+    if (auto said = older_refusal(options.database_.path_)) {
+      return std::unexpected(engine::runtime::error(host.error().code(), std::move(*said)));
+    }
+  }
+  return host;
+}
+
+auto hold_database(std::span<char const* const> argv, std::string_view command)
+    -> std::expected<std::shared_ptr<void>, std::string> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  if (found == uses.end() || found->use_ == database_use::none) {
+    return std::shared_ptr<void>{};
+  }
+  auto const database = resolve_database(argv);
+  if (database.starts_with("file:") && !database.starts_with("file::memory:") && !database.contains("mode=memory")) {
+    return std::unexpected(std::string{"error: database_uri: give the database as a path, not a file: URI, which cannot be "
+                                       "guarded against a restore or labelled"});
+  }
+  auto const named = database_named(argv);
+  if (!named || found->use_ == database_use::serves) {
+    return std::shared_ptr<void>{}; // The daemon holds the locks a restore asks for.
+  }
+  auto held = host::database_copy::hold_use(*named, false, std::chrono::seconds{5});
+  if (!held) {
+    return std::unexpected(std::format("error: busy: {}", held.error().message_));
+  }
+  return std::move(held->held_);
+}
+
+auto database_absent(std::span<char const* const> argv) -> bool {
+  auto const named = database_named(argv);
+  auto       error = std::error_code{};
+  return named && !std::filesystem::exists(*named, error);
+}
+
+auto record_made(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  auto const named = database_named(argv);
+  auto       error = std::error_code{};
+  if (found == uses.end() || found->use_ == database_use::none || !named) {
+    return std::nullopt;
+  }
+  auto const store = store::environment_location(*named);
+  if (!std::filesystem::is_regular_file(*named, error) &&
+      !(command.starts_with("actor ") && found->use_ == database_use::writes && store &&
+        std::filesystem::is_regular_file(*store, error))) {
+    return std::nullopt;
+  }
+  return record(*named);
+}
+
+namespace {
+
+// Writes this version into one store.
+auto record_in(std::filesystem::path const& store, std::filesystem::path const& named) -> std::optional<std::string> {
+  auto error = std::error_code{};
+  // No Centurion writes into a store whose folder is not there, so there is nothing to record in it.
+  if (!std::filesystem::is_directory(store.parent_path(), error)) {
+    return std::nullopt;
+  }
+  // The daemon is looked for only when there is something to write, since looking connects to it.
+  if (store::recorded(store, CENTURION_VERSION) || answered(named)) {
+    return std::nullopt;
+  }
+  auto const written = store::record_use(store, store::identity_of(named), CENTURION_VERSION);
+  // A store a newer Centurion wrote already names a newer one. One of another database says nothing about this one.
+  if (written || written.error().code() == store::error_code::version_skew ||
+      written.error().code() == store::error_code::store_mismatch) {
+    return std::nullopt;
+  }
+  return std::format("error: cannot write into {} which Centurion uses the database: {}", store.string(),
+                     written.error().message());
+}
+
+auto record(std::filesystem::path const& named) -> std::optional<std::string> {
+  auto const configured = store::environment_location(named);
+  if (configured) {
+    if (auto failed = record_in(*configured, named)) {
+      return failed;
+    }
+  }
+  // With `CENTURION_STORE` naming another file, the store beside the database is the one a backup made without it takes:
+  // it must not be left with an older version.
+  auto       error  = std::error_code{};
+  auto const beside = store::location(named, "");
+  if (beside && beside != configured && std::filesystem::is_regular_file(*beside, error)) {
+    return record_in(*beside, named);
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);

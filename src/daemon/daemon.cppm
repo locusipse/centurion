@@ -138,12 +138,37 @@ export [[nodiscard]] auto choose_database(std::span<char const* const> argv) -> 
 /// @return The database path as given.
 export [[nodiscard]] auto resolve_database(std::span<char const* const> argv) -> std::string;
 
+/// What the command that runs names its database with, to put in a command for a person to paste.
+/// @return `--database <path> `, or empty when neither its command line nor its step named one.
+export [[nodiscard]] auto named_option() -> std::string;
+
 /// Why the command @p command cannot run beside an unfinished restore of the database the command line selects. Only
 /// `db restore`, `version`, `serve status` and `serve stop` may, and help.
 /// @param argv The command line.
 /// @param command The command's path as parsed, such as `db restore`; empty when none was named.
 /// @return The message to write, or nothing when the command may run.
 export [[nodiscard]] auto refusal_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
+
+/// The words of the command @p argv selects in @p Tree; nothing for a request for help.
+/// @tparam Tree The command tree.
+/// @param argv The command line.
+/// @return The words.
+export template <auto const& Tree> [[nodiscard]] auto command_of(std::span<char const* const> argv) -> std::string {
+  auto const parsed  = etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
+  auto       command = std::string{};
+  if (parsed.help_requested()) {
+    return command;
+  }
+  auto const& path = parsed.selection().path();
+  // The path begins with the program's own name.
+  for (auto at = std::size_t{1}; at < path.size(); ++at) {
+    if (!command.empty()) {
+      command += ' ';
+    }
+    command += path[at].view();
+  }
+  return command;
+}
 
 /// `refusal_of` for a command line of @p Tree, parsed as the command itself will parse it, so that an option's value is never
 /// taken for a word of the command and the place of an option changes nothing.
@@ -152,21 +177,85 @@ export [[nodiscard]] auto refusal_of(std::span<char const* const> argv, std::str
 /// @return The message to write, or nothing when the command may run.
 export template <auto const& Tree>
 [[nodiscard]] auto refused_beside_restore(std::span<char const* const> argv) -> std::optional<std::string> {
-  auto const parsed = etcli::parse<Tree>(etcli::borrowed_arguments::from_process(static_cast<int>(argv.size()), argv.data()));
-  if (parsed.help_requested()) {
-    return std::nullopt;
-  }
-  auto        command = std::string{};
-  auto const& path    = parsed.selection().path();
-  // The path begins with the program's own name.
-  for (auto at = std::size_t{1}; at < path.size(); ++at) {
-    if (!command.empty()) {
-      command += ' ';
-    }
-    command += path[at].view();
-  }
+  auto const command = command_of<Tree>(argv);
   return refusal_of(argv, command);
 }
+
+/// What a command does with the engine database.
+export enum class database_use {
+  writes, ///< Opens it to write: it records its version first.
+  reads,  ///< Opens it through a runtime only to read: refused while that would migrate it.
+  serves, ///< Is the daemon, which records its version itself, under its lock.
+  none,   ///< Opens it not at all, or only the backups: it writes nothing.
+};
+
+/// One command and what it does with the engine database.
+export struct command_use {
+  std::string_view command_; ///< Its words.
+  database_use     use_;     ///< What it does.
+};
+
+/// Every command of `centurion`. One that is not here records nothing, so a test requires each command of the tree.
+/// @return Them.
+export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
+
+/// Writes this version into Centurion's store before a command that writes the engine database, or makes it, opens it.
+/// A command that only reads writes nothing, and is refused while opening the database would migrate it. While a daemon
+/// serves the database and answers, nothing is written: that daemon recorded its own.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return Why the command must not run.
+export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
+
+/// Says, for as long as it lives, whether the command that runs only reads, as `command_uses` has it.
+export class reading_scope {
+public:
+  /// @param argv The command line.
+  /// @param command The command's words, as `refusal_of` takes them.
+  reading_scope(std::span<char const* const> argv, std::string_view command);
+  ~reading_scope();
+  reading_scope(reading_scope const&)                    = delete;
+  auto operator=(reading_scope const&) -> reading_scope& = delete;
+  reading_scope(reading_scope&&)                         = delete;
+  auto operator=(reading_scope&&) -> reading_scope&      = delete;
+};
+
+/// How every command opens the engine database: for one that only reads, read only, so that the opening can neither
+/// write nor migrate, whatever was asked before. For any other command, @p options as they are.
+/// @param options The options the command has.
+/// @return Those to open with.
+export [[nodiscard]] auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options;
+
+/// What a command that only reads says after its opening failed because the database is that of an earlier Centurion.
+/// @param database The database file.
+/// @return The words, or none when that is not so.
+export [[nodiscard]] auto older_refusal(std::filesystem::path const& database) -> std::optional<std::string>;
+
+/// Opens a runtime with `opening`'s options, saying of an older database what `older_refusal` says.
+/// @param options The options the command has.
+/// @return The runtime, or the engine's error.
+export [[nodiscard]] auto open_runtime(engine::runtime::runtime_options const& options)
+    -> std::expected<engine::runtime::runtime, engine::runtime::error>;
+
+/// Takes, for a command that opens the engine database, the lock that keeps a restore from coming between what the
+/// command asks first and its opening; `refused_beside_restore` and `record_of` are asked while it is held. Refuses a
+/// database named as a `file:` URI, which none of them can guard.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return What to keep while the command runs, or why it may not run.
+export [[nodiscard]] auto hold_database(std::span<char const* const> argv, std::string_view command)
+    -> std::expected<std::shared_ptr<void>, std::string>;
+
+/// Whether the database the command line selects is a file that is not there yet.
+/// @param argv The command line.
+/// @return Whether it is absent.
+export [[nodiscard]] auto database_absent(std::span<char const* const> argv) -> bool;
+
+/// Writes this version into the store after a command that made the database, unless it uses none.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return Why it could not be written.
+export [[nodiscard]] auto record_made(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
 /// `config.toml` or is the default, creates its directory. A directory that cannot be created is not

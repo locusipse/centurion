@@ -49,7 +49,7 @@ gRPC.
 | Centurion's own SQLite store: its file, location, `migrations/`, the `_centurion_migrations` table, the plan record, the spec record | [Centurion's store guide](docs/guides/centurions-store.md), the Layout entry for `src/store/` below, [SQL migration standards](https://github.com/locusipse/project-standards/blob/main/general/sql-migrations.md) |
 | Ending a run in a draft pull request after a person's approval: `git.publish`, `wf.publish_prepare`, `wf.publish`, the `publish` action | [Publish a draft pull request](docs/guides/publish-a-draft-pull-request.md), [Lua reference: publish a branch](plugins/centurion/skills/author-workflow/references/lua.md#publish-a-branch-with-centurionpublish1) |
 | Taking the work an isolated call kept into the shared worktree (`wf.take`, `workspace.take`, `centurion.take@1`): the merge, its refusals, its resume | [Agent activity guide: Take kept work](docs/guides/agent-activity.md), [Lua reference: version 3](plugins/centurion/skills/author-workflow/references/lua.md#version-3-a-worktree-per-call) |
-| Copying the database and store and putting one back: `centurion db copy`, `db restore` | [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md), then `src/host/database_copy.cpp` |
+| Backing up the database and store and putting one back: `centurion db backup`, `db restore` | [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md), then `src/host/database_copy.cpp` |
 | The workspace snapshot of a run's worktree: what it records, the store row, `centurion workspace history` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | A run's records (request, pull request, reviews and findings, decisions): the rows, `centurion request show`, `centurion pr show`, `centurion review show` | [Centurion's store guide](docs/guides/centurions-store.md) |
 | Writing workflow scripts: replay, keys, activity names, style | [project-standards/lua](https://github.com/locusipse/project-standards/tree/main/lua) |
@@ -231,7 +231,7 @@ Register every new README or spec in this table or from a linked document.
   `process.exec` span carries how the command ended, and a failed
   `centurion.check@1` command logs `check failed` and is counted.
 - `src/host/`: `centurion.host`, Centurion's composition of the engine: `database_copy` copies the engine's database
-  and the store and puts a copy back, on the files alone (`db copy`, `db restore`); `workflow_folders` reads the folders
+  and the store and puts a copy back, on the files alone (`db backup`, `db restore`); `workflow_folders` reads the folders
   `config.toml` lists, without running their code, and installs a workflow under its prefixed name; `rehearsal` walks a
   bundle's scripted cases with every activity answered from the file, compares what they took with its manifest and
   converts a manifest of the earlier form; `grant_list`

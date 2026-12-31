@@ -243,7 +243,7 @@ TEST_CASE("run metrics reads a store from before the table as having no call, an
     for (auto const& file : store::migration_files()) {
       if (!file.name_.starts_with("0014") && !file.name_.starts_with("0015") && !file.name_.starts_with("0016") &&
           !file.name_.starts_with("0017") && !file.name_.starts_with("0018") && !file.name_.starts_with("0019") &&
-          !file.name_.starts_with("0020")) {
+          !file.name_.starts_with("0020") && !file.name_.starts_with("0021")) {
         scripts.push_back(file);
       }
     }

@@ -805,6 +805,69 @@ auto open_writer(std::filesystem::path const& path, std::string_view identity, m
   return opened;
 }
 
+auto recorded(std::filesystem::path const& path, std::string_view version) -> bool {
+  auto failure = std::error_code{};
+  if (!std::filesystem::exists(path, failure)) {
+    return false;
+  }
+  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false});
+  if (!opened) {
+    return false;
+  }
+  auto* statement = static_cast<sqlite3_stmt*>(nullptr);
+  // A store without the table has none.
+  auto const found =
+      sqlite3_prepare_v2(opened->native_handle(),
+                         "select 1 from version_uses where version = ?1 and id = (select max(id) from version_uses)", -1,
+                         &statement, nullptr) == SQLITE_OK &&
+      sqlite3_bind_text(statement, 1, version.data(), static_cast<int>(version.size()), nullptr) == SQLITE_OK &&
+      sqlite3_step(statement) == SQLITE_ROW;
+  sqlite3_finalize(statement);
+  return found;
+}
+
+auto record_use(std::filesystem::path const& path, std::string_view identity, std::string_view version)
+    -> std::expected<void, error> {
+  // Read first, so that a command that changes nothing takes no write lock.
+  if (recorded(path, version)) {
+    return {};
+  }
+  // Two statements, each whole by itself: the row of a version that another one followed moves to the end, and a new
+  // version gets one.
+  auto const write = [version](sqlite3* open) {
+    constexpr auto statements = std::array<std::string_view, 2>{
+        "update version_uses set id = (select max(id) from version_uses) + 1, used_at = current_timestamp "
+        "where version = ?1 and id < (select max(id) from version_uses)",
+        "insert into version_uses (version) select ?1 where not exists (select 1 from version_uses where version = ?1)"};
+    auto done = execute(open, statements[0], {version}, "record the version that uses the database");
+    return done ? execute(open, statements[1], {version}, "record the version that uses the database") : done;
+  };
+  // A store that has the table is told before it is migrated: a process that dies in the middle of a migration must not
+  // leave the store naming only the versions before it. A store that another database's or a newer Centurion's writer
+  // made is left to `open_writer` to refuse, with nothing written.
+  auto failure = std::error_code{};
+  if (std::filesystem::exists(path, failure)) {
+    auto early = open_connection(sqlite::options{.path_ = path, .create_ = false});
+    if (early && read_versions(*early)) {
+      auto const stored = stored_identity(early->native_handle());
+      auto const absent = table_missing(early->native_handle(), "version_uses");
+      if (stored && (stored->empty() || *stored == identity) && absent && !*absent) {
+        if (auto done = write(early->native_handle()); !done) {
+          return std::unexpected(storage(done.error()));
+        }
+      }
+    }
+  }
+  auto writer = open_writer(path, identity);
+  if (!writer) {
+    return std::unexpected(std::move(writer.error()));
+  }
+  if (auto done = write(writer->native_handle()); !done) {
+    return std::unexpected(storage(done.error()));
+  }
+  return {};
+}
+
 auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {
   auto       failure = std::error_code{};
   auto const exists  = std::filesystem::exists(path, failure);
@@ -815,7 +878,8 @@ auto open_reader(std::filesystem::path const& path, std::string_view identity) -
   if (!exists) {
     return std::optional<reader>{};
   }
-  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false});
+  // Opened read only, so that no reader writes the store whatever it goes on to ask.
+  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false, .read_only_ = true});
   if (!opened) {
     return std::unexpected(error(error_code::store_unavailable, std::string{opened.error().message()}));
   }

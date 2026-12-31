@@ -90,6 +90,34 @@ export enum class migration_mode {
 /// @return The identity.
 export [[nodiscard]] auto identity_of(std::filesystem::path const& engine_database) -> std::string;
 
+/// Gives the newest version ever written by `record_use`, by its numbers, not by when it was written: files a newer
+/// Centurion has used stay its own.
+export inline constexpr char const* newest_version_query =
+    "select version from version_uses order by cast(version as integer) desc, "
+    "cast(substr(version, instr(version || '.', '.') + 1) as integer) desc, "
+    "cast(substr(substr(version, instr(version || '.', '.') + 1), "
+    "instr(substr(version, instr(version || '.', '.') + 1) || '.', '.') + 1) as integer) desc limit 1";
+
+/// Gives the version whose use `record_use` wrote last: the order of the rows is the order in which the versions took the
+/// store over.
+export inline constexpr char const* last_version_query = "select version from version_uses order by id desc limit 1";
+
+/// Whether @p version is the one `record_use` wrote last, read without migrating.
+/// @param path The store's file.
+/// @param version The Centurion.
+/// @return Whether it did.
+export [[nodiscard]] auto recorded(std::filesystem::path const& path, std::string_view version) -> bool;
+
+/// Writes down that @p version is about to use the engine database: one row for each version, the last to use it last.
+/// The store is
+/// created and migrated as a writer does, and only then.
+/// @param path The store's file.
+/// @param identity The engine database, as `identity_of` gives it.
+/// @param version The Centurion.
+/// @return Nothing, or why it could not be written.
+export [[nodiscard]] auto record_use(std::filesystem::path const& path, std::string_view identity, std::string_view version)
+    -> std::expected<void, error>;
+
 /// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600). With
 /// `migration_mode::apply` it migrates the store and then records @p identity when the store has none. With
 /// `migration_mode::require` it changes no schema: an absent store or one with a pending migration is

@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `workflow check` says whether an update has to ask a person, and with which words: `asks` and `say`, by what
+  changed since the version that used the database last. The text output ends with the same lines. The store's record
+  of versions now keeps the order of use. See [docs/guides/tool-changes.md](docs/guides/tool-changes.md#ask-before-an-update).
 - A bundle may bring the Lua of its own steps (`activities`, engine `lua-5.5-v15`). For now such a step may not call
   `agent.run`, `turn.call` or `git.publish`. `workflow rehearse` runs a step that calls no capability and answers the
   others; `script check` of a step's file only parses it. See
@@ -12,9 +15,12 @@ What changed in each tagged release of this repository, newest first.
   Any other blank stands only for a program or a folder that the approval question names; an install refuses it
   elsewhere, and so does the start of a bundle installed before.
   A blank is also refused where its value could be approved for another place of the manifest.
-- `centurion db copy` copies the database and Centurion's store into a checked folder, and `centurion db restore` puts
-  one back after setting aside what stands. While a restore is unfinished, the commands that open the database refuse.
-  See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
+- `centurion db backup` backs up the database and Centurion's store beside the database, and `centurion db restore` puts
+  a backup back after setting aside what stands, asking first when it is of another version. A backup removes the older ones it
+  certainly replaces and keeps the newest of each of the last two versions; what was set aside stays. Commands that write the
+  database write their version into the store first; a command that only reads refuses a database whose engine schema is behind
+  (`older_database`). While a restore is unfinished, the commands that open the database
+  refuse. See [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md).
 - `centurion workflow changes` lists what changed in the tools a workflow can use, and `centurion workflow check
   <folder>... | --configured` reads workflows against that list and says of each: fine, must change before a version,
   could use something new, or cannot tell. It runs no workflow, and also says what `bundle install` or a start would refuse. With `--installed` it also reads the bundles

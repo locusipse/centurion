@@ -318,7 +318,7 @@ auto open_source(engine::commands::context& invocation) -> result<std::unique_pt
     }
     return std::make_unique<daemon_source>(std::move(*daemon));
   }
-  auto host = engine::runtime::runtime::open(invocation.options_);
+  auto host = daemon::open_runtime(invocation.options_);
   if (!host) {
     return std::unexpected(failed(std::string{host.error().message()}));
   }
@@ -545,7 +545,7 @@ auto run_write(engine::commands::context& invocation, bool local, std::string_vi
     invocation.err_ << "error: " << display(recorded.error().message()) << '\n';
     return std::unexpected(store_exit_code(recorded.error()));
   }
-  auto host = engine::runtime::runtime::open(invocation.options_);
+  auto host = daemon::open_runtime(invocation.options_);
   if (!host) {
     invocation.err_ << "error: " << display(host.error().message()) << '\n';
     return std::unexpected(exit_code::failure);
@@ -1055,7 +1055,7 @@ auto open_run_access(engine::commands::context& invocation) -> std::expected<std
 
 auto local_engine(engine::commands::context& invocation, run_access& answers)
     -> std::expected<std::unique_ptr<daemon::run_engine>, std::string> {
-  auto host = engine::runtime::runtime::open(invocation.options_);
+  auto host = daemon::open_runtime(invocation.options_);
   if (!host) {
     return std::unexpected(std::string{host.error().message()});
   }

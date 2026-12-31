@@ -11,7 +11,7 @@ daemon serves the database (it asks you to restart `centurion serve`); a reader
 migrates nothing and refuses a store a newer Centurion wrote. The store records
 which engine database it belongs to and refuses a writer for another one. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
-both files together: [`centurion db copy`](copy-and-restore.md) does. The `centurion.store@1` activity, over the `store.put`
+both files together: [`centurion db backup`](copy-and-restore.md) does. The `centurion.store@1` activity, over the `store.put`
 capability, writes a plan, a gate, a gate's outcome, a delivery record (request, pull
 request, review, decision) or an eval's case and summary (`eval_case`,
 `eval_summary`, written by `centurion eval`) to it; a bundle that calls it declares
@@ -42,7 +42,9 @@ the replayed calls, counted apart and never in the cost. `--json` is
 root run's owner, and takes the root run's identifier. A run made before the
 store kept model calls has none, and the command says so; it never reads them
 back from the run's history. A reader that finds no store, or one from before
-the table, exits 0 with that message. A replayed turn writes the same
+the table, exits 0 with that message; on a database whose engine schema is
+behind, such as one of 0.4.0 before `db migrate`, it refuses with
+`older_database`, as other reading commands do. A replayed turn writes the same
 row with implementation `replay`: the recorded usage and cost are kept, and the sums
 count it under `replayed_calls` only.
 

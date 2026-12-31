@@ -9,6 +9,7 @@
 module centurion.cmd.centurion.application;
 
 import std;
+import centurion.daemon;
 import centurion.engine.client;
 import centurion.engine.commands;
 import centurion.engine.json;
@@ -186,7 +187,7 @@ auto open_reader(engine::commands::context& invocation) -> std::expected<std::un
   if (in_memory || !std::filesystem::exists(database, error)) {
     return nullptr;
   }
-  auto host = engine::runtime::runtime::open(invocation.options_);
+  auto host = daemon::open_runtime(invocation.options_);
   if (!host) {
     return std::unexpected(std::string{host.error().message()});
   }

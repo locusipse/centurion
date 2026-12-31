@@ -360,7 +360,8 @@ TEST_CASE("every command that connects asks an older daemon nothing", "[centurio
 }
 
 // A new connection is one more place to forget the check, so the sources are read for them: one file opens
-// connections, and `serve status` and `serve stop`, which work with a daemon of any version, have the one other.
+// connections, and `serve status` and `serve stop`, which work with a daemon of any version, have the one other. A third
+// only looks whether a daemon answers, and asks it nothing.
 TEST_CASE("Centurion connects to a daemon in one place, but to see and stop one", "[centurion][daemon-mode]") {
   auto const sources = fs::path{__FILE__}.parent_path().parent_path().parent_path();
   auto       opens   = std::map<std::string, std::size_t>{};
@@ -385,7 +386,7 @@ TEST_CASE("Centurion connects to a daemon in one place, but to see and stop one"
     }
     stops += count(text, "connect_served(");
   }
-  CHECK(opens == std::map<std::string, std::size_t>{{"cmds/centurion/daemon_connection.cpp", 2}, {"daemon/daemon.cpp", 1}});
+  CHECK(opens == std::map<std::string, std::size_t>{{"cmds/centurion/daemon_connection.cpp", 2}, {"daemon/daemon.cpp", 2}});
   CHECK(stops == 3); // Its definition, `serve status` and `serve stop`.
 }
 

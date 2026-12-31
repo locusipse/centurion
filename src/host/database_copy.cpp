@@ -9,12 +9,14 @@ module;
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 
 module centurion.host.database_copy;
 
 import centurion.engine.crypto;
 import centurion.engine.json;
+import centurion.engine.store;
 import centurion.store;
 import std;
 
@@ -26,12 +28,19 @@ namespace json = centurion::engine::json;
 
 constexpr auto engine_name   = std::string_view{"engine.db"};
 constexpr auto store_name    = std::string_view{"store.db"};
+constexpr auto making_name   = std::string_view{"making"}; ///< Marks a folder that is not finished.
 constexpr auto manifest_name = std::string_view{"copy.json"};
-constexpr auto copy_format   = std::string_view{"centurion.db-copy.v1"};
-constexpr auto staging       = std::string_view{".restore-new"};
-constexpr auto busy_wait     = std::chrono::seconds{10};
-constexpr auto open_wait     = std::chrono::seconds{2};
-constexpr auto spare         = std::uint64_t{1} << 20U;
+constexpr auto copy_format   = std::string_view{"centurion.db-backup.v1"};
+constexpr auto unknown       = std::string_view{"unknown"};
+// What Centurion 0.4.0 applies; it writes no version into the store.
+constexpr auto unrecorded        = std::string_view{"0.4.0"};
+constexpr auto unrecorded_engine = 13;
+constexpr auto unrecorded_store  = 20;
+constexpr auto use_wait          = std::chrono::seconds{5};
+constexpr auto staging           = std::string_view{".restore-new"};
+constexpr auto busy_wait         = std::chrono::seconds{10};
+constexpr auto open_wait         = std::chrono::seconds{2};
+constexpr auto spare             = std::uint64_t{1} << 20U;
 
 auto fail(code which, std::string message) -> std::unexpected<failure> {
   return std::unexpected(failure{.code_ = which, .message_ = std::move(message)});
@@ -181,6 +190,18 @@ auto unchanging(fs::path const& path) -> std::string {
     }
   }
   return uri + "?immutable=1";
+}
+
+/// Opens a database to read it, changing nothing. One with no log or journal is read as unchangeable, so that not even
+/// an empty log appears beside it.
+auto reading(fs::path const& path) -> std::expected<connection, std::string> {
+  auto       error = std::error_code{};
+  auto const file  = fs::canonical(path, error);
+  auto const real  = error ? path : file; // the log lies beside the file a link leads to
+  if (!fs::exists(fs::path{real.string() + "-wal"}, error) && !fs::exists(fs::path{real.string() + "-journal"}, error)) {
+    return open_database(unchanging(real), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI);
+  }
+  return open_database(path.string(), SQLITE_OPEN_READONLY);
 }
 
 /// Checks a database that nothing writes. It is opened as unchangeable, so that no file is made beside it.
@@ -475,9 +496,175 @@ auto now_text() -> std::string {
   return std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 }
 
+/// The first column of the first row of @p sql, through a connection that is open; nothing when there is none.
+// The first value of a query: none when there is no database, no row, or the value is NULL. A query that fails is an
+// error, never none.
+auto value_of(sqlite3* open, std::string_view sql) -> std::expected<std::optional<std::string>, std::string> {
+  if (open == nullptr) {
+    return std::nullopt;
+  }
+  auto* statement = static_cast<sqlite3_stmt*>(nullptr);
+  if (sqlite3_prepare_v2(open, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) != SQLITE_OK) {
+    return std::unexpected(std::string{sqlite3_errmsg(open)});
+  }
+  auto out    = std::expected<std::optional<std::string>, std::string>{std::nullopt};
+  auto result = sqlite3_step(statement);
+  if (result == SQLITE_ROW) {
+    if (auto const* text = sqlite3_column_text(statement, 0)) {
+      out = std::optional{std::string{reinterpret_cast<char const*>(text)}};
+    }
+  } else if (result != SQLITE_DONE) {
+    out = std::unexpected(std::string{sqlite3_errmsg(open)});
+  }
+  sqlite3_finalize(statement);
+  return out;
+}
+
+// `value_of` for a table that the database of an earlier Centurion may not have: none without it.
+auto from_table(sqlite3* open, std::string_view table, std::string_view sql)
+    -> std::expected<std::optional<std::string>, std::string> {
+  auto const there = value_of(open, std::format("select 1 from sqlite_master where type = 'table' and name = '{}'", table));
+  if (!there || !*there) {
+    return there;
+  }
+  return value_of(open, sql);
+}
+
+constexpr auto engine_begun = std::string_view{"select installed_on from _engine_migrations order by version limit 1"};
+constexpr auto store_begun  = std::string_view{"select installed_on from _centurion_migrations order by version limit 1"};
+
+/// The number a numbered folder has; nothing for another folder.
+auto number_of(fs::path const& folder) -> std::optional<std::uint64_t> {
+  auto const name   = folder.filename().string();
+  auto       number = std::uint64_t{0};
+  auto const read   = std::from_chars(name.data(), name.data() + name.size(), number);
+  return read.ec == std::errc{} && read.ptr == name.data() + name.size() ? std::optional{number} : std::nullopt;
+}
+
+/// The next folder to make in @p folder. Numbered, so that a clock set back changes no order.
+auto next_folder(fs::path const& folder) -> fs::path {
+  auto last  = std::uint64_t{0};
+  auto error = std::error_code{};
+  for (auto const& each : fs::directory_iterator{folder, error}) {
+    last = std::max(last, number_of(each.path()).value_or(0));
+  }
+  return folder / std::format("{:06}", last + 1);
+}
+
+/// `standing_version` through open connections, each null when there is no file.
+auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char const* query = store::newest_version_query)
+    -> std::string {
+  // A store that names another database, as after a folder was moved, says nothing of what used this one. A question
+  // that fails says nothing either.
+  auto const named = from_table(store, "store_identity", "select engine_database from store_identity");
+  if (!named || (*named && **named != store::identity_of(files.database_))) {
+    return std::string{unknown};
+  }
+  auto recorded = from_table(store, "version_uses", query);
+  if (!recorded) {
+    return std::string{unknown};
+  }
+  if (*recorded) {
+    return **recorded;
+  }
+  auto const newer = [](sqlite3* open, std::string_view table, int most) {
+    if (open == nullptr) {
+      return false;
+    }
+    auto const applied = value_of(open, std::format("select max(version) from {}", table));
+    auto       number  = 0;
+    if (!applied || !*applied) {
+      return true; // It cannot be read, so nothing is claimed of it.
+    }
+    auto const& text = **applied;
+    std::from_chars(text.data(), text.data() + text.size(), number);
+    return number > most;
+  };
+  return newer(engine, "_engine_migrations", unrecorded_engine) || newer(store, "_centurion_migrations", unrecorded_store)
+             ? std::string{unknown}
+             : std::string{unrecorded};
+}
+
+/// What the database at @p older holds that the one at @p newer does not: the table, or why it cannot be told; empty
+/// when everything is there. @p keys asks only for each row's key, for a database whose rows change as work goes on.
+auto lacking(fs::path const& older, fs::path const& newer, bool keys) -> std::string {
+  if (!is_file(older)) {
+    return {};
+  }
+  auto const untold = std::string{"its contents cannot be compared"};
+  auto       open   = is_file(newer) ? open_database(unchanging(newer), SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
+                                     : std::unexpected(std::string{"absent"});
+  if (!open) {
+    return untold;
+  }
+  // Every row the query gives, its one column as text; nothing when it fails.
+  auto const rows = [&](std::string const& sql) -> std::optional<std::vector<std::string>> {
+    auto* statement = static_cast<sqlite3_stmt*>(nullptr);
+    if (sqlite3_prepare_v2(open->get(), sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+      return std::nullopt;
+    }
+    auto out    = std::vector<std::string>{};
+    auto result = sqlite3_step(statement);
+    for (; result == SQLITE_ROW; result = sqlite3_step(statement)) {
+      auto const* text = sqlite3_column_text(statement, 0);
+      out.emplace_back(text == nullptr ? "" : reinterpret_cast<char const*>(text));
+    }
+    sqlite3_finalize(statement);
+    return result == SQLITE_DONE ? std::optional{std::move(out)} : std::nullopt;
+  };
+  auto const quoted = [](std::string_view text, char mark) {
+    auto out = std::string{mark};
+    for (auto const byte : text) {
+      out.append(byte == mark ? 2 : 1, byte);
+    }
+    return out + mark;
+  };
+  if (!rows(std::format("attach {} as old", quoted(unchanging(older), '\'')))) {
+    return untold;
+  }
+  auto const tables = rows("select name from old.sqlite_master where type = 'table' and name not like 'sqlite^_%' escape '^'");
+  if (!tables) {
+    return untold;
+  }
+  for (auto const& table : *tables) {
+    auto const info  = std::format("select name from pragma_table_info({}, 'old')", quoted(table, '\''));
+    auto       names = keys ? rows(info + " where pk > 0 order by pk") : rows(info);
+    if (names && names->empty()) {
+      names = rows(info);
+    }
+    if (!names) {
+      return untold;
+    }
+    auto columns = std::string{};
+    for (auto const& name : *names) {
+      columns += (columns.empty() ? "" : ", ") + quoted(name, '"');
+    }
+    auto const found =
+        rows(std::format("select exists(select {0} from old.{1} except select {0} from main.{1})", columns, quoted(table, '"')));
+    if (!found || found->size() != 1) {
+      return std::format("its table {} cannot be compared", table);
+    }
+    if (found->front() != "0") {
+      return std::format("its table {} holds what the newer one does not", table);
+    }
+  }
+  return {};
+}
+
+/// A version's numbers, to order versions by.
+auto numbers(std::string_view version) -> std::vector<std::uint64_t> {
+  auto out = std::vector<std::uint64_t>{};
+  for (auto const part : std::views::split(version, '.')) {
+    auto number = std::uint64_t{0};
+    std::from_chars(part.data(), part.data() + part.size(), number);
+    out.push_back(number);
+  }
+  return out;
+}
+
 /// Writes a checked copy of the held databases into the new folder @p to. The locks are the caller's concern.
-auto write_copy(selection const& files, holds const& held, fs::path const& to, std::string_view of, std::string_view written_by,
-                bool half, probes const& probe) -> std::expected<manifest, failure> {
+auto write_copy(selection const& files, holds const& held, fs::path const& to, std::string_view version,
+                std::string_view written_by, bool set_aside, bool half, probes const& probe) -> std::expected<manifest, failure> {
   if (auto free = absent(to); !free) {
     return std::unexpected(std::move(free.error()));
   }
@@ -495,12 +682,24 @@ auto write_copy(selection const& files, holds const& held, fs::path const& to, s
   if (::mkdir(folder.c_str(), 0700) != 0) {
     return fail(code::failed, std::format("cannot make {}: {}", folder.string(), system_words(errno)));
   }
-  auto       out  = manifest{.folder_     = folder,
-                             .of_         = std::string{of},
-                             .written_by_ = std::string{written_by},
-                             .made_       = now_text(),
-                             .files_      = {},
-                             .half_       = half};
+  if (auto marked = write_file(folder / making_name, ""); !marked) {
+    return std::unexpected(std::move(marked.error()));
+  }
+  auto const mark = from_table(held[1].get(), "store_marks", "select value from store_marks");
+  if (!mark) {
+    fs::remove_all(folder, error); // Made by this call.
+    return fail(code::failed, std::format("cannot read {}: {}", files.store_.string(), mark.error()));
+  }
+  auto       out  = manifest{.folder_      = folder,
+                             .version_     = std::string{version},
+                             .written_by_  = std::string{written_by},
+                             .made_        = now_text(),
+                             .database_id_ = value_of(held[0].get(), engine_begun).value_or(std::nullopt).value_or(""),
+                             .store_id_    = value_of(held[1].get(), store_begun).value_or(std::nullopt).value_or(""),
+                             .store_mark_  = mark->value_or(""),
+                             .files_       = {},
+                             .set_aside_   = set_aside,
+                             .half_        = half};
   auto const fill = [&]() -> std::expected<void, failure> {
     for (auto at = std::size_t{0}; at < 2; ++at) {
       auto const [name, source] = both(files)[at];
@@ -525,12 +724,17 @@ auto write_copy(selection const& files, holds const& held, fs::path const& to, s
         }
         std::tie(each.bytes_, each.sha256_) = std::move(*sum);
       }
+      if (probe.reached_ && !probe.reached_("copied")) {
+        return fail(code::failed, "stopped");
+      }
       out.files_.push_back(std::move(each));
     }
     // Last: a folder without it is not a copy.
     if (auto written = write_file(folder / manifest_name, to_json(out) + "\n"); !written) {
       return written;
     }
+    auto ignored = std::error_code{};
+    fs::remove(folder / making_name, ignored);
     return sync(parent);
   };
   if (auto filled = fill(); !filled) {
@@ -604,12 +808,15 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
   if (!document) {
     return wrong();
   }
-  auto const root  = document->root();
-  auto const of    = text_of(root, "of");
-  auto const by    = text_of(root, "written_by");
-  auto const made  = text_of(root, "made");
-  auto const files = root.at_key("files");
-  if (text_of(root, "format") != copy_format || !of || !by || !made || !files) {
+  auto const root    = document->root();
+  auto const version = text_of(root, "version");
+  auto const by      = text_of(root, "written_by");
+  auto const made    = text_of(root, "made");
+  auto const engine  = text_of(root, "database_id");
+  auto const store   = text_of(root, "store_id");
+  auto const kind    = text_of(root, "kind");
+  auto const files   = root.at_key("files");
+  if (text_of(root, "format") != copy_format || !version || !by || !made || !engine || !store || !kind || !files) {
     return wrong();
   }
   auto const list = files->get_array();
@@ -617,8 +824,16 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
     return wrong();
   }
   auto const half = root.at_key("half").and_then([](json::value v) { return v.get<bool>(); });
-  auto       out =
-      manifest{.folder_ = folder, .of_ = *of, .written_by_ = *by, .made_ = *made, .files_ = {}, .half_ = half.value_or(false)};
+  auto       out  = manifest{.folder_      = folder,
+                             .version_     = *version,
+                             .written_by_  = *by,
+                             .made_        = *made,
+                             .database_id_ = *engine,
+                             .store_id_    = *store,
+                             .store_mark_  = text_of(root, "store_mark").value_or(""),
+                             .files_       = {},
+                             .set_aside_   = *kind == "set-aside",
+                             .half_        = half.value_or(false)};
   for (auto const item : *list) {
     auto const name  = text_of(item, "name");
     auto const from  = text_of(item, "from");
@@ -643,14 +858,14 @@ auto full_name(fs::path const& folder) -> fs::path {
 }
 
 /// Everything about a copy that decides whether it can be put back.
-auto usable(selection const& files, fs::path const& from, std::string_view for_version) -> std::expected<manifest, failure> {
+auto usable(selection const& files, fs::path const& from) -> std::expected<manifest, failure> {
   auto const folder = full_name(from);
   auto       owed   = unfinished(files.database_);
   if (!owed) {
     return std::unexpected(std::move(owed.error()));
   }
-  if (*owed && folder != (**owed).from_ && folder != (**owed).set_aside_) {
-    return fail(code::unfinished, advice(**owed));
+  if (*owed && (!(**owed).moved_from_.empty() || (folder != (**owed).from_ && folder != (**owed).set_aside_))) {
+    return fail(code::unfinished, advice(**owed, files.option_));
   }
   auto copied = read_manifest(folder);
   if (!copied) {
@@ -672,21 +887,13 @@ auto usable(selection const& files, fs::path const& from, std::string_view for_v
       return std::unexpected(std::move(sound.error()));
     }
   }
-  if (copied->half_) {
-    return fail(code::not_a_copy,
-                std::format("{} was set aside from a restore that had not finished: its database and store may be of different "
-                            "times, so it is not put back",
-                            folder.string()));
-  }
-  if (copied->of_ != for_version) {
-    return fail(code::other_centurion,
-                std::format("{} is a copy for Centurion {}, not for {}", folder.string(), copied->of_, for_version));
-  }
   if (copied->files_[0].from_ != files.database_ || copied->files_[1].from_ != files.store_) {
-    return fail(code::other_files,
-                std::format("{} is a copy of {} and {}, and the files selected now are {} and {}", folder.string(),
-                            copied->files_[0].from_.string(), copied->files_[1].from_.string(), files.database_.string(),
-                            files.store_.string()));
+    return fail(
+        code::other_files,
+        std::format("{} is a copy of {} and {}, and the files selected now are {} and {}. If their folder was moved, put it "
+                    "back where it was to restore this copy",
+                    folder.string(), copied->files_[0].from_.string(), copied->files_[1].from_.string(), files.database_.string(),
+                    files.store_.string()));
   }
   // Removing what a link leads to would leave a link to nothing.
   for (auto at = std::size_t{0}; at < 2; ++at) {
@@ -722,8 +929,9 @@ auto resolved(fs::path path) -> std::expected<fs::path, failure> {
 } // namespace
 
 auto code_name(code which) -> std::string_view {
-  constexpr auto names = std::array<std::string_view, 10>{"busy",    "no_database", "exists",          "no_room",    "not_a_copy",
-                                                          "damaged", "other_files", "other_centurion", "unfinished", "failed"};
+  constexpr auto names =
+      std::array<std::string_view, 12>{"busy",        "no_database", "exists",  "no_room",     "not_a_copy", "damaged",
+                                       "other_files", "no_backup",   "several", "unconfirmed", "unfinished", "failed"};
   return names[static_cast<std::size_t>(which)];
 }
 
@@ -797,8 +1005,193 @@ auto snapshot(std::filesystem::path const& database, std::filesystem::path const
   return backup(open->get(), database, to);
 }
 
-auto copy(selection const& files, std::filesystem::path const& to, std::string_view of, std::string_view written_by,
-          caller_locks const& locks, probes const& probe) -> std::expected<manifest, failure> {
+auto backups_folder(selection const& files) -> std::filesystem::path {
+  return files.database_.parent_path() / "backups" / files.database_.filename();
+}
+
+auto behind(std::filesystem::path const& database) -> std::expected<bool, failure> {
+  auto const cannot = [&](std::string_view why) {
+    return fail(code::failed, std::format("cannot read {}: {}", database.string(), why));
+  };
+  auto open = reading(database);
+  if (!open) {
+    return cannot(open.error());
+  }
+  sqlite3_busy_timeout(open->get(), static_cast<int>(std::chrono::milliseconds{busy_wait}.count()));
+  auto const found = from_table(open->get(), "_engine_migrations", "select max(version) from _engine_migrations");
+  if (!found) {
+    return cannot(found.error());
+  }
+  auto const& applied = *found;
+  if (!applied) {
+    return false;
+  }
+  auto const number = [](std::string_view text) {
+    auto out = 0;
+    std::from_chars(text.data(), text.data() + text.size(), out);
+    return out;
+  };
+  auto newest = 0;
+  for (auto const& each : engine::store::embedded_migration_files()) {
+    newest = std::max(newest, number(each.name_));
+  }
+  return number(*applied) < newest;
+}
+
+namespace {
+
+/// `version_of` through connections of its own.
+auto version_in(selection const& files, char const* query) -> std::string {
+  // Only for a caller that holds neither file: a second connection in this process would wait for the first, and
+  // closing it would drop the process's locks on the file.
+  auto open = std::array<connection, 2>{};
+  for (auto at = std::size_t{0}; at < 2; ++at) {
+    auto const path = both(files)[at].second;
+    if (!is_file(path)) {
+      continue;
+    }
+    auto opened = reading(path);
+    if (!opened) {
+      return std::string{unknown};
+    }
+    open[at] = std::move(*opened);
+  }
+  return version_of(files, open[0].get(), open[1].get(), query);
+}
+
+} // namespace
+
+auto standing_version(selection const& files) -> std::string {
+  return version_in(files, store::newest_version_query);
+}
+
+auto last_version(selection const& files) -> std::string {
+  return is_file(files.database_) ? version_in(files, store::last_version_query) : std::string{unknown};
+}
+
+auto kept(selection const& files) -> std::vector<manifest> {
+  auto found = std::map<std::uint64_t, manifest>{};
+  auto error = std::error_code{};
+  for (auto const& each : fs::directory_iterator{backups_folder(files), error}) {
+    if (auto const number = number_of(each.path())) {
+      if (auto read = read_manifest(full_name(each.path()))) {
+        found.emplace(*number, std::move(*read));
+      }
+    }
+  }
+  auto out = std::vector<manifest>{};
+  for (auto& [number, each] : std::views::reverse(found)) {
+    out.push_back(std::move(each));
+  }
+  return out;
+}
+
+auto candidates(selection const& files) -> std::vector<manifest> {
+  auto out = kept(files);
+  std::erase_if(out, [&](manifest const& each) {
+    return each.set_aside_ || each.version_ == unknown || each.files_[0].from_ != files.database_ ||
+           each.files_[1].from_ != files.store_;
+  });
+  return out;
+}
+
+auto prune(selection const& files, manifest const& newest, caller_locks const& locks)
+    -> std::expected<std::vector<older_backup>, failure> {
+  auto const held = take_locks(files, locks);
+  if (!held) {
+    return std::unexpected(held.error());
+  }
+  auto out = std::vector<older_backup>{};
+  // Nothing else is making a copy while the locks are held, so a marked folder with no manifest is left by a killed one.
+  auto error = std::error_code{};
+  auto left  = std::vector<fs::path>{};
+  for (auto const& each : fs::directory_iterator{backups_folder(files), error}) {
+    if (number_of(each.path()) && fs::exists(each.path() / making_name) && !fs::exists(each.path() / manifest_name)) {
+      left.push_back(each.path());
+    }
+  }
+  for (auto const& folder : left) {
+    fs::remove_all(folder, error);
+    out.push_back({.backup_  = {.folder_ = folder},
+                   .removed_ = !error,
+                   .why_     = error ? "an unfinished copy that could not be removed" : "an unfinished copy"});
+  }
+  auto older = kept(files);
+  std::erase_if(older,
+                [&](manifest const& each) { return each.set_aside_ || number_of(each.folder_) >= number_of(newest.folder_); });
+  if (older.empty()) {
+    return out;
+  }
+  // Why a backup is not of the same files as the newest; empty when it is.
+  auto const foreign = [&](manifest const& each) -> std::string {
+    if (each.version_ == unknown) {
+      return "which Centurion it is for is not known";
+    }
+    if (each.files_[0].from_ != files.database_ || each.files_[1].from_ != files.store_) {
+      return "it was made of other files";
+    }
+    if (newest.database_id_.empty() || each.database_id_ != newest.database_id_) {
+      return "it is of another database";
+    }
+    // A backup made before the store had a mark has only its time to go by.
+    if (newest.store_id_.empty() || each.store_id_ != newest.store_id_ ||
+        (!each.store_mark_.empty() && each.store_mark_ != newest.store_mark_)) {
+      return "it is of another store";
+    }
+    return {};
+  };
+  // The versions that can be gone back to: only a backup that passes its check counts.
+  auto versions = std::set<std::vector<std::uint64_t>>{};
+  for (auto const& each : candidates(files)) {
+    if (foreign(each).empty() && usable(files, each.folder_)) {
+      versions.insert(numbers(each.version_));
+    }
+  }
+  auto const sound = usable(files, newest.folder_);
+  for (auto& each : older) {
+    auto const why = [&]() -> std::string {
+      if (!sound || newest.version_ == unknown) {
+        return std::format("{} does not pass its check, or is of an unknown version", newest.folder_.string());
+      }
+      if (auto reason = foreign(each); !reason.empty()) {
+        return reason;
+      }
+      auto const newer = std::ranges::distance(versions.upper_bound(numbers(each.version_)), versions.end());
+      if (each.version_ != newest.version_ && newer < 2) {
+        return std::format("it is for Centurion {}, which cannot read a newer one", each.version_);
+      }
+      if (auto const read = usable(files, each.folder_); !read) {
+        return read.error().message_;
+      }
+      // Rows of the engine's database change as runs go on, and each change adds an event with a key of its own.
+      if (auto reason = lacking(each.folder_ / engine_name, newest.folder_ / engine_name, true); !reason.empty()) {
+        return reason;
+      }
+      if (auto reason = lacking(each.folder_ / store_name, newest.folder_ / store_name, false); !reason.empty()) {
+        return reason;
+      }
+      return {};
+    }();
+    auto removed = false;
+    if (why.empty()) {
+      auto gone = std::error_code{};
+      // Without its manifest it is no backup, so a removal that stops half way leaves none that looks whole, and the
+      // mark has the next one finish it.
+      fs::rename(each.folder_ / manifest_name, each.folder_ / making_name, gone);
+      if (!gone) {
+        fs::remove_all(each.folder_, gone);
+      }
+      removed = !gone;
+    }
+    out.push_back({.backup_  = std::move(each),
+                   .removed_ = removed,
+                   .why_     = removed ? std::string{} : (why.empty() ? std::string{"it could not be removed"} : why)});
+  }
+  return out;
+}
+
+auto backup(selection const& files, std::string_view written_by, caller_locks const& locks, probes const& probe)
+    -> std::expected<manifest, failure> {
   auto const held = take_locks(files, locks);
   if (!held) {
     return std::unexpected(held.error());
@@ -808,7 +1201,7 @@ auto copy(selection const& files, std::filesystem::path const& to, std::string_v
     return std::unexpected(owed.error());
   }
   if (*owed) {
-    return fail(code::unfinished, advice(**owed));
+    return fail(code::unfinished, advice(**owed, files.option_));
   }
   drop_staged(files);
   auto open   = holds{};
@@ -819,19 +1212,19 @@ auto copy(selection const& files, std::filesystem::path const& to, std::string_v
   if (damage) {
     return std::unexpected(std::move(*damage));
   }
-  return write_copy(files, open, folder_name(to), of, written_by, false, probe);
+  return write_copy(files, open, next_folder(backups_folder(files)), version_of(files, open[0].get(), open[1].get()), written_by,
+                    false, false, probe);
 }
 
-namespace {
+namespace {} // namespace
 
-/// What a restore would find standing, read without changing it and beside whatever is at work.
-auto condition(selection const& files) -> std::string {
+auto standing(selection const& files) -> std::string {
   auto out = std::string{"none"};
   for (auto const& [name, path] : both(files)) {
     if (!is_file(path)) {
       continue;
     }
-    auto open  = open_database(path.string(), SQLITE_OPEN_READONLY);
+    auto open  = reading(path);
     auto found = open ? fault(open->get()) : std::optional<std::pair<std::string, bool>>{std::pair{open.error(), false}};
     if (found && found->second) {
       return "damaged";
@@ -840,6 +1233,8 @@ auto condition(selection const& files) -> std::string {
   }
   return out;
 }
+
+namespace {
 
 /// The words for a damaged database that stands, which a restore refuses.
 auto damaged_standing(selection const& files, failure why) -> failure {
@@ -853,9 +1248,8 @@ auto damaged_standing(selection const& files, failure why) -> failure {
 
 } // namespace
 
-auto check(selection const& files, std::filesystem::path const& from, std::string_view for_version, probes const& probe)
-    -> std::expected<checked, failure> {
-  auto copied = usable(files, folder_name(from), for_version);
+auto check(selection const& files, std::filesystem::path const& from, probes const& probe) -> std::expected<checked, failure> {
+  auto copied = usable(files, folder_name(from));
   if (!copied) {
     return std::unexpected(std::move(copied.error()));
   }
@@ -867,14 +1261,19 @@ auto check(selection const& files, std::filesystem::path const& from, std::strin
     return std::unexpected(enough.error());
   }
   return checked{
-      .copy_ = std::move(*copied), .no_room_ = enough ? std::string{} : enough.error().message_, .standing_ = condition(files)};
+      .copy_ = std::move(*copied), .no_room_ = enough ? std::string{} : enough.error().message_, .standing_ = standing(files)};
 }
 
-auto restore(selection const& files, request const& asked, caller_locks const& locks, probes const& probe)
-    -> std::expected<std::filesystem::path, failure> {
+auto restore(selection const& files, std::filesystem::path const& from, std::string_view written_by, caller_locks const& locks,
+             probes const& probe) -> std::expected<std::filesystem::path, failure> {
   auto const held = take_locks(files, locks);
   if (!held) {
     return std::unexpected(held.error());
+  }
+  // No command may be between asking and opening while the files are replaced.
+  auto const alone = hold_use(files.database_, true, use_wait);
+  if (!alone) {
+    return std::unexpected(alone.error());
   }
   auto owed = unfinished(files.database_);
   if (!owed) {
@@ -882,15 +1281,14 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
   }
   if (!*owed) {
     drop_staged(files);
+    auto ignored = std::error_code{};
+    fs::remove(journal_file(files.database_), ignored); // Of a restore that ended.
   }
-  auto const copied = usable(files, folder_name(asked.from_), asked.for_);
+  auto const copied = usable(files, folder_name(from));
   if (!copied) {
     return std::unexpected(copied.error());
   }
-  auto const keep = folder_name(asked.keep_aside_);
-  if (auto free = absent(keep); !free) {
-    return std::unexpected(std::move(free.error()));
-  }
+  auto const keep     = next_folder(backups_folder(files));
   auto const standing = is_file(files.database_) || is_file(files.store_);
   auto       needs    = staged_needs(files, *copied);
   if (standing) {
@@ -907,9 +1305,11 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
   if (auto taken = hold_both(files, open, damage); !taken) {
     return std::unexpected(std::move(taken.error()));
   }
-  auto aside = fs::path{};
+  // Read under the holds: what the files that stand are of.
+  auto const used  = *owed ? (**owed).standing_ : version_of(files, open[0].get(), open[1].get());
+  auto       aside = fs::path{};
   if (standing && !damage) {
-    auto kept = write_copy(files, open, keep, asked.standing_, asked.written_by_, owed->has_value(), probe);
+    auto kept = write_copy(files, open, keep, used, written_by, true, owed->has_value(), probe);
     if (kept) {
       aside = full_name(kept->folder_);
     } else if (kept.error().code_ == code::damaged) {
@@ -939,24 +1339,37 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     return stopped();
   }
 
-  auto       error  = std::error_code{};
-  auto       staged = std::vector<fs::path>{};
-  auto const drop   = [&] {
+  auto error  = std::error_code{};
+  auto staged = std::vector<fs::path>{};
+  // Only while there is no note: with one, a missing staged file means its target has been replaced.
+  auto const fresh = !*owed;
+  auto const drop  = [&] {
+    if (!fresh) {
+      return;
+    }
     for (auto const& each : staged) {
       fs::remove(each, error);
+    }
+    if (!aside.empty()) {
+      fs::remove_all(aside, error); // Made by this call, and nothing was changed.
     }
   };
   for (auto at = std::size_t{0}; at < 2; ++at) {
     auto const [name, target] = both(files)[at];
-    if (copied->files_[at].sha256_.empty()) {
-      continue;
-    }
-    auto const beside = with_suffix(target, staging);
+    auto const beside         = with_suffix(target, staging);
     fs::create_directories(target.parent_path(), error);
     staged.push_back(beside);
     fs::remove(beside, error); // Left by a restore that was stopped.
     auto copy_error = std::error_code{};
-    fs::copy_file(copied->folder_ / name, beside, copy_error);
+    // A file the copy does not hold is staged as an empty one, which only stands for a target still to be removed.
+    if (copied->files_[at].sha256_.empty()) {
+      if (auto written = write_file(beside, ""); !written) {
+        drop();
+        return std::unexpected(std::move(written.error()));
+      }
+    } else {
+      fs::copy_file(copied->folder_ / name, beside, copy_error);
+    }
     if (copy_error || ::chmod(beside.c_str(), 0600) != 0 || !sync(beside)) {
       drop();
       return fail(code::failed, std::format("cannot write {}: {}; the databases are as they were", beside.string(),
@@ -968,24 +1381,31 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
   }
   if (!*owed) {
     *owed    = journal{.from_      = copied->folder_,
-                       .for_       = asked.for_,
+                       .for_       = copied->version_,
                        .set_aside_ = aside,
-                       .standing_  = asked.standing_,
+                       .standing_  = used,
                        .file_      = journal_file(files.database_)};
     auto out = json::writer{};
     out.begin_object().key("format").value("centurion.db-restore-journal.v1");
     out.key("from").value((**owed).from_.string()).key("for").value((**owed).for_);
-    out.key("set_aside").value((**owed).set_aside_.string()).key("standing").value((**owed).standing_).end_object();
+    out.key("set_aside").value((**owed).set_aside_.string()).key("standing").value((**owed).standing_);
+    out.key("staged").begin_array();
+    for (auto const& each : staged) {
+      out.value(each.string());
+    }
+    out.end_array().end_object();
     if (auto written = write_file(journal_file(files.database_), out.finish().value_or("")); !written) {
-      drop();
       // It may be in place although the folder could not be written to the disk.
       if (fs::exists(journal_file(files.database_), error)) {
-        return fail(code::unfinished, std::format("{}. {}", written.error().message_, advice(**owed)));
+        return fail(code::unfinished, std::format("{}. {}", written.error().message_, advice(**owed, files.option_)));
       }
+      drop();
       return std::unexpected(std::move(written.error()));
     }
   }
-  auto const half = [&](std::string_view words) { return fail(code::unfinished, std::format("{}. {}", words, advice(**owed))); };
+  auto const half = [&](std::string_view words) {
+    return fail(code::unfinished, std::format("{}. {}", words, advice(**owed, files.option_)));
+  };
   if (!reached("journal")) {
     return half("stopped");
   }
@@ -1022,6 +1442,9 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     auto moved = std::error_code{};
     if (copied->files_[at].sha256_.empty()) {
       fs::remove(target, moved);
+      if (!moved) {
+        fs::remove(with_suffix(target, staging), moved);
+      }
     } else {
       fs::rename(with_suffix(target, staging), target, moved);
     }
@@ -1045,6 +1468,41 @@ auto restore(selection const& files, request const& asked, caller_locks const& l
     return std::unexpected(std::move(written.error()));
   }
   return aside;
+}
+
+auto hold_use(std::filesystem::path const& database, bool alone, std::chrono::milliseconds wait)
+    -> std::expected<use_hold, failure> {
+  auto error = std::error_code{};
+  auto real  = fs::weakly_canonical(database, error);
+  if (error) {
+    real = database;
+  }
+  auto const path = with_suffix(real, ".use.lock");
+  auto       open = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  // A folder or a file the command may not write still lets it take the lock, which needs no writing.
+  if (open < 0 && (errno == EACCES || errno == EROFS)) {
+    open = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  }
+  if (open < 0) {
+    if (errno == ENOENT) {
+      return use_hold{};
+    }
+    return fail(code::failed, std::format("cannot open {}: {}", path.string(), system_words(errno)));
+  }
+  auto       out   = use_hold{.held_ = std::shared_ptr<void>{nullptr, [open](void*) { ::close(open); }}};
+  auto const until = std::chrono::steady_clock::now() + wait;
+  while (::flock(open, (alone ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+    if (errno != EWOULDBLOCK && errno != EINTR) {
+      return fail(code::failed, std::format("cannot lock {}: {}", path.string(), system_words(errno)));
+    }
+    if (std::chrono::steady_clock::now() >= until) {
+      return fail(code::busy, alone ? "a command is using the database: stop what asks it over and over, such as a watch, "
+                                      "and try again"
+                                    : "a restore is at work on the database; try again when it has ended");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  return out;
 }
 
 auto journal_file(std::filesystem::path const& database) -> std::filesystem::path {
@@ -1080,27 +1538,65 @@ auto unfinished(std::filesystem::path const& database) -> std::expected<std::opt
   if (!from || !for_name || !set_aside || !standing) {
     return wrong();
   }
-  return journal{.from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file};
+  // Every staged file gone means both targets were replaced: only the note is left, and it is not heeded. They are looked
+  // for where the files are now as well, so that a home moved half way still counts.
+  auto moved = fs::path{};
+  if (auto const listed = root.at_key("staged").and_then([](json::value v) { return v.get_array(); })) {
+    auto const store = store::environment_location(database);
+    auto       any   = false;
+    auto       at    = 0;
+    for (auto const each : *listed) {
+      auto const path   = each.get<std::string>();
+      auto       unseen = std::error_code{};
+      if (!path) {
+        any = true;
+      } else {
+        auto const name = fs::path{*path}.filename();
+        any             = any || fs::exists(*path, unseen) || fs::exists(file.parent_path() / name, unseen) ||
+                          (store && fs::exists(store->parent_path() / name, unseen));
+        // The first is beside the database, as the note is.
+        if (at == 0 && fs::path{*path}.parent_path() != file.parent_path()) {
+          moved = fs::path{*path}.parent_path();
+        }
+      }
+      ++at;
+    }
+    if (!any) {
+      return std::nullopt;
+    }
+  }
+  return journal{
+      .from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file, .moved_from_ = moved};
 }
 
-auto advice(journal const& owed) -> std::string {
-  auto out = std::format("A restore is unfinished, and the database and the store may be of different times. Finish it with "
-                         "`db restore --from {} --for {} --standing {} --keep-aside <new folder>`",
-                         owed.from_.string(), owed.for_, owed.standing_);
+auto advice(journal const& owed, std::string_view option) -> std::string {
+  // The command in the words: spelled out whole where the database has to be named.
+  auto const restore = option.empty() ? std::string{"db restore"} : std::format("centurion {}db restore", option);
+  auto       out     = std::string{"A restore is unfinished, and the database and the store may be of different times. "};
+  if (!owed.moved_from_.empty()) {
+    out += std::format("The files were moved since it began: move them back to {} first. ", owed.moved_from_.string());
+  }
+  out += std::format("Finish it with `{}`", restore);
   if (!owed.set_aside_.empty()) {
-    out += std::format(", or undo it with `db restore --from {} --for {} --standing {} --keep-aside <new folder>`",
-                       owed.set_aside_.string(), owed.standing_, owed.standing_);
+    out += std::format(", or undo it with `{} --from {}`", restore, owed.set_aside_.string());
   } else {
-    out += std::format(". Nothing stood before it began, so if that copy is gone, delete the database, the store and {}",
-                       owed.file_.string());
+    out += std::format(". Nothing stood before it began, so if {} is gone, delete the database, the store and {}",
+                       owed.from_.string(), owed.file_.string());
   }
   return out;
 }
 
-auto to_json(manifest const& copied) -> std::string {
+auto to_json(manifest const& copied, std::vector<older_backup> const* older) -> std::string {
   auto out = json::writer{};
   out.begin_object().key("format").value(copy_format).key("folder").value(copied.folder_.string());
-  out.key("of").value(copied.of_).key("written_by").value(copied.written_by_).key("made").value(copied.made_);
+  out.key("version").value(copied.version_).key("written_by").value(copied.written_by_).key("made").value(copied.made_);
+  out.key("kind").value(copied.set_aside_ ? "set-aside" : "backup");
+  out.key("database_id")
+      .value(copied.database_id_)
+      .key("store_id")
+      .value(copied.store_id_)
+      .key("store_mark")
+      .value(copied.store_mark_);
   if (copied.half_) {
     out.key("half").value(true);
   }
@@ -1109,7 +1605,34 @@ auto to_json(manifest const& copied) -> std::string {
     out.begin_object().key("name").value(each.name_).key("from").value(each.from_.string());
     out.key("bytes").value(each.bytes_).key("sha256").value(each.sha256_).end_object();
   }
-  out.end_array().end_object();
+  out.end_array();
+  if (older != nullptr) {
+    for (auto const removed : {true, false}) {
+      out.key(removed ? "removed" : "kept").begin_array();
+      for (auto const& each : *older) {
+        if (each.removed_ != removed) {
+          continue;
+        }
+        out.begin_object().key("folder").value(each.backup_.folder_.string());
+        // An unfinished copy says neither.
+        for (auto const& [name, text] : {std::pair{std::string_view{"version"}, std::string_view{each.backup_.version_}},
+                                         std::pair{std::string_view{"made"}, std::string_view{each.backup_.made_}}}) {
+          out.key(name);
+          if (text.empty()) {
+            out.null();
+          } else {
+            out.value(text);
+          }
+        }
+        if (!removed) {
+          out.key("reason").value(each.why_);
+        }
+        out.end_object();
+      }
+      out.end_array();
+    }
+  }
+  out.end_object();
   return out.finish().value_or("{}");
 }
 
