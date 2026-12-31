@@ -96,7 +96,10 @@ local function git(args, rule, stdin)
   end
   local ok, result = pcall(capability.call, "process.exec", request, rule)
   if not ok then
-    -- A cancelled call may or may not have run; a read repeats, and a commit is unclear and parks.
+    -- A cancelled call may or may not have run. The failure is marked retryable, so the step is tried again: a read
+    -- repeats, and the step looks its trailer up before anything else, so a commit that was made is returned. Without
+    -- one it commits again when the log holds the cancelled call as failed, as after a stop or a timeout. When the log
+    -- holds it as unsettled, as after a lost lease, the commit is unclear and parks.
     if type(result) == "table" and result.code == "cancelled" then
       result = { code = result.code, message = result.message, retryable = true }
     end

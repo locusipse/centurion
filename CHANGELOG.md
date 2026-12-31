@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- After a machine slept, or a process was stopped, for longer than a lease, `centuriond` goes on: the attempt is
+  dropped and recovered instead of ending the scheduler behind a daemon that looked alive. An attempt that was told to
+  stop starts no further capability call. A daemon whose scheduler ends on an error says so and exits.
 - A project's own commands can run as workflow steps. A `process.exec` grant may name a script of the folder a command
   runs in, as `<label>:./<path>`; the file is looked up at every call. A call may say how many bytes of each output to
   keep (`output_bytes`) and that it wants the end (`output_keep = "end"`). A call with
