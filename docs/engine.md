@@ -8,9 +8,12 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `62c519c`. What the recent pins brought,
+**Pinned:** `cc714c0`. What the recent pins brought,
 newest first:
 
+- `cc714c0`: a scheduler that lost an activity's lease drops the attempt and goes on, and a `once` call under way is
+  not repeated; an attempt that lost its lease or was told to stop starts no capability call; a scheduler that ends on
+  an error is no longer running, and the server retires.
 - `62c519c`: a runtime may open its database for reading only (`runtime_options::read_only_`): nothing is migrated,
   recorded or configured, and an older schema is `schema_older`. The commands that only read open it so.
 - `846c5f7`: a bundle may bring its own Lua activity (`activities`, surface

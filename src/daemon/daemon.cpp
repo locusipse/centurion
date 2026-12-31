@@ -292,10 +292,16 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   }
   // As in the engine's retiring and stopping: an interrupt goes through the same sequence as an idle retirement. Stop
   // accepting and refuse new requests as retiring; drain the scheduler, bounded; then exit, which releases the lock.
-  invocation.err_ << (stop_requested.load()         ? "stopping\n"
-                      : listening->stop_requested() ? "stopping: daemon.stop\n"
-                                                    : "retiring: idle\n");
-  auto const retired_for = stop_requested.load() ? "signal" : listening->stop_requested() ? "stop" : "idle";
+  // Read once: the line, the log and the count say the same. A server retires by itself when it is idle, and when its
+  // scheduler ended on an error.
+  auto const interrupted = stop_requested.load();
+  auto const asked       = listening->stop_requested();
+  auto const scheduling  = host->running();
+  invocation.err_ << (interrupted  ? "stopping\n"
+                      : asked      ? "stopping: daemon.stop\n"
+                      : scheduling ? "retiring: idle\n"
+                                   : "stopping: the scheduler ended on an error\n");
+  auto const retired_for = interrupted ? "signal" : asked ? "stop" : scheduling ? "idle" : "error";
   log_daemon_retiring(retired_for);
   invocation.err_.flush();
   listening->retire();

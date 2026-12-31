@@ -15,9 +15,14 @@
 
 import std;
 import centurion.daemon;
+import centurion.engine.activity;
+import centurion.engine.async;
 import centurion.engine.client;
 import centurion.engine.commands;
+import centurion.engine.extension;
 import centurion.engine.json;
+import centurion.engine.runtime;
+import centurion.engine.store;
 import centurion.engine.store.sqlite;
 import centurion.engine.transport;
 import centurion.engine.wire;
@@ -211,6 +216,87 @@ auto served(engine::wire::welcome const& welcome, std::string_view op) -> bool {
 auto words(std::initializer_list<char const*> list) -> std::vector<std::string> {
   auto const pointers = std::vector<char const*>{list};
   return daemon::serve_arguments(pointers);
+}
+
+// Works until it is stopped the first time, and finishes at once after that.
+class slow_first final : public engine::extension::activity_handler {
+  std::shared_ptr<std::atomic_int> _attempts;
+
+public:
+  explicit slow_first(std::shared_ptr<std::atomic_int> attempts) : _attempts(std::move(attempts)) {
+  }
+  auto execute(engine::async::task_scope& /*owned_work*/, engine::activity::activity_context context)
+      -> engine::async::task<engine::activity::execution_result> override {
+    if (_attempts->fetch_add(1) == 0) {
+      co_await engine::async::sleep_for(std::chrono::minutes{5}, context.cancellation_);
+    }
+    co_return engine::activity::execution_result{.status_        = engine::activity::execution_status::succeeded,
+                                                 .result_json_   = "{}",
+                                                 .error_class_   = {},
+                                                 .error_message_ = {},
+                                                 .error_json_    = {},
+                                                 .retry_after_   = std::nullopt};
+  }
+};
+
+/// `centuriond serve` on a thread over options a test has changed, with what it printed and whether it has ended.
+class served_here {
+  outcome          _out;
+  std::atomic_bool _ended{};
+  std::jthread     _thread;
+  stop_on_exit     _leaving; // after the thread, so it stops the daemon before the thread is joined
+
+public:
+  served_here(fs::path const& database, daemon::composition& composed)
+      : _thread{[this, database, &composed] {
+          auto application = daemon::make_application(composed.options_);
+          if (application) {
+            auto const name     = database.string();
+            auto const pointers = std::array{"centuriond", "--database", name.c_str(), "serve"};
+            auto       out      = std::ostringstream{};
+            auto       err      = std::ostringstream{};
+            auto const code     = application->run(pointers, out, err);
+            _out                = {code, out.str(), err.str()};
+          }
+          _ended.store(true);
+        }},
+        _leaving{database} {
+  }
+  [[nodiscard]] auto ended() const -> bool {
+    return _ended.load();
+  }
+  /// What it printed. Only after it ended.
+  auto finished() -> outcome const& {
+    _leaving.disarm();
+    _thread.join();
+    return _out;
+  }
+};
+
+auto within(std::chrono::seconds limit, auto const& condition) -> bool {
+  auto const deadline = std::chrono::steady_clock::now() + limit;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+  }
+  return true;
+}
+
+/// Runs @p sql on a connection of its own, as another process would, and returns the first column of the first row.
+auto other_process(fs::path const& database, std::string const& sql) -> std::string {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open(database.c_str(), &connection) == SQLITE_OK);
+  sqlite3_busy_timeout(connection, 5000);
+  auto       found = std::string{};
+  auto const take  = [](void* out, int, char** values, char**) -> int {
+    *static_cast<std::string*>(out) = values[0] != nullptr ? values[0] : "";
+    return 0;
+  };
+  CHECK(sqlite3_exec(connection, sql.c_str(), take, &found, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return found;
 }
 
 } // namespace
@@ -961,4 +1047,78 @@ TEST_CASE("[anthropic] names the API's address, for tests only a loopback one, a
   auto const wrong = daemon::load_settings();
   REQUIRE_FALSE(wrong.has_value());
   CHECK(wrong.error().contains("ca_bundle is a non-empty string"));
+}
+
+// A machine that sleeps, or a process that is stopped, comes back with the leases of its running steps over. The test
+// ends the lease itself, so it waits for no real one.
+TEST_CASE("centuriond goes on after a step's lease ran out under it", "[daemon][lease]") {
+  auto const  home = test_home{};
+  space const here;
+  auto        attempts = std::make_shared<std::atomic_int>();
+  auto        composed = daemon::compose(here.database());
+  REQUIRE(composed.has_value());
+  REQUIRE(composed->extensions_
+              ->register_extension(
+                  engine::extension::activity_descriptor{.namespace_               = "test",
+                                                         .name_                    = "slow",
+                                                         .contract_version_        = 1,
+                                                         .input_schema_digest_     = std::string(64, 'a'),
+                                                         .result_schema_digest_    = std::string(64, 'a'),
+                                                         .result_nullable_         = false,
+                                                         .effect_                  = engine::store::activity_effect::pure,
+                                                         .required_capabilities_   = {},
+                                                         .max_concurrent_attempts_ = 4},
+                  [attempts] { return std::make_unique<slow_first>(attempts); }, *composed->executor_)
+              .has_value());
+  REQUIRE(composed->extensions_->authorize("test.slow@1", {}).has_value());
+  composed->options_.heartbeat_interval_            = std::chrono::milliseconds{50};
+  composed->options_.scheduling_.fallback_interval_ = std::chrono::milliseconds{20};
+  auto run                                          = std::string{};
+  {
+    auto host = engine::runtime::runtime::open(composed->options_);
+    REQUIRE(host.has_value());
+    auto started = engine::runtime::start_script_run(
+        *host, engine::runtime::script_start{.source_ = "return workflow.complete(workflow.activity('a', 'test.slow@1', '{}'))\n",
+                                             .name_   = "lease",
+                                             .engine_version_ = "lua-5.5-v7",
+                                             .principal_      = "local"});
+    INFO((started ? std::string_view{} : started.error().message()));
+    REQUIRE(started.has_value());
+    run = started->id_;
+  }
+  auto serving = served_here{here.database(), *composed};
+  REQUIRE(within(std::chrono::seconds{20}, [&] { return attempts->load() == 1; }));
+
+  other_process(here.database(), "UPDATE activities SET lease_expires_at = 1 WHERE status = 'running'");
+
+  CHECK(within(std::chrono::seconds{20}, [&] {
+    return other_process(here.database(), "SELECT status FROM workflow_runs WHERE id = '" + run + "'") == "completed";
+  }));
+  CHECK(attempts->load() == 2);
+  CHECK_FALSE(serving.ended());
+  auto const stopped = run_daemon(here.database(), {"serve", "stop", "--timeout", "20"});
+  CHECK(stopped.code_ == 0);
+  auto const& served_out = serving.finished();
+  INFO(served_out.err_);
+  CHECK(served_out.code_ == 0);
+  CHECK(served_out.err_.contains("stopping: daemon.stop"));
+}
+
+TEST_CASE("centuriond whose scheduler ends on an error says so, and does not call it idle", "[daemon]") {
+  auto const  home = test_home{};
+  space const here;
+  auto        composed = daemon::compose(here.database());
+  REQUIRE(composed.has_value());
+  composed->options_.scheduling_.fallback_interval_ = std::chrono::milliseconds{20};
+  auto serving                                      = served_here{here.database(), *composed};
+  static_cast<void>(join(here.database()));
+
+  other_process(here.database(), "ALTER TABLE durable_timers RENAME TO gone");
+
+  REQUIRE(within(std::chrono::seconds{20}, [&] { return serving.ended(); }));
+  auto const& served_out = serving.finished();
+  INFO(served_out.err_);
+  CHECK(served_out.code_ == 1);
+  CHECK(served_out.err_.contains("stopping: the scheduler ended on an error"));
+  CHECK_FALSE(served_out.err_.contains("retiring: idle"));
 }

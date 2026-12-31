@@ -20,6 +20,8 @@ it needs `lua-5.5-v15`). Centurion runs it wherever it runs the bundle. It may
 call what its run was granted. For now it may not call `agent.run`,
 `turn.call` or `git.publish`, which fail with `not_in_bundle_step`: a loop of
 model calls or a publication inside one step would show as one step of the run.
+Once its attempt is stopped, such a step starts no further capability call: the
+call fails with `attempt_stopped`, also a clean-up call.
 Its file is part of the bundle's digest, so a change asks for approval again.
 `centurion script check` of such a file only parses it, and warns when the file
 names one of the three.
