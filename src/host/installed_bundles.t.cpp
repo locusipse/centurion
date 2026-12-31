@@ -59,7 +59,7 @@ TEST_CASE("a signal that ends the process removes the copy", "[installed_bundles
       ::signal(number, SIG_DFL);
       auto const folder = held::private_folder{};
       // What the copy and the engine's opening of it put there.
-      for (auto const* name : {"engine.db", "engine.db-wal", "engine.db-shm", "engine.db.serve.lock"}) {
+      for (auto const* name : {"engine.db", "engine.db-wal", "engine.db-shm", "engine.db.serve.lock", ".git"}) {
         std::ofstream{folder.path() / name} << "a copy";
       }
       ::raise(number);

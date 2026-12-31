@@ -71,22 +71,42 @@ a change only to which argument chooses among them is not seen. A child that the
 copy's `wf.parallel` starts has to be listed, as for this program's. A folder with
 a file `centurion/workflow.lua` is `must change`: an install refuses it.
 
+A daemon that stops during a check may leave its `-wal` and `-shm` files, which
+the check was still reading; the next command that opens the database removes
+them.
+
 ## What an install or a start would refuse
 
 For each folder the check also runs what `bundle install` runs, over a database of
 its own that it removes, and for each folder and installed bundle what a start
-checks of its grants. A refusal is a finding `must_change` with `stops`, its
-`tool` `bundle install` or `run start`, and its `what` the refusal as those
-commands give it. `fine` means that this program would install and start the workflow, as far as
-that can be known without running it. A folder that a grant names has to be
-there; that no person has approved it yet is no refusal. Not asked: whether the
-host has the pools a bundle names, and what a start's input makes of a grant with
-a blank. A retired bundle is not asked. Where the check itself fails, it says
-`cannot tell`, and why.
+checks: the grants against what each capability takes, the folders and programs
+they name, and, of an installed bundle, the children it lists. A refusal is a
+finding `must_change` with `stops`, its `tool` `bundle install` or `run start`,
+and its `what` the refusal as those commands give it. A blank of a grant is judged
+with a stand-in in its place. A child that the Lua names with its version and the
+manifest does not list is `must_change` too: the engine refuses to start it.
 
-A daemon that stops during a check may leave its `-wal` and `-shm` files, which
-the check was still reading; the next command that opens the database removes
-them.
+`fine` means that this program would install and start the workflow, as far as
+that can be known without running it. It is `cannot_tell`, without `stops`,
+where:
+
+- a folder or program that a grant names is not there now: put it back, or name
+  another; nothing else in the workflow has to change;
+- an installed bundle lists a child that is not installed and needs no folder or
+  program: it starts, and the run fails where it starts the child;
+- the check itself fails, and `what` says why.
+
+That no person has approved a folder or program yet is no refusal. Not asked:
+
+- whether the host has the pools a bundle names;
+- what a start's input puts in a blank;
+- who starts it: the check asks as `local`, and a bundle may admit others only;
+- whether this version of the name is retired in the database, which an install
+  of the folder then refuses;
+- whether `config.toml`'s list of folders and programs can be read, without which
+  no start with such a grant goes through;
+- whether the children a folder lists are installed;
+- anything of a retired bundle.
 
 ## Ask before an update
 

@@ -85,6 +85,10 @@ public:
     _out.children_.push_back(std::move(name));
   }
 
+  void starts(std::string name, std::string where) {
+    _out.starts_.push_back({.tool_ = std::move(name), .where_ = std::move(where)});
+  }
+
   // A bundle's name without a version is whichever version is installed: it may be any the list names.
   void versionless(std::string_view name, std::string const& who, std::string const& where) {
     auto tools = std::vector<std::string>{};
@@ -512,6 +516,8 @@ class file_reader {
     }
     if (is(id, node_kind::string) && !at(id).text_.contains('@')) {
       _into.versionless(at(id).text_, "the Lua", where(call));
+    } else if (is(id, node_kind::string)) {
+      _into.starts(at(id).text_, where(call));
     }
   }
 

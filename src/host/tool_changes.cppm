@@ -82,6 +82,7 @@ export struct reading {
   std::vector<use>         uses_;     ///< Each tool it names or reaches through the library.
   std::vector<doubt>       doubts_;   ///< What could not be read.
   std::vector<std::string> children_; ///< The manifest's `children`.
+  std::vector<use>         starts_;   ///< The children the Lua names outright, as `name@version`.
 };
 
 /// Reads a bundle's uses: its manifest, its entry and the modules they require.

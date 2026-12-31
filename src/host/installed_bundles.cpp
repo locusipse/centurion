@@ -31,9 +31,9 @@ constexpr auto folder_prefix = std::string_view{"centurion-check."};
 constexpr auto held_name     = std::string_view{"owner"};
 // Every file a folder of this kind may hold, for the handler, which cannot list it: the copy, what SQLite and the engine
 // make beside a database they open, and the marks of the folder's owner.
-constexpr auto held_files = std::array<std::string_view, 8>{
+constexpr auto held_files = std::array<std::string_view, 9>{
     "engine.db", "engine.db-wal", "engine.db-shm", "engine.db-journal", "engine.db.serve.lock", "engine.db.centuriond.lock",
-    "owner.new", held_name};
+    ".git",      "owner.new",     held_name};
 
 // What a signal removes: written before the handlers are set, and only read by them.
 constexpr auto                                            ending = std::array<int, 3>{SIGINT, SIGTERM, SIGHUP};

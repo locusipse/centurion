@@ -92,14 +92,16 @@ struct bench {
   }
 
   // Installs through the engine alone, as a build that judged less than this one did.
-  void install_unjudged(std::string_view name, std::string_view needs, std::string_view required) const {
+  void install_unjudged(std::string_view name, std::string_view needs, std::string_view required, std::string_view children = {},
+                        std::string_view more = {}, std::string_view surface = "lua-5.5-v13") const {
     auto const folder = root_ / "bundles" / name;
     write(folder / "bundle.json", std::format(R"({{"schema_version":2,"name":"{}","version":1,"purpose":"p","requires":["r"],
-            "effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5","engine_version":"lua-5.5-v13",
+            "effects":{{"writes":[],"never":[]}},"entry":"main.lua","lua_version":"5.5","engine_version":"{}",
             "input_contract":{{"schema_version":1,"additional_properties":true,"required":{{{}}}}},
             "output_contract":{{"required":{{}}}},"authorized_principals":["local"],"needs":[{}],"pools":{{}},"options":{{}},
-            "steps":[],"gates":[],"children":[],"slots":[]}})",
-                                              name, required, needs));
+            "steps":[],"gates":[],"children":[{}],"slots":[]{}}})",
+                                              name, surface, required, needs, children, more));
+    write(folder / "steps" / "rank.lua", "return function(input) return input end");
     write(folder / "main.lua", "return 1");
     auto opened = engine::store::database::open({.path_ = database()});
     REQUIRE(opened.has_value());
@@ -237,6 +239,29 @@ TEST_CASE("workflow check --installed says what a start of a bundle would refuse
   CHECK(limited.out_.contains("grant_refused"));
   CHECK(at.bytes() == before);
   CHECK(fs::is_empty(at.temporary()));
+}
+
+TEST_CASE("workflow check --installed says that a listed child is not installed", "[tool_changes]") {
+  auto const at = bench{};
+  fs::create_directories(at.root_ / "repository" / ".git");
+  at.install_unjudged(
+      "alone",
+      std::format(R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}})", (at.root_ / "repository").string()),
+      "", R"("nokid@1")");
+  auto const checked = at.check();
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 1);
+  CHECK(checked.out_.contains("starts nokid@1, which is not installed"));
+}
+
+TEST_CASE("workflow check --installed reads a bundle's own steps", "[tool_changes]") {
+  auto const at = bench{};
+  at.install_unjudged("stepped", "", "", "",
+                      R"(,"activities":[{"name":"rank","module":"steps.rank","surface":"lua-5.5-activity-v2"}])", "lua-5.5-v15");
+  auto const checked = at.check();
+  INFO(checked.out_ << checked.err_);
+  CHECK_FALSE(checked.out_.contains("which is not one of the bundle's own files"));
+  CHECK_FALSE(checked.out_.contains("could not check"));
 }
 
 // `testdata/database-0.4.0.sql` has the rows that the released 0.4.0 program left for a bundle installed and published and

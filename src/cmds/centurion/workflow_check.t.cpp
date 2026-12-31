@@ -182,6 +182,119 @@ TEST_CASE("workflow check says what an install or a start of a folder would refu
   CHECK_FALSE(fs::exists(at.root_ / "centurion.db"));
 }
 
+// The check of one bundle that needs @p needs, as `--json` says it.
+auto checked_with(bench const& at, std::string_view name, std::string_view needs, std::string_view lua = "return 1") -> outcome {
+  auto const folder = bench::bundle(at.root_ / "shaped", name, lua, needs, R"("given":"string","list":"array")");
+  return at.cli({"--json", "workflow", "check", folder.string()});
+}
+
+TEST_CASE("workflow check judges a grant that holds a blank, and what only the start's check refuses", "[tool_changes]") {
+  auto const at   = bench{};
+  auto const exec = [](std::string_view more) {
+    return std::format(R"({{"capability":"process.exec","limits":{{"worktree":{{"from_input":"given"}},)"
+                       R"("programs":[{{"from_input":"given"}},{{"from_input":"given"}}],"env":{{"pass":["PATH"]}},)"
+                       R"("max_deadline_ms":{},"max_output_bytes":1048576}}}})",
+                       more);
+  };
+  auto const sound = checked_with(at, "sound", exec("60000"));
+  INFO(sound.out_ << sound.err_);
+  CHECK(sound.out_.contains(R"("verdict":"fine")"));
+  auto const listed =
+      checked_with(at, "listed",
+                   R"({"capability":"process.exec","limits":{"worktree":{"from_input":"given"},"programs":{"from_input":"list"},)"
+                   R"("max_deadline_ms":60000,"max_output_bytes":1048576}})");
+  INFO(listed.out_);
+  CHECK(listed.out_.contains(R"("verdict":"fine")"));
+
+  auto const unknown = checked_with(at, "unknown-key", exec(R"(60000,"bogus":1)"));
+  INFO(unknown.out_);
+  CHECK(unknown.code_ == 1);
+  CHECK(unknown.out_.contains("unknown key 'bogus'"));
+  auto const range = checked_with(at, "range", exec("0"));
+  INFO(range.out_);
+  CHECK(range.out_.contains(R"("verdict":"must_change")"));
+
+  auto const capability = checked_with(at, "capability", R"({"capability":"x.y","limits":{}})");
+  INFO(capability.out_);
+  CHECK(capability.code_ == 1);
+  CHECK(capability.out_.contains("x.y"));
+  CHECK(capability.out_.contains(R"("verdict":"must_change")"));
+}
+
+TEST_CASE("workflow check cannot tell of a folder or program that is gone, and says where it was", "[tool_changes]") {
+  auto const at = bench{};
+  fs::create_directories(at.root_ / "repository" / ".git");
+  auto const repository = fs::canonical(at.root_ / "repository").string();
+  for (auto const& [name, needs, path] :
+       {std::tuple{"folder", std::string{R"({"capability":"workspace.changes","limits":{"repository":"/nowhere/at/all"}})"},
+                   std::string_view{"/nowhere/at/all"}},
+        std::tuple{"program",
+                   std::format(R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":["/nowhere/bin/tool"],)"
+                               R"("max_deadline_ms":60000,"max_output_bytes":1048576}}}})",
+                               repository),
+                   std::string_view{"/nowhere/bin/tool"}}}) {
+    auto const gone = checked_with(at, name, needs);
+    INFO(gone.out_ << gone.err_);
+    CHECK(gone.code_ == 0);
+    CHECK(gone.out_.contains(R"("verdict":"cannot_tell")"));
+    CHECK_FALSE(gone.out_.contains("must_change"));
+    CHECK(gone.out_.contains(path));
+    CHECK(gone.out_.contains("put it back, or name another"));
+  }
+  // What is wrong beside it is still said.
+  auto const both =
+      checked_with(at, "both", R"({"capability":"workspace.changes","limits":{"repository":"/nowhere/at/all","bogus":1}})");
+  INFO(both.out_);
+  CHECK(both.code_ == 1);
+  CHECK(both.out_.contains(R"("verdict":"must_change")"));
+}
+
+TEST_CASE("workflow check does not call a child that the manifest does not list fine", "[tool_changes]") {
+  auto const at    = bench{};
+  auto const named = checked_with(at, "named", "", "return workflow.child('k', 'mine@1', '{}')");
+  INFO(named.out_ << named.err_);
+  CHECK(named.code_ == 1);
+  CHECK(named.out_.contains("child_not_listed"));
+}
+
+// What Centurion ships, and the folders of bundles that `CENTURION_SHIPPED_BUNDLES` names, `:` between them: none of them
+// has to change. A template whose folder is a placeholder cannot be told of.
+TEST_CASE("workflow check reads every shipped bundle as it behaves", "[tool_changes]") {
+  auto const at      = bench{};
+  auto const root    = fs::path{CENTURION_LUA} / ".." / "plugins" / "centurion" / "skills" / "author-workflow";
+  auto       folders = std::vector<fs::path>{root / "examples", root / "library"};
+  if (auto const* more = std::getenv("CENTURION_SHIPPED_BUNDLES")) {
+    for (auto const part : std::views::split(std::string_view{more}, ':')) {
+      folders.emplace_back(std::string_view{part});
+    }
+  }
+  auto bundles = std::vector<fs::path>{};
+  for (auto const& folder : folders) {
+    REQUIRE(fs::is_directory(folder));
+    for (auto const& entry : fs::recursive_directory_iterator{folder}) {
+      if (entry.path().filename() == "bundle.json") {
+        bundles.push_back(entry.path().parent_path());
+      }
+    }
+  }
+  auto untold = std::set<std::string>{};
+  for (auto const& each : bundles) {
+    auto const checked = at.cli({"--json", "workflow", "check", each.string()});
+    INFO(each.string() << '\n' << checked.out_ << checked.err_);
+    CHECK(checked.code_ == 0);
+    CHECK_FALSE(checked.out_.contains("must_change"));
+    if (checked.out_.contains(R"("verdict":"cannot_tell")")) {
+      CHECK(checked.out_.contains("put it back, or name another"));
+      if (each.string().starts_with(root.string())) {
+        untold.insert(each.filename().string());
+      }
+    }
+  }
+  CHECK(bundles.size() >= 13);
+  CHECK(untold ==
+        std::set<std::string>{"agent-answer", "build-then-review", "check", "hold-for-review", "read-and-answer", "review"});
+}
+
 TEST_CASE("workflow check --configured reads the folders of config.toml under their prefixed names", "[tool_changes]") {
   auto const at     = bench{};
   auto const folder = at.root_ / "mine";

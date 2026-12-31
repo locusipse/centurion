@@ -13,6 +13,8 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.host.grant_list;
+import centurion.host.grant_list;
 import centurion.host.installed_bundles;
 import centurion.host.tool_changes;
 import centurion.host.workflow_folders;
@@ -68,6 +70,118 @@ struct report {
   std::optional<installed_report> installed_;
 };
 
+// A finding that is not of the change list: `tool` says what refuses, `bundle install` or `run start`.
+auto refusal(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
+  return {.finding_     = "must_change",
+          .tool_        = std::string{tool},
+          .before_      = CENTURION_VERSION,
+          .stops_       = true,
+          .what_        = std::move(why),
+          .where_       = std::string{where},
+          .replaced_by_ = {}};
+}
+
+// The same where nothing is known to have to change.
+auto untold(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
+  auto out     = refusal(tool, std::move(why), where);
+  out.finding_ = "cannot_tell";
+  out.stops_   = false;
+  return out;
+}
+
+// A child that the Lua names outright and the manifest does not list: the engine refuses to start it.
+void unlisted(changes::reading const& read, std::vector<changes::finding>& into) {
+  if (std::ranges::contains(into, std::string_view{"manifest@1"}, &changes::finding::tool_)) {
+    return;
+  }
+  for (auto const& each : read.starts_) {
+    if (!std::ranges::contains(read.children_, each.tool_)) {
+      into.push_back(refusal("run start",
+                             std::format("child_not_listed\nthe manifest does not list {} in children; add it there", each.tool_),
+                             each.where_));
+    }
+  }
+}
+
+// A limit with a value in the place of each blank, and of each folder or program that is not there, so that the rest of it
+// can be judged. A folder is one of the check's own or of the system, a program one of the system.
+class stand_ins {
+  std::string              _folder;
+  std::vector<std::string> _gone;
+  std::size_t              _programs{};
+  std::size_t              _folders{};
+
+  auto program() -> std::string {
+    constexpr auto programs =
+        std::array<std::string_view, 6>{"/bin/cat", "/bin/echo", "/bin/ls", "/bin/date", "/bin/test", "/bin/pwd"};
+    auto ignored = std::error_code{};
+    return quoted(fs::canonical(programs[_programs++ % programs.size()], ignored).string());
+  }
+
+  auto folder(std::string_view key) -> std::string {
+    // What a command may only read is another folder than the one it works in.
+    constexpr auto others  = std::array<std::string_view, 3>{"/usr", "/usr/share", "/usr/lib"};
+    auto           ignored = std::error_code{};
+    return quoted(key == "read_dirs" ? fs::canonical(others[_folders++ % others.size()], ignored).string() : _folder);
+  }
+
+  static auto quoted(std::string_view text) -> std::string {
+    auto out = json::writer{};
+    out.value(text);
+    return out.finish().value_or(R"("")");
+  }
+
+public:
+  stand_ins(std::string folder, std::vector<std::string> gone) : _folder(std::move(folder)), _gone(std::move(gone)) {
+  }
+
+  // @p value under the member @p key; `item` inside a list.
+  auto of(json::value value, std::string_view key = {}, bool item = false) -> std::string {
+    auto const a_folder = key == "repository" || key == "worktree" || key == "read_dirs";
+    if (value.type() == json::value_type::object) {
+      if (value.at_key("from_input")) {
+        if (a_folder) {
+          return folder(key);
+        }
+        if (key == "prefixes") {
+          return quoted("sh");
+        }
+        return key == "programs" && !item ? "[" + program() + "]" : program();
+      }
+      auto out = std::string{};
+      if (auto const members = value.get_object()) {
+        for (auto const [name, member] : *members) {
+          out += std::format("{}{}:{}", out.empty() ? "" : ",", quoted(name), of(member, name));
+        }
+      }
+      return "{" + out + "}";
+    }
+    if (value.type() == json::value_type::array) {
+      auto out = std::string{};
+      if (auto const members = value.get_array()) {
+        for (auto const member : *members) {
+          out += (out.empty() ? "" : ",") + of(member, key, true);
+        }
+      }
+      return "[" + out + "]";
+    }
+    if (auto const text = value.get<std::string_view>(); text && std::ranges::contains(_gone, *text)) {
+      return a_folder ? folder(key) : program();
+    }
+    return json::minify(value).value_or("null");
+  }
+
+  auto of(std::span<engine::store::capability_grant const> grants) -> std::vector<engine::store::capability_grant> {
+    auto out = std::vector<engine::store::capability_grant>{grants.begin(), grants.end()};
+    for (auto& grant : out) {
+      if (auto const limits = json::document::parse(grant.limits_json_)) {
+        grant.limits_json_ = of(limits->root());
+      }
+    }
+    return out;
+  }
+};
+
 // What `bundle install` and then a start would refuse, asked of the same functions over a database in a private folder of
 // the check's own. No person is asked and none of their files is written.
 class dry_run {
@@ -78,22 +192,9 @@ class dry_run {
   std::optional<engine::store::database>          _database;
   engine::crypto::uuid_v7_source                  _identifiers;
 
-  static auto refusal(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
-    return {.finding_     = "must_change",
-            .tool_        = std::string{tool},
-            .before_      = CENTURION_VERSION,
-            .stops_       = true,
-            .what_        = std::move(why),
-            .where_       = std::string{where},
-            .replaced_by_ = {}};
-  }
-
   // The check itself failed, so nothing is known: never `fine`.
-  static auto unasked(std::string_view why, std::string_view where) -> changes::finding {
-    auto out = refusal("bundle install", std::format("could not check what an install or a start would refuse: {}", why), where);
-    out.finding_ = "cannot_tell";
-    out.stops_   = false;
-    return out;
+  static auto unasked(std::string_view why, std::string_view where) -> std::vector<changes::finding> {
+    return {untold("bundle install", std::format("could not check what an install or a start would refuse: {}", why), where)};
   }
 
   // The check's database: the one in use, or an empty one in its place.
@@ -120,10 +221,11 @@ class dry_run {
     return &_database.emplace(std::move(*opened));
   }
 
-  // The start's check of a bundle: its grants against the program's policy, and what the host asks of every start. A grant
-  // with a blank holds what a start gives, so it is not judged here.
-  auto started(engine::store::bundle_repository& bundles, std::string_view qualified)
-      -> std::expected<std::optional<std::string>, std::string> {
+  // The start's check of a bundle, in the start's order: its blanks, the program's policy over its grants, and the folders
+  // and programs they name, which asks no person. A blank is judged with a stand-in in its place, and so is a folder or
+  // program that is not there: a start is refused until it is, and nothing in the workflow has to change.
+  auto started(engine::store::bundle_repository& bundles, std::string_view qualified, std::string_view where,
+               std::span<std::string const> missing) -> std::expected<std::vector<changes::finding>, std::string> {
     auto const at      = qualified.rfind('@');
     auto       version = std::uint64_t{};
     std::from_chars(qualified.data() + at + 1, qualified.data() + qualified.size(), version);
@@ -131,32 +233,59 @@ class dry_run {
     if (!bundle || !*bundle) {
       return std::unexpected("the bundle installed for the check cannot be read");
     }
-    auto       grants = std::vector<engine::store::capability_grant>{};
-    auto const blank  = [](auto const& grant) { return grant.limits_json_.contains(R"("from_input")"); };
-    std::ranges::remove_copy_if((**bundle).identity_.grants_, std::back_inserter(grants), blank);
-    if (auto const& policy = _program->options_.grant_policy_) {
-      if (auto const allowed = policy("local", grants); !allowed) {
-        return std::format("grant_refused\n{}", allowed.error());
-      }
-    }
-    // With no grant here the host asks no person, and all it can refuse is a blank: asked where there is one, as each time
-    // it opens the database.
-    if (auto const& check = _program->options_.start_check_; check && std::ranges::any_of((**bundle).identity_.grants_, blank)) {
+    auto const& written = (**bundle).identity_.grants_;
+    auto        out     = std::vector<changes::finding>{};
+    auto const  refused = [&](std::string_view why) {
+      out.push_back(refusal("run start", std::format("grant_refused\n{}", why), where));
+      return out;
+    };
+    auto const blank = [](auto const& grant) { return grant.limits_json_.contains(R"("from_input")"); };
+    // With no grant here the host asks no person, and all it can refuse is where a blank stands: asked where there is one,
+    // as each time it opens the database.
+    if (auto const& check = _program->options_.start_check_; check && std::ranges::any_of(written, blank)) {
       auto subject            = engine::runtime::start_subject{};
       subject.principal_      = "local";
       subject.bundle_name_    = qualified.substr(0, at);
       subject.bundle_version_ = version;
       if (auto const asked = check(subject); !asked) {
-        return std::format("grant_refused\n{}", asked.error());
+        return refused(asked.error());
       }
     }
-    return std::nullopt;
+    auto       ignored = std::error_code{};
+    auto const own     = fs::canonical(_folder.path(), ignored).string();
+    auto       filled  = stand_ins{own, {}}.of(written);
+    auto       gone    = std::vector<std::string>{};
+    for (auto const& each : host::grant_list::absent(filled)) {
+      gone.push_back(each.asked_);
+      out.push_back(untold("run start",
+                           std::format("a start is refused: {} is not there. A folder or program it names is not there now; "
+                                       "put it back, or name another",
+                                       each.asked_),
+                           where));
+    }
+    filled = stand_ins{own, std::move(gone)}.of(written);
+    if (auto const& policy = _program->options_.grant_policy_) {
+      if (auto const allowed = policy("local", filled); !allowed) {
+        return refused(allowed.error());
+      }
+    }
+    auto const needed = host::grant_list::asks(filled);
+    if (!needed) {
+      return refused(needed.error());
+    }
+    for (auto const& child : missing) {
+      // A start that needs a folder or program looks at its children first; another goes through.
+      auto why = std::format("{} starts {}, which is not installed, or is retired", qualified, child);
+      out.push_back(needed->empty() ? untold("run start", why + ": the run fails where it starts it", where)
+                                    : refusal("run start", "grant list: " + why + "; no approval can hold without it", where));
+    }
+    return out;
   }
 
   // Installs and asks the start's check. What an earlier bundle left under the same name is no reason, so a refused install
   // is tried again in an empty database. `judged` says whether the install is itself a question.
-  auto ask(std::function<attempt(engine::store::bundle_repository&)> const& install, bool judged, std::string_view where)
-      -> std::optional<changes::finding> {
+  auto ask(std::function<attempt(engine::store::bundle_repository&)> const& install, bool judged, std::string_view where,
+           std::span<std::string const> missing = {}) -> std::vector<changes::finding> {
     for (auto const anew : {false, true}) {
       auto const opened = database(anew);
       if (!opened) {
@@ -169,16 +298,15 @@ class dry_run {
           continue;
         }
         auto const why = std::string{done.error().message()};
-        return judged && done.error().code() != engine::runtime::error_code::store ? refusal("bundle install", why, where)
-                                                                                   : unasked(why, where);
+        if (judged && done.error().code() != engine::runtime::error_code::store) {
+          return {refusal("bundle install", why, where)};
+        }
+        return unasked(why, where);
       }
-      auto why = started(bundles, *done);
-      if (!why) {
-        return unasked(why.error(), where);
-      }
-      return *why ? std::optional{refusal("run start", std::move(**why), where)} : std::nullopt;
+      auto found = started(bundles, *done, where, missing);
+      return found ? std::move(*found) : unasked(found.error(), where);
     }
-    return std::nullopt;
+    return {};
   }
 
 public:
@@ -188,17 +316,19 @@ public:
       _program = daemon::compose_eval(
           _folder.path() / "engine.db",
           {.replay_ = false, .recordings_ = {}, .store_file_ = _folder.path() / "store.db", .models_ = {}, .children_ = {}});
+      // What a stand-in folder has to be: the work tree of a repository.
+      std::ofstream{_folder.path() / ".git"} << "";
     }
   }
 
   // A folder; `listed` is its entry of config.toml, when it was given as one.
-  auto folder(fs::path const& directory, folders::workflow const* listed) -> std::optional<changes::finding> {
+  auto folder(fs::path const& directory, folders::workflow const* listed) -> std::vector<changes::finding> {
     constexpr auto where = std::string_view{"bundle.json"};
     if (listed != nullptr && !listed->ready()) {
-      return refusal("bundle install", listed->problems_.back(), where);
+      return {refusal("bundle install", listed->problems_.back(), where)};
     }
     if (auto const unfilled = folders::install_problem(directory)) {
-      return refusal("bundle install", *unfilled, where);
+      return {refusal("bundle install", *unfilled, where)};
     }
     return ask(
         [&](engine::store::bundle_repository& bundles) -> attempt {
@@ -216,11 +346,12 @@ public:
         true, where);
   }
 
-  // An installed bundle, from its stored manifest. One stored without a manifest is refused as `manifest@1` says.
-  auto installed(held::bundle const& stored) -> std::optional<changes::finding> {
+  // An installed bundle, from its stored manifest and files; `missing` are the children it lists that are not installed. One
+  // stored without a manifest is refused as `manifest@1` says.
+  auto installed(held::bundle const& stored, std::span<std::string const> missing) -> std::vector<changes::finding> {
     constexpr auto where = std::string_view{"the stored manifest"};
     if (!stored.stored_manifest_) {
-      return std::nullopt;
+      return {};
     }
     auto const read = engine::runtime::parse_bundle_manifest(stored.manifest_, folders::convert_command);
     if (!read) {
@@ -228,10 +359,21 @@ public:
     }
     return ask(
         [&](engine::store::bundle_repository& bundles) -> attempt {
-          // No start check reads the Lua.
-          auto manifest                   = *read;
-          manifest.name_                  = stored.name_;
-          manifest.source_                = "return 1";
+          auto manifest    = *read;
+          manifest.name_   = stored.name_;
+          manifest.source_ = "return 1";
+          // The entry and the modules, which the install parses where the bundle has steps of its own.
+          for (auto const& file : stored.files_) {
+            if (file.path_ == manifest.entry_) {
+              manifest.source_ = file.text_;
+            } else if (file.path_ != "centurion/workflow.lua" && file.path_.ends_with(".lua")) {
+              auto module = file.path_.substr(0, file.path_.size() - 4);
+              std::ranges::replace(module, '/', '.');
+              manifest.modules_.push_back(
+                  {.name_ = std::move(module), .source_sha256_ = engine::crypto::sha256_hex(file.text_), .source_ = file.text_});
+            }
+          }
+          std::ranges::sort(manifest.modules_, {}, &engine::store::definition_module::name_);
           manifest.source_sha256_         = engine::crypto::sha256_hex(manifest.source_);
           manifest.input_contract_sha256_ = engine::crypto::sha256_hex(manifest.input_contract_json_);
           auto done                       = engine::runtime::install_bundle(
@@ -241,13 +383,19 @@ public:
           }
           return done->qualified_name_;
         },
-        false, where);
+        false, where, missing);
   }
 };
 
 auto check_installed(held::inventory inventory, std::string_view library, changes::change_list const& list, dry_run& would)
     -> installed_report {
-  auto out = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
+  auto out       = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
+  auto installed = std::set<std::string>{};
+  for (auto const& each : out.held_.bundles_) {
+    if (each.state_ != "retired") {
+      installed.insert(std::format("{}@{}", each.name_, each.version_));
+    }
+  }
   for (auto& bundle : out.held_.bundles_) {
     auto each = checked_installed{.bundle_ = std::move(bundle), .children_ = {}, .findings_ = {}, .why_ = {}};
     // The copy of the library it was installed with, under the name the reading knows it by.
@@ -261,9 +409,13 @@ auto check_installed(held::inventory inventory, std::string_view library, change
       each.findings_ = changes::judge(*read, list, CENTURION_VERSION);
       // A retired bundle starts no more.
       if (each.bundle_.state_ != "retired") {
-        if (auto refused = would.installed(each.bundle_)) {
-          each.findings_.push_back(std::move(*refused));
+        if (each.bundle_.stored_manifest_) {
+          unlisted(*read, each.findings_);
         }
+        auto missing = std::vector<std::string>{};
+        std::ranges::copy_if(read->children_, std::back_inserter(missing),
+                             [&](std::string const& child) { return !installed.contains(child); });
+        each.findings_.append_range(would.installed(each.bundle_, missing));
       }
     }
     out.workflows_.push_back(std::move(each));
@@ -284,9 +436,8 @@ void check_folder(fs::path const& directory, folders::workflow const* configured
     return;
   }
   auto findings = changes::judge(*read, list, CENTURION_VERSION);
-  if (auto refused = would.folder(directory, configured)) {
-    findings.push_back(std::move(*refused));
-  }
+  unlisted(*read, findings);
+  findings.append_range(would.folder(directory, configured));
   into.workflows_.push_back({.name_     = configured == nullptr ? bundle->name_ : configured->name_,
                              .version_  = bundle->version_,
                              .folder_   = directory.string(),
