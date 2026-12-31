@@ -231,7 +231,15 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
     }
   };
   if (invocation.json_) {
-    invocation.out_ << copies::to_json(*made) << '\n';
+    auto listed = older ? *older : std::vector<copies::older_backup>{};
+    if (!older) {
+      for (auto& each : copies::kept(*files)) {
+        if (!each.set_aside_ && each.folder_ != made->folder_) {
+          listed.push_back({.backup_ = std::move(each), .why_ = older.error().message_});
+        }
+      }
+    }
+    invocation.out_ << copies::to_json(*made, &listed) << '\n';
     tell();
     return exit_code::ok;
   }

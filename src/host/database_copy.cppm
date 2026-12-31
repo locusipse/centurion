@@ -205,7 +205,8 @@ struct older_backup {
 
 /// A backup as `centurion.db-backup.v1`.
 /// @param copied The backup.
+/// @param older What became of the older ones, given as `removed` and `kept`; without it, neither is written.
 /// @return The JSON text.
-[[nodiscard]] auto to_json(manifest const& copied) -> std::string;
+[[nodiscard]] auto to_json(manifest const& copied, std::vector<older_backup> const* older = nullptr) -> std::string;
 
 } // namespace centurion::host::database_copy

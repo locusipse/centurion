@@ -1472,7 +1472,7 @@ auto advice(journal const& owed) -> std::string {
   return out;
 }
 
-auto to_json(manifest const& copied) -> std::string {
+auto to_json(manifest const& copied, std::vector<older_backup> const* older) -> std::string {
   auto out = json::writer{};
   out.begin_object().key("format").value(copy_format).key("folder").value(copied.folder_.string());
   out.key("version").value(copied.version_).key("written_by").value(copied.written_by_).key("made").value(copied.made_);
@@ -1491,7 +1491,34 @@ auto to_json(manifest const& copied) -> std::string {
     out.begin_object().key("name").value(each.name_).key("from").value(each.from_.string());
     out.key("bytes").value(each.bytes_).key("sha256").value(each.sha256_).end_object();
   }
-  out.end_array().end_object();
+  out.end_array();
+  if (older != nullptr) {
+    for (auto const removed : {true, false}) {
+      out.key(removed ? "removed" : "kept").begin_array();
+      for (auto const& each : *older) {
+        if (each.removed_ != removed) {
+          continue;
+        }
+        out.begin_object().key("folder").value(each.backup_.folder_.string());
+        // An unfinished copy says neither.
+        for (auto const& [name, text] : {std::pair{std::string_view{"version"}, std::string_view{each.backup_.version_}},
+                                         std::pair{std::string_view{"made"}, std::string_view{each.backup_.made_}}}) {
+          out.key(name);
+          if (text.empty()) {
+            out.null();
+          } else {
+            out.value(text);
+          }
+        }
+        if (!removed) {
+          out.key("reason").value(each.why_);
+        }
+        out.end_object();
+      }
+      out.end_array();
+    }
+  }
+  out.end_object();
   return out.finish().value_or("{}");
 }
 

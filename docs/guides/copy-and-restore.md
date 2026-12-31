@@ -47,7 +47,11 @@ still in its write-ahead log, and checked. A backup that fails leaves no folder;
 one that is killed leaves an unfinished one, which is refused and which the
 next `db backup` removes.
 
-`copy.json`, which `db backup --json` also prints:
+`copy.json`, which `db backup --json` also prints, adding what became of the
+older backups: `removed`, each with `folder`, `version` and `made`, and `kept`,
+each with those and the `reason`. Both are empty when there was nothing, and
+`version` and `made` are `null` for an unfinished copy. The same is said as
+text on standard error.
 
 ```json
 {"format":"centurion.db-backup.v1","folder":"/…","version":"0.5.0","written_by":"0.6.0",

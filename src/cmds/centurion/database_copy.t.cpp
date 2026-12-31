@@ -229,6 +229,21 @@ TEST_CASE("db backup says which older backup it removed", "[centurion][database_
   auto const third = at.cli({"--json", "db", "backup"});
   CHECK(field(third, "/format") == "centurion.db-backup.v1");
   CHECK(third.err_.contains("removed "));
+  auto const folder = (at.root_ / "backups" / "centurion.db" / "000002").string();
+  CHECK(field(third, "/removed/0/folder") == folder);
+  CHECK(field(third, "/removed/0/version") == field(third, "/version"));
+  CHECK_FALSE(field(third, "/removed/0/made").empty());
+  CHECK(third.out_.contains(R"("kept":[])"));
+  // One that the newer does not replace is named with the reason.
+  auto const stands = (at.root_ / "backups" / "centurion.db" / "000003").string();
+  std::ofstream{fs::path{stands} / "engine.db", std::ios::app} << "x";
+  auto const fourth = at.cli({"--json", "db", "backup"});
+  INFO(fourth.out_);
+  CHECK(fourth.out_.contains(R"("removed":[])"));
+  CHECK(field(fourth, "/kept/0/folder") == stands);
+  CHECK_FALSE(field(fourth, "/kept/0/version").empty());
+  CHECK_FALSE(field(fourth, "/kept/0/made").empty());
+  CHECK_FALSE(field(fourth, "/kept/0/reason").empty());
 }
 
 TEST_CASE("db backup names a file that was not there", "[centurion][database_copy]") {
