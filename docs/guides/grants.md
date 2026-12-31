@@ -88,7 +88,8 @@ empty) and `missing` names what is not found. Do not write such an entry by hand
 approve the question, which writes it.
 
 - A folder covers itself and everything under it, for the entry's workflow.
-- A program covers that one file. A folder never covers a program.
+- A program covers that one file. A folder never covers a program. A
+  [script](#scripts-of-the-folder) is covered by its entry, label and all.
 - A start resolves links and `..` in what the bundle names, and the question
   shows and stores the resolved path. An entry is compared as it is written, so
   write resolved paths by hand (`realpath`). A link that later leads elsewhere,
@@ -100,6 +101,153 @@ approve the question, which writes it.
   leads to the whole disk, as `/System/Volumes/Data` does, is said to give that.
   They are told by the folder itself, not by how its path is written. No grant
   can name `/`: every capability refuses it.
+
+## Scripts of the folder
+
+A `process.exec` grant may name, beside absolute paths, a script that lies in
+the folder a command runs in:
+
+```json
+"programs": ["/usr/bin/make", "PRJ-1/web:./scripts/check"]
+```
+
+The entry is `<label>:./<path>`. The label says whose script is meant, such as
+one repository's: two repositories have two files at one path. Centurion
+compares it and reads nothing into it. It is 1 to 128 letters, digits and
+`._/-`, and does not start with `/`. The path is `./` and one part or more,
+none of them `.` or `..`. The whole entry is at most 1024 bytes.
+
+A call names the script by the whole entry, label included, as `argv[0]`. A
+bare name never stands for a script.
+
+```json
+{"argv": ["PRJ-1/web:./scripts/check", "--fast"], "cwd": "copy-1"}
+```
+
+The file is looked up in the call's working directory, at every call, so it need
+not exist when the run starts, and a script that the run has changed runs as
+changed. The call fails when there is no such file (`script_missing`), when a
+link leads out of that directory (`script_outside_folder`), and when it is not
+an executable file (`script_not_executable`). A script that is text needs a
+`#!` line; it gets its full path as `$0`.
+
+A script is also refused (`program_not_granted`) when its full path looks like a
+vendor agent's: a folder or file named `claude`, `codex`, `claude-code`,
+`@anthropic-ai` or `@openai`, or a file whose name starts with `claude-` or
+`codex-`. The name alone decides, so a project's copy below a folder named
+`claude` or `codex` cannot run its own scripts. Give such a copy another name.
+
+The question names the entry and says that its path and label are approved, not
+a file: it is looked up at each call, and **its content can change with each
+run**. Approving it approves whatever that file holds when it runs, as approving
+`make` approves whatever the `Makefile` says. The label is the one the start
+gave; Centurion does not check that the folder is that repository's. `config.toml` keeps
+the entry as it is written:
+
+```toml
+[grant_program."build check"]
+path = "PRJ-1/web:./scripts/check"
+workflow = "build@2"
+digest = "<64 hex characters>"
+```
+
+The approval holds for that label and path only: another label is asked about.
+`centurion eval --allow-program 'PRJ-1/web:./scripts/check'` allows one for an
+eval. A Centurion without scripts refuses the list that holds such an entry and
+names the file and line, so no run that needs a folder or program starts there
+until the entry is removed.
+
+## A folder a command works in
+
+A call of `process.exec` or `centurion.check@1` may ask that the folder it runs
+in be held, with `"hold_folder": true`. It is off by default, and a call without
+it locks nothing.
+
+```json
+{"argv": ["PRJ-1/web:./scripts/check"], "cwd": "copy-1", "hold_folder": true}
+```
+
+While the command runs, it and Centurion hold a shared lock (`flock`) on its
+working directory, the resolved `cwd`. No file is made. The system frees it when
+the last process that holds it ends, also when Centurion was killed. Commands in
+one directory run side by side. With `remove_new_files`, the check's git calls
+hold it too.
+
+A program that wants to know that nothing works there any more, before it
+removes a copy or uses it again, opens the directory and takes the exclusive
+lock:
+
+```python
+folder = os.open(path, os.O_RDONLY)
+fcntl.flock(folder, fcntl.LOCK_EX)   # or with LOCK_NB, to only ask
+```
+
+- Lock the directory that was the call's `cwd`. A lock on the directory above it
+  says nothing about a command below.
+- Wait with a time limit: a background process that a command left behind holds
+  the lock until it ends.
+- The lock stops only programs that ask for it. A locked directory can still be
+  changed or removed.
+
+### A step tried again
+
+The engine tries a step again when the process that ran it ended: a step that
+`workflow.activity` calls without options is run again after a crash, and the
+command of the lost attempt may still be at work. A call with options and no
+`retry` has one attempt and fails instead.
+
+A held call of a second or later attempt first waits until nobody else holds the
+directory, within its own time limit, and then fails with `folder_in_use`. It
+never starts beside a survivor. The wait counts against the command's time. It
+also waits for a process that an earlier command of the same attempt left
+behind, and for another command held in the same directory.
+
+A call of a first attempt runs beside other held commands. It waits up to two
+seconds for one who holds the directory exclusively, as one who only asks does
+for a moment, and then fails with `folder_in_use`.
+
+With `remove_new_files`, each of the check's git calls may wait too, at most the
+call's `deadline_ms`, which then also limits the git call itself. A call whose
+directory was removed or replaced while it waited fails with `folder_replaced`.
+
+A call that asks and cannot have it does not run: `folder_lock_failed` says why,
+also on a file system without locks.
+
+**A held command must not lock its own directory.** An exclusive `flock` on it,
+as `flock . make` takes, or `centurion grant remove` where the directory holds
+`config.toml`, waits for the lock the command itself holds, until the call's
+deadline; the result then says only `timed_out`. Leave `hold_folder` out for
+such a command, or have it lock a file.
+
+### What a caller has to keep
+
+A command of a later attempt never shares a copy with one that still runs only
+when the workflow and whoever removes its copies keep all of this:
+
+1. Every command that works in a copy sets `hold_folder`. A repeated step
+   without it runs beside the first.
+2. Every command of a copy has the same `cwd`, best the copy's top folder, and
+   the removal locks that folder. The lock is on `cwd` only: a repeated command
+   in `copy/a` does not wait for a survivor in `copy/b`, and a lock on `copy`
+   says nothing about either.
+3. A new step, a new run, a resumed run and a run after `db restore` get a copy
+   under a new name, never one used before. Their calls are first attempts.
+4. The step that makes a copy is a command too. Cut off and repeated, it runs in
+   a folder above the copy, which the lock on the copy does not cover: let it use
+   a new name at each try, or write under a name of its own and rename.
+
+### What the lock does not tell
+
+A free lock does not prove that nothing works in the directory:
+
+- A background program that closed its open files is not seen: once the command
+  has ended, Centurion lets go, whatever it started. A daemon that a command
+  starts usually does this.
+- When Centurion was killed, the same holds for a program that closed its files
+  while the command still runs, and for one that left a background process and
+  ended. Python and Node close them for the processes they start.
+- A command can release the lock itself, for itself and for Centurion, with
+  `flock(…, LOCK_UN)` on the descriptor it inherits.
 
 ## Agent grants
 
@@ -200,7 +348,8 @@ opens no database and no `config.toml`.
 The list fixes which program a grant names and where the work starts. It does
 not stop a program from reading or changing files elsewhere, or from starting
 other programs. Paths are checked when a run starts, not while it runs: a link
-moved afterwards is followed. The programs of the model vendors are not listed.
+moved afterwards is followed. A script is looked up at each call and fixed by
+its path and label only. The programs of the model vendors are not listed.
 Scripts run by hand do not go through the list.
 
 The typed `yes` keeps a command without a terminal from approving. It does not

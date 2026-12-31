@@ -427,7 +427,7 @@ attempt with `capability_not_granted`. Only an installed bundle may hold it: a
 | Limit | Rule |
 |---|---|
 | `worktree` | Required. An absolute path to an existing directory, resolved on every call, never a filesystem root. A string, or the closed object `{"root_run": true, "repository": "/abs/repo"}` for the run's own worktree (see the rules below). |
-| `programs` | Required, 1 to 64 absolute paths to existing executables. |
+| `programs` | Required, 1 to 64 entries: absolute paths to existing executables, or scripts of the folder a command runs in, `<label>:./<path>`, which need not exist yet ([the grants guide](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md#scripts-of-the-folder)). |
 | `env.allow` | Names the workflow's input may set. |
 | `env.pass` | Names copied from Centurion's own environment when set. There are no default variables but two that every call gets and no grant may name: `HOME`, the root run's own empty directory beside its worktree (mode 0700, kept between the run's calls, never the operator's home), and `GIT_CONFIG_NOSYSTEM=1`. Naming either in `allow`, `pass` or `secret` is refused: `HOME is the run's own; remove it from env.pass`. List `PATH`, `TMPDIR` and the like when the build needs them. |
 | `env.secret` | Optional. Names that are a subset of `pass` and disjoint from `allow`. Their values, at least 8 bytes each, are scrubbed from both streams as `[redacted:NAME]`. Input never sets a secret. |
@@ -442,8 +442,9 @@ is refused with `invalid_grant` (at start, the run fails with
 - a limit is missing, out of range, of the wrong type or unknown;
 - the worktree is missing, is not a directory, is relative, is a filesystem
   root or is an object other than the closed root-run form;
-- a program is relative, does not exist or is not an executable file, or the
-  list is empty, has more than 64 entries or lists a program twice;
+- a program is neither an absolute path nor a script entry, an absolute path
+  does not exist or is not an executable file, or the list is empty, has more
+  than 64 entries or lists a program twice;
 - any path component of a program, or of its `realpath`, is `claude`, `codex`,
   `claude-code`, `@anthropic-ai` or `@openai` (case-insensitive), or either
   basename starts with `claude-` or `codex-`;
@@ -458,8 +459,13 @@ is refused with `invalid_grant` (at start, the run fails with
   one fails the call, not the start).
 
 A call is refused with `program_not_granted` when `argv[0]` is not an exact
-entry or the basename of exactly one entry (a bare name that matches several
-entries is refused too), `cwd_outside_worktree` when `cwd` is absolute or
+entry or the basename of exactly one absolute entry (a bare name that matches
+several entries is refused too, and a script is named by its whole entry),
+`script_missing`, `script_outside_folder` or `script_not_executable` for a
+script entry, `output_over_ceiling` when `output_bytes` exceeds
+`max_output_bytes`, `folder_in_use` or `folder_lock_failed` when a call with
+`hold_folder` cannot hold its working directory, `folder_replaced` when that
+directory was removed or replaced while it waited, `cwd_outside_worktree` when `cwd` is absolute or
 leaves the worktree by `..` or a symlink, `env_not_granted` for an input
 variable outside `allow`, `deadline_over_ceiling` when `deadline_ms`
 exceeds `max_deadline_ms`, and `worktree_missing` or `worktree_mismatch` with

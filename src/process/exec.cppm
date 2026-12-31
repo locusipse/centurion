@@ -33,6 +33,12 @@ export struct options {
   /// What a step's command gets to take part in the host's pools: the database's name and, when the step holds slots, a
   /// lease of them that lives as long as the call. None adds nothing.
   pool_lease::provider pools_{};
+  /// Which attempt of its step an activity is running, from 1, or none when that cannot be read. A held call of a later
+  /// attempt waits until its folder is free. Not set, every call counts as a first attempt.
+  std::function<std::optional<std::uint64_t>(std::string_view activity_id)> attempt_of_{};
+  /// What takes a lock on the held folder, as `flock` does, `errno` and all. Not set, `flock`; a test stands for a file
+  /// system here.
+  std::function<int(int descriptor, int operation)> lock_{};
 };
 
 /// Builds the capability, with default `once` and implementation `real`. Only an installed bundle may call it: a call from a

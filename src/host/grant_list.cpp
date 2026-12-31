@@ -7,6 +7,7 @@ module;
 module centurion.host.grant_list;
 
 import centurion.config;
+import centurion.script_entry;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.capabilities.agent_contract;
@@ -105,6 +106,14 @@ auto on_command_path(std::string_view word) -> fs::path {
     }
   }
   return {};
+}
+
+/// The item of a script's entry, which names no file yet: nothing is resolved, and the entry is what is approved.
+auto script_item(std::string_view asked) -> std::optional<item> {
+  if (!readable(asked) || !script_entry::read(asked)) {
+    return std::nullopt;
+  }
+  return item{.kind_ = kind::program, .path_ = std::string{asked}, .asked_ = std::string{asked}};
 }
 
 /// Resolves @p asked and adds it to @p out.
@@ -318,11 +327,13 @@ auto entries_of(config::document const& document, fs::path const& file) -> std::
       if (found == nullptr || found->kind_ != config::value_kind::string) {
         return std::unexpected(std::format("{}: [{}.\"{}\"] needs path, a string", file.string(), table, escaped(label)));
       }
-      auto path = fs::path{found->string_}.lexically_normal().native();
+      // A script's entry is kept as it is written, label and all.
+      auto const script = what == kind::program && script_entry::read(found->string_).has_value();
+      auto       path   = script ? found->string_ : fs::path{found->string_}.lexically_normal().native();
       if (path.size() > 1 && path.ends_with('/')) {
         path.pop_back();
       }
-      if (!fs::path{path}.is_absolute()) {
+      if (!script && !fs::path{path}.is_absolute()) {
         return std::unexpected(std::format("{}:{}: path is an absolute path", file.string(), found->line_));
       }
       auto read = entry{.label_ = label, .kind_ = what, .path_ = std::move(path), .line_ = found->line_};
@@ -463,6 +474,14 @@ auto asks(std::span<engine::store::capability_grant const> grants) -> std::expec
       return std::unexpected(paths.error());
     }
     for (auto const& [what, path] : *paths) {
+      // A script's entry is a program of a `process.exec` grant only; anywhere else it is a relative path.
+      if (auto script = what == kind::program && grant.capability_ == "process.exec" ? script_item(path) : std::nullopt) {
+        if (std::ranges::none_of(out,
+                                 [&](item const& each) { return each.kind_ == script->kind_ && each.path_ == script->path_; })) {
+          out.push_back(std::move(*script));
+        }
+        continue;
+      }
       if (auto added = need(out, what, path); !added) {
         return std::unexpected(std::move(added.error()));
       }
@@ -620,6 +639,11 @@ auto described(std::span<item const> items, std::span<engine::store::capability_
     if (each.asked_ != each.path_) {
       out += std::format("      (the grant names it {})\n", each.asked_);
     }
+    if (auto const script = each.kind_ == kind::program ? script_entry::read(each.path_) : std::nullopt) {
+      out += std::format("      (a script: its path and the label {} are approved, not a file. It is looked up at each\n"
+                         "      call in the folder the command runs in, and its content can change with each run.)\n",
+                         script->label_);
+    }
     if (auto const reach = each.kind_ == kind::folder ? reach_of(each.path_) : std::string_view{}; !reach.empty()) {
       out += std::format("      {}\n", reach);
     }
@@ -652,20 +676,27 @@ auto described(std::span<item const> items, std::span<engine::store::capability_
 }
 
 /// What an approval does not do, in words.
-auto limits_of(agents const& agent) -> std::string {
-  auto out = std::string{};
+auto limits_of(agents const& agent, std::span<item const> items) -> std::string {
+  auto const scripts = std::ranges::any_of(
+      items, [](item const& each) { return each.kind_ == kind::program && script_entry::read(each.path_).has_value(); });
+  // A script is not a file the approval can pin.
+  auto const checked = scripts ? std::string{"Paths are checked when a run starts, a script's at each call. "
+                                             "A script is fixed by its path and label, not by what it holds."}
+                               : std::string{"Paths are checked when a run starts."};
   if (agent.any_) {
-    out += "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
-           "files elsewhere. Paths are checked when a run starts.\n";
-  } else if (!agent.vendors_.empty()) {
-    out += "This fixes which file each program named here is, and where the work starts. It does not stop a program or an "
-           "agent from reading or changing files elsewhere, or a program from starting others. Paths are checked when a run "
-           "starts.\n";
-  } else {
-    out += "This fixes which program runs and where it starts. It does not stop a program from reading or changing files "
-           "elsewhere. Paths are checked when a run starts.\n";
+    return "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
+           "files elsewhere. " +
+           checked + "\n";
   }
-  return out;
+  if (!agent.vendors_.empty()) {
+    return std::string{scripts ? "This fixes which file each program named here is, but for a script, and where the work starts. "
+                               : "This fixes which file each program named here is, and where the work starts. "} +
+           "It does not stop a program or an agent from reading or changing files elsewhere, or a program from starting "
+           "others. " +
+           checked + "\n";
+  }
+  return std::string{scripts ? "This fixes where the work starts. " : "This fixes which program runs and where it starts. "} +
+         "It does not stop a program from reading or changing files elsewhere. " + checked + "\n";
 }
 
 // Why the installed bundle @p name at @p version may not be started for a blank of its grants, or nothing.
@@ -717,12 +748,15 @@ auto question(workflow const& asking, std::span<item const> items, std::span<eng
   out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
                      "for this workflow exactly as it is now, with those it starts. Changed, it asks again.\n",
                      config.string());
-  out += limits_of(agent);
+  out += limits_of(agent, items);
   out += "To take one back: centurion grant list, then centurion grant remove <label>";
   return out;
 }
 
 auto allowed_item(kind what, std::string_view path) -> std::expected<item, std::string> {
+  if (auto script = what == kind::program ? script_item(path) : std::nullopt) {
+    return std::move(*script);
+  }
   auto       out   = std::vector<item>{};
   auto const given = fs::path{path};
   auto       error = std::error_code{};
@@ -748,7 +782,7 @@ auto eval_question(std::span<item const> items, std::span<engine::store::capabil
   auto out = std::string{"centurion eval asks to be allowed, on this machine, for this command only:\n"};
   out += described(items, grants, needed_by);
   out += "Approved, it holds for this command and is stored nowhere. A folder includes all below it.\n";
-  auto limits = limits_of(agents_of(grants));
+  auto limits = limits_of(agents_of(grants), items);
   if (limits.ends_with('\n')) {
     limits.pop_back();
   }

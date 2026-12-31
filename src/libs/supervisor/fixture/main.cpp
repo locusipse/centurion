@@ -21,9 +21,12 @@
 ///   --read-stdin               copy stdin to stdout until end of file
 ///   --exit-before-stdin        close stdin without reading it, wait 100 ms
 ///   --kill-self N              end the program with signal N
+///   --try-lock DIR             ask for an exclusive lock on the folder DIR, print `lock=free` or `lock=held`, let it go
+///   --close-all                close every descriptor above stderr, as a program that does not pass its files on
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -110,6 +113,10 @@ int main(int argc, char** argv) {
         nap(leaves ? 3000 : 30000);
         ::_exit(0);
       }
+      // The one that leaves has left before this one can end, so ending the group never reaches it.
+      while (leaves && pid > 0 && ::getpgid(pid) == ::getpgrp()) {
+        nap(1);
+      }
       put(STDOUT_FILENO, std::format("child={}\n", static_cast<long>(pid)));
     } else if (flag == "--print-env") {
       for (char** entry = environ; *entry != nullptr; ++entry) {
@@ -147,6 +154,17 @@ int main(int argc, char** argv) {
     } else if (flag == "--exit-before-stdin") {
       ::close(STDIN_FILENO);
       nap(100);
+    } else if (flag == "--try-lock") {
+      const auto folder = ::open(std::string{next(index)}.c_str(), O_RDONLY | O_CLOEXEC);
+      if (folder < 0) {
+        return 66;
+      }
+      put(STDOUT_FILENO, ::flock(folder, LOCK_EX | LOCK_NB) == 0 ? "lock=free\n" : "lock=held\n");
+      ::close(folder);
+    } else if (flag == "--close-all") {
+      for (int descriptor = STDERR_FILENO + 1; descriptor < 1024; ++descriptor) {
+        ::close(descriptor);
+      }
     } else if (flag == "--kill-self") {
       const auto number = std::stoi(std::string{next(index)});
       ::signal(number, SIG_DFL);

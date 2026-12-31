@@ -38,7 +38,8 @@ export struct encoded_text {
 ///         becomes `\u00XX`, and the text ends at the last whole character that fits.
 export auto encode_text(std::string_view raw, std::size_t limit) -> encoded_text;
 
-/// Collects one stream from successive reads. It keeps at most `limit` bytes of encoded text and counts the rest.
+/// Collects one stream from successive reads. It keeps at most `limit` bytes of encoded text, the first of the stream
+/// or with `keep_end` the last, and counts the rest.
 export class stream_collector {
   std::size_t                                      _limit;
   std::size_t                                      _cap;     // scrubbed raw bytes kept: enough to fill `_limit` encoded bytes
@@ -47,17 +48,21 @@ export class stream_collector {
   std::string                                      _pending; // raw bytes not yet scrubbed
   std::string                                      _kept;    // scrubbed raw bytes
   bool                                             _dropped{false};
+  bool                                             _keep_end{false};
+  bool                                             _cut{false}; // bytes went from the front of `_kept`
   std::uint64_t                                    _bytes{0};
   std::size_t                                      _reported{0}; // scrubbed bytes already given out by `fresh`
 
   auto scan(bool final) -> void;
   auto keep(std::string_view piece) -> void;
+  auto trim() -> void;
 
 public:
   /// Starts an empty collection.
   /// @param limit The most encoded bytes to keep; at least 1.
   /// @param secrets The values to remove. Empty values are ignored.
-  stream_collector(std::size_t limit, std::span<const secret> secrets);
+  /// @param keep_end Keep the last bytes instead of the first; `fresh` may not be called then.
+  stream_collector(std::size_t limit, std::span<const secret> secrets, bool keep_end = false);
 
   /// Adds the next bytes the program wrote. Reading continues after the ceiling so the count stays exact.
   /// @param chunk The bytes of one read.

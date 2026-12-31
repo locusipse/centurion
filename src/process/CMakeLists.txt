@@ -22,6 +22,7 @@ centurion_add_module(process
   DEPS
     centurion::capability
     centurion::pool_lease
+    centurion::script_entry
     centurion::supervisor
     centurion_engine::async
     centurion_engine::capability

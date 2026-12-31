@@ -19,7 +19,9 @@
     {"tool": "lua-5.5-v13", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "A newer surface: v12 plus slots."},
     {"tool": "lua-5.5-v15", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "A newer surface: a bundle may carry steps of its own in `activities`."},
     {"tool": "lua-5.5-activity-v2", "kind": "surface", "change": "added", "in": "0.5.0", "must_change": false, "what": "The surface of a bundle's own step, which calls what it needs with `capability.call`."},
-    {"tool": "process.exec", "kind": "capability", "change": "changed", "in": "0.5.0", "must_change": false, "unseen": true, "what": "A grant may leave a folder or a program, also the whole list of programs, blank for the start's input to fill. A blank anywhere else, or one that could take another place's approval, is refused."}
+    {"tool": "process.exec", "kind": "capability", "change": "changed", "in": "0.5.0", "must_change": false, "unseen": true, "what": "A grant may leave a folder or a program, also the whole list of programs, blank for the start's input to fill. A blank anywhere else, or one that could take another place's approval, is refused."},
+    {"tool": "process.exec", "kind": "capability", "change": "changed", "in": "0.5.0", "must_change": false, "unseen": true, "what": "A grant may name a script of the folder a command runs in, as <label>:./<path>. A call may say how many bytes of each output to keep, output_bytes, and that it wants the end, output_keep, and with hold_folder that its folder is held while the command runs."},
+    {"tool": "centurion.check@1", "kind": "activity", "change": "changed", "in": "0.5.0", "must_change": false, "digest": "d427b052f91f8df29f32642a76463bc30f2b2c0ae76af6e761c64efc5cc9b984", "what": "Passes output_bytes, output_keep and hold_folder on to process.exec and takes a granted script as argv[0]."}
   ],
   "library": {
     "agent": [{"tool": "centurion.agent@2", "argument": 2, "field": "isolation", "is": "unset"}, {"tool": "centurion.agent@3", "argument": 2, "field": "isolation", "is": "set"}],

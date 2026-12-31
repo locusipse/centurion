@@ -61,45 +61,79 @@ auto needs_escape(unsigned char byte) noexcept -> bool {
 
 } // namespace
 
+namespace {
+
+/// One character, escape or replacement of the encoded text, and where the raw bytes it stands for end.
+struct unit {
+  std::string text_;
+  std::size_t next_;
+  bool        lossy_;
+};
+
+auto unit_at(std::string_view raw, std::size_t offset) -> unit {
+  const auto length = valid_length(raw, offset);
+  if (length == 0U) {
+    // One replacement for the invalid byte and the stray continuation bytes after it.
+    auto next = offset + 1U;
+    while (next < raw.size() && is_continuation(static_cast<unsigned char>(raw[next])) && valid_length(raw, next) == 0U) {
+      ++next;
+    }
+    return {.text_ = std::string{replacement}, .next_ = next, .lossy_ = true};
+  }
+  if (needs_escape(static_cast<unsigned char>(raw[offset]))) {
+    return {.text_  = std::format("\\u{:04x}", static_cast<unsigned>(static_cast<unsigned char>(raw[offset]))),
+            .next_  = offset + 1U,
+            .lossy_ = false};
+  }
+  return {.text_ = std::string{raw.substr(offset, length)}, .next_ = offset + length, .lossy_ = false};
+}
+
+/// As `encode_text`, keeping the end: the text starts at the first whole character from which all that follows fits.
+auto encode_tail(std::string_view raw, std::size_t limit) -> encoded_text {
+  auto total = std::size_t{0U};
+  for (std::size_t offset = 0U; offset < raw.size();) {
+    const auto next = unit_at(raw, offset);
+    total += next.text_.size();
+    offset = next.next_;
+  }
+  auto encoded = encoded_text{.text_ = {}, .truncated_ = total > limit, .lossy_ = false};
+  encoded.text_.reserve(std::min(total, limit));
+  for (std::size_t offset = 0U; offset < raw.size();) {
+    const auto next = unit_at(raw, offset);
+    offset          = next.next_;
+    if (total > limit) {
+      total -= next.text_.size();
+      continue;
+    }
+    encoded.text_.append(next.text_);
+    encoded.lossy_ = encoded.lossy_ || next.lossy_;
+  }
+  return encoded;
+}
+
+} // namespace
+
 auto encode_text(std::string_view raw, std::size_t limit) -> encoded_text {
   auto encoded = encoded_text{.text_ = {}, .truncated_ = false, .lossy_ = false};
   encoded.text_.reserve(std::min(raw.size(), limit));
   std::size_t offset = 0U;
   while (offset < raw.size()) {
-    const auto length = valid_length(raw, offset);
-    auto       unit   = std::string{};
-    auto       next   = offset;
-    auto       lossy  = false;
-    if (length == 0U) {
-      // One replacement for the invalid byte and the stray continuation bytes after it.
-      unit  = replacement;
-      lossy = true;
-      ++next;
-      while (next < raw.size() && is_continuation(static_cast<unsigned char>(raw[next])) && valid_length(raw, next) == 0U) {
-        ++next;
-      }
-    } else if (needs_escape(static_cast<unsigned char>(raw[offset]))) {
-      unit = std::format("\\u{:04x}", static_cast<unsigned>(static_cast<unsigned char>(raw[offset])));
-      next = offset + 1U;
-    } else {
-      unit = std::string{raw.substr(offset, length)};
-      next = offset + length;
-    }
-    if (encoded.text_.size() + unit.size() > limit) {
+    const auto next = unit_at(raw, offset);
+    if (encoded.text_.size() + next.text_.size() > limit) {
       encoded.truncated_ = true;
       break;
     }
-    encoded.text_.append(unit);
-    encoded.lossy_ = encoded.lossy_ || lossy;
-    offset         = next;
+    encoded.text_.append(next.text_);
+    encoded.lossy_ = encoded.lossy_ || next.lossy_;
+    offset         = next.next_;
   }
   return encoded;
 }
 
-stream_collector::stream_collector(std::size_t limit, std::span<const secret> secrets)
+stream_collector::stream_collector(std::size_t limit, std::span<const secret> secrets, bool keep_end)
     // A raw byte encodes to at least one byte, so `limit` raw bytes fill the text; four more let a character that
     // straddles the end be seen whole.
-    : _limit(limit), _cap(limit + 4U) {
+    : _limit(limit), _cap(limit + 4U), _keep_end(keep_end) {
   for (const auto& entry : secrets) {
     if (!entry.value_.empty()) {
       _secrets.emplace_back(entry.value_, "[redacted:" + entry.name_ + "]");
@@ -108,7 +142,22 @@ stream_collector::stream_collector(std::size_t limit, std::span<const secret> se
   }
 }
 
+auto stream_collector::trim() -> void {
+  if (_kept.size() > _cap) {
+    _kept.erase(0U, _kept.size() - _cap);
+    _cut = true;
+  }
+}
+
 auto stream_collector::keep(std::string_view piece) -> void {
+  if (_keep_end) {
+    // What goes from the front has been scrubbed already, so a cut never leaves part of a secret.
+    _kept.append(piece);
+    if (_kept.size() > 2U * _cap) {
+      trim();
+    }
+    return;
+  }
   const auto room = _cap - _kept.size();
   if (piece.size() > room) {
     _kept.append(piece.substr(0U, room));
@@ -181,9 +230,20 @@ auto stream_collector::finish() -> stream_text {
   if (!_dropped) {
     scan(true);
   }
-  auto encoded = encode_text(_kept, _limit);
+  auto kept = std::string_view{};
+  if (_keep_end) {
+    trim();
+    kept = _kept;
+    // The cut may lie inside a character: leave out what is left of it.
+    for (auto left = 0; _cut && left < 3 && !kept.empty() && is_continuation(static_cast<unsigned char>(kept.front())); ++left) {
+      kept.remove_prefix(1U);
+    }
+  } else {
+    kept = _kept;
+  }
+  auto encoded = _keep_end ? encode_tail(kept, _limit) : encode_text(kept, _limit);
   return stream_text{.text_      = std::move(encoded.text_),
-                     .truncated_ = _dropped || encoded.truncated_,
+                     .truncated_ = _dropped || _cut || encoded.truncated_,
                      .lossy_     = encoded.lossy_,
                      .bytes_     = _bytes};
 }

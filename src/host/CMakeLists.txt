@@ -46,6 +46,7 @@ centurion_add_module(host
     centurion::capabilities
     centurion::capability
     centurion::config
+    centurion::script_entry
     centurion_engine::async
     centurion_engine::capability
     centurion_engine::crypto

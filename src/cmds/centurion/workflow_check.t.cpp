@@ -376,3 +376,19 @@ TEST_CASE("workflow check --configured reads the folders of config.toml under th
   CHECK(gone.code_ == 1);
   CHECK(gone.err_.contains("cannot be read"));
 }
+
+TEST_CASE("workflow check gives the command that converts an earlier manifest on a line that works as typed", "[tool_changes]") {
+  auto const at     = bench{};
+  auto const folder = at.root_ / "my flows";
+  bench::write(folder / "note/bundle.json",
+               R"({"schema_version":1,"name":"note","version":1,"entry":"main.lua","lua_version":"5.5",
+                   "engine_version":"lua-5.5-v7","input_contract":{"schema_version":1,"additional_properties":false,"required":{}},
+                   "authorized_principals":["local"]})");
+  bench::write(folder / "note/main.lua", "return 1");
+  auto const found   = at.cli({"workflow", "check", (folder / "note").string()});
+  auto const command = std::format("Convert it with: centurion workflow convert '{}'\n", (folder / "note").string());
+  INFO(found.out_);
+  CHECK(found.out_.contains(command));
+  CHECK_FALSE(found.out_.contains("\\n"));
+  CHECK_FALSE(found.out_.contains("manifest_form"));
+}

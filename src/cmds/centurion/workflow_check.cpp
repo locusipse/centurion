@@ -98,6 +98,14 @@ auto refusal(std::string_view tool, std::string why, std::string_view where) -> 
           .replaced_by_ = {}};
 }
 
+// A refusal as a person reads it: without the line that only holds the code of an earlier manifest.
+auto readable(std::string_view why) -> std::string {
+  auto const code = why.find("manifest_form\n");
+  return code == std::string_view::npos
+             ? std::string{why}
+             : std::format("{}{}", why.substr(0, code), why.substr(code + why.substr(code).find('\n') + 1));
+}
+
 // The same where nothing is known to have to change.
 auto untold(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
   auto out     = refusal(tool, std::move(why), where);
@@ -680,7 +688,7 @@ public:
       auto const failed  = finding.what_.starts_with(check_failed);
       auto const refused = finding.stops_ && !finding.what_.contains(not_installed) && _last != CENTURION_VERSION;
       out.asks_          = out.asks_ || failed || refused;
-      line(std::format("{}: {}", finding.tool_, finding.what_));
+      line(std::format("{}: {}", finding.tool_, readable(finding.what_)));
     }
     return out;
   }
@@ -831,7 +839,10 @@ void print_findings(std::ostream& text, std::span<changes::finding const> findin
     } else {
       text << std::format("  could use: {} ({})\n", display(finding.tool_), display(finding.where_));
     }
-    text << std::format("    {}\n", display(finding.what_));
+    // Each line of a refusal is a line here, so that a command it gives can be copied.
+    for (auto const each : std::views::split(readable(finding.what_), '\n')) {
+      text << std::format("    {}\n", display(std::string_view{each.begin(), each.end()}));
+    }
     if (finding.finding_ == "must_change" && !finding.replaced_by_.empty()) {
       text << std::format("    in its place: {}\n", display(listed(finding.replaced_by_)));
     }

@@ -1060,6 +1060,25 @@ auto anthropic_settings() -> capabilities::anthropic_turn::settings {
   return out;
 }
 
+// Which attempt of its step an activity of @p database is running, or none when that cannot be read.
+auto attempt_counter(std::filesystem::path const& database) -> std::function<std::optional<std::uint64_t>(std::string_view)> {
+  if (database == ":memory:") {
+    return {};
+  }
+  return [path = std::filesystem::absolute(database).lexically_normal()](
+             std::string_view activity_id) -> std::optional<std::uint64_t> {
+    auto opened = engine::store::database::open({.path_ = path, .create_ = false});
+    if (!opened) {
+      return std::nullopt;
+    }
+    auto const found = engine::store::activity_repository{*opened}.find(activity_id);
+    if (!found || !*found) {
+      return std::nullopt;
+    }
+    return (**found).attempt_count_;
+  };
+}
+
 } // namespace
 
 namespace {
@@ -1129,8 +1148,9 @@ auto compose_with(std::filesystem::path const& database, eval_runtime const* eva
     }
   }
   // `process.exec`, `clock` and `centurion.check@1`, added to what the options hold.
-  if (auto installed = process::install(*composed.extensions_, composed.options_,
-                                        {.worktree_for_root_run_ = host::worktree_resolver(agent), .pools_ = pools});
+  if (auto installed = process::install(
+          *composed.extensions_, composed.options_,
+          {.worktree_for_root_run_ = host::worktree_resolver(agent), .pools_ = pools, .attempt_of_ = attempt_counter(database)});
       !installed) {
     return std::unexpected(std::string{installed.error().message()});
   }

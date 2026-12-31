@@ -33,6 +33,10 @@ constexpr auto stream_schema =
     R"("properties":{"text":{"type":"string"},"truncated":{"type":"boolean"},"lossy":{"type":"boolean"},)"
     R"("bytes":{"type":"integer","minimum":0}}})";
 
+// The text is the version's identity, not what a call is checked against: `process.exec` reads the input, refuses a key it
+// does not know and takes more fields than these (`remove_new_files`, `output_bytes`, `output_keep`, `hold_folder`, the
+// first read by the activity itself). It stays as it is while old calls mean what they meant, since a step that waits is
+// claimed only by the same digest.
 auto input_schema() -> std::string {
   return R"({"type":"object","required":["argv"],"additionalProperties":false,"properties":{)"
          R"("argv":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string"}},)"

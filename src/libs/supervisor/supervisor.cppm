@@ -3,7 +3,8 @@
 ///
 /// The call blocks the thread that makes it, so a caller runs it on a thread of its own. It has no shell: the
 /// executable is an absolute path and `argv` is a vector. It has no environment but the one it is given, no
-/// descriptors but stdin, stdout and stderr, and no working directory but the one the caller opened.
+/// descriptors but stdin, stdout and stderr, and the working directory when the caller says to keep it, and no working
+/// directory but the one the caller opened.
 ///
 /// What it does not do is as much a part of the contract. It is not a sandbox: the command runs as the caller's user
 /// and may write anywhere that user can. A command that calls `setsid` itself, or double-forks into a group of its
@@ -63,6 +64,11 @@ export struct request {
   /// the last call (possibly none), scrubbed of `secrets_` and not yet encoded, in order; together the pieces are the raw
   /// form of `outcome::stdout_`. It must not throw. Empty, stdout is only collected.
   std::function<void(std::string_view)> on_stdout_{};
+  /// Keep the last `output_limit_` bytes of each stream instead of the first. Not with `on_stdout_`.
+  bool keep_end_{false};
+  /// The child keeps `cwd_` open through `execve`, and what it starts inherits it: a lock the caller holds on that
+  /// directory then lasts until the last of them ends or closes it.
+  bool keep_cwd_{false};
 };
 
 /// Whether the supervisor could confirm the child's group is gone.
@@ -89,10 +95,10 @@ export struct outcome {
 /// @return How it ended, or why it could not be run.
 ///
 /// The child gets a session and process group of its own, default signal dispositions, an empty signal mask and only
-/// stdin, stdout and stderr. When the leader exits while members of the group remain, the group is sent SIGTERM at
-/// once, then SIGKILL after `grace_` and every 50 ms for at most five seconds more, and the call reports
-/// `confirmation::unconfirmed` if any is left. Once the group is gone the pipes are read for at most 100 ms and closed,
-/// so a process that escaped the group cannot keep the call open. A reaped pid is never signalled.
+/// stdin, stdout and stderr, with `keep_cwd_` also the working directory. When the leader exits while members of the group
+/// remain, the group is sent SIGTERM at once, then SIGKILL after `grace_` and every 50 ms for at most five seconds more, and the
+/// call reports `confirmation::unconfirmed` if any is left. Once the group is gone the pipes are read for at most 100 ms and
+/// closed, so a process that escaped the group cannot keep the call open. A reaped pid is never signalled.
 export auto run(const request& call) -> std::expected<outcome, error>;
 
 } // namespace centurion::supervisor

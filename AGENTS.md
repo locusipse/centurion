@@ -85,6 +85,9 @@ Register every new README or spec in this table or from a linked document.
   `pool run` inside it does not wait for its own slot; and the label, secrets
   replaced, of a holder outside a run. It imports nothing but the standard
   library.
+- `src/libs/script_entry/`: `centurion.script_entry`, the form of a granted
+  script, `<label>:./<path>`, which the grant check and the list of approvals
+  read alike. It imports nothing but the standard library.
 - `src/libs/supervisor/`: `centurion.supervisor`, the library that runs one
   command in its own process group under a deadline, and its test
   fixture tool.

@@ -138,11 +138,14 @@ Input is a JSON object. Unknown keys are refused with `invalid_input`.
 
 | Field | Meaning |
 |---|---|
-| `argv` | Required. 1 to 256 strings, no NUL, 256 KiB in total. `argv[0]` is a granted absolute path or a bare name equal to the basename of exactly one granted program. `PATH` is never searched. |
+| `argv` | Required. 1 to 256 strings, no NUL, 256 KiB in total. `argv[0]` is a granted absolute path, a bare name equal to the basename of exactly one granted program, or the whole entry of a granted script (`<label>:./<path>`), which is looked up in `cwd`. `PATH` is never searched. |
 | `cwd` | Optional. A path relative to the grant's worktree, default `"."`. It must stay inside the worktree. With the root-run form of the grant (`"worktree": {"root_run": true, "repository": ...}`) the worktree is the one `centurion.agent@1` made for this run, so a check that runs before the run's first agent call fails with `worktree_missing`. |
 | `env` | Optional. `{NAME: value}` for names the grant's `env.allow` lists, 64 KiB in total. Never put a secret here: the engine records the input verbatim. Every command also gets `HOME`, the root run's own directory (empty at its first call, mode 0700, kept between the run's calls, never the operator's home), and `GIT_CONFIG_NOSYSTEM=1`; the grant names neither. |
 | `stdin` | Optional. UTF-8, at most 1 MiB. Absent, the program reads `/dev/null`. |
 | `deadline_ms` | Optional. At most the grant's `max_deadline_ms`, which is also the default. |
+| `output_bytes` | Optional. The most bytes kept of each stream, at most the grant's `max_output_bytes`, which is also the default. A larger number fails with `output_over_ceiling`. Keep it small in a workflow with many commands: what is kept is read again at every step. |
+| `output_keep` | Optional. `"start"`, the default, keeps the first bytes of each stream; `"end"` the last, where a test says what failed. Secrets are replaced before the cut. |
+| `hold_folder` | Optional boolean, default `false`. Set it on a command that writes in a copy a later step removes or reuses. It holds a lock on `cwd` while the command runs, and a second or later attempt of the step first waits for that folder, so it never starts beside a command that survived a crash (`folder_in_use` when its time ends). Give every command of a copy the same `cwd`, and a new step or run a copy under a new name. Not for a command that locks its own folder. A step called without options is run again after a crash. See [a folder a command works in](https://github.com/locusipse/centurion/blob/main/docs/guides/grants.md#a-folder-a-command-works-in). |
 | `name` | Optional. A string of at most 128 bytes, returned unchanged as `name`. Use it to label the check in results. |
 | `remove_new_files` | Optional boolean, default `false`. When `true`, the check lists the worktree's untracked paths that git does not ignore before and after the command, removes the ones that appeared, and names them, sorted, in `removed`. A tracked file the command changed, an ignored file and an untracked file that was already there are left alone. The grant must also hold `git`. A listing cut short raises `untracked_unreadable`, and a failed git call raises `git_failed`. Use it when a commit follows, so test caches and build outputs stay out of it. |
 
@@ -151,7 +154,7 @@ Output is a JSON object with `name` (the input's, or `null`), `passed`,
 `exit_status == 0 and not timed_out`. `exit_status` is an integer, or `null`
 when a signal ended the command, and `signal` is the number or `null`. Each
 stream is `{text, truncated, lossy, bytes}`: `text` is valid UTF-8 bounded by
-the grant's `max_output_bytes`, `lossy` says invalid bytes were replaced, and
+`output_bytes`, else the grant's `max_output_bytes`, `lossy` says invalid bytes were replaced, and
 `bytes` counts everything the command wrote. With `remove_new_files`, the
 output also has `removed`, the list of paths the check removed.
 

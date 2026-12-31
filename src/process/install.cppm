@@ -20,7 +20,8 @@ export inline constexpr std::string_view check_activity = "centurion.check@1";
 /// The Lua memory ceiling of one `centurion.check@1` attempt: 64 MiB.
 export inline constexpr std::size_t check_memory_bytes = std::size_t{64} * 1024U * 1024U;
 
-/// The digest of `centurion.check@1`'s input schema. A change to it is a new activity version.
+/// The digest of the text that stands for `centurion.check@1`'s input schema. A change to it is a new activity version: a
+/// field a call may leave out is added to the activity without changing the text.
 /// @return Lowercase hexadecimal SHA-256.
 export [[nodiscard]] auto check_input_schema_digest() -> std::string;
 
