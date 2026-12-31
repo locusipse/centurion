@@ -553,6 +553,27 @@ return workflow.complete(json.encode({ result = check("script", { argv = { input
   CHECK(bool_at(result, "/result/result/stdout/truncated"));
 }
 
+TEST_CASE("a held check holds its folder for the git calls around the command too", "[check][lock]") {
+  auto const space = bench{};
+  auto const seen  = space.root() / "seen";
+  auto const git   = space.root() / "bin/git";
+  write(git, std::format("#!/bin/sh\n{} --try-lock . >> {}\n", fixture, seen.string()));
+  fs::permissions(git, fs::perms::owner_all);
+  auto const bundle = space.root() / "held";
+  write(bundle / "main.lua", std::format(R"lua(
+local input = json.decode(workflow.input())
+return workflow.complete(workflow.activity("check", "centurion.check@1",
+  json.encode({{ argv = {{ input.fixture, "--exit", "0" }}, remove_new_files = true, hold_folder = true }})))
+)lua"));
+  write(bundle / "bundle.json", space.manifest("check-held", space.grant({std::string{fixture}, git.string()})));
+  REQUIRE(space.cli({"bundle", "install", bundle.string()}).code_ == 0);
+  auto const ran = space.cli({"--json", "run", "start", "check-held", "--input",
+                              std::format(R"({{"fixture":{}}})", quote(fixture)), "--wait", "--timeout", "30", "--local"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  CHECK(read(seen) == "lock=held\nlock=held\n");
+}
+
 TEST_CASE("a check before the first agent call has no worktree and fails without retrying", "[check][worktree]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = worktree_space{};

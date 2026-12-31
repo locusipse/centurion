@@ -825,8 +825,13 @@ TEST_CASE("a script of the folder is asked about by its entry, and listed with i
 
   auto const text = grants::question(flow(), asked(held), held, at.config());
   CHECK(text.contains("  to run the program     " + entry +
-                      "\n      (a script of the folder the command runs in, for "
-                      "PRJ-1/web; its content can change with each build)\n"));
+                      "\n      (a script: its path and the label PRJ-1/web are approved, not a file. It is looked up at each\n"
+                      "      call in the folder the command runs in, and its content can change with each run.)\n"));
+  CHECK(text.contains("Paths are checked when a run starts, a script's at each call."));
+  CHECK(text.contains("A script is fixed by its path and label, not by what it holds."));
+  CHECK_FALSE(text.contains("this fixes which program runs"));
+  CHECK_FALSE(text.contains("This fixes which program runs and where it starts."));
+  CHECK_FALSE(text.contains("each build"));
   auto const adds = grants::approvable(text, held, at.config(), flow());
   auto const why  = adds ? std::string{} : adds.error();
   INFO(why);

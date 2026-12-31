@@ -1089,6 +1089,15 @@ TEST_CASE("a script that leaves its folder, or is no program, is refused", "[pro
   refused(run(script_input(), limits), "program_not_granted");
 }
 
+TEST_CASE("a script that lies in a vendor agent's folder is refused whatever folder the command runs in",
+          "[process][exec][script]") {
+  auto const dir  = tree{};
+  auto const home = std::string{"node_modules/@anthropic-ai/claude-code"};
+  script(dir.worktree() / home / "cli.js", "echo vendor");
+  auto const limits = script_grant(dir.worktree(), "x:./cli.js");
+  refused(run(script_input("x:./cli.js", std::format(R"("cwd":{})", quote(home))), limits), "program_not_granted");
+}
+
 TEST_CASE("a script entry of another form is no grant", "[process][exec][script]") {
   auto const dir = tree{};
   for (auto const* entry : {":./a", "x:./", "x:./../a", "x:./a/../b", "x:./a/./b", "x:./a//b", "x:./a/", "a b:./c",
@@ -1162,46 +1171,148 @@ TEST_CASE("a secret at the cut of a kept end is never shown in part", "[process]
   }
 }
 
-TEST_CASE("a command and Centurion hold the folder while they work in it", "[process][exec][lock]") {
+namespace {
+
+/// The input member that asks for the folder to be held.
+constexpr auto held_folder = std::string_view{R"("hold_folder":true)"};
+
+/// A folder's lock taken by someone else, as a surviving command or a caller would hold it.
+class other_holder {
+  int _descriptor;
+
+public:
+  other_holder(fs::path const& folder, int how) : _descriptor(::open(folder.c_str(), O_RDONLY | O_CLOEXEC)) {
+    REQUIRE(_descriptor >= 0);
+    REQUIRE(::flock(_descriptor, how | LOCK_NB) == 0);
+  }
+  other_holder(other_holder const&)                    = delete;
+  auto operator=(other_holder const&) -> other_holder& = delete;
+  ~other_holder() {
+    release();
+  }
+  auto release() -> void {
+    if (_descriptor >= 0) {
+      ::close(std::exchange(_descriptor, -1));
+    }
+  }
+};
+
+/// A `process.exec` whose activities are all at attempt @p attempt.
+auto attempting(std::optional<std::uint64_t> attempt) -> std::shared_ptr<cap::capability> {
+  auto settings        = centurion::process::exec::options{};
+  settings.attempt_of_ = [attempt](std::string_view) { return attempt; };
+  return exec_in(shared_state(), std::move(settings));
+}
+
+auto elapsed_since(std::chrono::steady_clock::time_point then) -> std::chrono::milliseconds {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - then);
+}
+
+} // namespace
+
+TEST_CASE("a command and Centurion hold the folder when the call asks for it", "[process][exec][lock]") {
   auto const dir    = tree{};
   auto const limits = grant(dir.worktree());
 
-  auto const seen = run(input({"--try-lock", "."}), limits);
+  auto const seen = run(input({"--try-lock", "."}, held_folder), limits);
   REQUIRE(seen.has_value());
   CHECK(text(*seen, "stdout") == "lock=held\n");
   CHECK(folder_is_free(dir.worktree()));
 
   // Centurion holds it too: a command that closes its files does not give it up.
-  auto const closed = run(input({"--close-all", "--try-lock", "."}), limits);
+  auto const closed = run(input({"--close-all", "--try-lock", "."}, held_folder), limits);
   REQUIRE(closed.has_value());
   CHECK(text(*closed, "stdout") == "lock=held\n");
 
   // The folder the command runs in, not the one above it.
-  auto const below = run(input({"--try-lock", ".", "--try-lock", ".."}, R"("cwd":"sub")"), limits);
+  auto const below =
+      run(input({"--try-lock", ".", "--try-lock", ".."}, R"("cwd":"sub","hold_folder":true)"), limits);
   REQUIRE(below.has_value());
   CHECK(text(*below, "stdout") == "lock=held\nlock=free\n");
 
   // No file is made.
   CHECK(std::ranges::distance(fs::directory_iterator{dir.worktree()}) == 1);
+  refused(run(input({}, R"("hold_folder":"yes")"), limits), "invalid_input");
 }
 
-TEST_CASE("a second command in a folder runs beside the first, and none starts in a folder another has taken",
-          "[process][exec][lock]") {
+TEST_CASE("a call that does not ask holds nothing, as before", "[process][exec][lock]") {
   auto const dir    = tree{};
   auto const limits = grant(dir.worktree());
-  auto const held   = ::open(dir.worktree().c_str(), O_RDONLY | O_CLOEXEC);
-  REQUIRE(held >= 0);
-  REQUIRE(::flock(held, LOCK_SH | LOCK_NB) == 0);
-  CHECK(run(input({"--out", "beside"}), limits).has_value());
-  REQUIRE(::flock(held, LOCK_EX | LOCK_NB) == 0);
-  refused(run(input({"--out", "no"}), limits), "folder_in_use");
-  ::close(held);
-  CHECK(run(input({"--out", "again"}), limits).has_value());
+  for (auto const* extra : {"", R"("hold_folder":false)"}) {
+    auto const seen = run(input({"--try-lock", "."}, extra), limits);
+    REQUIRE(seen.has_value());
+    CHECK(text(*seen, "stdout") == "lock=free\n");
+  }
+  auto const other = other_holder{dir.worktree(), LOCK_EX};
+  CHECK(run(input({"--out", "runs"}), limits, attempting(2)).has_value());
+}
+
+TEST_CASE("a first attempt runs beside a command and waits a moment for one who only asks", "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+  {
+    auto const beside = other_holder{dir.worktree(), LOCK_SH};
+    CHECK(run(input({"--out", "beside"}, held_folder), limits, attempting(1)).has_value());
+  }
+  {
+    auto       asker = other_holder{dir.worktree(), LOCK_EX};
+    auto const lets  = std::jthread{[&] {
+      std::this_thread::sleep_for(300ms);
+      asker.release();
+    }};
+    CHECK(run(input({"--out", "after"}, held_folder), limits, attempting(1)).has_value());
+  }
+  auto const taken = other_holder{dir.worktree(), LOCK_EX};
+  auto const began = std::chrono::steady_clock::now();
+  refused(run(input({"--out", "no"}, held_folder), limits, attempting(1)), "folder_in_use");
+  CHECK(elapsed_since(began) >= 1500ms);
+  CHECK(elapsed_since(began) < 30s);
+}
+
+TEST_CASE("a later attempt never starts beside another: it waits for the folder within its time", "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+  {
+    auto const survivor = other_holder{dir.worktree(), LOCK_SH};
+    auto const began    = std::chrono::steady_clock::now();
+    auto const outcome =
+        run(input({"--out", "no"}, R"("hold_folder":true,"deadline_ms":500)"), limits, attempting(2));
+    refused(outcome, "folder_in_use");
+    CHECK(outcome.error().message_.contains("earlier attempt"));
+    CHECK(elapsed_since(began) >= 500ms);
+  }
+  auto       survivor = other_holder{dir.worktree(), LOCK_SH};
+  auto const began    = std::chrono::steady_clock::now();
+  auto const ends     = std::jthread{[&] {
+    std::this_thread::sleep_for(400ms);
+    survivor.release();
+  }};
+  auto const result = run(input({"--try-lock", "."}, held_folder), limits, attempting(2));
+  REQUIRE(result.has_value());
+  CHECK(text(*result, "stdout") == "lock=held\n");
+  CHECK(elapsed_since(began) >= 400ms);
+}
+
+TEST_CASE("a held call that cannot take the lock, or cannot tell its attempt, does not run", "[process][exec][lock]") {
+  auto const dir    = tree{};
+  auto const limits = grant(dir.worktree());
+  for (auto const error : {ENOTSUP, EISDIR, ENOLCK}) {
+    INFO(error);
+    auto settings   = centurion::process::exec::options{};
+    settings.lock_  = [error](int, int) {
+      errno = error;
+      return -1;
+    };
+    auto const capability = exec_in(shared_state(), std::move(settings));
+    refused(run(input({"--out", "no"}, held_folder), limits, capability), "folder_lock_failed");
+    CHECK(run(input({"--out", "unheld"}), limits, capability).has_value());
+  }
+  refused(run(input({"--out", "no"}, held_folder), limits, attempting(std::nullopt)), "folder_lock_failed");
 }
 
 TEST_CASE("a process left behind holds the folder until it ends", "[process][exec][lock]") {
   auto const dir    = tree{};
-  auto const result = run(input({"--setsid-child-holding-stdout"}), grant(dir.worktree()));
+  auto const result = run(input({"--setsid-child-holding-stdout"}, held_folder), grant(dir.worktree()));
   REQUIRE(result.has_value());
   CHECK_FALSE(folder_is_free(dir.worktree()));
   auto const said = text(*result, "stdout");
@@ -1221,7 +1332,7 @@ TEST_CASE("a command that outlives a killed Centurion still holds its folder", "
   auto const host = ::fork();
   REQUIRE(host >= 0);
   if (host == 0) {
-    static_cast<void>(run(std::format(R"({{"argv":["wait"]}})"), limits));
+    static_cast<void>(run(std::format(R"({{"argv":["wait"],"hold_folder":true}})"), limits));
     ::_exit(0);
   }
   auto const command = awaited_pid(dir.worktree() / "pid");

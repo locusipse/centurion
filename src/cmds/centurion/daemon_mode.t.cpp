@@ -568,3 +568,123 @@ TEST_CASE("an on-demand centuriond is started with [daemon] idle_exit from confi
   }
   CHECK(retired);
 }
+
+TEST_CASE("after centuriond is killed, the step tried again waits for the command that survived it",
+          "[centurion][daemon-mode][lock]") {
+  auto const here    = space{};
+  auto const root    = here.database().parent_path();
+  auto const work    = root / "wt";
+  auto const folder  = root / "held";
+  auto const written = [](fs::path const& file, std::string const& text) {
+    fs::create_directories(file.parent_path());
+    std::ofstream{file, std::ios::binary | std::ios::trunc} << text;
+  };
+  auto const pids = [&] {
+    auto in    = std::ifstream{work / "pids"};
+    auto found = std::vector<::pid_t>{};
+    for (auto pid = ::pid_t{}; in >> pid;) {
+      found.push_back(pid);
+    }
+    return found;
+  };
+  // A home of its own, for the grant list: never the person's.
+  auto const at_home = environment{"CENTURION_HOME", (root / "home").string()};
+  fs::create_directories(work);
+  // The first command outlives its daemon; the second ends at once.
+  written(folder / "main.lua", R"lua(
+return workflow.complete(workflow.activity("c", "centurion.check@1", json.encode({ hold_folder = true,
+  argv = { "/bin/sh", "-c", "echo $$ >> pids; if [ -e first ]; then exit 0; fi; touch first; exec /bin/sleep 180" } })))
+)lua");
+  written(folder / "bundle.json",
+          std::format(R"({{"schema_version":2,"name":"held","version":1,"purpose":"p","requires":[],"entry":"main.lua",)"
+                      R"("lua_version":"5.5","engine_version":"lua-5.5-v7","effects":{{"writes":[],"never":[]}},)"
+                      R"("input_contract":{{"schema_version":1,"additional_properties":false,"required":{{}}}},)"
+                      R"("output_contract":{{"required":{{}}}},"authorized_principals":["local"],"pools":{{}},"options":{{}},)"
+                      R"("steps":[],"gates":[],"children":[],"slots":[],"needs":[{{"capability":"process.exec","limits":)"
+                      R"({{"worktree":"{}","programs":["/bin/sh"],"max_deadline_ms":170000,"max_output_bytes":1024}}}}]}})",
+                      work.string()));
+  auto const installed = here.cli({"bundle", "install", folder.string()});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+  auto const digests = here.cli({"--json", "workflow", "digest", folder.string()});
+  auto const at      = digests.out_.find(R"("content_sha256":")");
+  INFO(digests.out_ << digests.err_);
+  REQUIRE(at != std::string::npos);
+  auto const digest = digests.out_.substr(at + 18, 64);
+  written(root / "home/config.toml",
+          std::format("[grant_folder.\"held\"]\npath = \"{}\"\nworkflow = \"held@1\"\ndigest = \"{}\"\n"
+                      "[grant_program.\"held\"]\npath = \"{}\"\nworkflow = \"held@1\"\ndigest = \"{}\"\n",
+                      work.string(), digest, fs::canonical("/bin/sh").string(), digest));
+
+  auto const started = here.cli({"--json", "run", "start", "held", "--input", "{}"});
+  INFO(started.out_ << started.err_);
+  REQUIRE(started.code_ == 0);
+  auto const id_at = started.out_.find(R"("id":")");
+  REQUIRE(id_at != std::string::npos);
+  auto const run = started.out_.substr(id_at + 6, 36);
+
+  auto const wait_for = [](auto const& done, std::chrono::seconds limit) {
+    auto const until = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < until) {
+      if (done()) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    }
+    return false;
+  };
+  // Ends the sleeping command, which this case started, whatever happens below.
+  struct survivor {
+    ::pid_t pid_{};
+    survivor() = default;
+    survivor(survivor const&)                    = delete;
+    auto operator=(survivor const&) -> survivor& = delete;
+    ~survivor() {
+      if (pid_ > 1) {
+        ::kill(pid_, SIGKILL);
+      }
+    }
+  } sleeping;
+  REQUIRE(wait_for([&] { return pids().size() == 1; }, std::chrono::seconds{30}));
+  sleeping.pid_ = pids().front();
+
+  auto const serving = engine::transport::served_by(here.database());
+  REQUIRE(serving.has_value());
+  REQUIRE(*serving > 1);
+  ::kill(*serving, SIGKILL);
+  REQUIRE(here.wait_retired());
+  REQUIRE(here.cli({"actor", "list"}).code_ == 0);
+
+  // The lost attempt's lease ends and the step is tried again; give it time to start beside the survivor if it would.
+  auto history = std::string{};
+  auto const again = wait_for(
+      [&] {
+        history = here.cli({"run", "history", run}).out_;
+        auto count = std::size_t{0};
+        for (auto found = history.find("activity_started"); found != std::string::npos;
+             found      = history.find("activity_started", found + 1)) {
+          ++count;
+        }
+        return count >= 2 || pids().size() > 1;
+      },
+      std::chrono::seconds{90});
+  INFO(history);
+  REQUIRE(again);
+  std::this_thread::sleep_for(std::chrono::seconds{3});
+  CHECK(pids().size() == 1);
+  CHECK(::kill(sleeping.pid_, 0) == 0);
+
+  ::kill(sleeping.pid_, SIGKILL);
+  sleeping.pid_ = 0;
+  auto shown    = std::string{};
+  auto const done = wait_for(
+      [&] {
+        shown = here.cli({"--json", "run", "show", run}).out_;
+        return shown.contains(R"("status":"completed")") || shown.contains(R"("status":"failed")");
+      },
+      std::chrono::seconds{60});
+  INFO(shown);
+  REQUIRE(done);
+  CHECK(shown.contains(R"("status":"completed")"));
+  CHECK(pids().size() == 2);
+}
