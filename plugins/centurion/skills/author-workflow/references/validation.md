@@ -464,7 +464,8 @@ several entries is refused too, and a script is named by its whole entry),
 `script_missing`, `script_outside_folder` or `script_not_executable` for a
 script entry, `output_over_ceiling` when `output_bytes` exceeds
 `max_output_bytes`, `folder_in_use` or `folder_lock_failed` when a call with
-`hold_folder` cannot hold its working directory, `cwd_outside_worktree` when `cwd` is absolute or
+`hold_folder` cannot hold its working directory, `folder_replaced` when that
+directory was removed or replaced while it waited, `cwd_outside_worktree` when `cwd` is absolute or
 leaves the worktree by `..` or a symlink, `env_not_granted` for an input
 variable outside `allow`, `deadline_over_ceiling` when `deadline_ms`
 exceeds `max_deadline_ms`, and `worktree_missing` or `worktree_mismatch` with

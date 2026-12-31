@@ -131,6 +131,12 @@ link leads out of that directory (`script_outside_folder`), and when it is not
 an executable file (`script_not_executable`). A script that is text needs a
 `#!` line; it gets its full path as `$0`.
 
+A script is also refused (`program_not_granted`) when its full path looks like a
+vendor agent's: a folder or file named `claude`, `codex`, `claude-code`,
+`@anthropic-ai` or `@openai`, or a file whose name starts with `claude-` or
+`codex-`. The name alone decides, so a project's copy below a folder named
+`claude` or `codex` cannot run its own scripts. Give such a copy another name.
+
 The question names the entry and says that its path and label are approved, not
 a file: it is looked up at each call, and **its content can change with each
 run**. Approving it approves whatever that file holds when it runs, as approving
@@ -200,14 +206,35 @@ A call of a first attempt runs beside other held commands. It waits up to two
 seconds for one who holds the directory exclusively, as one who only asks does
 for a moment, and then fails with `folder_in_use`.
 
+With `remove_new_files`, each of the check's git calls may wait too, at most the
+call's `deadline_ms`, which then also limits the git call itself. A call whose
+directory was removed or replaced while it waited fails with `folder_replaced`.
+
 A call that asks and cannot have it does not run: `folder_lock_failed` says why,
 also on a file system without locks.
 
 **A held command must not lock its own directory.** An exclusive `flock` on it,
-as `flock . make` takes, or `centurion grant add` where the directory holds
+as `flock . make` takes, or `centurion grant remove` where the directory holds
 `config.toml`, waits for the lock the command itself holds, until the call's
 deadline; the result then says only `timed_out`. Leave `hold_folder` out for
 such a command, or have it lock a file.
+
+### What a caller has to keep
+
+A command of a later attempt never shares a copy with one that still runs only
+when the workflow and whoever removes its copies keep all of this:
+
+1. Every command that works in a copy sets `hold_folder`. A repeated step
+   without it runs beside the first.
+2. Every command of a copy has the same `cwd`, best the copy's top folder, and
+   the removal locks that folder. The lock is on `cwd` only: a repeated command
+   in `copy/a` does not wait for a survivor in `copy/b`, and a lock on `copy`
+   says nothing about either.
+3. A new step, a new run, a resumed run and a run after `db restore` get a copy
+   under a new name, never one used before. Their calls are first attempts.
+4. The step that makes a copy is a command too. Cut off and repeated, it runs in
+   a folder above the copy, which the lock on the copy does not cover: let it use
+   a new name at each try, or write under a name of its own and rename.
 
 ### What the lock does not tell
 

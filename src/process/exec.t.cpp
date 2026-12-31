@@ -1295,8 +1295,8 @@ TEST_CASE("a later attempt never starts beside another: it waits for the folder 
 TEST_CASE("a waiting attempt does not start when its folder was replaced or removed meanwhile", "[process][exec][lock]") {
   for (auto const replaced : {true, false}) {
     INFO(replaced);
-    auto const dir    = tree{};
-    auto const folder = dir.worktree() / "sub";
+    auto const dir      = tree{};
+    auto const folder   = dir.worktree() / "sub";
     auto       survivor = other_holder{folder, LOCK_SH};
     auto const moves    = std::jthread{[&] {
       std::this_thread::sleep_for(400ms);

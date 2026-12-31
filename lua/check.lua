@@ -65,7 +65,13 @@ local function git(args)
   for _, word in ipairs(args) do
     argv[#argv + 1] = word
   end
-  local result = exec({ argv = argv, cwd = request.cwd, hold_folder = request.hold_folder })
+  -- A held git call may wait for the folder, at most as long as the call itself may take.
+  local result = exec({
+    argv = argv,
+    cwd = request.cwd,
+    hold_folder = request.hold_folder,
+    deadline_ms = request.hold_folder and request.deadline_ms or nil,
+  })
   if result.exit_status ~= 0 or result.timed_out then
     local text = result.stderr.text
     if #text > 400 then

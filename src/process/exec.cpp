@@ -302,6 +302,19 @@ auto hold_folder(hold const& asked) -> std::expected<void, cap::capability_failu
   }
 }
 
+/// Whether the folder held by @p descriptor is still the one at @p path: it may have been removed or replaced while the
+/// call waited for it.
+auto same_folder(int descriptor, fs::path const& path) -> std::expected<void, cap::capability_failure> {
+  struct stat held{};
+  struct stat there{};
+  if (::fstat(descriptor, &held) != 0 || ::stat(path.c_str(), &there) != 0 || held.st_dev != there.st_dev ||
+      held.st_ino != there.st_ino) {
+    return std::unexpected(centurion::capability::failure(
+        "folder_replaced", "the folder was removed or replaced while the call waited for it, so the command does not run"));
+  }
+  return {};
+}
+
 /// The file a script's entry names in the folder a command runs in, as the folder is at this call.
 auto find_script(fs::path const& folder, fs::path const& script) -> std::expected<fs::path, cap::capability_failure> {
   auto const refused = [&](std::string_view code, std::string_view why) {
@@ -600,6 +613,9 @@ public:
                                    .stop_       = request.stop_});
           !held) {
         return held;
+      }
+      if (auto same = same_folder(ready.cwd_.get(), ready.folder_); !same) {
+        return same;
       }
       auto const waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
       request.deadline_ = std::max(request.deadline_ - waited, std::chrono::milliseconds{1});
