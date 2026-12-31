@@ -4543,3 +4543,18 @@ TEST_CASE("a store is given one random mark, which a later open keeps", "[store]
   CHECK(mark(first) == one);
   CHECK(mark(second) != one);
 }
+
+TEST_CASE("the version recorded as last using a database is the newest one", "[store][migrate]") {
+  directory const dir;
+  for (auto const* version : {"1.9.0", "1.10.0", "1.2.0"}) {
+    REQUIRE(store::record_use(dir.path(), identity, version).has_value());
+    REQUIRE(store::record_use(dir.path(), identity, version).has_value());
+  }
+  auto db = store::open_writer(dir.path(), identity);
+  REQUIRE(db.has_value());
+  CHECK(scalar(*db, "select count(*) from version_uses") == 3);
+  sqlite::statement statement;
+  REQUIRE(statement.prepare(db->native_handle(), store::newest_version_query).has_value());
+  REQUIRE(sqlite3_step(statement.get()) == SQLITE_ROW);
+  CHECK(std::string{reinterpret_cast<char const*>(sqlite3_column_text(statement.get(), 0))} == "1.10.0");
+}

@@ -510,18 +510,19 @@ TEST_CASE("a restore that is killed at any step can be finished, or undone", "[d
       auto const owed = copies::unfinished(at.database_);
       REQUIRE(owed.has_value());
       if (!owed->has_value()) {
-        CHECK(at.state() == "old;new;|old;new;");
+        // Before the first change, or after both files were replaced.
+        auto const state = at.state();
+        CHECK((state == "old;new;|old;new;" || state == "old;|old;"));
         CHECK(at.back("one").has_value());
         continue;
       }
       auto const ended = undo ? at.back(at.slot(1)) : at.back("one");
       REQUIRE(ended.has_value());
       CHECK(at.state() == (undo ? "old;new;|old;new;" : "old;|old;"));
-      // What stood half way is kept, and is never put back by itself.
-      auto const half = copies::check(at.files(), at.slot(2));
-      REQUIRE_FALSE(half.has_value());
-      CHECK(half.error().code_ == copies::code::not_a_copy);
-      CHECK_FALSE(at.back(at.slot(2)).has_value());
+      // What stood half way is kept: never taken by itself, but put back when named.
+      CHECK(std::ranges::none_of(copies::candidates(at.files()), [&](auto const& each) { return each.folder_ == at.slot(2); }));
+      CHECK(copies::check(at.files(), at.slot(2)).has_value());
+      CHECK(at.back(at.slot(2)).has_value());
     }
     if (done) {
       break;
@@ -719,7 +720,7 @@ struct working {
     });
     REQUIRE(defined.has_value());
   }
-  auto add_run(int number) const -> void {
+  auto add_run(int number, int first_event = 0) const -> void {
     auto opened = estore::database::open({.path_ = at_.database_, .create_ = false});
     REQUIRE(opened.has_value());
     auto const id      = [](int kind, int of) { return std::format("01980000-0000-7000-800{}-{:012}", kind, of); };
@@ -735,7 +736,7 @@ struct working {
         .policy_snapshot_json_  = "{}",
         .budget_snapshot_json_  = "{}",
         .auto_resume_           = true,
-        .event_id_              = id(2, number),
+        .event_id_              = id(2, first_event == 0 ? number : first_event),
         .correlation_id_        = id(3, number),
         .started_payload_json_  = R"({"schema_version":1})",
         .created_at_            = moment(),
@@ -755,7 +756,7 @@ struct working {
     auto out = std::vector<bool>{};
     for (auto const& each : *older) {
       CHECK(each.removed_ == !fs::exists(each.backup_.folder_));
-      CHECK(each.removed_ == each.why_.empty());
+      CHECK((each.removed_ || !each.why_.empty()));
       out.push_back(each.removed_);
     }
     return out;
@@ -838,4 +839,127 @@ TEST_CASE("two stores begun in the same second are told apart by their random ma
   CHECK(at.pruned(at.backup()) == std::vector{true});
   live{at.at_.store_}.run("UPDATE store_marks SET value = 'another'");
   CHECK(at.pruned(at.backup()) == std::vector{false});
+}
+
+TEST_CASE("a damaged backup is not one of two newer versions, and every kept one is named", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  at.at_.used_by("1.0");
+  static_cast<void>(at.backup());
+  at.at_.used_by("1.1");
+  auto const damaged = at.backup();
+  std::ofstream{damaged.folder_ / "engine.db", std::ios::app} << "x";
+  at.at_.used_by("1.2");
+  CHECK(at.pruned(at.backup()) == std::vector{false, false});
+  // One of an unknown version is named too.
+  auto text = std::string{};
+  {
+    auto file = std::ifstream{damaged.folder_ / "copy.json"};
+    text.assign(std::istreambuf_iterator<char>{file}, {});
+  }
+  auto const version = text.find(R"("version":"1.1")");
+  REQUIRE(version != std::string::npos);
+  text.replace(version, 15, R"("version":"unknown")");
+  std::ofstream{damaged.folder_ / "copy.json"} << text;
+  auto const older = copies::prune(at.at_.files(), at.backup());
+  REQUIRE(older.has_value());
+  CHECK(std::ranges::any_of(*older, [&](auto const& each) { return each.backup_.folder_ == damaged.folder_ && !each.removed_; }));
+}
+
+TEST_CASE("a backup that holds rows of the store which the newer does not is kept", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  live{at.at_.store_}.run("CREATE TABLE people(id TEXT PRIMARY KEY, name TEXT); INSERT INTO people VALUES('a', 'anna')");
+  static_cast<void>(at.backup());
+  live{at.at_.store_}.run("DELETE FROM people");
+  CHECK(at.pruned(at.backup()) == std::vector{false});
+  // The same key with other words is not the same row.
+  live{at.at_.store_}.run("INSERT INTO people VALUES('a', 'ann')");
+  auto const older = at.pruned(at.backup());
+  REQUIRE(older.size() == 2);
+  CHECK_FALSE(older.back());
+}
+
+TEST_CASE("a backup of a history the newer did not take is kept, whatever the counts say", "[database_copy]") {
+  auto const at    = working{};
+  auto const empty = at.backup();
+  at.add_run(1);
+  auto const taken = at.backup();
+  REQUIRE(copies::restore(at.at_.files(), empty.folder_, "9.0").has_value());
+  // The same run with as many events, one of them another.
+  at.add_run(1, 7);
+  static_cast<void>(at.pruned(at.backup()));
+  CHECK(fs::exists(taken.folder_));
+}
+
+TEST_CASE("a restore cut off after both files were replaced leaves only its note", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  auto const first = at.backup();
+  at.add_run(2);
+  auto replaced  = 0;
+  auto probe     = copies::probes{};
+  probe.reached_ = [&](std::string_view step) { return step != "replaced" || ++replaced < 2; };
+  REQUIRE_FALSE(copies::restore(at.at_.files(), first.folder_, "9.0", {}, probe).has_value());
+  auto const owed = copies::unfinished(at.at_.database_);
+  REQUIRE(owed.has_value());
+  CHECK_FALSE(owed->has_value());
+  CHECK(copies::restore(at.at_.files(), first.folder_, "9.0").has_value());
+  CHECK_FALSE(fs::exists(copies::journal_file(at.at_.database_)));
+}
+
+TEST_CASE("a copy set aside from an unfinished restore can be put back when named", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  auto const first = at.backup();
+  at.add_run(2);
+  auto probe     = copies::probes{};
+  probe.reached_ = [](std::string_view step) { return step != "replaced"; };
+  REQUIRE_FALSE(copies::restore(at.at_.files(), first.folder_, "9.0", {}, probe).has_value());
+  auto const half = copies::restore(at.at_.files(), first.folder_, "9.0");
+  REQUIRE(half.has_value());
+  auto const kept = copies::kept(at.at_.files());
+  REQUIRE(kept.front().half_);
+  CHECK(copies::restore(at.at_.files(), *half, "9.0").has_value());
+}
+
+TEST_CASE("a store that names another database gives no version", "[database_copy]") {
+  auto const at = working{};
+  live{at.at_.store_}.run("CREATE TABLE store_identity(id INTEGER, identity TEXT);"
+                          "INSERT INTO store_identity VALUES(1, '/elsewhere/centurion.db')");
+  CHECK(at.backup().version_ == "unknown");
+}
+
+TEST_CASE("what a cut-off backup or a failed restore leaves is removed", "[database_copy]") {
+  auto const at = working{};
+  at.add_run(1);
+  auto const first = at.backup();
+  auto       probe = copies::probes{};
+  auto       cut   = fs::path{};
+  probe.reached_   = [&](std::string_view step) {
+    if (step != "copied") {
+      return true;
+    }
+    cut = copies::backups_folder(at.at_.files()) / "000002";
+    if (!fs::exists(cut.parent_path() / "000007")) {
+      fs::copy(cut, cut.parent_path() / "000007", fs::copy_options::recursive);
+    }
+    return true;
+  };
+  static_cast<void>(copies::backup(at.at_.files(), "9.0", {}, probe));
+  // Left as a killed backup leaves it, beside a folder that this command did not make.
+  auto const left    = copies::backups_folder(at.at_.files()) / "000007";
+  auto const foreign = copies::backups_folder(at.at_.files()) / "000008";
+  fs::create_directories(foreign);
+  auto const older = copies::prune(at.at_.files(), at.backup());
+  REQUIRE(older.has_value());
+  CHECK_FALSE(fs::exists(left));
+  CHECK(fs::exists(foreign));
+  // A restore that fails with nothing changed leaves no copy of its own behind.
+  auto const newest = at.backup();
+  auto const count  = copies::kept(at.at_.files()).size();
+  fs::create_directory(at.at_.database_.string() + ".restore-new");
+  std::ofstream{at.at_.database_.string() + ".restore-new/x"} << "x";
+  CHECK_FALSE(copies::restore(at.at_.files(), newest.folder_, "9.0").has_value());
+  CHECK(copies::kept(at.at_.files()).size() == count);
 }

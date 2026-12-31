@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 import centurion.cmd.centurion.application;
+import centurion.daemon;
 import centurion.engine.async;
 import centurion.engine.commands;
 import centurion.engine.json;
@@ -121,30 +122,28 @@ TEST_CASE("a command writes its version into the store before it opens the datab
   auto const other = [&] {
     auto* open = static_cast<sqlite3*>(nullptr);
     REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
-    REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(open, "DELETE FROM version_uses; INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr,
+                         nullptr) == SQLITE_OK);
     sqlite3_close(open);
   };
-  // Every command that may open the database; each fails or not, but writes first.
-  for (auto const& words : std::vector<std::vector<std::string>>{{"run", "list"},
-                                                                 {"run", "show", "none"},
-                                                                 {"bundle", "list"},
-                                                                 {"definition", "list"},
-                                                                 {"gate", "list"},
-                                                                 {"actor", "list"},
-                                                                 {"grant", "list"},
-                                                                 {"pool", "list"},
-                                                                 {"plan", "show", "none"},
-                                                                 {"workspace", "history", "none"},
-                                                                 {"db", "migrate"},
-                                                                 {"serve", "--idle-exit", "0"}}) {
+  // Commands that write the engine database; each fails or not, but records first.
+  for (auto const& words : std::vector<std::vector<std::string>>{{"db", "migrate"},
+                                                                 {"run", "cancel", "none"},
+                                                                 {"run", "prune-effects", "none"},
+                                                                 {"bundle", "retire", "none"},
+                                                                 {"grant", "remove", "none"}}) {
     INFO(words.front() << " " << words.at(1));
     other();
     CHECK(last() == "0.1.0");
     static_cast<void>(at.cli(words));
     CHECK(last() == mine);
   }
-  // What only looks after the daemon or the backups writes nothing.
-  for (auto const& words : std::vector<std::vector<std::string>>{{"version"},
+  // What only reads, or looks after the daemon or the backups, writes nothing.
+  for (auto const& words : std::vector<std::vector<std::string>>{{"run", "list"},
+                                                                 {"bundle", "list"},
+                                                                 {"actor", "list"},
+                                                                 {"version"},
+                                                                 {"workflow", "changes"},
                                                                  {"serve", "status"},
                                                                  {"serve", "stop"},
                                                                  {"db", "status"},
@@ -162,7 +161,8 @@ TEST_CASE("a backup of another version is put back only after a yes", "[centurio
   auto*      open = static_cast<sqlite3*>(nullptr);
   REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
   static_cast<void>(at.cli({"run", "list"}));
-  REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(open, "DELETE FROM version_uses; INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr,
+                       nullptr) == SQLITE_OK);
   sqlite3_close(open);
   REQUIRE(at.cli({"db", "backup"}).code_ == 0);
   auto const aside = at.root_ / "backups" / "centurion.db" / "000002";
@@ -198,10 +198,11 @@ TEST_CASE("when several backups are kept, none is taken without being named", "[
   auto* open = static_cast<sqlite3*>(nullptr);
   REQUIRE(sqlite3_open((at.root_ / "centurion-store.db").c_str(), &open) == SQLITE_OK);
   static_cast<void>(at.cli({"run", "list"}));
-  REQUIRE(sqlite3_exec(open, "INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(open, "DELETE FROM version_uses; INSERT INTO version_uses (version) VALUES ('0.1.0')", nullptr, nullptr,
+                       nullptr) == SQLITE_OK);
   sqlite3_close(open);
   REQUIRE(at.cli({"db", "backup"}).code_ == 0);
-  static_cast<void>(at.cli({"run", "list"}));
+  static_cast<void>(at.cli({"db", "migrate"}));
   auto const second = at.cli({"db", "backup"});
   CHECK(second.out_.contains("kept " + (at.root_ / "backups" / "centurion.db" / "000001").string() + ": "));
   auto const folder  = at.root_ / "backups" / "centurion.db";
@@ -351,4 +352,182 @@ TEST_CASE("a daemon serving the database refuses a restore by any of its names",
     CHECK(at.cli({"--database", served.string(), "bundle", "list"}).code_ == 0);
   }
   ::unsetenv("CENTURION_STORE");
+}
+
+namespace {
+
+auto slurp(fs::path const& path) -> std::string {
+  auto file = std::ifstream{path, std::ios::binary};
+  return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+}
+
+// Every file of a home but the locks, with its bytes.
+auto bytes_in(fs::path const& root) -> std::map<std::string, std::string> {
+  auto out = std::map<std::string, std::string>{};
+  for (auto const& each : fs::recursive_directory_iterator{root}) {
+    if (each.is_regular_file() && each.path().extension() != ".lock") {
+      out.emplace(fs::relative(each.path(), root).string(), slurp(each.path()));
+    }
+  }
+  return out;
+}
+
+// Puts a home as the released 0.4.0 left it, with two finished runs, in place of @p at's. Gives one run's id.
+auto put_0_4_0(installed const& at) -> std::string {
+  auto const database = at.root_ / "centurion.db";
+  auto const load     = [&](fs::path const& to, std::string_view script) {
+    for (auto const* suffix : {"", "-wal", "-shm"}) {
+      fs::remove(to.string() + suffix);
+    }
+    auto text = slurp(fs::path{CENTURION_HOME_040} / script);
+    if (auto const at_path = text.find("@DATABASE@"); at_path != std::string::npos) {
+      text.replace(at_path, std::string_view{"@DATABASE@"}.size(), database.string());
+    }
+    auto* open = static_cast<sqlite3*>(nullptr);
+    REQUIRE(sqlite3_open(to.c_str(), &open) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(open, text.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(open, "PRAGMA journal_mode = wal", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(open);
+  };
+  load(database, "engine.sql");
+  load(at.root_ / "centurion-store.db", "store.sql");
+  auto* open = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open_v2(("file:" + database.string() + "?immutable=1").c_str(), &open, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
+                          nullptr) == SQLITE_OK);
+  auto run = std::string{};
+  REQUIRE(sqlite3_exec(
+              open, "SELECT id FROM workflow_runs LIMIT 1",
+              [](void* into, int, char** values, char**) {
+                *static_cast<std::string*>(into) = values[0];
+                return 0;
+              },
+              &run, nullptr) == SQLITE_OK);
+  sqlite3_close(open);
+  return run;
+}
+
+// The command paths of the surface file that have no command below them.
+auto leaves() -> std::vector<std::string> {
+  auto all  = std::vector<std::string>{};
+  auto text = std::istringstream{slurp(CENTURION_SURFACE)};
+  for (auto line = std::string{}; std::getline(text, line);) {
+    if (line.starts_with("command ") && !line.contains('[')) {
+      all.push_back(line.substr(8));
+    }
+  }
+  auto out = all;
+  std::erase_if(out, [&](std::string const& path) {
+    return std::ranges::any_of(all, [&](std::string const& other) { return other.starts_with(path + " "); });
+  });
+  return out;
+}
+
+// The commands that write the engine database. Any other leaves an older home as it is, byte for byte.
+auto const writing = std::set<std::string>{
+    "actor add",     "actor grant", "actor revoke",      "annotate send", "bundle install",     "bundle publish",
+    "bundle retire", "db backup",   "db migrate",        "db restore",    "delivery start",     "gate answer",
+    "gate approve",  "gate reject", "grant carry",       "grant remove",  "interaction answer", "pool run",
+    "run cancel",    "run pause",   "run prune-effects", "run resume",    "run signal",         "run start",
+    "script run",    "serve",       "spec ready",        "steer",         "workflow install"};
+
+} // namespace
+
+TEST_CASE("a command that does not write leaves a 0.4.0 home byte for byte", "[centurion][database_copy]") {
+  auto const at     = installed{};
+  auto const run    = put_0_4_0(at);
+  auto const script = at.root_ / "done.lua";
+  std::ofstream{script} << "workflow.complete('{}')\n";
+  auto const before = bytes_in(at.root_);
+  auto const args   = std::map<std::string, std::vector<std::string>>{{"annotate history", {run}},
+                                                                      {"annotate list", {run}},
+                                                                      {"annotate show", {run}},
+                                                                      {"definition modules", {run}},
+                                                                      {"plan show", {run}},
+                                                                      {"pr show", {run}},
+                                                                      {"recording export", {run}},
+                                                                      {"request show", {run}},
+                                                                      {"review show", {run}},
+                                                                      {"run effects", {run}},
+                                                                      {"run export", {run}},
+                                                                      {"run history", {run}},
+                                                                      {"run metrics", {run}},
+                                                                      {"run replay", {run}},
+                                                                      {"run show", {run}},
+                                                                      {"run watch", {run}},
+                                                                      {"turn progress", {run}},
+                                                                      {"workspace history", {run}},
+                                                                      {"gate list", {run}},
+                                                                      {"script check", {script.string()}},
+                                                                      {"workflow check", {at.root_.string()}},
+                                                                      {"workflow digest", {at.root_.string()}}};
+  for (auto const& path : leaves()) {
+    if (writing.contains(path)) {
+      continue;
+    }
+    INFO(path);
+    auto words = std::vector<std::string>{};
+    for (auto const part : std::views::split(path, ' ')) {
+      words.emplace_back(part.begin(), part.end());
+    }
+    if (auto const given = args.find(path); given != args.end()) {
+      words.insert(words.end(), given->second.begin(), given->second.end());
+    }
+    auto const result = at.cli(words);
+    INFO(result.out_ << result.err_);
+    auto const after = bytes_in(at.root_);
+    CHECK(after == before);
+    if (after != before) {
+      static_cast<void>(put_0_4_0(at));
+    }
+  }
+  // One that would have to change the database to read it says so.
+  auto const listed = at.cli({"run", "list"});
+  CHECK(listed.code_ == 1);
+  CHECK(listed.err_.contains("db backup"));
+  CHECK(listed.err_.contains("db migrate"));
+  // The backup of it is 0.4.0's.
+  CHECK(field(at.cli({"--json", "db", "backup"}), "/version") == "0.4.0");
+}
+
+TEST_CASE("a database a daemon creates is recorded from its start", "[centurion][database_copy]") {
+  auto const at = installed{};
+  for (auto const* name : {"centurion.db", "centurion-store.db"}) {
+    for (auto const* suffix : {"", "-wal", "-shm"}) {
+      fs::remove(at.root_ / (std::string{name} + suffix));
+    }
+  }
+  auto application = centurion::daemon::make_application(at.base_);
+  REQUIRE(application.has_value());
+  auto const database = at.base_.database_.path_;
+  auto const words    = std::array<char const*, 5>{"centuriond", "--database", database.c_str(), "--idle-exit", "1s"};
+  auto       out      = std::ostringstream{};
+  auto       err      = std::ostringstream{};
+  auto const full     = centurion::daemon::serve_arguments(words);
+  auto       argv     = std::vector<char const*>{};
+  for (auto const& word : full) {
+    argv.push_back(word.c_str());
+  }
+  auto const code = application->run(argv, out, err);
+  INFO(err.str());
+  REQUIRE(code == 0);
+  auto const version = field(at.cli({"--json", "db", "backup"}), "/version");
+  CHECK(at.cli({"version"}).out_.contains(version));
+}
+
+TEST_CASE("db restore --check says what stands and fails when nothing can be put back", "[centurion][database_copy]") {
+  auto const at   = installed{};
+  auto const none = at.cli({"--json", "db", "restore", "--check"});
+  CHECK(none.code_ == 1);
+  CHECK(none.out_.contains(R"("sound":false)"));
+  CHECK(none.out_.contains(R"("standing":"sound")"));
+  REQUIRE(at.cli({"db", "backup"}).code_ == 0);
+  auto const folder = at.root_ / "backups" / "centurion.db" / "000001";
+  CHECK(at.cli({"db", "restore", "--check"}).code_ == 0);
+  std::ofstream{folder / "engine.db", std::ios::app} << "x";
+  auto const bad = at.cli({"--json", "db", "restore", "--check"});
+  CHECK(bad.code_ == 1);
+  CHECK(bad.out_.contains(R"("standing":"sound")"));
+  auto const named = at.cli({"--json", "db", "restore", "--check", "--from", folder.string()});
+  CHECK(named.code_ == 1);
+  CHECK(named.out_.contains(R"("sound":false)"));
 }
