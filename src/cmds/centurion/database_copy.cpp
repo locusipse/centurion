@@ -109,10 +109,17 @@ auto report_check(engine::commands::context& invocation, copies::selection const
                         : *owed              ? std::optional<fs::path>{(**owed).from_}
                         : listed.size() == 1 ? std::optional<fs::path>{listed.front()}
                                              : std::nullopt;
-  auto const standing = copies::standing_version(files);
+  auto const standing = copies::standing(files);
   auto       out      = engine::json::writer{};
   out.begin_object().key("format").value(restore_format).key("done").value(false);
-  out.key("standing_version").value(standing).key("chosen");
+  // With nothing standing there is no version of it.
+  out.key("standing_version");
+  if (standing == "none") {
+    out.null();
+  } else {
+    out.value(copies::standing_version(files));
+  }
+  out.key("chosen");
   if (chosen) {
     out.value(chosen->string());
   } else {
@@ -143,7 +150,7 @@ auto report_check(engine::commands::context& invocation, copies::selection const
       text += std::format("{}: {}\n", folder.string(), found.error().message_);
     }
   }
-  out.end_array().key("sound").value(any).key("standing").value(copies::standing(files)).end_object();
+  out.end_array().key("sound").value(any).key("standing").value(standing).end_object();
   if (invocation.json_) {
     invocation.out_ << out.finish().value_or("{}") << '\n';
   } else {

@@ -104,7 +104,8 @@ aside.
 (`centurion.db-restore.v1`) it gives `backups`, each with `folder`, `version`,
 `made`, `bytes`, `sound`, `problem` and `room`; `chosen`, the folder a restore
 without `--from` would take, or `null`; `standing` (`sound`, `damaged`,
-`unknown` or `none`, whatever the backups are), `standing_version` and `sound`,
+`unknown` or `none`, whatever the backups are), `standing_version` (`null` when
+`standing` is `none`) and `sound`,
 whether any listed backup can be put back. `backups` are the newest first. It
 exits 1 when none can, so also when there is no backup; with `--from` it checks
 that folder alone. A program that checks and then

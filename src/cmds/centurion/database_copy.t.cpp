@@ -592,4 +592,13 @@ TEST_CASE("db restore --check says what stands and fails when nothing can be put
   auto const named = at.cli({"--json", "db", "restore", "--check", "--from", folder.string()});
   CHECK(named.code_ == 1);
   CHECK(named.out_.contains(R"("sound":false)"));
+  // With nothing standing there is no version of it: a caller must not take a new install for an older Centurion's.
+  for (auto const* file : {"centurion.db", "centurion-store.db"}) {
+    for (auto const* suffix : {"", "-wal", "-shm"}) {
+      fs::remove(at.root_ / (std::string{file} + suffix));
+    }
+  }
+  auto const empty = at.cli({"--json", "db", "restore", "--check"});
+  CHECK(empty.out_.contains(R"("standing":"none")"));
+  CHECK(empty.out_.contains(R"("standing_version":null)"));
 }
