@@ -4565,7 +4565,6 @@ TEST_CASE("a store is read through a connection that cannot write, whatever its 
   fs::create_directories(folder);
   auto const path = folder / "centurion-store.db";
   REQUIRE(store::record_use(path, identity, "1.0").has_value());
-  CHECK(store::read_only_uri(path).ends_with("odd%20%3F%23%25%20%C3%A9/centurion-store.db?mode=ro"));
   auto const read = store::open_reader(path, identity);
   REQUIRE(read.has_value());
   REQUIRE(read->has_value());

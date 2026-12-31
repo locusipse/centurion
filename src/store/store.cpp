@@ -842,25 +842,6 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
   return {};
 }
 
-auto read_only_uri(std::filesystem::path const& path) -> std::string {
-  auto failure = std::error_code{};
-  auto whole   = std::filesystem::absolute(path, failure);
-  if (failure) {
-    whole = path;
-  }
-  auto uri = std::string{"file:"};
-  for (auto const byte : whole.string()) {
-    auto const plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
-                       std::string_view{"/-._~"}.contains(byte);
-    if (plain) {
-      uri += byte;
-    } else {
-      uri += std::format("%{:02X}", static_cast<unsigned>(static_cast<unsigned char>(byte)));
-    }
-  }
-  return uri + "?mode=ro";
-}
-
 auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {
   auto       failure = std::error_code{};
   auto const exists  = std::filesystem::exists(path, failure);
@@ -872,7 +853,7 @@ auto open_reader(std::filesystem::path const& path, std::string_view identity) -
     return std::optional<reader>{};
   }
   // Opened read only, so that no reader writes the store whatever it goes on to ask.
-  auto opened = open_connection(sqlite::options{.path_ = read_only_uri(path), .create_ = false});
+  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false, .read_only_ = true});
   if (!opened) {
     return std::unexpected(error(error_code::store_unavailable, std::string{opened.error().message()}));
   }
