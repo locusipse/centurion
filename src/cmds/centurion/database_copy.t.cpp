@@ -280,8 +280,9 @@ TEST_CASE("while a restore is unfinished, only the commands that change nothing 
     INFO(refused.out_ << refused.err_);
     CHECK(refused.code_ == 1);
     CHECK(refused.err_.starts_with("error: unfinished: A restore is unfinished"));
-    CHECK(refused.err_.contains("Finish it with `db restore`"));
-    CHECK(refused.err_.contains("db restore --from /a/aside"));
+    auto const named = std::format("`centurion --database {} db restore", at.base_.database_.path_.string());
+    CHECK(refused.err_.contains("Finish it with " + named + "`"));
+    CHECK(refused.err_.contains(named + " --from /a/aside"));
   }
   for (auto const& words : std::vector<std::vector<std::string>>{{"version"},
                                                                  {"serve", "status"},

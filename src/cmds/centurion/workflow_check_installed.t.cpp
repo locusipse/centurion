@@ -799,3 +799,56 @@ TEST_CASE("the text of a check has the same lines", "[tool_changes][asks]") {
   INFO(done.out_ << done.err_);
   CHECK(done.out_.contains("ask: mine@1 ("));
 }
+
+TEST_CASE("an update says every change of a tool, not only the first", "[tool_changes][asks]") {
+  constexpr auto again  = R"({"tool":"centurion.agent@1","kind":"activity","change":"changed","in":"0.5.0","must_change":true,
+      "what":"Its input changed too."})";
+  constexpr auto softer = R"({"tool":"centurion.check@1","kind":"activity","change":"changed","in":"0.5.0","must_change":false,
+      "what":"It answers otherwise."})";
+  auto const     at     = bench{};
+  used(at, {"0.4.0"});
+  auto const both = check_asks(at, {gone, again}, {written(at, uses_gone)});
+  INFO(both.out_);
+  CHECK(both.folder_.asks_);
+  CHECK(both.folder_.say_.contains("The old agent is gone."));
+  CHECK(both.folder_.say_.contains("Its input changed too."));
+  auto const since = check_asks(at, {gone_before, softer}, {written(at, R"(local t = "centurion.check@1" return "{}")")});
+  INFO(since.out_);
+  CHECK_FALSE(since.folder_.asks_);
+  CHECK(since.folder_.say_.contains("The old check is gone."));
+  CHECK(since.folder_.say_.contains("It answers otherwise."));
+}
+
+TEST_CASE("a child to list is not said to stand in a tool's place", "[tool_changes][asks]") {
+  constexpr auto lists = R"({"tool":"wf.parallel","kind":"library","change":"changed","in":"0.5.0","must_change":true,
+      "unless_listed":["centurion-agent-call@5"],"what":"It starts a child."})";
+  auto const     at    = bench{};
+  used(at, {"0.4.0"});
+  auto const found = check_asks(
+      at, {lists},
+      {written(at, R"(local wf = require("centurion.workflow") wf.parallel({function() return "x" end}) return "{}")")});
+  INFO(found.out_);
+  CHECK(found.folder_.asks_);
+  CHECK(found.folder_.say_.contains("To list in `children`: centurion-agent-call@5"));
+  CHECK_FALSE(found.folder_.say_.contains("In its place: centurion-agent-call@5"));
+}
+
+TEST_CASE("code that cannot be read is said with what changed, not only the tool's name", "[tool_changes][asks]") {
+  auto const at = bench{};
+  used(at, {"0.4.0"});
+  auto const found = check_asks(at, {library_change}, {written(at, passed_on)});
+  INFO(found.out_);
+  CHECK(found.folder_.asks_);
+  CHECK(found.folder_.say_.contains("wf.parallel: It starts other children."));
+}
+
+TEST_CASE("what an earlier look at the database brought is said in words true also after a stop midway", "[tool_changes][asks]") {
+  auto const at = bench{};
+  used(at, {"0.5.0"});
+  auto const found = check_asks(at, {gone}, {written(at, uses_gone)});
+  INFO(found.out_);
+  CHECK_FALSE(found.folder_.asks_);
+  CHECK(found.folder_.lines_ >= 1);
+  CHECK_FALSE(found.folder_.say_.contains("before this update"));
+  CHECK(found.folder_.say_.contains("this database has been used by that release or a later one"));
+}
