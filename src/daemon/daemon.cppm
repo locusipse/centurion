@@ -197,7 +197,7 @@ export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 
 /// Writes this version into Centurion's store before a command that writes the engine database, or makes it, opens it.
 /// A command that only reads writes nothing, and is refused while opening the database would migrate it. While a daemon
-/// serves the database nothing is written: that daemon recorded its own.
+/// serves the database and answers, nothing is written: that daemon recorded its own.
 /// @param argv The command line.
 /// @param command Its words, as `refusal_of` takes them.
 /// @return Why the command must not run.

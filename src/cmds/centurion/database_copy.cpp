@@ -230,7 +230,8 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
       }
     }
     if (std::ranges::any_of(*older, [](copies::older_backup const& each) { return !each.removed_; })) {
-      said << "to delete a kept backup, remove its folder, named above, when no restore is unfinished and nobody needs what "
+      said << "to delete a kept backup, remove its folder, named above, when no restore is unfinished and nobody goes back to "
+              "its version or needs what "
               "only it holds\n";
     }
   };

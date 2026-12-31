@@ -1462,9 +1462,13 @@ auto hold_use(std::filesystem::path const& database, bool alone, std::chrono::mi
     real = database;
   }
   auto const path = with_suffix(real, ".use.lock");
-  auto const open = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  auto       open = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  // A folder or a file the command may not write still lets it take the lock, which needs no writing.
+  if (open < 0 && (errno == EACCES || errno == EROFS)) {
+    open = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  }
   if (open < 0) {
-    if (errno == ENOENT || errno == EROFS) {
+    if (errno == ENOENT) {
       return use_hold{};
     }
     return fail(code::failed, std::format("cannot open {}: {}", path.string(), system_words(errno)));

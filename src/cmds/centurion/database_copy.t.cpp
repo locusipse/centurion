@@ -564,6 +564,31 @@ TEST_CASE("no reading command migrates a store that is behind", "[centurion][dat
   }
 }
 
+TEST_CASE("a reader migrates nothing while something holds or looks at the daemon's lock", "[centurion][database_copy]") {
+  auto const at       = installed{};
+  auto const database = at.root_ / "centurion.db";
+  struct holder {
+    std::string_view who_;
+    int              how_;
+  };
+  for (auto const holder : {holder{"a backup", LOCK_EX}, holder{"another command that probes", LOCK_SH},
+                            holder{"a daemon that is starting", LOCK_EX}}) {
+    INFO(holder.who_);
+    static_cast<void>(put_0_4_0(at));
+    auto const engine = slurp(database);
+    auto const store  = slurp(at.root_ / "centurion-store.db");
+    auto const lock   = ::open((database.string() + ".serve.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(lock >= 0);
+    REQUIRE(::flock(lock, holder.how_ | LOCK_NB) == 0);
+    auto const listed = at.cli({"run", "list"});
+    CHECK(listed.code_ == 1);
+    CHECK(listed.err_.contains("older_database"));
+    CHECK(slurp(database) == engine);
+    CHECK(slurp(at.root_ / "centurion-store.db") == store);
+    ::close(lock);
+  }
+}
+
 TEST_CASE("the words for an older database name the database they were asked about", "[centurion][database_copy]") {
   auto const at = installed{};
   static_cast<void>(put_0_4_0(at));

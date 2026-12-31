@@ -1001,3 +1001,17 @@ TEST_CASE("what a cut-off backup or a failed restore leaves is removed", "[datab
   CHECK_FALSE(copies::restore(at.at_.files(), newest.folder_, "9.0").has_value());
   CHECK(copies::kept(at.at_.files()).size() == count);
 }
+
+TEST_CASE("a command takes the use lock in a folder it may not write", "[centurion][database_copy]") {
+  namespace fs      = std::filesystem;
+  auto const folder = fs::temp_directory_path() / std::format("centurion-unwritable-{}", ::getpid());
+  fs::remove_all(folder);
+  fs::create_directories(folder);
+  std::ofstream{folder / "centurion.db.use.lock"}.close();
+  fs::permissions(folder / "centurion.db.use.lock", fs::perms::owner_read);
+  fs::permissions(folder, fs::perms::owner_read | fs::perms::owner_exec);
+  auto const held = centurion::host::database_copy::hold_use(folder / "centurion.db", false, std::chrono::milliseconds{0});
+  CHECK(held.has_value());
+  fs::permissions(folder, fs::perms::owner_all);
+  fs::remove_all(folder);
+}

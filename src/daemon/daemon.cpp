@@ -441,16 +441,13 @@ auto refusal_of(std::span<char const* const> argv, std::string_view command) -> 
 
 namespace {
 
-/// Whether a daemon serves @p database: it holds its lock.
-auto served(std::filesystem::path database) -> bool {
-  database += ".serve.lock";
-  auto const open = ::open(database.c_str(), O_RDWR | O_CLOEXEC);
-  if (open < 0) {
-    return false;
-  }
-  auto const held = ::flock(open, LOCK_EX | LOCK_NB) != 0;
-  ::close(open);
-  return held;
+/// Whether a daemon serves @p database and answers.
+auto answered(std::filesystem::path const& database) -> bool {
+  // The lock alone does not say it: a backup holds it too, and so does a daemon that is still starting.
+  return engine::transport::served_by(database) &&
+         engine::client::connection::open(engine::client::daemon_socket(database),
+                                          {.scope_ = "default", .client_ = std::string{program}})
+             .has_value();
 }
 
 } // namespace
@@ -573,7 +570,7 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
     return record(*named);
   }
   // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
-  if (!std::filesystem::is_regular_file(*named, error) || served(*named)) {
+  if (!std::filesystem::is_regular_file(*named, error)) {
     return std::nullopt;
   }
   auto const behind = host::database_copy::behind(*named);
@@ -609,7 +606,7 @@ auto hold_database(std::span<char const* const> argv, std::string_view command)
     return std::shared_ptr<void>{};
   }
   auto const database = resolve_database(argv);
-  if (database.starts_with("file:") && !database.contains("memory")) {
+  if (database.starts_with("file:") && !database.starts_with("file::memory:") && !database.contains("mode=memory")) {
     return std::unexpected(std::string{"error: database_uri: give the database as a path, not a file: URI, which cannot be "
                                        "guarded against a restore or labelled"});
   }
@@ -655,8 +652,8 @@ auto record_in(std::filesystem::path const& store, std::filesystem::path const& 
   if (!std::filesystem::is_directory(store.parent_path(), error)) {
     return std::nullopt;
   }
-  // The daemon is looked for only when there is something to write, since looking takes its lock for a moment.
-  if (store::recorded(store, CENTURION_VERSION) || served(named)) {
+  // The daemon is looked for only when there is something to write, since looking connects to it.
+  if (store::recorded(store, CENTURION_VERSION) || answered(named)) {
     return std::nullopt;
   }
   auto const written = store::record_use(store, store::identity_of(named), CENTURION_VERSION);
