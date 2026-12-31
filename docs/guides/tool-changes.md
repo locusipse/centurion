@@ -19,9 +19,9 @@ centurion workflow check ./bundles --changes changes.json   # another list, such
 
 | Answer | Meaning |
 |---|---|
-| `fine` | Everything the workflow runs was read, in the forms below, and nothing in the list asks anything of it |
-| `must change` | It uses a tool that is gone or changed, or that goes in the version named. "no longer works" says it is that way in this program |
-| `cannot tell` | Its code does something in a form the check does not follow. The tools that may be behind it are named, when there are any. It is never reported as fine |
+| `fine` | Everything the workflow runs was read, in the forms below, nothing in the list asks anything of it, and [an install and a start](#what-an-install-or-a-start-would-refuse) would take it |
+| `must change` | It uses a tool that is gone or changed, or that goes in the version named, or an install or a start would refuse it. "no longer works" says it is that way in this program |
+| `cannot tell` | Its code does something in a form the check does not follow, or what an install or a start would say cannot be known. The tools that may be behind it are named, when there are any. It is never reported as fine |
 | `could use something new` | A tool added since improves on one it uses |
 | under `unread` | The bundle cannot be read: a file that is missing, too large or not Lua, or a manifest of a form this program does not know |
 
@@ -52,7 +52,9 @@ that a killed program left, SQLite may make or change the `-shm` index of it.
 
 The copy holds everything the database holds. It is removed at the end and on
 Ctrl-C or a termination signal. One left by a process that was killed outright is
-removed by the next `check --installed` with the same temporary directory.
+removed by the next check with the same temporary directory. Every check makes
+such a folder, also one of folders alone, for the database of its own that it
+asks installs and starts of.
 
 A release before 0.5.0 stored no manifest. Such a bundle is read with a manifest
 of the earlier form made from what was stored, so it answers `manifest@1`, which
@@ -113,7 +115,8 @@ That no person has approved a folder or program yet is no refusal. Not asked:
 - anything of a retired bundle;
 - rarer refusals of a start: more listed children than the engine takes, a child
   stored without a digest or closed to `local`, a bundle that admits no principal,
-  a question that cannot be recorded; and what is refused only when a child starts
+  a question that cannot be recorded, more folders and programs than one question
+  can name; and what is refused only when a child starts
   (what its parent does not give it, an ambiguous name, its pools, its input, a
   child named without a version that is not listed). A child that the Lua names and
   never starts is `must_change` all the same.

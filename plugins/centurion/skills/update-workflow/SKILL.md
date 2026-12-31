@@ -28,7 +28,7 @@ library, and [its checks](../author-workflow/references/validation.md) the grant
    every workflow's verdict is `fine`, say so and stop: copy and change nothing. When the only verdicts besides `fine`
    are `could_use` or `cannot_tell`, report and stop. Never call a workflow fine whose verdict is `cannot_tell`: it
    was not checked. Read its Lua and say what you cannot decide. Nor was a folder under `unread`. `could_use` is a
-   suggestion: offer it, and change nothing for it unasked. The check reads folders, not what is installed.
+   suggestion: offer it, and change nothing for it unasked. Without `--installed` the check reads folders, not what is installed.
 2. **Copy.** Copy it twice, to new folders outside every listed workflow folder: `COPY`, which you change, and
    `BASE`, which stays as it was. Write only in them.
 3. **Before.** A bundle with no `rehearsal.json` gets cases first; without any, say that nothing was shown.
