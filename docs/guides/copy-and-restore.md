@@ -143,6 +143,9 @@ backup and the first set-aside folder are whole. A nearly full disk can stop the
 way out; the message says how much free space is needed.
 
 When nothing stood before the restore began, there is no folder to undo it from.
+If the folder was moved while a restore was half way, the commands say so: move
+it back first.
+
 If the backup is gone too, delete the database, the store and
 `<database>.restore.json` (beside the file a link leads to): that is the state
 there was.

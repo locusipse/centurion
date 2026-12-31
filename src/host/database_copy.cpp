@@ -868,7 +868,7 @@ auto usable(selection const& files, fs::path const& from) -> std::expected<manif
   if (!owed) {
     return std::unexpected(std::move(owed.error()));
   }
-  if (*owed && folder != (**owed).from_ && folder != (**owed).set_aside_) {
+  if (*owed && (!(**owed).moved_from_.empty() || (folder != (**owed).from_ && folder != (**owed).set_aside_))) {
     return fail(code::unfinished, advice(**owed));
   }
   auto copied = read_manifest(folder);
@@ -1523,24 +1523,43 @@ auto unfinished(std::filesystem::path const& database) -> std::expected<std::opt
   if (!from || !for_name || !set_aside || !standing) {
     return wrong();
   }
-  // Every staged file gone means both targets were replaced: only the note is left, and it is not heeded.
+  // Every staged file gone means both targets were replaced: only the note is left, and it is not heeded. They are looked
+  // for where the files are now as well, so that a home moved half way still counts.
+  auto moved = fs::path{};
   if (auto const listed = root.at_key("staged").and_then([](json::value v) { return v.get_array(); })) {
-    auto any = false;
+    auto const store = store::environment_location(database);
+    auto       any   = false;
+    auto       at    = 0;
     for (auto const each : *listed) {
       auto const path   = each.get<std::string>();
       auto       unseen = std::error_code{};
-      any               = any || !path || fs::exists(*path, unseen) || unseen;
+      if (!path) {
+        any = true;
+      } else {
+        auto const name = fs::path{*path}.filename();
+        any             = any || fs::exists(*path, unseen) || fs::exists(file.parent_path() / name, unseen) ||
+              (store && fs::exists(store->parent_path() / name, unseen));
+        // The first is beside the database, as the note is.
+        if (at == 0 && fs::path{*path}.parent_path() != file.parent_path()) {
+          moved = fs::path{*path}.parent_path();
+        }
+      }
+      ++at;
     }
     if (!any) {
       return std::nullopt;
     }
   }
-  return journal{.from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file};
+  return journal{
+      .from_ = *from, .for_ = *for_name, .set_aside_ = *set_aside, .standing_ = *standing, .file_ = file, .moved_from_ = moved};
 }
 
 auto advice(journal const& owed) -> std::string {
-  auto out = std::string{"A restore is unfinished, and the database and the store may be of different times. Finish it with "
-                         "`db restore`"};
+  auto out = std::string{"A restore is unfinished, and the database and the store may be of different times. "};
+  if (!owed.moved_from_.empty()) {
+    out += std::format("The files were moved since it began: move them back to {} first. ", owed.moved_from_.string());
+  }
+  out += "Finish it with `db restore`";
   if (!owed.set_aside_.empty()) {
     out += std::format(", or undo it with `db restore --from {}`", owed.set_aside_.string());
   } else {
