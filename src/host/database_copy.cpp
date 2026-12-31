@@ -496,20 +496,37 @@ auto now_text() -> std::string {
 }
 
 /// The first column of the first row of @p sql, through a connection that is open; nothing when there is none.
-auto value_of(sqlite3* open, std::string_view sql) -> std::optional<std::string> {
+// The first value of a query: none when there is no database, no row, or the value is NULL. A query that fails is an
+// error, never none.
+auto value_of(sqlite3* open, std::string_view sql) -> std::expected<std::optional<std::string>, std::string> {
   if (open == nullptr) {
     return std::nullopt;
   }
   auto* statement = static_cast<sqlite3_stmt*>(nullptr);
-  auto  out       = std::optional<std::string>{};
-  if (sqlite3_prepare_v2(open, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK &&
-      sqlite3_step(statement) == SQLITE_ROW) {
+  if (sqlite3_prepare_v2(open, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) != SQLITE_OK) {
+    return std::unexpected(std::string{sqlite3_errmsg(open)});
+  }
+  auto out    = std::expected<std::optional<std::string>, std::string>{std::nullopt};
+  auto result = sqlite3_step(statement);
+  if (result == SQLITE_ROW) {
     if (auto const* text = sqlite3_column_text(statement, 0)) {
-      out = reinterpret_cast<char const*>(text);
+      out = std::optional{std::string{reinterpret_cast<char const*>(text)}};
     }
+  } else if (result != SQLITE_DONE) {
+    out = std::unexpected(std::string{sqlite3_errmsg(open)});
   }
   sqlite3_finalize(statement);
   return out;
+}
+
+// `value_of` for a table that the database of an earlier Centurion may not have: none without it.
+auto from_table(sqlite3* open, std::string_view table, std::string_view sql)
+    -> std::expected<std::optional<std::string>, std::string> {
+  auto const there = value_of(open, std::format("select 1 from sqlite_master where type = 'table' and name = '{}'", table));
+  if (!there || !*there) {
+    return there;
+  }
+  return value_of(open, sql);
 }
 
 constexpr auto engine_begun = std::string_view{"select installed_on from _engine_migrations order by version limit 1"};
@@ -535,13 +552,18 @@ auto next_folder(fs::path const& folder) -> fs::path {
 
 /// `standing_version` through open connections, each null when there is no file.
 auto version_of(selection const& files, sqlite3* engine, sqlite3* store) -> std::string {
-  // A store that names another database, as after a folder was moved, says nothing of what used this one.
-  if (auto const named = value_of(store, "select identity from store_identity");
-      named && *named != store::identity_of(files.database_)) {
+  // A store that names another database, as after a folder was moved, says nothing of what used this one. A question
+  // that fails says nothing either.
+  auto const named = from_table(store, "store_identity", "select engine_database from store_identity");
+  if (!named || (*named && **named != store::identity_of(files.database_))) {
     return std::string{unknown};
   }
-  if (auto recorded = value_of(store, store::newest_version_query)) {
-    return *recorded;
+  auto recorded = from_table(store, "version_uses", store::newest_version_query);
+  if (!recorded) {
+    return std::string{unknown};
+  }
+  if (*recorded) {
+    return **recorded;
   }
   auto const newer = [](sqlite3* open, std::string_view table, int most) {
     if (open == nullptr) {
@@ -549,10 +571,11 @@ auto version_of(selection const& files, sqlite3* engine, sqlite3* store) -> std:
     }
     auto const applied = value_of(open, std::format("select max(version) from {}", table));
     auto       number  = 0;
-    if (!applied) {
+    if (!applied || !*applied) {
       return true; // It cannot be read, so nothing is claimed of it.
     }
-    std::from_chars(applied->data(), applied->data() + applied->size(), number);
+    auto const& text = **applied;
+    std::from_chars(text.data(), text.data() + text.size(), number);
     return number > most;
   };
   return newer(engine, "_engine_migrations", unrecorded_engine) || newer(store, "_centurion_migrations", unrecorded_store)
@@ -660,13 +683,18 @@ auto write_copy(selection const& files, holds const& held, fs::path const& to, s
   if (auto marked = write_file(folder / making_name, ""); !marked) {
     return std::unexpected(std::move(marked.error()));
   }
+  auto const mark = from_table(held[1].get(), "store_marks", "select value from store_marks");
+  if (!mark) {
+    fs::remove_all(folder, error); // Made by this call.
+    return fail(code::failed, std::format("cannot read {}: {}", files.store_.string(), mark.error()));
+  }
   auto       out  = manifest{.folder_      = folder,
                              .version_     = std::string{version},
                              .written_by_  = std::string{written_by},
                              .made_        = now_text(),
-                             .database_id_ = value_of(held[0].get(), engine_begun).value_or(""),
-                             .store_id_    = value_of(held[1].get(), store_begun).value_or(""),
-                             .store_mark_  = value_of(held[1].get(), "select value from store_marks").value_or(""),
+                             .database_id_ = value_of(held[0].get(), engine_begun).value_or(std::nullopt).value_or(""),
+                             .store_id_    = value_of(held[1].get(), store_begun).value_or(std::nullopt).value_or(""),
+                             .store_mark_  = mark->value_or(""),
                              .files_       = {},
                              .set_aside_   = set_aside,
                              .half_        = half};
@@ -794,6 +822,11 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
     return wrong();
   }
   auto const half = root.at_key("half").and_then([](json::value v) { return v.get<bool>(); });
+  auto const mark = from_table(held[1].get(), "store_marks", "select value from store_marks");
+  if (!mark) {
+    fs::remove_all(folder, error); // Made by this call.
+    return fail(code::failed, std::format("cannot read {}: {}", files.store_.string(), mark.error()));
+  }
   auto       out  = manifest{.folder_      = folder,
                              .version_     = *version,
                              .written_by_  = *by,
@@ -979,12 +1012,20 @@ auto backups_folder(selection const& files) -> std::filesystem::path {
   return files.database_.parent_path() / "backups" / files.database_.filename();
 }
 
-auto behind(std::filesystem::path const& database) -> bool {
+auto behind(std::filesystem::path const& database) -> std::expected<bool, failure> {
+  auto const cannot = [&](std::string_view why) {
+    return fail(code::failed, std::format("cannot read {}: {}", database.string(), why));
+  };
   auto open = reading(database);
   if (!open) {
-    return false;
+    return cannot(open.error());
   }
-  auto const applied = value_of(open->get(), "select max(version) from _engine_migrations");
+  sqlite3_busy_timeout(open->get(), static_cast<int>(std::chrono::milliseconds{busy_wait}.count()));
+  auto const found = from_table(open->get(), "_engine_migrations", "select max(version) from _engine_migrations");
+  if (!found) {
+    return cannot(found.error());
+  }
+  auto const& applied = *found;
   if (!applied) {
     return false;
   }

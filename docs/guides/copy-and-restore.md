@@ -36,7 +36,8 @@ daemon serves the database, since it wrote its own when it started.
 A store with no version written is Centurion 0.4.0's when neither file has a
 migration newer than 0.4.0 applies, and `unknown` otherwise. A store that names
 another database is `unknown` too, as after the folder of both was moved: put it
-back where it was to restore the backups made there.
+back where it was to restore the backups made there. Until then every backup of
+it is `unknown`: each is kept, and restored only when named with `--from`.
 
 ## A backup
 

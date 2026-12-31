@@ -568,10 +568,31 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
     return record(*named);
   }
   // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
-  if (std::filesystem::is_regular_file(*named, error) && host::database_copy::behind(*named) && !served(*named)) {
+  if (!std::filesystem::is_regular_file(*named, error) || served(*named)) {
+    return std::nullopt;
+  }
+  auto const behind = host::database_copy::behind(*named);
+  if (!behind) {
+    return std::format("error: unreadable_database: {}. Nothing was changed", behind.error().message_);
+  }
+  if (*behind) {
+    // The commands to paste name the database when the command line or its step did.
+    auto const chosen = choose_database(argv);
+    auto       with   = std::string{};
+    if (chosen.source_ == database_source::flag || chosen.source_ == database_source::step) {
+      auto const plain = chosen.path_.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") == std::string::npos;
+      auto       word  = chosen.path_;
+      if (!plain) {
+        for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+          word.replace(at, 1, "'\\''");
+        }
+        word = "'" + word + "'";
+      }
+      with = std::format("--database {} ", word);
+    }
     return std::format("error: older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
-                       "Nothing was changed. Run `centurion db backup`, then `centurion db migrate`",
-                       named->string());
+                       "Nothing was changed. Run `centurion {1}db backup`, then `centurion {1}db migrate`",
+                       named->string(), with);
   }
   return std::nullopt;
 }

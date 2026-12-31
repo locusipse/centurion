@@ -113,10 +113,10 @@ struct probes {
 /// @return The version.
 [[nodiscard]] auto standing_version(selection const& files) -> std::string;
 
-/// Whether the engine database has migrations still to apply, which any runtime that opens it applies.
+/// Whether the engine's database lacks a migration of this program, so that opening it through a runtime changes it.
 /// @param database The file.
-/// @return Whether it has; `false` when it cannot be read.
-[[nodiscard]] auto behind(std::filesystem::path const& database) -> bool;
+/// @return Whether it does, or why that cannot be told.
+[[nodiscard]] auto behind(std::filesystem::path const& database) -> std::expected<bool, failure>;
 
 /// What stands, read without changing it: `sound`, `damaged`, `unknown` or `none`.
 /// @param files The files.
