@@ -472,20 +472,6 @@ auto asks(std::span<engine::store::capability_grant const> grants) -> std::expec
   return out;
 }
 
-auto absent(std::span<engine::store::capability_grant const> grants) -> std::vector<item> {
-  auto out = std::vector<item>{};
-  for (auto const& grant : grants) {
-    for (auto const& [what, path] : named(grant.capability_, grant.limits_json_).value_or({})) {
-      auto const given = what == kind::program && !path.contains('/') ? on_command_path(path) : fs::path{path};
-      auto       error = std::error_code{};
-      if (given.empty() || (given.is_absolute() && !fs::exists(given, error) && !error)) {
-        out.push_back({.kind_ = what, .path_ = path, .asked_ = path});
-      }
-    }
-  }
-  return out;
-}
-
 auto load(std::filesystem::path const& config) -> std::expected<std::vector<entry>, std::string> {
   auto const document = config::read(config);
   if (!document) {

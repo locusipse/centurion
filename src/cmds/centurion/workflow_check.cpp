@@ -14,7 +14,6 @@ import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
 import centurion.host.grant_list;
-import centurion.host.grant_list;
 import centurion.host.installed_bundles;
 import centurion.host.tool_changes;
 import centurion.host.workflow_folders;
@@ -103,26 +102,36 @@ void unlisted(changes::reading const& read, std::vector<changes::finding>& into)
   }
 }
 
-// A limit with a value in the place of each blank, and of each folder or program that is not there, so that the rest of it
-// can be judged. A folder is one of the check's own or of the system, a program one of the system.
-class stand_ins {
-  std::string              _folder;
-  std::vector<std::string> _gone;
-  std::size_t              _programs{};
-  std::size_t              _folders{};
+// A grant's limits with a value of the check's own in the place of each blank and, when `written_too_`, of each path and
+// command word that the grant writes. The same text gets the same value. A folder is one of the check's own or of the
+// system, a program one of the system.
+struct stand_ins {
+  std::string                                     folder_;
+  bool                                            written_too_{};
+  std::set<std::string, std::less<>>              keys_{};    // of the places filled
+  std::set<std::string, std::less<>>              blanks_{};  // of those that were blanks
+  std::map<std::string, std::string, std::less<>> written_{}; // what is written to the value in its place
+  std::vector<std::string>                        values_{};  // every value put in
 
   auto program() -> std::string {
     constexpr auto programs =
         std::array<std::string_view, 6>{"/bin/cat", "/bin/echo", "/bin/ls", "/bin/date", "/bin/test", "/bin/pwd"};
     auto ignored = std::error_code{};
-    return quoted(fs::canonical(programs[_programs++ % programs.size()], ignored).string());
+    return values_.emplace_back(fs::canonical(programs[values_.size() % programs.size()], ignored).string());
   }
 
-  auto folder(std::string_view key) -> std::string {
+  auto value_for(std::string_view key) -> std::string {
     // What a command may only read is another folder than the one it works in.
     constexpr auto others  = std::array<std::string_view, 3>{"/usr", "/usr/share", "/usr/lib"};
     auto           ignored = std::error_code{};
-    return quoted(key == "read_dirs" ? fs::canonical(others[_folders++ % others.size()], ignored).string() : _folder);
+    keys_.emplace(key);
+    if (key == "read_dirs") {
+      return values_.emplace_back(fs::canonical(others[values_.size() % others.size()], ignored).string());
+    }
+    if (key == "repository" || key == "worktree") {
+      return values_.emplace_back(folder_);
+    }
+    return key == "prefixes" ? values_.emplace_back("sh") : program();
   }
 
   static auto quoted(std::string_view text) -> std::string {
@@ -131,22 +140,13 @@ class stand_ins {
     return out.finish().value_or(R"("")");
   }
 
-public:
-  stand_ins(std::string folder, std::vector<std::string> gone) : _folder(std::move(folder)), _gone(std::move(gone)) {
-  }
-
-  // @p value under the member @p key; `item` inside a list.
-  auto of(json::value value, std::string_view key = {}, bool item = false) -> std::string {
-    auto const a_folder = key == "repository" || key == "worktree" || key == "read_dirs";
+  // @p value under the member @p key, at @p index of a list.
+  auto of(json::value value, std::string_view key = {}, std::optional<std::size_t> index = {}) -> std::string {
     if (value.type() == json::value_type::object) {
       if (value.at_key("from_input")) {
-        if (a_folder) {
-          return folder(key);
-        }
-        if (key == "prefixes") {
-          return quoted("sh");
-        }
-        return key == "programs" && !item ? "[" + program() + "]" : program();
+        blanks_.emplace(key);
+        auto const one = quoted(value_for(key));
+        return key == "programs" && !index ? "[" + one + "]" : one;
       }
       auto out = std::string{};
       if (auto const members = value.get_object()) {
@@ -159,28 +159,42 @@ public:
     if (value.type() == json::value_type::array) {
       auto out = std::string{};
       if (auto const members = value.get_array()) {
+        auto at = std::size_t{0};
         for (auto const member : *members) {
-          out += (out.empty() ? "" : ",") + of(member, key, true);
+          out += (out.empty() ? "" : ",") + of(member, key, at++);
         }
       }
       return "[" + out + "]";
     }
-    if (auto const text = value.get<std::string_view>(); text && std::ranges::contains(_gone, *text)) {
-      return a_folder ? folder(key) : program();
+    if (auto const text = value.get<std::string_view>(); written_too_ && text) {
+      if ((text->starts_with('/') && *text != "/") || (key == "prefixes" && index == 0U)) {
+        auto const found = written_.find(*text);
+        return quoted(found != written_.end() ? found->second
+                                              : written_.emplace(std::string{*text}, value_for(key)).first->second);
+      }
     }
     return json::minify(value).value_or("null");
   }
 
-  auto of(std::span<engine::store::capability_grant const> grants) -> std::vector<engine::store::capability_grant> {
-    auto out = std::vector<engine::store::capability_grant>{grants.begin(), grants.end()};
-    for (auto& grant : out) {
-      if (auto const limits = json::document::parse(grant.limits_json_)) {
-        grant.limits_json_ = of(limits->root());
-      }
+  auto of(engine::store::capability_grant grant) -> engine::store::capability_grant {
+    if (auto const limits = json::document::parse(grant.limits_json_)) {
+      grant.limits_json_ = of(limits->root());
     }
-    return out;
+    return grant;
   }
 };
+
+// Whether a refusal of a grant that holds values of the check's own is true of every value: it is about a key that is not
+// there or not known, or names none of those places and values.
+auto holds(std::string_view why, stand_ins const& filled) -> bool {
+  for (auto const about : {"unknown key", "must give", "limits must have", "it is not known what the capability"}) {
+    if (why.contains(about)) {
+      return true;
+    }
+  }
+  auto const named = [&](auto const& each) { return why.contains(each); };
+  return std::ranges::none_of(filled.keys_, named) && std::ranges::none_of(filled.values_, named);
+}
 
 // What `bundle install` and then a start would refuse, asked of the same functions over a database in a private folder of
 // the check's own. No person is asked and none of their files is written.
@@ -221,9 +235,72 @@ class dry_run {
     return &_database.emplace(std::move(*opened));
   }
 
-  // The start's check of a bundle, in the start's order: its blanks, the program's policy over its grants, and the folders
-  // and programs they name, which asks no person. A blank is judged with a stand-in in its place, and so is a folder or
-  // program that is not there: a start is refused until it is, and nothing in the workflow has to change.
+  // Why a start refuses a grant, or nothing: the program's policy, then the folders and programs it names, which asks no
+  // person. `needed` is set where it names one, or may.
+  auto said(engine::store::capability_grant const& grant, bool& needed) -> std::optional<std::string> {
+    if (auto const& policy = _program->options_.grant_policy_) {
+      if (auto const allowed = policy("local", std::span{&grant, 1}); !allowed) {
+        needed = true;
+        return allowed.error();
+      }
+    }
+    auto const asked = host::grant_list::asks(std::span{&grant, 1});
+    needed           = needed || !asked || !asked->empty();
+    return asked ? std::nullopt : std::optional{asked.error()};
+  }
+
+  // One grant. Refused with values in its blanks, it is asked again with values in place of what it writes too: what
+  // passes then is the machine's state, and what does not is the grant's only when the refusal is true of every value.
+  auto judged(engine::store::capability_grant const& grant, std::string_view where, bool& needed)
+      -> std::optional<changes::finding> {
+    auto       ignored = std::error_code{};
+    auto const own     = fs::canonical(_folder.path(), ignored).string();
+    auto       blanked = stand_ins{.folder_ = own};
+    auto const first   = said(blanked.of(grant), needed);
+    if (!first) {
+      return std::nullopt;
+    }
+    auto       all    = stand_ins{.folder_ = own, .written_too_ = true};
+    auto const second = said(all.of(grant), needed);
+    // A refusal that names a value of a blank is of that value, whatever else passes.
+    auto const of_a_blank = std::ranges::any_of(blanked.values_, [&](auto const& value) { return first->contains(value); });
+    if (!second && !of_a_blank) {
+      auto gone  = std::string{};
+      auto paths = std::string{};
+      for (auto const& [written, value] : all.written_) {
+        paths += (paths.empty() ? "" : ", ") + written;
+        if (!fs::exists(written, ignored)) {
+          gone += (gone.empty() ? "" : ", ") + written;
+        }
+      }
+      return untold(
+          "run start",
+          std::format("a start is refused: {}. A folder or program it names is not as a start needs it now ({}): put it "
+                      "back, or name another",
+                      *first, gone.empty() ? paths : gone),
+          where);
+    }
+    auto const refused = second ? *second : *first;
+    // Without a blank, the same words once what is written is back say the same of what is written.
+    auto back = refused;
+    for (auto const& [written, value] : all.written_) {
+      for (auto at = back.find(value); at != std::string::npos; at = back.find(value, at + written.size())) {
+        back.replace(at, value.size(), written);
+      }
+    }
+    if (second && (holds(refused, all) || (all.blanks_.empty() && back == *first))) {
+      return refusal("run start", std::format("grant_refused\n{}", all.blanks_.empty() ? *first : refused), where);
+    }
+    auto keys = std::string{};
+    for (auto const& key : all.blanks_.empty() ? all.keys_ : all.blanks_) {
+      keys += (keys.empty() ? "" : ", ") + key;
+    }
+    return untold("run start",
+                  std::format("not judged: a start decides what stands in {} of the grant of {}", keys, grant.capability_),
+                  where);
+  }
+
+  // The start's check of a bundle, in the start's order: its blanks, then each grant.
   auto started(engine::store::bundle_repository& bundles, std::string_view qualified, std::string_view where,
                std::span<std::string const> missing) -> std::expected<std::vector<changes::finding>, std::string> {
     auto const at      = qualified.rfind('@');
@@ -235,11 +312,7 @@ class dry_run {
     }
     auto const& written = (**bundle).identity_.grants_;
     auto        out     = std::vector<changes::finding>{};
-    auto const  refused = [&](std::string_view why) {
-      out.push_back(refusal("run start", std::format("grant_refused\n{}", why), where));
-      return out;
-    };
-    auto const blank = [](auto const& grant) { return grant.limits_json_.contains(R"("from_input")"); };
+    auto const  blank   = [](auto const& grant) { return grant.limits_json_.contains(R"("from_input")"); };
     // With no grant here the host asks no person, and all it can refuse is where a blank stands: asked where there is one,
     // as each time it opens the database.
     if (auto const& check = _program->options_.start_check_; check && std::ranges::any_of(written, blank)) {
@@ -248,36 +321,21 @@ class dry_run {
       subject.bundle_name_    = qualified.substr(0, at);
       subject.bundle_version_ = version;
       if (auto const asked = check(subject); !asked) {
-        return refused(asked.error());
+        out.push_back(refusal("run start", std::format("grant_refused\n{}", asked.error()), where));
+        return out;
       }
     }
-    auto       ignored = std::error_code{};
-    auto const own     = fs::canonical(_folder.path(), ignored).string();
-    auto       filled  = stand_ins{own, {}}.of(written);
-    auto       gone    = std::vector<std::string>{};
-    for (auto const& each : host::grant_list::absent(filled)) {
-      gone.push_back(each.asked_);
-      out.push_back(untold("run start",
-                           std::format("a start is refused: {} is not there. A folder or program it names is not there now; "
-                                       "put it back, or name another",
-                                       each.asked_),
-                           where));
-    }
-    filled = stand_ins{own, std::move(gone)}.of(written);
-    if (auto const& policy = _program->options_.grant_policy_) {
-      if (auto const allowed = policy("local", filled); !allowed) {
-        return refused(allowed.error());
+    auto needed = false;
+    for (auto const& grant : written) {
+      if (auto found = judged(grant, where, needed)) {
+        out.push_back(std::move(*found));
       }
-    }
-    auto const needed = host::grant_list::asks(filled);
-    if (!needed) {
-      return refused(needed.error());
     }
     for (auto const& child : missing) {
       // A start that needs a folder or program looks at its children first; another goes through.
       auto why = std::format("{} starts {}, which is not installed, or is retired", qualified, child);
-      out.push_back(needed->empty() ? untold("run start", why + ": the run fails where it starts it", where)
-                                    : refusal("run start", "grant list: " + why + "; no approval can hold without it", where));
+      out.push_back(needed ? refusal("run start", "grant list: " + why + "; no approval can hold without it", where)
+                           : untold("run start", why + ": the run fails where it starts it", where));
     }
     return out;
   }
@@ -390,10 +448,10 @@ public:
 auto check_installed(held::inventory inventory, std::string_view library, changes::change_list const& list, dry_run& would)
     -> installed_report {
   auto out       = installed_report{.held_ = std::move(inventory), .workflows_ = {}};
-  auto installed = std::set<std::string>{};
+  auto installed = std::map<std::string, std::string, std::less<>>{}; // name@version to its manifest
   for (auto const& each : out.held_.bundles_) {
     if (each.state_ != "retired") {
-      installed.insert(std::format("{}@{}", each.name_, each.version_));
+      installed.emplace(std::format("{}@{}", each.name_, each.version_), each.manifest_);
     }
   }
   for (auto& bundle : out.held_.bundles_) {
@@ -412,9 +470,21 @@ auto check_installed(held::inventory inventory, std::string_view library, change
         if (each.bundle_.stored_manifest_) {
           unlisted(*read, each.findings_);
         }
+        // As a start collects them: the children, theirs, and on, each once.
         auto missing = std::vector<std::string>{};
-        std::ranges::copy_if(read->children_, std::back_inserter(missing),
-                             [&](std::string const& child) { return !installed.contains(child); });
+        auto reached = std::vector<std::string>{read->children_};
+        for (auto next = std::size_t{0}; next < reached.size(); ++next) {
+          auto const found = installed.find(reached[next]);
+          if (found == installed.end()) {
+            missing.push_back(reached[next]);
+            continue;
+          }
+          for (auto const& [name, version] : engine::runtime::listed_children(found->second)) {
+            if (auto child = std::format("{}@{}", name, version); !std::ranges::contains(reached, child)) {
+              reached.push_back(std::move(child));
+            }
+          }
+        }
         each.findings_.append_range(would.installed(each.bundle_, missing));
       }
     }

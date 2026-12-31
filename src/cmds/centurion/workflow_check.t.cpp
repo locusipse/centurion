@@ -249,6 +249,64 @@ TEST_CASE("workflow check cannot tell of a folder or program that is gone, and s
   CHECK(both.out_.contains(R"("verdict":"must_change")"));
 }
 
+TEST_CASE("workflow check says of a blank it cannot judge that a start decides it, never that it must change", "[tool_changes]") {
+  auto const at = bench{};
+  fs::create_directories(at.root_ / "repository" / ".git");
+  auto const repository = fs::canonical(at.root_ / "repository").string();
+  auto const exec       = [&](std::string_view programs) {
+    return std::format(R"({{"capability":"process.exec","limits":{{"worktree":"{}","programs":[{}],)"
+                       R"("max_deadline_ms":60000,"max_output_bytes":1048576}}}})",
+                       repository, programs);
+  };
+  auto const agent = [&](std::string_view read_dirs) {
+    return std::format(R"({{"capability":"agent.run","limits":{{"repository":"{}","vendors":["claude"],)"
+                       R"("models":{{"claude":["haiku"]}},"efforts":{{"claude":["low"]}},"tools":["Read"],)"
+                       R"("max_budget_usd":0.5,"max_deadline_ms":20000,"read_dirs":[{}]}}}})",
+                       repository, read_dirs);
+  };
+  auto const blank     = std::string{R"({"from_input":"given"})"};
+  auto const seven     = blank + "," + blank + "," + blank + "," + blank + "," + blank + "," + blank + "," + blank;
+  auto const published = std::format(R"({{"capability":"git.publish","limits":{{"repository":{},)"
+                                     R"("remote_url":"https://github.com/me/one.git","github":{{"owner":"me","name":"one"}},)"
+                                     R"("base":"main","branch_prefix":"bot/","draft":true,"git":"/bin/ls","gh":"/bin/cat",)"
+                                     R"("max_title_bytes":100,"max_body_bytes":1000}}}})",
+                                     blank);
+  for (auto const& [name, needs, key] :
+       {std::tuple{"publish", published, std::string_view{"repository"}},
+        std::tuple{"beside", exec(R"("/bin/cat",)" + blank), std::string_view{"programs"}},
+        std::tuple{"seven", exec(seven), std::string_view{"programs"}},
+        std::tuple{"dirs", agent(blank + "," + blank + "," + blank + "," + blank), std::string_view{"read_dirs"}}}) {
+    auto const checked = checked_with(at, name, needs);
+    INFO(checked.out_ << checked.err_);
+    CHECK(checked.code_ == 0);
+    CHECK_FALSE(checked.out_.contains("must_change"));
+    if (!checked.out_.contains(R"("verdict":"fine")")) {
+      CHECK(checked.out_.contains("not judged: a start decides"));
+      CHECK(checked.out_.contains(key));
+    }
+  }
+  // A program that is gone beside another is gone, not listed twice.
+  auto const gone = checked_with(at, "gone", exec(R"("/bin/cat","/nowhere/bin/tool")"));
+  INFO(gone.out_);
+  CHECK(gone.code_ == 0);
+  CHECK_FALSE(gone.out_.contains("must_change"));
+  CHECK(gone.out_.contains("/nowhere/bin/tool"));
+  // A folder that is there and is no work tree is the machine's state too.
+  fs::create_directories(at.root_ / "plain");
+  auto const plain = checked_with(at, "plain",
+                                  std::format(R"({{"capability":"workspace.read","limits":{{"repository":"{}"}}}})",
+                                              fs::canonical(at.root_ / "plain").string()));
+  INFO(plain.out_);
+  CHECK(plain.code_ == 0);
+  CHECK(plain.out_.contains(R"("verdict":"cannot_tell")"));
+  CHECK(plain.out_.contains("put it back, or name another"));
+  // Written twice stays written twice.
+  auto const twice = checked_with(at, "twice", exec(R"("/bin/cat","/bin/cat")"));
+  INFO(twice.out_);
+  CHECK(twice.code_ == 1);
+  CHECK(twice.out_.contains("/bin/cat is listed twice"));
+}
+
 TEST_CASE("workflow check does not call a child that the manifest does not list fine", "[tool_changes]") {
   auto const at    = bench{};
   auto const named = checked_with(at, "named", "", "return workflow.child('k', 'mine@1', '{}')");

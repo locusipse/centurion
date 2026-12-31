@@ -254,6 +254,20 @@ TEST_CASE("workflow check --installed says that a listed child is not installed"
   CHECK(checked.out_.contains("starts nokid@1, which is not installed"));
 }
 
+TEST_CASE("workflow check --installed says that a child's child is not installed", "[tool_changes]") {
+  auto const at = bench{};
+  fs::create_directories(at.root_ / "repository" / ".git");
+  at.install_unjudged(
+      "top",
+      std::format(R"({{"capability":"workspace.changes","limits":{{"repository":"{}"}}}})", (at.root_ / "repository").string()),
+      "", R"("middle@1")");
+  at.install_unjudged("middle", "", "", R"("nokid@1")");
+  auto const checked = at.check();
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 1);
+  CHECK(checked.out_.contains("top@1 starts nokid@1, which is not installed"));
+}
+
 TEST_CASE("workflow check --installed reads a bundle's own steps", "[tool_changes]") {
   auto const at = bench{};
   at.install_unjudged("stepped", "", "", "",

@@ -146,12 +146,6 @@ struct carried {
 /// is (a control or direction character, not UTF-8, over `max_path_bytes`, a space at its end).
 [[nodiscard]] auto asks(std::span<engine::store::capability_grant const> grants) -> std::expected<std::vector<item>, std::string>;
 
-/// The folders and programs that the grants write and that are not on this machine now. A grant whose limits do not say
-/// what it names is left out: `asks` says why no start holds it.
-/// @param grants The grants a run would hold.
-/// @return Those of them that are not there, as they are written, in `asked_` and `path_`.
-[[nodiscard]] auto absent(std::span<engine::store::capability_grant const> grants) -> std::vector<item>;
-
 /// Reads the list from a `config.toml`.
 /// @param config The file; one that does not exist is an empty list.
 /// @return The entries; or why the file cannot be read as a list, naming the file and line.

@@ -80,7 +80,7 @@ them.
 For each folder the check also runs what `bundle install` runs, over a database of
 its own that it removes, and for each folder and installed bundle what a start
 checks: the grants against what each capability takes, the folders and programs
-they name, and, of an installed bundle, the children it lists. A refusal is a
+they name, and, of an installed bundle, the children it lists, theirs, and on. A refusal is a
 finding `must_change` with `stops`, its `tool` `bundle install` or `run start`,
 and its `what` the refusal as those commands give it. A blank of a grant is judged
 with a stand-in in its place. A child that the Lua names with its version and the
@@ -90,8 +90,12 @@ manifest does not list is `must_change` too: the engine refuses to start it.
 that can be known without running it. It is `cannot_tell`, without `stops`,
 where:
 
-- a folder or program that a grant names is not there now: put it back, or name
-  another; nothing else in the workflow has to change;
+- a folder or program that a grant names is not there now, or not as a start needs
+  it (no git work tree, a link, not executable): put it back, or name another;
+  nothing else in the workflow has to change;
+- a grant with a blank is refused with the check's own value in the blank, for a
+  reason that may be that value's: the grant is not judged, and `what` names the
+  keys whose blanks a start decides;
 - an installed bundle lists a child that is not installed and needs no folder or
   program: it starts, and the run fails where it starts the child;
 - the check itself fails, and `what` says why.
@@ -106,7 +110,13 @@ That no person has approved a folder or program yet is no refusal. Not asked:
 - whether `config.toml`'s list of folders and programs can be read, without which
   no start with such a grant goes through;
 - whether the children a folder lists are installed;
-- anything of a retired bundle.
+- anything of a retired bundle;
+- rarer refusals of a start: more listed children than the engine takes, a child
+  stored without a digest or closed to `local`, a bundle that admits no principal,
+  a question that cannot be recorded; and what is refused only when a child starts
+  (what its parent does not give it, an ambiguous name, its pools, its input, a
+  child named without a version that is not listed). A child that the Lua names and
+  never starts is `must_change` all the same.
 
 ## Ask before an update
 
