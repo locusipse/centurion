@@ -463,8 +463,8 @@ entry or the basename of exactly one absolute entry (a bare name that matches
 several entries is refused too, and a script is named by its whole entry),
 `script_missing`, `script_outside_folder` or `script_not_executable` for a
 script entry, `output_over_ceiling` when `output_bytes` exceeds
-`max_output_bytes`, `folder_in_use` when another program holds the working
-directory for itself, `cwd_outside_worktree` when `cwd` is absolute or
+`max_output_bytes`, `folder_in_use` or `folder_lock_failed` when a call with
+`hold_folder` cannot hold its working directory, `cwd_outside_worktree` when `cwd` is absolute or
 leaves the worktree by `..` or a symlink, `env_not_granted` for an input
 variable outside `allow`, `deadline_over_ceiling` when `deadline_ms`
 exceeds `max_deadline_ms`, and `worktree_missing` or `worktree_mismatch` with
