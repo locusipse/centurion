@@ -28,8 +28,10 @@ export inline constexpr std::size_t min_secret_bytes = 8;
 
 /// One granted program.
 export struct program {
-  std::string           entry_; ///< The entry as the grant wrote it: an absolute path.
-  std::filesystem::path real_;  ///< Its `realpath` at the time the limits were parsed: what `execve` runs.
+  std::string entry_; ///< The entry as the grant wrote it: an absolute path, or a script's `<label>:./<path>`.
+  /// Of an absolute path, its `realpath` at the time the limits were parsed: what `execve` runs. Of a script, the
+  /// relative `./<path>`, which the capability looks up in the folder each call runs in.
+  std::filesystem::path real_;
 };
 
 /// The environment a grant allows.
@@ -95,11 +97,11 @@ export struct worktree_refusal {
 export [[nodiscard]] auto verify_root_run_worktree(exec_limits const& limits, std::filesystem::path const& candidate)
     -> std::expected<std::filesystem::path, worktree_refusal>;
 
-/// Finds the program `argv[0]` names: an exact entry, or a bare name equal to the basename of exactly one entry. It
-/// never looks in `PATH`.
+/// Finds the program `argv[0]` names: an exact entry, or a bare name equal to the basename of exactly one entry that is
+/// an absolute path. It never looks in `PATH`.
 /// @param limits The parsed limits.
 /// @param argv0 The first argument.
-/// @return The `realpath` to execute, or why no single entry matches.
+/// @return The `realpath` to execute, a script's relative path, or why no single entry matches.
 export [[nodiscard]] auto resolve_program(exec_limits const& limits, std::string_view argv0)
     -> std::expected<std::filesystem::path, std::string>;
 

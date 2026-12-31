@@ -4,6 +4,11 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A project's own commands can run as workflow steps. A `process.exec` grant may name a script of the folder a command
+  runs in, as `<label>:./<path>`; the file is looked up at every call. A call may say how many bytes of each output to
+  keep (`output_bytes`) and that it wants the end (`output_keep = "end"`). While a command runs, it and Centurion hold
+  a shared lock on its folder, so that another program can tell whether one still works there. See
+  [docs/guides/grants.md](docs/guides/grants.md#scripts-of-the-folder).
 - `workflow check` says whether an update has to ask a person, and with which words: `asks` and `say`, by what
   changed since the version that used the database last. The text output ends with the same lines. The store's record
   of versions now keeps the order of use. See [docs/guides/tool-changes.md](docs/guides/tool-changes.md#ask-before-an-update).

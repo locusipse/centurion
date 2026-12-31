@@ -88,7 +88,8 @@ empty) and `missing` names what is not found. Do not write such an entry by hand
 approve the question, which writes it.
 
 - A folder covers itself and everything under it, for the entry's workflow.
-- A program covers that one file. A folder never covers a program.
+- A program covers that one file. A folder never covers a program. A
+  [script](#scripts-of-the-folder) is covered by its entry, label and all.
 - A start resolves links and `..` in what the bundle names, and the question
   shows and stores the resolved path. An entry is compared as it is written, so
   write resolved paths by hand (`realpath`). A link that later leads elsewhere,
@@ -100,6 +101,87 @@ approve the question, which writes it.
   leads to the whole disk, as `/System/Volumes/Data` does, is said to give that.
   They are told by the folder itself, not by how its path is written. No grant
   can name `/`: every capability refuses it.
+
+## Scripts of the folder
+
+A `process.exec` grant may name, beside absolute paths, a script that lies in
+the folder a command runs in:
+
+```json
+"programs": ["/usr/bin/make", "PRJ-1/web:./scripts/check"]
+```
+
+The entry is `<label>:./<path>`. The label says whose script is meant, such as
+one repository's: two repositories have two files at one path. Centurion
+compares it and reads nothing into it. It is 1 to 128 letters, digits and
+`._/-`, and does not start with `/`. The path is `./` and one part or more,
+none of them `.` or `..`. The whole entry is at most 1024 bytes.
+
+A call names the script by the whole entry, label included, as `argv[0]`. A
+bare name never stands for a script.
+
+```json
+{"argv": ["PRJ-1/web:./scripts/check", "--fast"], "cwd": "copy-1"}
+```
+
+The file is looked up in the call's working directory, at every call, so it need
+not exist when the run starts, and a script that the run has changed runs as
+changed. The call fails when there is no such file (`script_missing`), when a
+link leads out of that directory (`script_outside_folder`), and when it is not
+an executable file (`script_not_executable`). A script that is text needs a
+`#!` line; it gets its full path as `$0`.
+
+The question names the entry and says that **the script's content can change
+with each build**: approving it approves whatever that file holds when it runs,
+as approving `make` approves whatever the `Makefile` says. `config.toml` keeps
+the entry as it is written:
+
+```toml
+[grant_program."build check"]
+path = "PRJ-1/web:./scripts/check"
+workflow = "build@2"
+digest = "<64 hex characters>"
+```
+
+The approval holds for that label and path only: another label is asked about.
+`centurion eval --allow-program 'PRJ-1/web:./scripts/check'` allows one for an
+eval. A Centurion without scripts refuses the list that holds such an entry and
+names the file and line, so no run that needs a folder or program starts there
+until the entry is removed.
+
+## A folder a command works in
+
+While a `process.exec` command runs, Centurion and the command hold a shared
+lock (`flock`) on its working directory, the resolved `cwd`. No file is made.
+The system frees it when the last process that holds it ends, also when
+Centurion was killed. Commands in one directory run side by side.
+
+A program that wants to know that nothing works there any more, before it
+removes a copy or uses it again, opens the directory and takes the exclusive
+lock:
+
+```python
+folder = os.open(path, os.O_RDONLY)
+fcntl.flock(folder, fcntl.LOCK_EX)   # or with LOCK_NB, to only ask
+```
+
+- Lock the directory that was the call's `cwd`. A lock on the directory above it
+  says nothing about a command below.
+- Wait with a time limit: a background process that a command left behind holds
+  the lock until it ends.
+- A command that would start in a directory another program has locked
+  exclusively fails with `folder_in_use`.
+- The lock stops only programs that ask for it. A locked directory can still be
+  changed or removed.
+- **What it does not tell.** When Centurion was killed, a program that closed
+  its open files, or that left a background process and ended, no longer holds
+  the lock, although it, or what it started, may still work there. Python and
+  Node close them for the processes they start.
+- A file system without locks leaves the directory unlocked; asking there for
+  the exclusive lock fails too.
+- A step tried again after a crash runs in the same directory as a command that
+  may still run there. The default is one attempt. A workflow that allows more
+  for a command gives each attempt a directory of its own, or none at all.
 
 ## Agent grants
 

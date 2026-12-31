@@ -521,6 +521,38 @@ return workflow.complete(workflow.activity("check", "centurion.check@1", json.en
   CHECK(fs::exists(space.worktree() / "ignored.log"));
 }
 
+TEST_CASE("a script the run made is run by centurion.check, from a list the start gives, and its end is kept",
+          "[check][script]") {
+  auto const space  = bench{};
+  auto const bundle = space.root() / "script";
+  write(bundle / "main.lua", R"lua(
+local input = json.decode(workflow.input())
+local function check(key, request)
+  return json.decode(workflow.activity(key, "centurion.check@1", json.encode(request)))
+end
+check("make", { argv = { "/bin/sh", "-c", "mkdir scripts && printf '#!/bin/sh\\necho head; echo the-tail\\n' > scripts/check && chmod +x scripts/check" } })
+return workflow.complete(json.encode({ result = check("script", { argv = { input.programs[2] }, output_bytes = 9, output_keep = "end" }) }))
+)lua");
+  auto manifest = std::format(
+      R"({{"schema_version":2,"purpose":"A test workflow.","requires":[],"output_contract":{{"required":{{}}}},"options":{{}},"steps":[],"gates":[],"children":[],"effects":{{"writes":[],"never":[]}},"slots":[],"pools":{{}},"name":"check-script","version":1,"entry":"main.lua","lua_version":"5.5",)"
+      R"("engine_version":"lua-5.5-v7","input_contract":{{"schema_version":1,"additional_properties":false,"required":{{"programs":"array"}}}},)"
+      R"("authorized_principals":["local"],"needs":[{{"capability":"process.exec","limits":{{"worktree":{},"programs":{{"from_input":"programs"}},"max_deadline_ms":60000,"max_output_bytes":65536}}}}]}})",
+      quote(space.worktree().string()));
+  write(bundle / "bundle.json", manifest);
+  auto const installed = space.cli({"bundle", "install", bundle.string()});
+  INFO(installed.out_ << installed.err_);
+  REQUIRE(installed.code_ == 0);
+
+  auto const ran = space.cli({"--json", "run", "start", "check-script", "--input",
+                              R"({"programs":["/bin/sh","PRJ-1/web:./scripts/check"]})", "--wait", "--timeout", "30", "--local"});
+  INFO(ran.out_ << ran.err_);
+  REQUIRE(ran.code_ == 0);
+  auto const result = parse(ran.out_);
+  CHECK(bool_at(result, "/result/result/passed"));
+  CHECK(string_at(result, "/result/result/stdout/text") == "the-tail\n");
+  CHECK(bool_at(result, "/result/result/stdout/truncated"));
+}
+
 TEST_CASE("a check before the first agent call has no worktree and fails without retrying", "[check][worktree]") {
 #ifdef CENTURION_IMPULSOR_SESSION
   auto const space = worktree_space{};

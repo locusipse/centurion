@@ -113,6 +113,10 @@ int main(int argc, char** argv) {
         nap(leaves ? 3000 : 30000);
         ::_exit(0);
       }
+      // The one that leaves has left before this one can end, so ending the group never reaches it.
+      while (leaves && pid > 0 && ::getpgid(pid) == ::getpgrp()) {
+        nap(1);
+      }
       put(STDOUT_FILENO, std::format("child={}\n", static_cast<long>(pid)));
     } else if (flag == "--print-env") {
       for (char** entry = environ; *entry != nullptr; ++entry) {

@@ -5,6 +5,7 @@ module;
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -35,6 +36,9 @@ constexpr auto max_stdin_bytes = std::size_t{1U << 20U};
 constexpr auto max_argv_count  = std::size_t{256};
 constexpr auto max_argv_bytes  = std::size_t{256U << 10U};
 constexpr auto max_env_bytes   = std::size_t{64U << 10U};
+/// The least number the working directory's descriptor takes where the process may have that many. A command keeps it,
+/// and a shell's own redirections take the low ones.
+constexpr auto kept_descriptor = 100;
 
 /// One open directory, closed when it goes.
 class directory {
@@ -74,6 +78,8 @@ struct call_input {
   std::vector<std::pair<std::string, std::string>> env_;
   std::optional<std::string>                       stdin_;
   std::optional<std::uint64_t>                     deadline_ms_;
+  std::optional<std::uint64_t>                     output_bytes_;
+  bool                                             keep_end_{false};
 };
 
 auto read_input(json::value input) -> std::expected<call_input, cap::capability_failure> {
@@ -140,6 +146,18 @@ auto read_input(json::value input) -> std::expected<call_input, cap::capability_
         return bad("deadline_ms must be a positive integer");
       }
       result.deadline_ms_ = *number;
+    } else if (member.key_ == "output_bytes") {
+      auto const number = member.value_.get<std::uint64_t>();
+      if (!number || *number < 1) {
+        return bad("output_bytes must be a positive integer");
+      }
+      result.output_bytes_ = *number;
+    } else if (member.key_ == "output_keep") {
+      auto const text = member.value_.get<std::string_view>();
+      if (!text || (*text != "start" && *text != "end")) {
+        return bad("output_keep must be \"start\" or \"end\"");
+      }
+      result.keep_end_ = *text == "end";
     } else {
       return bad(std::format("the input has the unknown key '{}'", member.key_));
     }
@@ -157,8 +175,14 @@ auto inside(fs::path const& root, fs::path const& path) -> bool {
   return root_end == root.end();
 }
 
+/// The call's working directory: open, and where it is.
+struct working_directory {
+  directory open_;
+  fs::path  path_;
+};
+
 /// Opens the call's working directory for the child to `fchdir` on, after checking it lies inside the worktree.
-auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<directory, cap::capability_failure> {
+auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<working_directory, cap::capability_failure> {
   auto const outside = [&] {
     return std::unexpected(
         centurion::capability::failure("cwd_outside_worktree", std::format("cwd {} is not inside the worktree", cwd)));
@@ -184,12 +208,60 @@ auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<d
         centurion::capability::failure("invalid_input", std::format("cwd {} is not a directory that can be opened", cwd)));
   }
   // The child's descriptors 0 to 2 are the pipes: keep this one clear of them.
-  auto const moved = ::fcntl(opened, F_DUPFD_CLOEXEC, 3);
+  auto moved = ::fcntl(opened, F_DUPFD_CLOEXEC, kept_descriptor);
+  if (moved < 0) {
+    moved = ::fcntl(opened, F_DUPFD_CLOEXEC, 3);
+  }
   ::close(opened);
   if (moved < 0) {
     return std::unexpected(centurion::capability::failure("supervisor_error", "cannot keep the working directory open"));
   }
-  return directory{moved};
+  return working_directory{.open_ = directory{moved}, .path_ = std::move(resolved)};
+}
+
+/// Takes the shared lock that says a command works in this folder. The command inherits the descriptor, so the lock
+/// lasts until the last process that kept it ends, also after Centurion was killed. Whoever wants the folder alone takes
+/// the exclusive lock. `false` where the file system has no locks, so that nobody can take one there either.
+auto hold_folder(int descriptor) -> std::expected<bool, cap::capability_failure> {
+  while (::flock(descriptor, LOCK_SH | LOCK_NB) != 0) {
+    auto const error = errno;
+    if (error == EINTR) {
+      continue;
+    }
+    if (error == ENOTSUP || error == EOPNOTSUPP) {
+      return false;
+    }
+    if (error == EWOULDBLOCK) {
+      return std::unexpected(centurion::capability::failure(
+          "folder_in_use", "another program holds the folder the command would run in for itself"));
+    }
+    return std::unexpected(
+        centurion::capability::failure("supervisor_error", std::format("cannot lock the folder: {}", std::strerror(error))));
+  }
+  return true;
+}
+
+/// The file a script's entry names in the folder a command runs in, as the folder is at this call.
+auto find_script(fs::path const& folder, fs::path const& script) -> std::expected<fs::path, cap::capability_failure> {
+  auto const refused = [&](std::string_view code, std::string_view why) {
+    return std::unexpected(centurion::capability::failure(std::string{code}, std::format("{} {}", script.string(), why)));
+  };
+  auto error = std::error_code{};
+  auto real  = fs::canonical(folder / script, error);
+  if (error) {
+    return refused("script_missing", "is not in the folder the command runs in");
+  }
+  if (!inside(folder, real)) {
+    return refused("script_outside_folder", "leads out of the folder the command runs in");
+  }
+  if (!fs::is_regular_file(real, error) || ::access(real.c_str(), X_OK) != 0) {
+    return refused("script_not_executable", "is not an executable file");
+  }
+  // Only the part inside the folder: where the folder itself lies says nothing about the file.
+  if (grants::is_vendor_agent_path(real.lexically_relative(folder))) {
+    return refused("program_not_granted", "leads to a vendor agent: claude and codex run through session.run only");
+  }
+  return real;
 }
 
 /// The directory that is the root run's `HOME`: beside the run's worktree, named after the root run, made empty and private on
@@ -282,7 +354,7 @@ class exec_runner {
   /// Everything the call needs before it leaves the home thread.
   struct prepared {
     sup::request request_;
-    directory    cwd_; // `request_.cwd_` borrows it
+    directory    cwd_; // `request_.cwd_` borrows it, and it is the lock on the folder
     /// Kept until the command ended: the slots it names are the step's only that long.
     std::shared_ptr<pool_lease::lease> lease_;
   };
@@ -362,6 +434,29 @@ class exec_runner {
     if (!cwd) {
       return std::unexpected(std::move(cwd.error()));
     }
+    auto const held = hold_folder(cwd->open_.get());
+    if (!held) {
+      return std::unexpected(held.error());
+    }
+    // A script is looked up now, in the folder as it is, and only once the folder is held.
+    if (executable->is_relative()) {
+      auto file = find_script(cwd->path_, *executable);
+      if (!file) {
+        return std::unexpected(std::move(file.error()));
+      }
+      // The argv of the record keeps the entry. A script reads its path from the kernel; a binary gets `./<path>`.
+      call->argv_.front() = executable->string();
+      *executable         = std::move(*file);
+    }
+    auto output_limit = grant.max_output_bytes_;
+    if (call->output_bytes_) {
+      if (*call->output_bytes_ > grant.max_output_bytes_) {
+        return std::unexpected(centurion::capability::failure(
+            "output_over_ceiling", std::format("output_bytes {} is over the grant's max_output_bytes {}", *call->output_bytes_,
+                                               grant.max_output_bytes_)));
+      }
+      output_limit = static_cast<std::size_t>(*call->output_bytes_);
+    }
     // The run's own home and git's ignoring of the host's configuration: no grant sets either, so a command never reaches the
     // operator's keys, git configuration, credential helpers or logins. The home is named after the root run in the place its
     // worktree is, so a run whose worktree cannot be named has none and does not run.
@@ -382,7 +477,7 @@ class exec_runner {
       }
       lease = std::move(step.lease_);
     }
-    auto const descriptor = cwd->get();
+    auto const descriptor = cwd->open_.get();
     return prepared{.request_ = sup::request{.executable_   = std::move(*executable),
                                              .argv_         = std::move(call->argv_),
                                              .cwd_          = descriptor,
@@ -390,10 +485,12 @@ class exec_runner {
                                              .stdin_        = std::move(call->stdin_),
                                              .deadline_     = wanted,
                                              .grace_        = _settings.grace_,
-                                             .output_limit_ = grant.max_output_bytes_,
+                                             .output_limit_ = output_limit,
                                              .stop_         = context.cancellation_,
-                                             .secrets_      = std::move(secrets)},
-                    .cwd_     = std::move(*cwd),
+                                             .secrets_      = std::move(secrets),
+                                             .keep_end_     = call->keep_end_,
+                                             .keep_cwd_     = *held},
+                    .cwd_     = std::move(cwd->open_),
                     .lease_   = std::move(lease)};
   }
 

@@ -824,8 +824,9 @@ TEST_CASE("a script of the folder is asked about by its entry, and listed with i
   CHECK(paths(asked(held)) == std::vector<std::string>{at.work(), entry});
 
   auto const text = grants::question(flow(), asked(held), held, at.config());
-  CHECK(text.contains("  to run the program     " + entry + "\n      (a script of the folder the command runs in, for "
-                                                            "PRJ-1/web; its content can change with each build)\n"));
+  CHECK(text.contains("  to run the program     " + entry +
+                      "\n      (a script of the folder the command runs in, for "
+                      "PRJ-1/web; its content can change with each build)\n"));
   auto const adds = grants::approvable(text, held, at.config(), flow());
   auto const why  = adds ? std::string{} : adds.error();
   INFO(why);

@@ -145,6 +145,7 @@ struct child_plan {
   int          stderr_fd_;
   int          cwd_fd_;
   int          status_fd_;
+  bool         keep_cwd_;
 };
 
 auto write_errno(int fd, int value) noexcept -> void {
@@ -163,9 +164,9 @@ auto write_errno(int fd, int value) noexcept -> void {
   }
 }
 
-/// Closes every descriptor above stderr except `keep`. Relying on every opener in the process to have set
-/// close-on-exec is not a boundary; closing them here is. Async-signal-safe and allocation-free.
-auto close_inherited(int keep) noexcept -> void {
+/// Closes every descriptor above stderr except `keep` and `kept`, which may be -1. Relying on every opener in the process to have
+/// set close-on-exec is not a boundary; closing them here is. Async-signal-safe and allocation-free.
+auto close_inherited(int keep, int kept) noexcept -> void {
   auto limit   = ::rlimit{};
   auto ceiling = long{4096};
   if (::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
@@ -173,7 +174,7 @@ auto close_inherited(int keep) noexcept -> void {
   }
   ceiling = std::min(ceiling, long{1} << 16U); // an absurd ceiling must not make this a very long loop
   for (long fd = STDERR_FILENO + 1; fd < ceiling; ++fd) {
-    if (static_cast<int>(fd) != keep) {
+    if (static_cast<int>(fd) != keep && static_cast<int>(fd) != kept) {
       ::close(static_cast<int>(fd));
     }
   }
@@ -202,7 +203,11 @@ auto close_inherited(int keep) noexcept -> void {
     write_errno(plan.status_fd_, errno);
     ::_exit(127);
   }
-  close_inherited(plan.status_fd_);
+  if (plan.keep_cwd_ && ::fcntl(plan.cwd_fd_, F_SETFD, 0) != 0) {
+    write_errno(plan.status_fd_, errno);
+    ::_exit(127);
+  }
+  close_inherited(plan.status_fd_, plan.keep_cwd_ ? plan.cwd_fd_ : -1);
 
   // Resource ceilings would be applied here, after the descriptor sweep and before `execve`: lowering
   // RLIMIT_NOFILE earlier would shrink the range the sweep walks. Nothing is applied by this library.
@@ -251,6 +256,9 @@ auto validate(const request& call) -> std::optional<error> {
   }
   if (call.deadline_ <= 0ms || call.grace_ <= 0ms || call.output_limit_ == 0U) {
     return refuse("the deadline, the grace and the output limit must be positive");
+  }
+  if (call.keep_end_ && call.on_stdout_) {
+    return refuse("the end of the output is known only when it ended: it is not given out while it runs");
   }
   return std::nullopt;
 }
@@ -313,8 +321,8 @@ auto run(const request& call) -> std::expected<outcome, error> {
   auto argv = pointers(argv_text);
   auto envp = pointers(env_text);
 
-  auto stdout_collector = stream_collector{call.output_limit_, call.secrets_};
-  auto stderr_collector = stream_collector{call.output_limit_, call.secrets_};
+  auto stdout_collector = stream_collector{call.output_limit_, call.secrets_, call.keep_end_};
+  auto stderr_collector = stream_collector{call.output_limit_, call.secrets_, call.keep_end_};
 
   auto       out_pipe    = std::optional<pipe_ends>{};
   auto       err_pipe    = std::optional<pipe_ends>{};
@@ -351,7 +359,8 @@ auto run(const request& call) -> std::expected<outcome, error> {
                                  .stdout_fd_  = out_pipe->write_.get(),
                                  .stderr_fd_  = err_pipe->write_.get(),
                                  .cwd_fd_     = call.cwd_,
-                                 .status_fd_  = status_pipe->write_.get()};
+                                 .status_fd_  = status_pipe->write_.get(),
+                                 .keep_cwd_   = call.keep_cwd_};
     child           = ::fork();
     if (child == 0) {
       run_child(plan);

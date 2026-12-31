@@ -7,6 +7,7 @@ module;
 module centurion.host.grant_list;
 
 import centurion.config;
+import centurion.script_entry;
 import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.capabilities.agent_contract;
@@ -105,6 +106,14 @@ auto on_command_path(std::string_view word) -> fs::path {
     }
   }
   return {};
+}
+
+/// The item of a script's entry, which names no file yet: nothing is resolved, and the entry is what is approved.
+auto script_item(std::string_view asked) -> std::optional<item> {
+  if (!readable(asked) || !script_entry::read(asked)) {
+    return std::nullopt;
+  }
+  return item{.kind_ = kind::program, .path_ = std::string{asked}, .asked_ = std::string{asked}};
 }
 
 /// Resolves @p asked and adds it to @p out.
@@ -318,11 +327,13 @@ auto entries_of(config::document const& document, fs::path const& file) -> std::
       if (found == nullptr || found->kind_ != config::value_kind::string) {
         return std::unexpected(std::format("{}: [{}.\"{}\"] needs path, a string", file.string(), table, escaped(label)));
       }
-      auto path = fs::path{found->string_}.lexically_normal().native();
+      // A script's entry is kept as it is written, label and all.
+      auto const script = what == kind::program && script_entry::read(found->string_).has_value();
+      auto       path   = script ? found->string_ : fs::path{found->string_}.lexically_normal().native();
       if (path.size() > 1 && path.ends_with('/')) {
         path.pop_back();
       }
-      if (!fs::path{path}.is_absolute()) {
+      if (!script && !fs::path{path}.is_absolute()) {
         return std::unexpected(std::format("{}:{}: path is an absolute path", file.string(), found->line_));
       }
       auto read = entry{.label_ = label, .kind_ = what, .path_ = std::move(path), .line_ = found->line_};
@@ -463,6 +474,14 @@ auto asks(std::span<engine::store::capability_grant const> grants) -> std::expec
       return std::unexpected(paths.error());
     }
     for (auto const& [what, path] : *paths) {
+      // A script's entry is a program of a `process.exec` grant only; anywhere else it is a relative path.
+      if (auto script = what == kind::program && grant.capability_ == "process.exec" ? script_item(path) : std::nullopt) {
+        if (std::ranges::none_of(out,
+                                 [&](item const& each) { return each.kind_ == script->kind_ && each.path_ == script->path_; })) {
+          out.push_back(std::move(*script));
+        }
+        continue;
+      }
       if (auto added = need(out, what, path); !added) {
         return std::unexpected(std::move(added.error()));
       }
@@ -620,6 +639,10 @@ auto described(std::span<item const> items, std::span<engine::store::capability_
     if (each.asked_ != each.path_) {
       out += std::format("      (the grant names it {})\n", each.asked_);
     }
+    if (auto const script = each.kind_ == kind::program ? script_entry::read(each.path_) : std::nullopt) {
+      out += std::format("      (a script of the folder the command runs in, for {}; its content can change with each build)\n",
+                         script->label_);
+    }
     if (auto const reach = each.kind_ == kind::folder ? reach_of(each.path_) : std::string_view{}; !reach.empty()) {
       out += std::format("      {}\n", reach);
     }
@@ -723,6 +746,9 @@ auto question(workflow const& asking, std::span<item const> items, std::span<eng
 }
 
 auto allowed_item(kind what, std::string_view path) -> std::expected<item, std::string> {
+  if (auto script = what == kind::program ? script_item(path) : std::nullopt) {
+    return std::move(*script);
+  }
   auto       out   = std::vector<item>{};
   auto const given = fs::path{path};
   auto       error = std::error_code{};

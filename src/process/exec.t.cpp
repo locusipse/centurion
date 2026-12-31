@@ -1025,7 +1025,8 @@ TEST_CASE("a script of the folder is run as it is at the call", "[process][exec]
   script(dir.worktree() / "scripts/check", R"(echo "first $0 $1")");
   auto const first = run(std::format(R"({{"argv":[{},"a b"]}})", quote(checking)), limits);
   REQUIRE(first.has_value());
-  CHECK(text(*first, "stdout") == "first ./scripts/check a b\n");
+  // The kernel gives a script the path it was run by.
+  CHECK(text(*first, "stdout") == "first " + (dir.worktree() / "scripts/check").string() + " a b\n");
   script(dir.worktree() / "scripts/check", "echo changed");
   auto const changed = run(script_input(), limits);
   REQUIRE(changed.has_value());
@@ -1112,8 +1113,8 @@ TEST_CASE("a call keeps as many bytes of each output as it says, from the start 
   CHECK(text(*start, "stdout") == "head");
   CHECK(flag(*start, "/stdout/truncated"));
 
-  auto const end = run(
-      input({"--out", "headtail", "--err", "errhead-errtail"}, R"("output_bytes":4,"output_keep":"end")"), limits);
+  auto const end =
+      run(input({"--out", "headtail", "--err", "errhead-errtail"}, R"("output_bytes":4,"output_keep":"end")"), limits);
   REQUIRE(end.has_value());
   CHECK(text(*end, "stdout") == "tail");
   CHECK(text(*end, "stderr") == "tail");
@@ -1153,9 +1154,9 @@ TEST_CASE("a secret at the cut of a kept end is never shown in part", "[process]
   auto const kept   = std::string{"head [redacted:CENTURION_TEST_TOKEN] tail"};
   for (auto const bytes : {4, 6, 10, 20, 30, 38}) {
     INFO(bytes);
-    auto const result = run(input({"--out", "head hunter2-secret-value tail"},
-                                  std::format(R"("output_bytes":{},"output_keep":"end")", bytes)),
-                            limits);
+    auto const result =
+        run(input({"--out", "head hunter2-secret-value tail"}, std::format(R"("output_bytes":{},"output_keep":"end")", bytes)),
+            limits);
     REQUIRE(result.has_value());
     CHECK(text(*result, "stdout") == kept.substr(kept.size() - static_cast<std::size_t>(bytes)));
   }

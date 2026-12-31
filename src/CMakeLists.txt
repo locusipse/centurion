@@ -11,6 +11,8 @@ add_subdirectory(libs/process_identity)
 # Slots of a pool passed on to the commands their holder runs.
 add_subdirectory(libs/pool_lease)
 
+add_subdirectory(libs/script_entry)
+
 # The host composes the capabilities; no capability imports the host.
 centurion_allow_domain_dependency(host capabilities)
 # The daemon serves the capabilities it composes, and the store capabilities write Centurion's store.

@@ -8,6 +8,7 @@ module centurion.process.grants;
 
 import std;
 import centurion.pool_lease;
+import centurion.script_entry;
 import centurion.engine.json;
 import centurion.engine.store;
 
@@ -157,6 +158,20 @@ auto read_program(json::value value) -> std::expected<program, std::string> {
   auto const text = value.get<std::string_view>();
   if (!text || text->empty() || text->contains('\0')) {
     return refusal{"programs must be a list of absolute paths"};
+  }
+  if (script_entry::written_as_script(*text)) {
+    // A script of the folder a command runs in: it need not be there yet, and is looked up at every call.
+    auto const parts = script_entry::read(*text);
+    if (!parts) {
+      return refusal{std::format("program {} is not a script entry: <label>:./<path>, the label of letters, digits and ._/-, "
+                                 "the path without . and .. parts",
+                                 *text)};
+    }
+    auto path = fs::path{parts->path_};
+    if (is_vendor_agent_path(path)) {
+      return refusal{std::format("program {} is a vendor agent: claude and codex run through session.run only", *text)};
+    }
+    return program{.entry_ = std::string{*text}, .real_ = std::move(path)};
   }
   auto const entry = fs::path{*text};
   if (!entry.is_absolute()) {
@@ -429,9 +444,11 @@ auto resolve_program(exec_limits const& limits, std::string_view argv0) -> std::
   if (argv0.contains('/')) {
     return refusal{std::format("{} is not a granted program", argv0)};
   }
-  auto matches =
-      limits.programs_ | std::views::filter([&](program const& entry) { return fs::path{entry.entry_}.filename() == argv0; });
-  auto const count = std::ranges::distance(matches);
+  auto       matches = limits.programs_ | std::views::filter([&](program const& entry) {
+                   // A script is named by its whole entry only.
+                   return entry.real_.is_absolute() && fs::path{entry.entry_}.filename() == argv0;
+                       });
+  auto const count   = std::ranges::distance(matches);
   if (count == 0) {
     return refusal{std::format("{} is not a granted program", argv0)};
   }
