@@ -11,6 +11,7 @@
 
 import centurion.engine.store;
 import centurion.host.database_copy;
+import centurion.store;
 import std;
 
 namespace {
@@ -925,9 +926,46 @@ TEST_CASE("a copy set aside from an unfinished restore can be put back when name
 
 TEST_CASE("a store that names another database gives no version", "[database_copy]") {
   auto const at = working{};
-  live{at.at_.store_}.run("CREATE TABLE store_identity(id INTEGER, identity TEXT);"
+  live{at.at_.store_}.run("CREATE TABLE store_identity(id INTEGER, engine_database TEXT);"
                           "INSERT INTO store_identity VALUES(1, '/elsewhere/centurion.db')");
   CHECK(at.backup().version_ == "unknown");
+}
+
+TEST_CASE("a home that was really moved gives no version", "[database_copy]") {
+  auto const at = home{};
+  fs::remove(at.store_);
+  REQUIRE(centurion::store::record_use(at.store_, centurion::store::identity_of(at.database_), "9.0").has_value());
+  CHECK(copies::standing_version(at.files()) == "9.0");
+  fs::rename(at.root_ / "data", at.root_ / "moved");
+  auto const moved = copies::select(at.root_ / "moved" / "centurion.db");
+  REQUIRE(moved.has_value());
+  CHECK(copies::standing_version(*moved) == "unknown");
+  auto const made = copies::backup(*moved, "9.1");
+  REQUIRE(made.has_value());
+  CHECK(made->version_ == "unknown");
+}
+
+TEST_CASE("a question about the version that fails is never all well", "[database_copy]") {
+  auto const at = home{};
+  // The column is not the one asked for, though the store has a version to give.
+  live{at.store_}.run("CREATE TABLE store_identity(id INTEGER, other TEXT); INSERT INTO store_identity VALUES(1, 'x');"
+                      "CREATE TABLE version_uses(version TEXT); INSERT INTO version_uses VALUES('9.0')");
+  CHECK(copies::standing_version(at.files()) == "unknown");
+}
+
+TEST_CASE("a home moved while a restore is half way still has an unfinished restore", "[database_copy]") {
+  auto const at = home{};
+  static_cast<void>(at.copy("one"));
+  at.write("new");
+  auto const stop = copies::probes{.free_ = {}, .reached_ = [](std::string_view step) { return step != "replaced"; }};
+  REQUIRE_FALSE(at.back("one", stop).has_value());
+  fs::rename(at.root_ / "data", at.root_ / "moved");
+  auto const owed = copies::unfinished(at.root_ / "moved" / "centurion.db");
+  REQUIRE(owed.has_value());
+  REQUIRE(owed->has_value());
+  auto const words = copies::advice(**owed);
+  CHECK(words.contains("moved"));
+  CHECK(words.contains((at.root_ / "data").string()));
 }
 
 TEST_CASE("what a cut-off backup or a failed restore leaves is removed", "[database_copy]") {
