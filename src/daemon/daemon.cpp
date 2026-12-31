@@ -567,6 +567,11 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
     }
     return record(*named);
   }
+  // `actor list` on a home with no store makes one, so it is labelled like a new database.
+  if (auto const store = store::environment_location(*named);
+      command == "actor list" && store && !std::filesystem::exists(*store, error)) {
+    return record(*named);
+  }
   // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
   if (!std::filesystem::is_regular_file(*named, error) || served(*named)) {
     return std::nullopt;
