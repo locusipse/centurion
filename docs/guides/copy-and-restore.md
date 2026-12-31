@@ -25,13 +25,22 @@ update and after going back.
 
 ## Which version used the files
 
-No version is passed in. A command that writes the engine's database, or makes
-it, first writes its own version into the store, and so does a daemon before it
-opens the database. The newest version ever written is the one that counts. A
-command that only reads writes nothing; on a database of an earlier Centurion,
-where reading would bring it to the new schema, it refuses with
-`older_database`: run `db backup`, then `db migrate`. Nothing is written while a
-daemon serves the database, since it wrote its own when it started.
+No version is passed in. A command that writes the engine's database first
+writes its own version into the store, and so does a daemon before it opens the
+database. The newest version ever written is the one that counts. A command that
+only reads writes nothing, unless it makes the database: then it writes its
+version afterwards. When the engine's database lacks a migration of this
+program, so that reading would change it, a reading command refuses with
+`older_database`: run the two commands it prints, `db backup`, then `db
+migrate`. A command that writes, or a new daemon, migrates without asking, so
+back up first. Nothing is written while a daemon serves the database: that
+daemon wrote its version when it started, unless it is of a Centurion without
+this record, such as 0.4.0, which still runs after an update until it is
+stopped.
+
+With `CENTURION_STORE` naming another file, the version is written there and
+into the store beside the database, when there is one. A database named as a
+`file:` URI is refused (`database_uri`).
 
 A store with no version written is Centurion 0.4.0's when neither file has a
 migration newer than 0.4.0 applies, and `unknown` otherwise. A store that names
@@ -51,13 +60,14 @@ next `db backup` removes.
 `copy.json`, which `db backup --json` also prints, adding what became of the
 older backups: `removed`, each with `folder`, `version` and `made`, and `kept`,
 each with those and the `reason`. Both are empty when there was nothing, and
-`version` and `made` are `null` for an unfinished copy. The same is said as
-text on standard error.
+`version` and `made` are `null` for an unfinished copy. What a restore set aside
+is in neither list. The same is said as text on standard error.
 
 ```json
 {"format":"centurion.db-backup.v1","folder":"/…","version":"0.5.0","written_by":"0.6.0",
  "made":"2026-12-30T10:00:00Z","kind":"backup",
  "database_id":"2026-11-01 09:00:00","store_id":"2026-11-01 09:00:01",
+ "store_mark":"5f0c…",
  "files":[{"name":"engine.db","from":"/…/centurion.db","bytes":4096,"sha256":"…"},
           {"name":"store.db","from":"/…/centurion-store.db","bytes":4096,"sha256":"…"}]}
 ```
@@ -137,15 +147,16 @@ undoes it. A backup of another version is asked about here too.
 
 What stands half way is set aside and named, and `db restore --from` puts it
 back; it is never taken by itself. A restore that was stopped after it had
-replaced both files is over: only its note is left, and no command heeds it. When it is damaged,
-its files are kept as they are, with no `copy.json`, and the restore goes on: the
+replaced both files is over: only its note is left, and no command heeds it.
+
+When what stands half way is damaged, its files are kept as they are, with no `copy.json`, and the restore goes on: the
 backup and the first set-aside folder are whole. A nearly full disk can stop the
 way out; the message says how much free space is needed.
 
-When nothing stood before the restore began, there is no folder to undo it from.
 If the folder was moved while a restore was half way, the commands say so: move
 it back first.
 
+When nothing stood before the restore began, there is no folder to undo it from.
 If the backup is gone too, delete the database, the store and
 `<database>.restore.json` (beside the file a link leads to): that is the state
 there was.
@@ -154,6 +165,11 @@ An earlier `centurion` without these commands does not know the note and is not
 stopped by it.
 
 ## Daemons and runs
+
+A restore also waits a few seconds for the commands that have the database
+open, such as a `run watch`, and refuses with `busy` while one stays. A command
+started during a restore waits as long, then refuses. The lock is
+`<database>.use.lock`.
 
 Both commands refuse while a daemon or a run is at work, and stop neither: use
 `centurion serve stop` first. They take the locks of the name given and of the
@@ -185,7 +201,10 @@ options do not go together.
 
 ## Old backups
 
-Each backup is about the size of the database, so two versions take twice that
-and more while some are kept for another reason. Remove a folder yourself when
-you need it no more; one that was set aside may hold runs
-that are nowhere else.
+Each backup is about the size of the database, so two versions take twice that,
+and more while some are kept for another reason. Such a backup stays until you
+remove it: no command does. To remove one, delete its numbered folder,
+`<folder of the database>/backups/<database file name>/<number>`, the path that
+`db backup` prints. That is safe when no restore is unfinished (`db restore
+--status`) and you need neither its version nor what only it holds. A folder that
+was set aside may hold runs that are nowhere else.

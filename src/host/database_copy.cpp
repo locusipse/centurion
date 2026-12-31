@@ -823,11 +823,6 @@ auto read_manifest(fs::path const& folder) -> std::expected<manifest, failure> {
     return wrong();
   }
   auto const half = root.at_key("half").and_then([](json::value v) { return v.get<bool>(); });
-  auto const mark = from_table(held[1].get(), "store_marks", "select value from store_marks");
-  if (!mark) {
-    fs::remove_all(folder, error); // Made by this call.
-    return fail(code::failed, std::format("cannot read {}: {}", files.store_.string(), mark.error()));
-  }
   auto       out  = manifest{.folder_      = folder,
                              .version_     = *version,
                              .written_by_  = *by,

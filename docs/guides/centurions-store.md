@@ -42,7 +42,9 @@ the replayed calls, counted apart and never in the cost. `--json` is
 root run's owner, and takes the root run's identifier. A run made before the
 store kept model calls has none, and the command says so; it never reads them
 back from the run's history. A reader that finds no store, or one from before
-the table, exits 0 with that message. A replayed turn writes the same
+the table, exits 0 with that message; on a database whose engine schema is
+behind, such as one of 0.4.0 before `db migrate`, it refuses with
+`older_database`, as other reading commands do. A replayed turn writes the same
 row with implementation `replay`: the recorded usage and cost are kept, and the sums
 count it under `replayed_calls` only.
 

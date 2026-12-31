@@ -948,8 +948,8 @@ TEST_CASE("a home that was really moved gives no version", "[database_copy]") {
 TEST_CASE("a question about the version that fails is never all well", "[database_copy]") {
   auto const at = home{};
   // The column is not the one asked for, though the store has a version to give.
-  live{at.store_}.run("CREATE TABLE store_identity(id INTEGER, other TEXT); INSERT INTO store_identity VALUES(1, 'x');"
-                      "CREATE TABLE version_uses(version TEXT); INSERT INTO version_uses VALUES('9.0')");
+  CHECK(copies::standing_version(at.files()) == "1.0");
+  live{at.store_}.run("CREATE TABLE store_identity(id INTEGER, other TEXT); INSERT INTO store_identity VALUES(1, 'x')");
   CHECK(copies::standing_version(at.files()) == "unknown");
 }
 

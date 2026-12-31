@@ -104,7 +104,7 @@ export inline constexpr char const* newest_version_query =
 /// @return Whether it did.
 export [[nodiscard]] auto recorded(std::filesystem::path const& path, std::string_view version) -> bool;
 
-/// Writes down that @p version is about to use the engine database, when the last one written is another. The store is
+/// Writes down that @p version is about to use the engine database, once for each version. The store is
 /// created and migrated as a writer does, and only then.
 /// @param path The store's file.
 /// @param identity The engine database, as `identity_of` gives it.
