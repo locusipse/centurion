@@ -131,6 +131,12 @@ export struct reader {
   std::string warning_;    ///< Empty, or that the store names another engine database than the one asked for.
 };
 
+/// The name under which SQLite opens a database so that nothing can write or create it: a `file:` URI of @p path with
+/// `mode=ro`, every byte that a URI reads as something else written as `%XX`.
+/// @param path The database file.
+/// @return The URI.
+export [[nodiscard]] auto read_only_uri(std::filesystem::path const& path) -> std::string;
+
 /// Opens an existing store for reading and changes nothing: it creates no file and applies no migration. It reads
 /// `_centurion_migrations` and refuses a store that records a migration this binary does not know or a script it
 /// changed (`version_skew`). An older store is read as it is: a table it lacks has nothing recorded. A store that names

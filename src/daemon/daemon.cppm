@@ -203,6 +203,28 @@ export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 /// @return Why the command must not run.
 export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
+/// Says, for as long as it lives, whether the command that runs only reads, as `command_uses` has it.
+export class reading_scope {
+public:
+  /// @param command The command's words, as `refusal_of` takes them.
+  explicit reading_scope(std::string_view command);
+  ~reading_scope();
+  reading_scope(reading_scope const&)                    = delete;
+  auto operator=(reading_scope const&) -> reading_scope& = delete;
+  reading_scope(reading_scope&&)                         = delete;
+  auto operator=(reading_scope&&) -> reading_scope&      = delete;
+};
+
+/// Whether the command that runs only reads.
+/// @return Whether it does.
+export [[nodiscard]] auto reading() -> bool;
+
+/// How every command opens the engine database, and the one place that says how a command that only reads opens it while
+/// no daemon answers.
+/// @param options The options the command has.
+/// @return Those to open with.
+export [[nodiscard]] auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options;
+
 /// Takes, for a command that opens the engine database, the lock that keeps a restore from coming between what the
 /// command asks first and its opening; `refused_beside_restore` and `record_of` are asked while it is held. Refuses a
 /// database named as a `file:` URI, which none of them can guard.

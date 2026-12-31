@@ -377,11 +377,14 @@ auto slurp(fs::path const& path) -> std::string {
   return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
 }
 
-// Every file of a home but the locks, with its bytes.
+// Every file of a home but the locks, with its bytes. SQLite's index of a log, and a log with nothing in it, which a
+// connection that only reads leaves behind, hold no data.
 auto bytes_in(fs::path const& root) -> std::map<std::string, std::string> {
   auto out = std::map<std::string, std::string>{};
   for (auto const& each : fs::recursive_directory_iterator{root}) {
-    if (each.is_regular_file() && each.path().extension() != ".lock") {
+    auto const name = each.path().filename().string();
+    if (each.is_regular_file() && each.path().extension() != ".lock" && !name.ends_with("-shm") &&
+        !(name.ends_with("-wal") && each.file_size() == 0)) {
       out.emplace(fs::relative(each.path(), root).string(), slurp(each.path()));
     }
   }
@@ -574,7 +577,9 @@ TEST_CASE("a reader migrates nothing while something holds or looks at the daemo
   for (auto const holder : {holder{"a backup", LOCK_EX}, holder{"another command that probes", LOCK_SH},
                             holder{"a daemon that is starting", LOCK_EX}}) {
     INFO(holder.who_);
-    static_cast<void>(put_0_4_0(at));
+    auto const run    = put_0_4_0(at);
+    auto const script = at.root_ / "done.lua";
+    std::ofstream{script} << "workflow.complete('{}')\n";
     auto const engine = slurp(database);
     auto const store  = slurp(at.root_ / "centurion-store.db");
     auto const lock   = ::open((database.string() + ".serve.lock").c_str(), O_RDWR | O_CREAT, 0600);
@@ -583,8 +588,24 @@ TEST_CASE("a reader migrates nothing while something holds or looks at the daemo
     auto const listed = at.cli({"run", "list"});
     CHECK(listed.code_ == 1);
     CHECK(listed.err_.contains("older_database"));
-    CHECK(slurp(database) == engine);
-    CHECK(slurp(at.root_ / "centurion-store.db") == store);
+    auto const args = arguments(at, run, script);
+    for (auto const& each : centurion::daemon::command_uses()) {
+      if (each.use_ != centurion::daemon::database_use::reads) {
+        continue;
+      }
+      auto const path = std::string{each.command_};
+      INFO(path);
+      auto words = words_of(path);
+      if (auto const given = args.find(path); given != args.end()) {
+        words.insert(words.end(), given->second.begin(), given->second.end());
+      }
+      if (path == "actor list") {
+        words.emplace_back("--local");
+      }
+      static_cast<void>(at.cli(words));
+      CHECK(slurp(database) == engine);
+      CHECK(slurp(at.root_ / "centurion-store.db") == store);
+    }
     ::close(lock);
   }
 }

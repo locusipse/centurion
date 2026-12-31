@@ -683,6 +683,42 @@ template <typename Path> auto hold_work(auto entries) {
   return entries;
 }
 
+// An engine command that only reads opens the database as `daemon::opening` says. @p Entry keeps one of these a command.
+template <typename Entry, typename... Arguments> struct opening_read_only {
+  static inline cmd::exit_code (*command_)(cmd::context&, Arguments...) = nullptr;
+
+  static auto run(cmd::context& invocation, Arguments... arguments) -> cmd::exit_code {
+    invocation.options_ = daemon::opening(std::move(invocation.options_));
+    return command_(invocation, arguments...);
+  }
+};
+
+template <typename Entry, typename... Arguments> auto put_in_front(cmd::exit_code (*&run)(cmd::context&, Arguments...)) -> void {
+  opening_read_only<Entry, Arguments...>::command_ = run;
+  run                                              = &opening_read_only<Entry, Arguments...>::run;
+}
+
+// @p entries with `opening_read_only` in front of each that only reads. `run watch` opens nothing: it needs the daemon.
+auto read_only(auto entries) {
+  std::apply(
+      [](auto&... entry) {
+        (
+            []<typename Entry>(Entry& each) {
+              if constexpr (requires { put_in_front<Entry>(each.handler_.run_); }) {
+                auto const path = std::string_view{Entry::path()};
+                auto const uses = daemon::command_uses();
+                auto const use  = std::ranges::find(uses, path, &daemon::command_use::command_);
+                if (use != uses.end() && use->use_ == daemon::database_use::reads && path != "run watch") {
+                  put_in_front<Entry>(each.handler_.run_);
+                }
+              }
+            }(entry),
+            ...);
+      },
+      entries);
+  return entries;
+}
+
 // Whether the command line names `--daemon` itself.
 auto names_daemon(std::span<char const* const> argv) -> bool {
   for (std::size_t index = 1; index < argv.size(); ++index) {
@@ -810,6 +846,7 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     err << *failed << '\n';
     return 1;
   }
+  auto const reads  = daemon::reading_scope{words_of};
   auto const absent = daemon::database_absent(argv);
   auto       naming = named_command{err};
   auto       errors = std::ostream{&naming};
@@ -826,12 +863,12 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   }
   auto const command = cut_command(words);
   auto       status  = -1; // the status of `pool run`'s command line, which is not one of the commands' exit codes
-  auto const table =
-      cmd::handlers_of<tree>(cmd::pool_entries(host), pool_run_entry(host, command, status), database_entries(host),
-                             etcli::on<"">(cmd::group(host)), cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
-                             read_steps(hold_work<script_run_path>(cmd::script_entries(host))), cmd::definition_entries(host),
-                             load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
-                             daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
+  auto const table   = cmd::handlers_of<tree>(
+      cmd::pool_entries(host), pool_run_entry(host, command, status), database_entries(host), etcli::on<"">(cmd::group(host)),
+      cmd::db_entries(host), read_only(check_on_install(cmd::bundle_entries(host))),
+      read_only(read_steps(hold_work<script_run_path>(cmd::script_entries(host)))), read_only(cmd::definition_entries(host)),
+      read_only(load_on_start(hold_work<run_start_path>(cmd::run_entries(host)))), read_only(cmd::interaction_entries(host)),
+      daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   auto const code =
       etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
   // A command that made the database: a reader writes its version only then.

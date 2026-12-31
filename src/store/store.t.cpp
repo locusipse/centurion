@@ -4558,3 +4558,17 @@ TEST_CASE("the version recorded as last using a database is the newest one", "[s
   REQUIRE(sqlite3_step(statement.get()) == SQLITE_ROW);
   CHECK(std::string{reinterpret_cast<char const*>(sqlite3_column_text(statement.get(), 0))} == "1.10.0");
 }
+
+TEST_CASE("a store is read through a connection that cannot write, whatever its folder is called", "[store][location]") {
+  auto const dir    = directory{};
+  auto const folder = dir.path("odd ?#% \xc3\xa9");
+  fs::create_directories(folder);
+  auto const path = folder / "centurion-store.db";
+  REQUIRE(store::record_use(path, identity, "1.0").has_value());
+  CHECK(store::read_only_uri(path).ends_with("odd%20%3F%23%25%20%C3%A9/centurion-store.db?mode=ro"));
+  auto const read = store::open_reader(path, identity);
+  REQUIRE(read.has_value());
+  REQUIRE(read->has_value());
+  CHECK(sqlite3_exec((*read)->connection_.native_handle(), "CREATE TABLE written (x)", nullptr, nullptr, nullptr) ==
+        SQLITE_READONLY);
+}

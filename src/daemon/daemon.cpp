@@ -599,6 +599,33 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
   return std::nullopt;
 }
 
+namespace {
+bool reading_now{}; // Whether the command that runs only reads; one command runs at a time in a process.
+} // namespace
+
+reading_scope::reading_scope(std::string_view command) {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  reading_now      = found != uses.end() && found->use_ == database_use::reads;
+}
+
+reading_scope::~reading_scope() {
+  reading_now = false;
+}
+
+auto reading() -> bool {
+  return reading_now;
+}
+
+auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options {
+  auto const path  = options.database_.path_;
+  auto       error = std::error_code{};
+  if (reading_now && path != ":memory:" && !path.string().starts_with("file:") && std::filesystem::is_regular_file(path, error) &&
+      !answered(path)) {
+    // Here the engine is asked to open read only; until it has that option, the check before the command is what refuses.
+  }
+  return options;
+}
+
 auto hold_database(std::span<char const* const> argv, std::string_view command)
     -> std::expected<std::shared_ptr<void>, std::string> {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
