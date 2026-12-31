@@ -116,6 +116,14 @@ struct request {
 [[nodiscard]] auto copy(selection const& files, std::filesystem::path const& to, std::string_view of, std::string_view written_by,
                         caller_locks const& locks = {}, probes const& probe = {}) -> std::expected<manifest, failure>;
 
+/// One database, as it stands, in a new file: SQLite's backup of a connection that may only read, beside whatever is at
+/// work. Nothing of @p database is changed and no lock of a daemon is taken.
+/// @param database The file.
+/// @param to The new file, which must not exist.
+/// @return Nothing, or why it cannot be read.
+[[nodiscard]] auto snapshot(std::filesystem::path const& database, std::filesystem::path const& to)
+    -> std::expected<void, failure>;
+
 /// Whether a copy is sound and belongs to these files, without changing anything.
 /// @param files The files.
 /// @param from The copy.

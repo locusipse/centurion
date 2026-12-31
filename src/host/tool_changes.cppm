@@ -82,15 +82,18 @@ export struct reading {
   std::vector<use>         uses_;     ///< Each tool it names or reaches through the library.
   std::vector<doubt>       doubts_;   ///< What could not be read.
   std::vector<std::string> children_; ///< The manifest's `children`.
+  std::vector<use>         starts_;   ///< The children the Lua names outright, as `name@version`.
 };
 
 /// Reads a bundle's uses: its manifest, its entry and the modules they require.
 /// @param manifest The text of `bundle.json`.
 /// @param files Its files, as `read_bundle` gives them.
 /// @param list Gives the tools behind each function of the library.
+/// @param library This program's `lua/workflow.lua`. A file `centurion/workflow.lua` among @p files that differs from it
+/// is the copy the bundle runs with: its functions are judged by what that copy names, not by this program's library.
 /// @return What the text shows, or why it cannot be read: an unknown form, a missing file or one that is not Lua.
-export [[nodiscard]] auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list)
-    -> std::expected<reading, std::string>;
+export [[nodiscard]] auto read_uses(std::string_view manifest, std::span<lua_file const> files, change_list const& list,
+                                    std::string_view library = {}) -> std::expected<reading, std::string>;
 
 /// One thing the check says of a workflow.
 export struct finding {
