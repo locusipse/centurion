@@ -545,6 +545,34 @@ auto database_named(std::span<char const* const> argv) -> std::optional<std::fil
 
 } // namespace
 
+namespace {
+
+bool        reading_now{};   // Whether the command that runs only reads; one command runs at a time in a process.
+std::string reading_older{}; // What it says of an older database, when it names one.
+
+// What a person is told when a command that only reads finds the database of an earlier Centurion.
+auto older_words(std::span<char const* const> argv, std::filesystem::path const& named) -> std::string {
+  // The commands to paste name the database when the command line or its step did.
+  auto const chosen = choose_database(argv);
+  auto       with   = std::string{};
+  if (chosen.source_ == database_source::flag || chosen.source_ == database_source::step) {
+    auto const plain = chosen.path_.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") == std::string::npos;
+    auto       word  = chosen.path_;
+    if (!plain) {
+      for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+        word.replace(at, 1, "'\\''");
+      }
+      word = "'" + word + "'";
+    }
+    with = std::format("--database {} ", word);
+  }
+  return std::format("older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
+                     "Nothing was changed. Run `centurion {1}db backup`, then `centurion {1}db migrate`",
+                     named.string(), with);
+}
+
+} // namespace
+
 auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
   if (found == uses.end() || (found->use_ != database_use::writes && found->use_ != database_use::reads)) {
@@ -578,52 +606,49 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
     return std::format("error: unreadable_database: {}. Nothing was changed", behind.error().message_);
   }
   if (*behind) {
-    // The commands to paste name the database when the command line or its step did.
-    auto const chosen = choose_database(argv);
-    auto       with   = std::string{};
-    if (chosen.source_ == database_source::flag || chosen.source_ == database_source::step) {
-      auto const plain = chosen.path_.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~") == std::string::npos;
-      auto       word  = chosen.path_;
-      if (!plain) {
-        for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
-          word.replace(at, 1, "'\\''");
-        }
-        word = "'" + word + "'";
-      }
-      with = std::format("--database {} ", word);
-    }
-    return std::format("error: older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
-                       "Nothing was changed. Run `centurion {1}db backup`, then `centurion {1}db migrate`",
-                       named->string(), with);
+    return "error: " + older_words(argv, *named);
   }
   return std::nullopt;
 }
 
-namespace {
-bool reading_now{}; // Whether the command that runs only reads; one command runs at a time in a process.
-} // namespace
-
-reading_scope::reading_scope(std::string_view command) {
+reading_scope::reading_scope(std::span<char const* const> argv, std::string_view command) {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
   reading_now      = found != uses.end() && found->use_ == database_use::reads;
+  auto const named = reading_now ? database_named(argv) : std::nullopt;
+  reading_older    = named ? older_words(argv, *named) : std::string{};
 }
 
 reading_scope::~reading_scope() {
   reading_now = false;
-}
-
-auto reading() -> bool {
-  return reading_now;
+  reading_older.clear();
 }
 
 auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options {
-  auto const path  = options.database_.path_;
-  auto       error = std::error_code{};
-  if (reading_now && path != ":memory:" && !path.string().starts_with("file:") && std::filesystem::is_regular_file(path, error) &&
-      !answered(path)) {
-    // Here the engine is asked to open read only; until it has that option, the check before the command is what refuses.
+  auto error = std::error_code{};
+  // One that is not there is made, as a reader always has; one that is there it may only read.
+  if (reading_now && std::filesystem::is_regular_file(options.database_.path_, error)) {
+    options.read_only_ = true;
   }
   return options;
+}
+
+auto older_refusal(std::filesystem::path const& database) -> std::optional<std::string> {
+  if (!reading_now || reading_older.empty()) {
+    return std::nullopt;
+  }
+  auto const behind = host::database_copy::behind(database);
+  return behind && *behind ? std::optional{reading_older} : std::nullopt;
+}
+
+auto open_runtime(engine::runtime::runtime_options const& options)
+    -> std::expected<engine::runtime::runtime, engine::runtime::error> {
+  auto host = engine::runtime::runtime::open(opening(options));
+  if (!host && host.error().code() == engine::runtime::error_code::schema_older) {
+    if (auto said = older_refusal(options.database_.path_)) {
+      return std::unexpected(engine::runtime::error(host.error().code(), std::move(*said)));
+    }
+  }
+  return host;
 }
 
 auto hold_database(std::span<char const* const> argv, std::string_view command)

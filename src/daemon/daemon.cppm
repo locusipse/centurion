@@ -206,8 +206,9 @@ export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::stri
 /// Says, for as long as it lives, whether the command that runs only reads, as `command_uses` has it.
 export class reading_scope {
 public:
+  /// @param argv The command line.
   /// @param command The command's words, as `refusal_of` takes them.
-  explicit reading_scope(std::string_view command);
+  reading_scope(std::span<char const* const> argv, std::string_view command);
   ~reading_scope();
   reading_scope(reading_scope const&)                    = delete;
   auto operator=(reading_scope const&) -> reading_scope& = delete;
@@ -215,15 +216,22 @@ public:
   auto operator=(reading_scope&&) -> reading_scope&      = delete;
 };
 
-/// Whether the command that runs only reads.
-/// @return Whether it does.
-export [[nodiscard]] auto reading() -> bool;
-
-/// How every command opens the engine database, and the one place that says how a command that only reads opens it while
-/// no daemon answers.
+/// How every command opens the engine database: for one that only reads, read only, so that the opening can neither
+/// write nor migrate, whatever was asked before. For any other command, @p options as they are.
 /// @param options The options the command has.
 /// @return Those to open with.
 export [[nodiscard]] auto opening(engine::runtime::runtime_options options) -> engine::runtime::runtime_options;
+
+/// What a command that only reads says after its opening failed because the database is that of an earlier Centurion.
+/// @param database The database file.
+/// @return The words, or none when that is not so.
+export [[nodiscard]] auto older_refusal(std::filesystem::path const& database) -> std::optional<std::string>;
+
+/// Opens a runtime with `opening`'s options, saying of an older database what `older_refusal` says.
+/// @param options The options the command has.
+/// @return The runtime, or the engine's error.
+export [[nodiscard]] auto open_runtime(engine::runtime::runtime_options const& options)
+    -> std::expected<engine::runtime::runtime, engine::runtime::error>;
 
 /// Takes, for a command that opens the engine database, the lock that keeps a restore from coming between what the
 /// command asks first and its opening; `refused_beside_restore` and `record_of` are asked while it is held. Refuses a

@@ -610,6 +610,60 @@ TEST_CASE("a reader migrates nothing while something holds or looks at the daemo
   }
 }
 
+TEST_CASE("a reader's opening cannot migrate, whatever was asked before it", "[centurion][database_copy]") {
+  auto const at = installed{};
+  static_cast<void>(put_0_4_0(at));
+  auto const database     = at.root_ / "centurion.db";
+  auto const engine       = slurp(database);
+  auto const argv         = std::array{"centurion", "--database", database.c_str(), "run", "list"};
+  auto const reads        = centurion::daemon::reading_scope{argv, "run list"};
+  auto       options      = at.base_;
+  options.database_.path_ = database;
+  auto const host         = centurion::daemon::open_runtime(options);
+  REQUIRE_FALSE(host.has_value());
+  CHECK(host.error().code() == engine::runtime::error_code::schema_older);
+  CHECK(std::string{host.error().message()}.contains("older_database"));
+  CHECK(std::string{host.error().message()}.contains("db backup"));
+  CHECK(slurp(database) == engine);
+}
+
+TEST_CASE("every reading command works on a database only the migrator has written", "[centurion][database_copy]") {
+  auto const at     = installed{};
+  auto const run    = put_0_4_0(at);
+  auto const script = at.root_ / "done.lua";
+  std::ofstream{script} << "workflow.complete('{}')\n";
+  REQUIRE(at.cli({"db", "migrate"}).code_ == 0);
+  // No activity contract is recorded, as after `db migrate` on a new home.
+  auto const database = at.root_ / "centurion.db";
+  auto*      raw      = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(database.c_str(), &raw) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(raw, "PRAGMA foreign_keys = OFF; DELETE FROM activity_contracts", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(raw);
+  auto const engine = slurp(database);
+  auto const args   = arguments(at, run, script);
+  for (auto const& each : centurion::daemon::command_uses()) {
+    if (each.use_ != centurion::daemon::database_use::reads) {
+      continue;
+    }
+    auto const path = std::string{each.command_};
+    INFO(path);
+    auto words = words_of(path);
+    if (auto const given = args.find(path); given != args.end()) {
+      words.insert(words.end(), given->second.begin(), given->second.end());
+    }
+    if (path == "actor list") {
+      words.emplace_back("--local");
+    }
+    auto const result = at.cli(words);
+    INFO(result.out_ << result.err_);
+    CHECK_FALSE(result.err_.contains("readonly"));
+    CHECK_FALSE(result.err_.contains("reading only"));
+    CHECK_FALSE(result.err_.contains("older_database"));
+    CHECK(slurp(database) == engine);
+  }
+  CHECK(at.cli({"run", "list", "--all"}).out_.contains(run));
+}
+
 TEST_CASE("the words for an older database name the database they were asked about", "[centurion][database_copy]") {
   auto const at = installed{};
   static_cast<void>(put_0_4_0(at));

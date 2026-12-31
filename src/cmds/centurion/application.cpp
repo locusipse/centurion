@@ -689,7 +689,13 @@ template <typename Entry, typename... Arguments> struct opening_read_only {
 
   static auto run(cmd::context& invocation, Arguments... arguments) -> cmd::exit_code {
     invocation.options_ = daemon::opening(std::move(invocation.options_));
-    return command_(invocation, arguments...);
+    auto const code     = command_(invocation, arguments...);
+    if (code != cmd::exit_code::ok) {
+      if (auto const said = daemon::older_refusal(invocation.options_.database_.path_)) {
+        invocation.failure_ = "error: " + *said;
+      }
+    }
+    return code;
   }
 };
 
@@ -846,7 +852,7 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     err << *failed << '\n';
     return 1;
   }
-  auto const reads  = daemon::reading_scope{words_of};
+  auto const reads  = daemon::reading_scope{argv, words_of};
   auto const absent = daemon::database_absent(argv);
   auto       naming = named_command{err};
   auto       errors = std::ostream{&naming};
