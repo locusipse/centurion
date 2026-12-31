@@ -203,6 +203,17 @@ export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 /// @return Why the command must not run.
 export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
+/// Whether the database the command line selects is a file that is not there yet.
+/// @param argv The command line.
+/// @return Whether it is absent.
+export [[nodiscard]] auto database_absent(std::span<char const* const> argv) -> bool;
+
+/// Writes this version into the store after a command that made the database, unless it uses none.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return Why it could not be written.
+export [[nodiscard]] auto record_made(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
+
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from
 /// `config.toml` or is the default, creates its directory. A directory that cannot be created is not
 /// an error here: opening the database reports it.

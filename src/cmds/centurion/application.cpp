@@ -804,8 +804,9 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     err << *failed << '\n';
     return 1;
   }
-  auto naming = named_command{err};
-  auto errors = std::ostream{&naming};
+  auto const absent = daemon::database_absent(argv);
+  auto       naming = named_command{err};
+  auto       errors = std::ostream{&naming};
   errors.setf(std::ios::unitbuf);
   auto       host      = cmd::session{_base, out, errors, daemon::daemon_defaults()};
   auto const lookup    = daemon::environment{argv};
@@ -827,9 +828,11 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
                              daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
   auto const code =
       etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
-  // A command that made the database: nothing could be written before it did.
-  if (auto const failed = daemon::record_of(argv, words_of)) {
-    err << *failed << '\n';
+  // A command that made the database: a reader writes its version only then.
+  if (absent) {
+    if (auto const failed = daemon::record_made(argv, words_of)) {
+      err << *failed << '\n';
+    }
   }
   return status >= 0 ? status : code;
 }

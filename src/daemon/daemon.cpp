@@ -536,28 +536,66 @@ auto command_uses() -> std::span<command_use const> {
   return uses;
 }
 
+namespace {
+
+auto database_named(std::span<char const* const> argv) -> std::optional<std::filesystem::path> {
+  auto const database = resolve_database(argv);
+  if (database == ":memory:" || database.starts_with("file:")) {
+    return std::nullopt;
+  }
+  return std::filesystem::absolute(database).lexically_normal();
+}
+
+} // namespace
+
 auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
   if (found == uses.end() || (found->use_ != database_use::writes && found->use_ != database_use::reads)) {
     return std::nullopt;
   }
-  auto const database = resolve_database(argv);
-  if (database == ":memory:" || database.starts_with("file:")) {
+  auto const named = database_named(argv);
+  if (!named) {
     return std::nullopt;
   }
-  auto const named = std::filesystem::absolute(database).lexically_normal();
-  auto       error = std::error_code{};
-  if (found->use_ == database_use::reads && std::filesystem::is_regular_file(named, error)) {
-    // Opening it would bring it to this version, which is writing it.
-    if (host::database_copy::behind(named) && !served(named)) {
-      return std::format("error: older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
-                         "Nothing was changed. Run `centurion db backup`, then `centurion db migrate`",
-                         named.string());
+  auto error = std::error_code{};
+  if (found->use_ == database_use::writes) {
+    // The actor commands open the store alone, and on a new home one refused for its arguments must not create it.
+    auto const store = store::environment_location(*named);
+    if (command.starts_with("actor ") && !std::filesystem::exists(*named, error) && store &&
+        !std::filesystem::exists(*store, error)) {
+      return std::nullopt;
     }
+    return record(*named);
+  }
+  // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
+  if (std::filesystem::is_regular_file(*named, error) && host::database_copy::behind(*named) && !served(*named)) {
+    return std::format("error: older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
+                       "Nothing was changed. Run `centurion db backup`, then `centurion db migrate`",
+                       named->string());
+  }
+  return std::nullopt;
+}
+
+auto database_absent(std::span<char const* const> argv) -> bool {
+  auto const named = database_named(argv);
+  auto       error = std::error_code{};
+  return named && !std::filesystem::exists(*named, error);
+}
+
+auto record_made(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  auto const named = database_named(argv);
+  auto       error = std::error_code{};
+  if (found == uses.end() || found->use_ == database_use::none || !named) {
     return std::nullopt;
   }
-  // A writer, or a database that is not there yet and that this command makes.
-  return record(named);
+  auto const store = store::environment_location(*named);
+  if (!std::filesystem::is_regular_file(*named, error) &&
+      !(command.starts_with("actor ") && found->use_ == database_use::writes && store &&
+        std::filesystem::is_regular_file(*store, error))) {
+    return std::nullopt;
+  }
+  return record(*named);
 }
 
 namespace {

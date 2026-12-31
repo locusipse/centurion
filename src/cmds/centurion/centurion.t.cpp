@@ -4344,8 +4344,8 @@ TEST_CASE("wf.spec_version before any worktree exists returns nil and no_worktre
   CHECK_FALSE(doc.root().at_pointer("/result/result/version").has_value());
   CHECK(launches(bench.log_) == 0);
   CHECK_FALSE(std::filesystem::exists(bench.space_.path_ / "state" / "worktrees"));
-  // Nothing was read, so nothing was recorded: no store file was made.
-  CHECK_FALSE(std::filesystem::exists(spec_store_file(bench)));
+  // Nothing was read, so no spec was recorded. The store holds the version that started the run.
+  CHECK(spec_record_of(bench, text_field(doc, "/id")).conductors_.empty());
 #endif
 }
 
