@@ -659,7 +659,8 @@ TEST_CASE("an installed bundle that cannot be read asks when something changed",
   auto const at = bench{};
   at.install("odd", "return '{}'");
   at.install_unjudged("odd2", "", "");
-  at.sql("UPDATE script_bundle_files SET content = CAST('(' AS BLOB)");
+  // Stored Lua that does not parse, as nothing but damage leaves it.
+  at.sql("DROP TRIGGER workflow_definitions_are_not_updated; UPDATE workflow_definitions SET source = '(' WHERE name = 'odd2'");
   used(at, {"0.4.0"});
   auto const found = check_asks(at, {gone}, {"--installed"}, "odd2");
   INFO(found.out_);

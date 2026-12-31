@@ -98,13 +98,18 @@ export inline constexpr char const* newest_version_query =
     "cast(substr(substr(version, instr(version || '.', '.') + 1), "
     "instr(substr(version, instr(version || '.', '.') + 1) || '.', '.') + 1) as integer) desc limit 1";
 
-/// Whether `record_use` wrote @p version into the store, read without migrating.
+/// Gives the version whose use `record_use` wrote last: the order of the rows is the order in which the versions took the
+/// store over.
+export inline constexpr char const* last_version_query = "select version from version_uses order by id desc limit 1";
+
+/// Whether @p version is the one `record_use` wrote last, read without migrating.
 /// @param path The store's file.
 /// @param version The Centurion.
 /// @return Whether it did.
 export [[nodiscard]] auto recorded(std::filesystem::path const& path, std::string_view version) -> bool;
 
-/// Writes down that @p version is about to use the engine database, once for each version. The store is
+/// Writes down that @p version is about to use the engine database: one row for each version, the last to use it last.
+/// The store is
 /// created and migrated as a writer does, and only then.
 /// @param path The store's file.
 /// @param identity The engine database, as `identity_of` gives it.

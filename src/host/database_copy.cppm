@@ -114,6 +114,12 @@ struct probes {
 /// @return The version.
 [[nodiscard]] auto standing_version(selection const& files) -> std::string;
 
+/// The version of Centurion that used the files last, which may be older than the newest that ever did; `unknown` where
+/// there is no database or `standing_version` cannot tell. Nothing is written.
+/// @param files The files.
+/// @return The version.
+[[nodiscard]] auto last_version(selection const& files) -> std::string;
+
 /// Whether the engine's database lacks a migration of this program, so that opening it through a runtime changes it.
 /// @param database The file.
 /// @return Whether it does, or why that cannot be told.

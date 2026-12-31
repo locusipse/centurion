@@ -816,10 +816,12 @@ auto recorded(std::filesystem::path const& path, std::string_view version) -> bo
   }
   auto* statement = static_cast<sqlite3_stmt*>(nullptr);
   // A store without the table has none.
-  auto const found = sqlite3_prepare_v2(opened->native_handle(), "select 1 from version_uses where version = ?1", -1, &statement,
-                                        nullptr) == SQLITE_OK &&
-                     sqlite3_bind_text(statement, 1, version.data(), static_cast<int>(version.size()), nullptr) == SQLITE_OK &&
-                     sqlite3_step(statement) == SQLITE_ROW;
+  auto const found =
+      sqlite3_prepare_v2(opened->native_handle(),
+                         "select 1 from version_uses where version = ?1 and id = (select max(id) from version_uses)", -1,
+                         &statement, nullptr) == SQLITE_OK &&
+      sqlite3_bind_text(statement, 1, version.data(), static_cast<int>(version.size()), nullptr) == SQLITE_OK &&
+      sqlite3_step(statement) == SQLITE_ROW;
   sqlite3_finalize(statement);
   return found;
 }
@@ -830,8 +832,16 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
   if (recorded(path, version)) {
     return {};
   }
-  auto const insert = std::string_view{
-      "insert into version_uses (version) select ?1 where not exists (select 1 from version_uses where version = ?1)"};
+  // Two statements, each whole by itself: the row of a version that another one followed moves to the end, and a new
+  // version gets one.
+  auto const write = [version](sqlite3* open) {
+    constexpr auto statements = std::array<std::string_view, 2>{
+        "update version_uses set id = (select max(id) from version_uses) + 1, used_at = current_timestamp "
+        "where version = ?1 and id < (select max(id) from version_uses)",
+        "insert into version_uses (version) select ?1 where not exists (select 1 from version_uses where version = ?1)"};
+    auto done = execute(open, statements[0], {version}, "record the version that uses the database");
+    return done ? execute(open, statements[1], {version}, "record the version that uses the database") : done;
+  };
   // A store that has the table is told before it is migrated: a process that dies in the middle of a migration must not
   // leave the store naming only the versions before it. A store that another database's or a newer Centurion's writer
   // made is left to `open_writer` to refuse, with nothing written.
@@ -842,7 +852,7 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
       auto const stored = stored_identity(early->native_handle());
       auto const absent = table_missing(early->native_handle(), "version_uses");
       if (stored && (stored->empty() || *stored == identity) && absent && !*absent) {
-        if (auto done = execute(early->native_handle(), insert, {version}, "record the version that uses the database"); !done) {
+        if (auto done = write(early->native_handle()); !done) {
           return std::unexpected(storage(done.error()));
         }
       }
@@ -852,7 +862,7 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
   if (!writer) {
     return std::unexpected(std::move(writer.error()));
   }
-  if (auto done = execute(writer->native_handle(), insert, {version}, "record the version that uses the database"); !done) {
+  if (auto done = write(writer->native_handle()); !done) {
     return std::unexpected(storage(done.error()));
   }
   return {};

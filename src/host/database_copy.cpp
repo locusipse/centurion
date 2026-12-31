@@ -552,14 +552,15 @@ auto next_folder(fs::path const& folder) -> fs::path {
 }
 
 /// `standing_version` through open connections, each null when there is no file.
-auto version_of(selection const& files, sqlite3* engine, sqlite3* store) -> std::string {
+auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char const* query = store::newest_version_query)
+    -> std::string {
   // A store that names another database, as after a folder was moved, says nothing of what used this one. A question
   // that fails says nothing either.
   auto const named = from_table(store, "store_identity", "select engine_database from store_identity");
   if (!named || (*named && **named != store::identity_of(files.database_))) {
     return std::string{unknown};
   }
-  auto recorded = from_table(store, "version_uses", store::newest_version_query);
+  auto recorded = from_table(store, "version_uses", query);
   if (!recorded) {
     return std::string{unknown};
   }
@@ -1037,7 +1038,10 @@ auto behind(std::filesystem::path const& database) -> std::expected<bool, failur
   return number(*applied) < newest;
 }
 
-auto standing_version(selection const& files) -> std::string {
+namespace {
+
+/// `version_of` through connections of its own.
+auto version_in(selection const& files, char const* query) -> std::string {
   // Only for a caller that holds neither file: a second connection in this process would wait for the first, and
   // closing it would drop the process's locks on the file.
   auto open = std::array<connection, 2>{};
@@ -1052,7 +1056,17 @@ auto standing_version(selection const& files) -> std::string {
     }
     open[at] = std::move(*opened);
   }
-  return version_of(files, open[0].get(), open[1].get());
+  return version_of(files, open[0].get(), open[1].get(), query);
+}
+
+} // namespace
+
+auto standing_version(selection const& files) -> std::string {
+  return version_in(files, store::newest_version_query);
+}
+
+auto last_version(selection const& files) -> std::string {
+  return is_file(files.database_) ? version_in(files, store::last_version_query) : std::string{unknown};
 }
 
 auto kept(selection const& files) -> std::vector<manifest> {

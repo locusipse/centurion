@@ -13,6 +13,7 @@ import centurion.engine.crypto;
 import centurion.engine.json;
 import centurion.engine.runtime;
 import centurion.engine.store;
+import centurion.host.database_copy;
 import centurion.host.grant_list;
 import centurion.host.installed_bundles;
 import centurion.host.tool_changes;
@@ -24,6 +25,7 @@ namespace {
 using engine::commands::exit_code;
 namespace handlers = engine::commands::handlers;
 namespace changes  = host::tool_changes;
+namespace copies   = host::database_copy;
 namespace folders  = host::workflow_folders;
 namespace held     = host::installed_bundles;
 namespace json     = engine::json;
@@ -38,16 +40,25 @@ constexpr auto exit_note = std::string_view{
 constexpr auto installed_note =
     std::string_view{"installed bundles were not read: a workflow installed from a folder that is not given here is not checked"};
 
+// Whether a person has to decide about a subject before an update, and what there is to say of it, each a whole line.
+struct asking {
+  bool                     asks_{};
+  std::vector<std::string> say_{};
+};
+
 struct checked {
   std::string                   name_;
   std::uint64_t                 version_{};
   std::string                   folder_;
   std::vector<changes::finding> findings_;
+  changes::reading              read_{};
+  asking                        asking_{};
 };
 
 struct unread {
   std::string folder_;
   std::string why_;
+  asking      asking_{};
 };
 
 // One installed bundle and what was found in it; `why_` says why it could not be read.
@@ -56,11 +67,14 @@ struct checked_installed {
   std::vector<std::string>      children_;
   std::vector<changes::finding> findings_;
   std::string                   why_;
+  changes::reading              read_{};
+  asking                        asking_{};
 };
 
 struct installed_report {
   held::inventory                held_;
   std::vector<checked_installed> workflows_;
+  asking                         asking_{};
 };
 
 struct report {
@@ -68,6 +82,10 @@ struct report {
   std::vector<unread>             unread_;
   std::optional<installed_report> installed_;
 };
+
+// Said when the check itself failed, and of a child that is not there: the first asks, the second never does.
+constexpr auto check_failed  = std::string_view{"could not check what an install or a start would refuse: "};
+constexpr auto not_installed = std::string_view{", which is not installed, or is retired"};
 
 // A finding that is not of the change list: `tool` says what refuses, `bundle install` or `run start`.
 auto refusal(std::string_view tool, std::string why, std::string_view where) -> changes::finding {
@@ -208,7 +226,7 @@ class dry_run {
 
   // The check itself failed, so nothing is known: never `fine`.
   static auto unasked(std::string_view why, std::string_view where) -> std::vector<changes::finding> {
-    return {untold("bundle install", std::format("could not check what an install or a start would refuse: {}", why), where)};
+    return {untold("bundle install", std::format("{}{}", check_failed, why), where)};
   }
 
   // The check's database: the one in use, or an empty one in its place.
@@ -333,7 +351,7 @@ class dry_run {
     }
     for (auto const& child : missing) {
       // A start that needs a folder or program looks at its children first; another goes through.
-      auto why = std::format("{} starts {}, which is not installed, or is retired", qualified, child);
+      auto why = std::format("{} starts {}{}", qualified, child, not_installed);
       out.push_back(needed ? refusal("run start", "grant list: " + why + "; no approval can hold without it", where)
                            : untold("run start", why + ": the run fails where it starts it", where));
     }
@@ -463,6 +481,7 @@ auto check_installed(held::inventory inventory, std::string_view library, change
     if (auto read = changes::read_uses(each.bundle_.manifest_, each.bundle_.files_, list, library); !read) {
       each.why_ = read.error();
     } else {
+      each.read_     = *read;
       each.children_ = read->children_;
       each.findings_ = changes::judge(*read, list, CENTURION_VERSION);
       // A retired bundle starts no more.
@@ -511,7 +530,186 @@ void check_folder(fs::path const& directory, folders::workflow const* configured
   into.workflows_.push_back({.name_     = configured == nullptr ? bundle->name_ : configured->name_,
                              .version_  = bundle->version_,
                              .folder_   = directory.string(),
-                             .findings_ = std::move(findings)});
+                             .findings_ = std::move(findings),
+                             .read_     = *read});
+}
+
+auto listed(std::span<std::string const> names) -> std::string {
+  auto out = std::string{};
+  for (auto const& each : names) {
+    out += std::format("{}{}", out.empty() ? "" : ", ", each);
+  }
+  return out;
+}
+
+void write_names(json::writer& out, std::string_view key, std::span<std::string const> names) {
+  out.key(key).begin_array();
+  for (auto const& each : names) {
+    out.value(each);
+  }
+  out.end_array();
+}
+
+// What an update from the version that used the database last asks of one subject. An entry of the list is new to it
+// when it is of a release after that one and not after this; with an unknown last version, of any release up to this.
+class update {
+  changes::change_list const& _list;
+  std::string                 _last; // empty when unknown
+
+  [[nodiscard]] auto before(changes::entry const& each) const -> bool {
+    return !_last.empty() && changes::reached(each.in_, _last);
+  }
+
+  [[nodiscard]] static auto now(changes::entry const& each) -> bool {
+    return changes::reached(each.in_, CENTURION_VERSION);
+  }
+
+  [[nodiscard]] static auto must(changes::entry const& each) -> bool {
+    return each.change_ != "added" && each.must_change_;
+  }
+
+  // The findings of a reading against the entries that @p keep takes.
+  template <class Keep>
+  [[nodiscard]] auto against(changes::reading const& read, Keep keep) const -> std::vector<changes::finding> {
+    auto some = changes::change_list{.entries_ = {}, .library_ = _list.library_};
+    std::ranges::copy_if(_list.entries_, std::back_inserter(some.entries_), keep);
+    return changes::judge(read, some, CENTURION_VERSION);
+  }
+
+  static void add(asking& into, std::string line) {
+    std::ranges::replace(line, '\n', ' ');
+    std::ranges::replace(line, '\r', ' ');
+    if (!std::ranges::contains(into.say_, line)) {
+      into.say_.push_back(std::move(line));
+    }
+  }
+
+  static auto in_place(changes::finding const& finding) -> std::string {
+    return finding.replaced_by_.empty() ? std::string{} : " In its place: " + listed(finding.replaced_by_);
+  }
+
+public:
+  update(changes::change_list const& list, std::string_view last) : _list(list) {
+    // A version after this program's says nothing of what this one brings.
+    if (last != "unknown" && changes::reached(last, CENTURION_VERSION)) {
+      _last = last;
+    }
+  }
+
+  // Whether anything that a workflow may have to change for is new: what one that cannot be read may use.
+  [[nodiscard]] auto anything() const -> bool {
+    return std::ranges::any_of(_list.entries_, [&](auto const& each) { return must(each) && !before(each) && now(each); });
+  }
+
+  [[nodiscard]] auto unread_one(std::string_view subject, std::string_view why) const -> asking {
+    auto out = asking{.asks_ = anything()};
+    add(out, std::format("{}: cannot be read: {}", subject, why));
+    return out;
+  }
+
+  [[nodiscard]] auto of(std::string_view subject, changes::reading const& read, std::span<changes::finding const> findings) const
+      -> asking {
+    auto       out   = asking{};
+    auto       said  = std::set<std::string, std::less<>>{}; // tools
+    auto const line  = [&](std::string text) { add(out, std::format("{}: {}", subject, text)); };
+    auto const newer = [&](auto const& each) { return must(each) && !before(each) && now(each); };
+    for (auto const& finding : against(read, newer)) {
+      if (finding.finding_ == "must_change") {
+        out.asks_ = true;
+        said.insert(finding.tool_);
+        line(std::format("{} changed in {}: {}{}", finding.tool_, finding.before_, finding.what_, in_place(finding)));
+      } else if (finding.finding_ == "cannot_tell" && !finding.replaced_by_.empty()) {
+        out.asks_ = true;
+        line(std::format("not all of it can be read ({}: {}), and it may use what changed: {}", finding.where_, finding.what_,
+                         listed(finding.replaced_by_)));
+      }
+    }
+    for (auto const& finding : against(read, [&](auto const& each) { return must(each) && before(each); })) {
+      if (finding.finding_ == "must_change" && said.insert(finding.tool_).second) {
+        line(std::format("already so before this update: {} changed in {}: {}{}", finding.tool_, finding.before_, finding.what_,
+                         in_place(finding)));
+      }
+    }
+    for (auto const& finding : against(read, [](auto const& each) { return must(each) && !now(each); })) {
+      if (finding.finding_ == "must_change" && said.insert(finding.tool_).second) {
+        line(std::format("to change before {}: {}: {}{}", finding.before_, finding.tool_, finding.what_, in_place(finding)));
+      }
+    }
+    // A change of behaviour asks nothing of a workflow, and is said once of each tool it uses.
+    for (auto const& each : _list.entries_) {
+      if (each.change_ != "added" && each.change_ != "announced" && !each.must_change_ && !before(each) && now(each) &&
+          std::ranges::contains(read.uses_, each.tool_, &changes::use::tool_) && said.insert(each.tool_).second) {
+        line(std::format("{} behaves otherwise from {}: {}", each.tool_, each.in_, each.what_));
+      }
+    }
+    // What an install or a start refuses has no release: it may be new to any version but this one.
+    for (auto const& finding : findings) {
+      if (finding.tool_ != "bundle install" && finding.tool_ != "run start") {
+        continue;
+      }
+      auto const failed  = finding.what_.starts_with(check_failed);
+      auto const refused = finding.stops_ && !finding.what_.contains(not_installed) && _last != CENTURION_VERSION;
+      out.asks_          = out.asks_ || failed || refused;
+      line(std::format("{}: {}", finding.tool_, finding.what_));
+    }
+    return out;
+  }
+};
+
+// Decides for every subject of a report, with @p last the version that used the database last.
+void decide(report& found, changes::change_list const& list, std::string_view last) {
+  auto const from = update{list, last};
+  for (auto& each : found.workflows_) {
+    each.asking_ = from.of(std::format("{}@{} ({})", each.name_, each.version_, each.folder_), each.read_, each.findings_);
+  }
+  for (auto& each : found.unread_) {
+    each.asking_ = from.unread_one(each.folder_, each.why_);
+  }
+  if (!found.installed_) {
+    return;
+  }
+  auto& installed = *found.installed_;
+  if (installed.held_.outcome_ == held::outcome::not_checked) {
+    installed.asking_ = {
+        .asks_ = true,
+        .say_  = {std::format("installed: {} could not be checked: {}", installed.held_.database_, installed.held_.why_)}};
+  }
+  for (auto& each : installed.workflows_) {
+    auto const subject = std::format("{}@{} (installed)", each.bundle_.name_, each.bundle_.version_);
+    each.asking_       = each.why_.empty() ? from.of(subject, each.read_, each.findings_) : from.unread_one(subject, each.why_);
+    if (!each.bundle_.waiting_.empty()) {
+      auto runs = std::string{};
+      for (auto const& run : each.bundle_.waiting_) {
+        runs += std::format("{}{} ({})", runs.empty() ? "" : ", ", run.run_, run.status_);
+      }
+      for (auto& line : each.asking_.say_) {
+        line += "; runs that wait: " + runs;
+      }
+    }
+  }
+}
+
+// Each subject's answer, in the order they are printed.
+auto askings(report const& found) -> std::vector<asking const*> {
+  auto out = std::vector<asking const*>{};
+  for (auto const& each : found.workflows_) {
+    out.push_back(&each.asking_);
+  }
+  for (auto const& each : found.unread_) {
+    out.push_back(&each.asking_);
+  }
+  if (found.installed_) {
+    out.push_back(&found.installed_->asking_);
+    for (auto const& each : found.installed_->workflows_) {
+      out.push_back(&each.asking_);
+    }
+  }
+  return out;
+}
+
+void write_asking(json::writer& out, asking const& of) {
+  out.key("asks").value(of.asks_);
+  write_names(out, "say", of.say_);
 }
 
 auto verdict(std::span<changes::finding const> findings) -> std::string_view {
@@ -529,22 +727,6 @@ auto said(std::string_view word) -> std::string_view {
          : word == "cannot_tell"  ? "cannot tell"
          : word == "could_use"    ? "could use something new"
                                   : "fine";
-}
-
-auto listed(std::span<std::string const> names) -> std::string {
-  auto out = std::string{};
-  for (auto const& each : names) {
-    out += std::format("{}{}", out.empty() ? "" : ", ", each);
-  }
-  return out;
-}
-
-void write_names(json::writer& out, std::string_view key, std::span<std::string const> names) {
-  out.key(key).begin_array();
-  for (auto const& each : names) {
-    out.value(each);
-  }
-  out.end_array();
 }
 
 auto verdict(checked_installed const& each) -> std::string_view {
@@ -586,6 +768,7 @@ void write_installed(json::writer& out, installed_report const& found) {
   if (found.held_.outcome_ == held::outcome::not_checked) {
     out.key("why").value(found.held_.why_);
   }
+  write_asking(out, found.asking_);
   out.key("workflows").begin_array();
   for (auto const& each : found.workflows_) {
     out.begin_object().key("name").value(each.bundle_.name_).key("version").value(each.bundle_.version_);
@@ -597,6 +780,7 @@ void write_installed(json::writer& out, installed_report const& found) {
       out.key("why").value(each.why_);
     }
     write_findings(out, each.findings_);
+    write_asking(out, each.asking_);
     out.key("waiting_runs").begin_array();
     for (auto const& run : each.bundle_.waiting_) {
       out.begin_object().key("run").value(run.run_).key("status").value(run.status_).end_object();
@@ -663,16 +847,20 @@ void print(engine::commands::context& invocation, report const& found) {
     auto out = json::writer{};
     out.begin_object().key("format").value("centurion.workflow-check.v1").key("centurion").value(CENTURION_VERSION);
     out.key("installed_read").value(found.installed_ && found.installed_->held_.outcome_ != held::outcome::not_checked);
+    out.key("asks").value(std::ranges::any_of(askings(found), &asking::asks_));
     out.key("exit_status").value(exit_note).key("workflows").begin_array();
     for (auto const& each : found.workflows_) {
       out.begin_object().key("name").value(each.name_).key("version").value(each.version_);
       out.key("folder").value(each.folder_).key("verdict").value(verdict(each.findings_));
       write_findings(out, each.findings_);
+      write_asking(out, each.asking_);
       out.end_object();
     }
     out.end_array().key("unread").begin_array();
     for (auto const& each : found.unread_) {
-      out.begin_object().key("folder").value(each.folder_).key("why").value(each.why_).end_object();
+      out.begin_object().key("folder").value(each.folder_).key("why").value(each.why_);
+      write_asking(out, each.asking_);
+      out.end_object();
     }
     out.end_array();
     if (found.installed_) {
@@ -706,6 +894,12 @@ void print(engine::commands::context& invocation, report const& found) {
       text << "no workflow was checked: config.toml lists no folder with one\n";
     }
     text << installed_note << '\n';
+  }
+  // The lines of `say`: what a person has to decide about, and what is only worth knowing.
+  for (auto const* each : askings(found)) {
+    for (auto const& line : each->say_) {
+      text << std::format("{}: {}\n", each->asks_ ? "ask" : "note", display(line));
+    }
   }
 }
 
@@ -778,7 +972,10 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
   if (args.installed_) {
     inventory = held::read(invocation.options_.database_.path_);
   }
-  auto would = dry_run{};
+  // Only read: a check records no use of its own.
+  auto const files = copies::select(invocation.options_.database_.path_);
+  auto const last  = files ? copies::last_version(*files) : std::string{"unknown"};
+  auto       would = dry_run{};
   if (args.configured_) {
     auto const catalogue = folders::load_configured();
     if (!catalogue) {
@@ -809,6 +1006,7 @@ auto workflow_check(engine::commands::context& invocation, workflow_check_argume
   if (inventory) {
     found.installed_ = check_installed(std::move(*inventory), library, *list, would);
   }
+  decide(found, *list, last);
   print(invocation, found);
   auto const stopping = [](auto const& each) { return std::ranges::any_of(each.findings_, &changes::finding::stops_); };
   auto const failed = std::ranges::any_of(found.workflows_, stopping) || !found.unread_.empty() ||

@@ -4,6 +4,9 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `workflow check` says whether an update has to ask a person, and with which words: `asks` and `say`, by what
+  changed since the version that used the database last. The text output ends with the same lines. The store's record
+  of versions now keeps the order of use. See [docs/guides/tool-changes.md](docs/guides/tool-changes.md#ask-before-an-update).
 - A bundle may bring the Lua of its own steps (`activities`, engine `lua-5.5-v15`). For now such a step may not call
   `agent.run`, `turn.call` or `git.publish`. `workflow rehearse` runs a step that calls no capability and answers the
   others; `script check` of a step's file only parses it. See

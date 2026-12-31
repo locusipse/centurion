@@ -4557,6 +4557,25 @@ TEST_CASE("the version recorded as last using a database is the newest one", "[s
   REQUIRE(statement.prepare(db->native_handle(), store::newest_version_query).has_value());
   REQUIRE(sqlite3_step(statement.get()) == SQLITE_ROW);
   CHECK(std::string{reinterpret_cast<char const*>(sqlite3_column_text(statement.get(), 0))} == "1.10.0");
+
+  // The last to use it is the last row, also after a version that had used it before; still one row each.
+  sqlite::statement last;
+  REQUIRE(last.prepare(db->native_handle(), store::last_version_query).has_value());
+  auto const read = [&] {
+    sqlite3_reset(last.get());
+    REQUIRE(sqlite3_step(last.get()) == SQLITE_ROW);
+    auto out = std::string{reinterpret_cast<char const*>(sqlite3_column_text(last.get(), 0))};
+    sqlite3_reset(last.get());
+    return out;
+  };
+  CHECK(read() == "1.2.0");
+  // A statement left in a row holds the connection to what it saw.
+  sqlite3_reset(statement.get());
+  REQUIRE(store::record_use(dir.path(), identity, "1.9.0").has_value());
+  CHECK(read() == "1.9.0");
+  CHECK(store::recorded(dir.path(), "1.9.0"));
+  CHECK_FALSE(store::recorded(dir.path(), "1.10.0"));
+  CHECK(scalar(*db, "select count(*) from version_uses") == 3);
 }
 
 TEST_CASE("a store is read through a connection that cannot write, whatever its folder is called", "[store][location]") {
