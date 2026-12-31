@@ -7,7 +7,7 @@
 -- `removed`. Nothing else runs in that window, so a path that appeared is the command's. A tracked file the command changed
 -- and an ignored file it wrote are left alone. The listing and the removal run git through the same grant, with hooks,
 -- the file-system monitor and the user's global excludes and attributes off, as `centurion.commit@1` runs it; the grant
--- must hold a program named `git`.
+-- must hold a program named `git`. `hold_folder` goes to the git calls too.
 
 local GIT_CONFIG = {
   "-c", "core.hooksPath=/dev/null",
@@ -65,7 +65,7 @@ local function git(args)
   for _, word in ipairs(args) do
     argv[#argv + 1] = word
   end
-  local result = exec({ argv = argv, cwd = request.cwd })
+  local result = exec({ argv = argv, cwd = request.cwd, hold_folder = request.hold_folder })
   if result.exit_status ~= 0 or result.timed_out then
     local text = result.stderr.text
     if #text > 400 then

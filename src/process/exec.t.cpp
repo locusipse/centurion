@@ -127,6 +127,7 @@ auto installed_context() -> cap::capability_context {
   context.caller_.origin_     = centurion::engine::store::workflow_origin::file;
   context.granted_by_.origin_ = centurion::engine::store::workflow_origin::file;
   context.root_run_id_        = std::string{default_run};
+  context.activity_id_        = "activity-1";
   return context;
 }
 

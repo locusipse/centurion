@@ -39,6 +39,10 @@ constexpr auto max_env_bytes   = std::size_t{64U << 10U};
 /// The least number the working directory's descriptor takes where the process may have that many. A command keeps it,
 /// and a shell's own redirections take the low ones.
 constexpr auto kept_descriptor = 100;
+/// How long a first attempt waits for a folder somebody holds alone, as one does who only asks whether it is free.
+constexpr auto asking_wait = 2s;
+/// How often a held call looks again.
+constexpr auto lock_poll = 20ms;
 
 /// One open directory, closed when it goes.
 class directory {
@@ -80,6 +84,7 @@ struct call_input {
   std::optional<std::uint64_t>                     deadline_ms_;
   std::optional<std::uint64_t>                     output_bytes_;
   bool                                             keep_end_{false};
+  bool                                             hold_folder_{false};
 };
 
 auto read_input(json::value input) -> std::expected<call_input, cap::capability_failure> {
@@ -158,6 +163,12 @@ auto read_input(json::value input) -> std::expected<call_input, cap::capability_
         return bad("output_keep must be \"start\" or \"end\"");
       }
       result.keep_end_ = *text == "end";
+    } else if (member.key_ == "hold_folder") {
+      auto const flag = member.value_.get<bool>();
+      if (!flag) {
+        return bad("hold_folder must be true or false");
+      }
+      result.hold_folder_ = *flag;
     } else {
       return bad(std::format("the input has the unknown key '{}'", member.key_));
     }
@@ -219,26 +230,75 @@ auto open_cwd(fs::path const& worktree, std::string_view cwd) -> std::expected<w
   return working_directory{.open_ = directory{moved}, .path_ = std::move(resolved)};
 }
 
-/// Takes the shared lock that says a command works in this folder. The command inherits the descriptor, so the lock
-/// lasts until the last process that kept it ends, also after Centurion was killed. Whoever wants the folder alone takes
-/// the exclusive lock. `false` where the file system has no locks, so that nobody can take one there either.
-auto hold_folder(int descriptor) -> std::expected<bool, cap::capability_failure> {
-  while (::flock(descriptor, LOCK_SH | LOCK_NB) != 0) {
-    auto const error = errno;
-    if (error == EINTR) {
-      continue;
+/// How one call holds its folder.
+struct hold {
+  std::function<int(int, int)> const& lock_; // `flock`, when empty
+  int                                 descriptor_;
+  /// Whether an earlier attempt of the step may have left a command at work: then nobody else may hold the folder.
+  bool                                  alone_;
+  std::chrono::steady_clock::time_point until_;
+  std::stop_token                       stop_;
+
+  /// Whether the lock was had: `false` when somebody else holds the folder.
+  [[nodiscard]] auto take(int operation) const -> std::expected<bool, cap::capability_failure> {
+    while (true) {
+      auto const done = lock_ ? lock_(descriptor_, operation | LOCK_NB) : ::flock(descriptor_, operation | LOCK_NB);
+      if (done == 0) {
+        return true;
+      }
+      auto const error = errno;
+      if (error == EWOULDBLOCK) {
+        return false;
+      }
+      if (error != EINTR) {
+        return std::unexpected(centurion::capability::failure(
+            "folder_lock_failed", std::format("the folder cannot be held, so the command does not run: {}", std::strerror(error))));
+      }
     }
-    if (error == ENOTSUP || error == EOPNOTSUPP) {
-      return false;
+  }
+};
+
+/// Takes the shared lock that says a command works in this folder, waiting for it until `hold::until_`. The command
+/// inherits the descriptor, so the lock lasts until the last process that kept it ends, also after Centurion was killed.
+/// Whoever wants the folder alone takes the exclusive lock. A later attempt takes that one first, so it never starts
+/// beside a command of an earlier one.
+auto hold_folder(hold const& asked) -> std::expected<void, cap::capability_failure> {
+  while (true) {
+    if (asked.alone_) {
+      auto const free = asked.take(LOCK_EX);
+      if (!free) {
+        return std::unexpected(free.error());
+      }
+      if (!*free) {
+        if (std::chrono::steady_clock::now() >= asked.until_) {
+          return std::unexpected(centurion::capability::failure(
+              "folder_in_use", "another program still holds the folder: the command of an earlier attempt of this step may "
+                               "still run, and a later attempt never starts beside it"));
+        }
+        if (asked.stop_.stop_requested()) {
+          return std::unexpected(centurion::capability::failure("cancelled", "the call was cancelled while it waited"));
+        }
+        std::this_thread::sleep_for(lock_poll);
+        continue;
+      }
     }
-    if (error == EWOULDBLOCK) {
+    // Changing a lock is not one step, so this may find the folder taken again.
+    auto const shared = asked.take(LOCK_SH);
+    if (!shared) {
+      return std::unexpected(shared.error());
+    }
+    if (*shared) {
+      return {};
+    }
+    if (std::chrono::steady_clock::now() >= asked.until_) {
       return std::unexpected(centurion::capability::failure(
           "folder_in_use", "another program holds the folder the command would run in for itself"));
     }
-    return std::unexpected(
-        centurion::capability::failure("supervisor_error", std::format("cannot lock the folder: {}", std::strerror(error))));
+    if (asked.stop_.stop_requested()) {
+      return std::unexpected(centurion::capability::failure("cancelled", "the call was cancelled while it waited"));
+    }
+    std::this_thread::sleep_for(lock_poll);
   }
-  return true;
 }
 
 /// The file a script's entry names in the folder a command runs in, as the folder is at this call.
@@ -257,8 +317,8 @@ auto find_script(fs::path const& folder, fs::path const& script) -> std::expecte
   if (!fs::is_regular_file(real, error) || ::access(real.c_str(), X_OK) != 0) {
     return refused("script_not_executable", "is not an executable file");
   }
-  // Only the part inside the folder: where the folder itself lies says nothing about the file.
-  if (grants::is_vendor_agent_path(real.lexically_relative(folder))) {
+  // The whole path, as for a program the grant names by its own: a folder inside a vendor's package is the vendor's too.
+  if (grants::is_vendor_agent_path(real)) {
     return refused("program_not_granted", "leads to a vendor agent: claude and codex run through session.run only");
   }
   return real;
@@ -342,8 +402,10 @@ auto make_result(sup::outcome const& outcome) -> cap::call_outcome {
 class exec_runner {
   options                    _settings;
   cap::capability_descriptor _descriptor{
-      .name_                 = std::string{grants::exec_name},
-      .version_              = 1,
+      .name_    = std::string{grants::exec_name},
+      .version_ = 1,
+      // The texts are the version's identity and not a list of the fields: a field a call may leave out is added without
+      // changing them, so that what was recorded and what waits stays of this version.
       .input_schema_digest_  = engine::crypto::sha256_hex("process.exec:v1:input argv,cwd,env,stdin,deadline_ms"),
       .output_schema_digest_ = engine::crypto::sha256_hex("process.exec:v1:output exit_status,signal,timed_out,stdout,stderr"),
       .limits_schema_digest_ = engine::crypto::sha256_hex(
@@ -354,7 +416,12 @@ class exec_runner {
   /// Everything the call needs before it leaves the home thread.
   struct prepared {
     sup::request request_;
-    directory    cwd_; // `request_.cwd_` borrows it, and it is the lock on the folder
+    directory    cwd_;    // `request_.cwd_` borrows it, and it is the lock on the folder
+    fs::path     folder_; // where `cwd_` is
+    /// A script's path in the folder, when the program is one.
+    std::optional<fs::path> script_;
+    /// Set when the call holds the folder, to whether an earlier attempt may still work there.
+    std::optional<bool> alone_;
     /// Kept until the command ended: the slots it names are the step's only that long.
     std::shared_ptr<pool_lease::lease> lease_;
   };
@@ -434,19 +501,22 @@ class exec_runner {
     if (!cwd) {
       return std::unexpected(std::move(cwd.error()));
     }
-    auto const held = hold_folder(cwd->open_.get());
-    if (!held) {
-      return std::unexpected(held.error());
-    }
-    // A script is looked up now, in the folder as it is, and only once the folder is held.
+    auto script = std::optional<fs::path>{};
     if (executable->is_relative()) {
-      auto file = find_script(cwd->path_, *executable);
-      if (!file) {
-        return std::unexpected(std::move(file.error()));
+      script = *executable;
+    }
+    auto alone = std::optional<bool>{};
+    if (call->hold_folder_) {
+      // Only an activity's call has attempts.
+      auto attempt = std::optional<std::uint64_t>{1};
+      if (_settings.attempt_of_ && !context.activity_id_.empty()) {
+        attempt = _settings.attempt_of_(context.activity_id_);
       }
-      // The argv of the record keeps the entry. A script reads its path from the kernel; a binary gets `./<path>`.
-      call->argv_.front() = executable->string();
-      *executable         = std::move(*file);
+      if (!attempt) {
+        return std::unexpected(centurion::capability::failure(
+            "folder_lock_failed", "which attempt of the step this is cannot be read, so the command does not run"));
+      }
+      alone = *attempt > 1;
     }
     auto output_limit = grant.max_output_bytes_;
     if (call->output_bytes_) {
@@ -478,6 +548,7 @@ class exec_runner {
       lease = std::move(step.lease_);
     }
     auto const descriptor = cwd->open_.get();
+    auto const held       = alone.has_value();
     return prepared{.request_ = sup::request{.executable_   = std::move(*executable),
                                              .argv_         = std::move(call->argv_),
                                              .cwd_          = descriptor,
@@ -489,8 +560,11 @@ class exec_runner {
                                              .stop_         = context.cancellation_,
                                              .secrets_      = std::move(secrets),
                                              .keep_end_     = call->keep_end_,
-                                             .keep_cwd_     = *held},
+                                             .keep_cwd_     = held},
                     .cwd_     = std::move(cwd->open_),
+                    .folder_  = std::move(cwd->path_),
+                    .script_  = std::move(script),
+                    .alone_   = alone,
                     .lease_   = std::move(lease)};
   }
 
@@ -509,6 +583,37 @@ public:
   static auto check_grant(std::string_view limits_json) -> std::expected<void, std::string> {
     return grants::check_grants(std::array{engine::store::capability_grant{.capability_  = std::string{grants::exec_name},
                                                                            .limits_json_ = std::string{limits_json}}});
+  }
+
+  /// What may wait, off the home thread: the lock on the folder, then the script, looked up in the folder as it is once
+  /// it is held. The time waited is the call's own.
+  [[nodiscard]] auto enter(prepared& ready) const -> std::expected<void, cap::capability_failure> {
+    auto& request = ready.request_;
+    if (ready.alone_) {
+      auto const began = std::chrono::steady_clock::now();
+      auto const limit =
+          *ready.alone_ ? request.deadline_ : std::min(request.deadline_, std::chrono::milliseconds{asking_wait});
+      if (auto held = hold_folder({.lock_       = _settings.lock_,
+                                   .descriptor_ = ready.cwd_.get(),
+                                   .alone_      = *ready.alone_,
+                                   .until_      = began + limit,
+                                   .stop_       = request.stop_});
+          !held) {
+        return held;
+      }
+      auto const waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+      request.deadline_ = std::max(request.deadline_ - waited, std::chrono::milliseconds{1});
+    }
+    if (ready.script_) {
+      auto file = find_script(ready.folder_, *ready.script_);
+      if (!file) {
+        return std::unexpected(std::move(file.error()));
+      }
+      // The argv of the record keeps the entry. A script reads its path from the kernel; a binary gets `./<path>`.
+      request.argv_.front() = ready.script_->string();
+      request.executable_   = std::move(*file);
+    }
+    return {};
   }
 
   explicit exec_runner(options settings) : _settings(settings) {
@@ -530,22 +635,29 @@ public:
     // returns to its caller's executor before it finishes.
     auto executor = async::thread_executor{};
     co_await async::resume_on(executor);
-    auto result = sup::run(ready->request_);
-    co_await async::reschedule();
-
-    if (!result) {
-      auto const code = result.error().code_ == sup::error_code::spawn_failed ? "spawn_failed" : "supervisor_error";
-      co_return std::unexpected(centurion::capability::failure(code, std::move(result.error().message_)));
+    auto const entered = enter(*ready);
+    auto       result  = std::optional<std::expected<sup::outcome, sup::error>>{};
+    if (entered) {
+      result = sup::run(ready->request_);
     }
-    if (result->group_ == sup::confirmation::unconfirmed) {
+    co_await async::reschedule();
+    if (!entered) {
+      co_return std::unexpected(entered.error());
+    }
+
+    if (!*result) {
+      auto const code = result->error().code_ == sup::error_code::spawn_failed ? "spawn_failed" : "supervisor_error";
+      co_return std::unexpected(centurion::capability::failure(code, std::move(result->error().message_)));
+    }
+    if ((*result)->group_ == sup::confirmation::unconfirmed) {
       co_return std::unexpected(centurion::capability::failure("termination_unconfirmed",
                                                                "a process of the command's group was still alive after SIGKILL"));
     }
-    if (result->stopped_) {
+    if ((*result)->stopped_) {
       // A once call that was cancelled may have run: never retryable, so it is never repeated by itself.
       co_return std::unexpected(centurion::capability::failure("cancelled", "the call was cancelled while the command ran"));
     }
-    co_return make_result(*result);
+    co_return make_result(**result);
   }
 };
 

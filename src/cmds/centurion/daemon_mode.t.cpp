@@ -659,13 +659,8 @@ return workflow.complete(workflow.activity("c", "centurion.check@1", json.encode
   auto history = std::string{};
   auto const again = wait_for(
       [&] {
-        history = here.cli({"run", "history", run}).out_;
-        auto count = std::size_t{0};
-        for (auto found = history.find("activity_started"); found != std::string::npos;
-             found      = history.find("activity_started", found + 1)) {
-          ++count;
-        }
-        return count >= 2 || pids().size() > 1;
+        history = here.cli({"run", "export", run}).out_;
+        return history.contains(R"("attempts":2)") || pids().size() > 1;
       },
       std::chrono::seconds{90});
   INFO(history);

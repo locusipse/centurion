@@ -640,7 +640,8 @@ auto described(std::span<item const> items, std::span<engine::store::capability_
       out += std::format("      (the grant names it {})\n", each.asked_);
     }
     if (auto const script = each.kind_ == kind::program ? script_entry::read(each.path_) : std::nullopt) {
-      out += std::format("      (a script of the folder the command runs in, for {}; its content can change with each build)\n",
+      out += std::format("      (a script: its path and the label {} are approved, not a file. It is looked up at each\n"
+                         "      call in the folder the command runs in, and its content can change with each run.)\n",
                          script->label_);
     }
     if (auto const reach = each.kind_ == kind::folder ? reach_of(each.path_) : std::string_view{}; !reach.empty()) {
@@ -675,20 +676,27 @@ auto described(std::span<item const> items, std::span<engine::store::capability_
 }
 
 /// What an approval does not do, in words.
-auto limits_of(agents const& agent) -> std::string {
-  auto out = std::string{};
+auto limits_of(agents const& agent, std::span<item const> items) -> std::string {
+  auto const scripts = std::ranges::any_of(
+      items, [](item const& each) { return each.kind_ == kind::program && script_entry::read(each.path_).has_value(); });
+  // A script is not a file the approval can pin.
+  auto const checked = scripts ? std::string{"Paths are checked when a run starts, a script's at each call. "
+                                             "A script is fixed by its path and label, not by what it holds."}
+                               : std::string{"Paths are checked when a run starts."};
   if (agent.any_) {
-    out += "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
-           "files elsewhere. Paths are checked when a run starts.\n";
-  } else if (!agent.vendors_.empty()) {
-    out += "This fixes which file each program named here is, and where the work starts. It does not stop a program or an "
-           "agent from reading or changing files elsewhere, or a program from starting others. Paths are checked when a run "
-           "starts.\n";
-  } else {
-    out += "This fixes which program runs and where it starts. It does not stop a program from reading or changing files "
-           "elsewhere. Paths are checked when a run starts.\n";
+    return "This fixes where the work starts, not which programs run. It does not stop a program from reading or changing "
+           "files elsewhere. " +
+           checked + "\n";
   }
-  return out;
+  if (!agent.vendors_.empty()) {
+    return std::string{scripts ? "This fixes which file each program named here is, but for a script, and where the work starts. "
+                               : "This fixes which file each program named here is, and where the work starts. "} +
+           "It does not stop a program or an agent from reading or changing files elsewhere, or a program from starting "
+           "others. " +
+           checked + "\n";
+  }
+  return std::string{scripts ? "This fixes where the work starts. " : "This fixes which program runs and where it starts. "} +
+         "It does not stop a program from reading or changing files elsewhere. " + checked + "\n";
 }
 
 // Why the installed bundle @p name at @p version may not be started for a blank of its grants, or nothing.
@@ -740,7 +748,7 @@ auto question(workflow const& asking, std::span<item const> items, std::span<eng
   out += std::format("Approved, what is named here is added to {}. A folder, with all below it, and a program then hold "
                      "for this workflow exactly as it is now, with those it starts. Changed, it asks again.\n",
                      config.string());
-  out += limits_of(agent);
+  out += limits_of(agent, items);
   out += "To take one back: centurion grant list, then centurion grant remove <label>";
   return out;
 }
@@ -774,7 +782,7 @@ auto eval_question(std::span<item const> items, std::span<engine::store::capabil
   auto out = std::string{"centurion eval asks to be allowed, on this machine, for this command only:\n"};
   out += described(items, grants, needed_by);
   out += "Approved, it holds for this command and is stored nowhere. A folder includes all below it.\n";
-  auto limits = limits_of(agents_of(grants));
+  auto limits = limits_of(agents_of(grants), items);
   if (limits.ends_with('\n')) {
     limits.pop_back();
   }
