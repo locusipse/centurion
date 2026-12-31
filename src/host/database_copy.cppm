@@ -70,11 +70,11 @@ struct checked {
 
 /// A restore that was begun and not finished.
 struct journal {
-  std::filesystem::path from_{};      ///< The copy that was being put back.
-  std::string           for_{};       ///< Its Centurion.
-  std::filesystem::path set_aside_{}; ///< What stood before the first file was replaced; empty when nothing did.
-  std::string           standing_{};  ///< Its Centurion.
-  std::filesystem::path file_{};      ///< The note of it; set when read.
+  std::filesystem::path from_{};       ///< The copy that was being put back.
+  std::string           for_{};        ///< Its Centurion.
+  std::filesystem::path set_aside_{};  ///< What stood before the first file was replaced; empty when nothing did.
+  std::string           standing_{};   ///< Its Centurion.
+  std::filesystem::path file_{};       ///< The note of it; set when read.
   std::filesystem::path moved_from_{}; ///< Where the files were when it began, when they were moved since.
 };
 

@@ -1533,7 +1533,7 @@ auto unfinished(std::filesystem::path const& database) -> std::expected<std::opt
       } else {
         auto const name = fs::path{*path}.filename();
         any             = any || fs::exists(*path, unseen) || fs::exists(file.parent_path() / name, unseen) ||
-              (store && fs::exists(store->parent_path() / name, unseen));
+                          (store && fs::exists(store->parent_path() / name, unseen));
         // The first is beside the database, as the note is.
         if (at == 0 && fs::path{*path}.parent_path() != file.parent_path()) {
           moved = fs::path{*path}.parent_path();

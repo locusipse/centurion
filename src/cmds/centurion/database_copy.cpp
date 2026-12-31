@@ -290,9 +290,9 @@ auto database_restore(engine::commands::context& invocation, database_restore_ar
       auto others = std::string{};
       for (auto const& each : copies::kept(*files)) {
         if (!each.set_aside_) {
-          others += std::format("\n  {}: {}", each.folder_.string(),
-                                each.version_ == "unknown" ? "which Centurion it is for is not known"
-                                                           : "it was made of other files");
+          others +=
+              std::format("\n  {}: {}", each.folder_.string(),
+                          each.version_ == "unknown" ? "which Centurion it is for is not known" : "it was made of other files");
         }
       }
       auto const folder = copies::backups_folder(*files).string();
