@@ -327,4 +327,5 @@ positional workflow check <folder>
 option workflow rehearse --with
 option workflow convert --with
 option workflow check --configured
+option workflow check --installed
 option workflow check --changes

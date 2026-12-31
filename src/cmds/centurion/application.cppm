@@ -588,6 +588,7 @@ struct workflow_changes_arguments {};
 struct workflow_check_arguments {
   std::vector<std::string_view>   folders_;    ///< Folders of workflows, or bundles' directories.
   bool                            configured_; ///< Those of `config.toml` in place of folders.
+  bool                            installed_;  ///< Also, or only, the bundles the database holds.
   std::optional<std::string_view> changes_;    ///< A list of changes in place of the built-in one.
 };
 
@@ -598,8 +599,9 @@ struct workflow_check_arguments {
 auto workflow_changes(engine::commands::context& invocation, workflow_changes_arguments const& args)
     -> engine::commands::exit_code;
 
-/// Reads workflows' manifests and Lua files against the list of changes (`workflow check`). It runs nothing and opens no
-/// database, so what `bundle install` left in one is not read.
+/// Reads workflows' manifests and Lua files against the list of changes (`workflow check`). It runs nothing. With
+/// `--installed` it also reads what `bundle install` left in the database, from a private copy: the database is neither
+/// written nor migrated.
 /// @param invocation The output streams; `--json` gives `centurion.workflow-check.v1`.
 /// @param args The folders, and the list.
 /// @return 0; 1 when a workflow no longer works with this program or a folder cannot be read; 2 for folders and

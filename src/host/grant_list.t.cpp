@@ -485,8 +485,9 @@ TEST_CASE("every process of Centurion that starts runs sets the start check", "[
     }
   }
   CHECK(builds == std::set<std::string>{"host.cpp", "rehearsal.cpp"});
-  // `centurion eval` puts the check of what its command allows in place of the list's.
-  CHECK(touches == std::set<std::string>{"eval.cpp", "host.cpp"});
+  // `centurion eval` puts the check of what its command allows in place of the list's; `centurion workflow check` only
+  // calls it, of runtimes that start no run.
+  CHECK(touches == std::set<std::string>{"eval.cpp", "host.cpp", "workflow_check.cpp"});
 }
 
 TEST_CASE("an approval holds for one workflow in exactly the form it has", "[grant_list]") {

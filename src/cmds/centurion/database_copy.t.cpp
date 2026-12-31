@@ -489,6 +489,68 @@ TEST_CASE("a command that does not write leaves a 0.4.0 home byte for byte", "[c
   CHECK(field(at.cli({"--json", "db", "backup"}), "/version") == "0.4.0");
 }
 
+// What an older Centurion reads of the two databases: the runs, their events and the migrations applied.
+auto seen(installed const& at) -> std::string {
+  auto       out = std::string{};
+  auto const ask = [&](fs::path const& file, char const* sql) {
+    auto* open = static_cast<sqlite3*>(nullptr);
+    REQUIRE(sqlite3_open_v2(file.c_str(), &open, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(
+                open, sql,
+                [](void* into, int count, char** values, char**) {
+                  for (auto at = 0; at < count; ++at) {
+                    *static_cast<std::string*>(into) += std::string{values[at] != nullptr ? values[at] : ""} + "|";
+                  }
+                  return 0;
+                },
+                &out, nullptr) == SQLITE_OK);
+    sqlite3_close(open);
+  };
+  auto const database = fs::path{at.base_.database_.path_};
+  ask(database, "SELECT id, status FROM workflow_runs ORDER BY id");
+  ask(database, "SELECT run_id, count(*) FROM workflow_events GROUP BY run_id ORDER BY run_id");
+  ask(database, "SELECT max(version) FROM _engine_migrations");
+  ask(at.root_ / "centurion-store.db", "SELECT max(version) FROM _centurion_migrations");
+  return out;
+}
+
+TEST_CASE("from a 0.4.0 home the check, a backup, a new daemon and a restore lead back to what 0.4.0 reads",
+          "[centurion][database_copy]") {
+  auto const at = installed{};
+  static_cast<void>(put_0_4_0(at));
+  auto const was    = seen(at);
+  auto const before = bytes_in(at.root_);
+
+  auto const checked = at.cli({"--json", "workflow", "check", "--installed"});
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 0);
+  CHECK(bytes_in(at.root_) == before);
+
+  auto const backed = at.cli({"--json", "db", "backup"});
+  INFO(backed.out_ << backed.err_);
+  REQUIRE(backed.code_ == 0);
+  CHECK(field(backed, "/version") == "0.4.0");
+
+  auto application = centurion::daemon::make_application(at.base_);
+  REQUIRE(application.has_value());
+  auto const database = at.base_.database_.path_;
+  auto const words    = std::array<char const*, 5>{"centuriond", "--database", database.c_str(), "--idle-exit", "1s"};
+  auto const full     = centurion::daemon::serve_arguments(words);
+  auto       argv     = std::vector<char const*>{};
+  for (auto const& word : full) {
+    argv.push_back(word.c_str());
+  }
+  auto out = std::ostringstream{};
+  auto err = std::ostringstream{};
+  REQUIRE(application->run(argv, out, err) == 0);
+  CHECK(seen(at) != was);
+
+  auto const restored = at.cli({"db", "restore", "--yes"});
+  INFO(restored.out_ << restored.err_);
+  REQUIRE(restored.code_ == 0);
+  CHECK(seen(at) == was);
+}
+
 TEST_CASE("a database a daemon creates is recorded from its start", "[centurion][database_copy]") {
   auto const at = installed{};
   for (auto const* name : {"centurion.db", "centurion-store.db"}) {
