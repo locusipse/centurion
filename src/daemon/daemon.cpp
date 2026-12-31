@@ -222,16 +222,17 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
       return failed(invocation, "unfinished: " + (owed ? host::database_copy::advice(**owed) : owed.error().message_));
     }
   }
-  // The store first: a served database always has a current store, so a CLI writer,
-  // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
-  if (auto prepared = host::migrate_store(database); !prepared) {
-    return failed(invocation, prepared.error(), exit_code::usage);
-  }
-  // Recorded before the runtime opens the database, and so before a database that is not there yet exists.
+  // Recorded before anything is migrated, so that a daemon that dies part of the way leaves no older version named, and
+  // before a database that is not there yet exists.
   if (database != ":memory:" && !database.string().starts_with("file:")) {
     if (auto const failure = record(std::filesystem::absolute(database).lexically_normal())) {
       return failed(invocation, failure->substr(std::string_view{"error: "}.size()));
     }
+  }
+  // The store first: a served database always has a current store, so a CLI writer,
+  // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
+  if (auto prepared = host::migrate_store(database); !prepared) {
+    return failed(invocation, prepared.error(), exit_code::usage);
   }
   // One daemon per database: take the lock before opening the runtime.
   auto lock = engine::transport::daemon_lock::acquire(database);
@@ -592,21 +593,20 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
     }
     return record(*named);
   }
+  // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
+  if (std::filesystem::is_regular_file(*named, error)) {
+    auto const behind = host::database_copy::behind(*named);
+    if (!behind) {
+      return std::format("error: unreadable_database: {}. Nothing was changed", behind.error().message_);
+    }
+    if (*behind) {
+      return "error: " + older_words(argv, *named);
+    }
+  }
   // `actor list` on a home with no store makes one, so it is labelled like a new database.
   if (auto const store = store::environment_location(*named);
       command == "actor list" && store && !std::filesystem::exists(*store, error)) {
     return record(*named);
-  }
-  // A reader writes nothing, and one that would have to bring the database to this version is refused: that writes it.
-  if (!std::filesystem::is_regular_file(*named, error)) {
-    return std::nullopt;
-  }
-  auto const behind = host::database_copy::behind(*named);
-  if (!behind) {
-    return std::format("error: unreadable_database: {}. Nothing was changed", behind.error().message_);
-  }
-  if (*behind) {
-    return "error: " + older_words(argv, *named);
   }
   return std::nullopt;
 }

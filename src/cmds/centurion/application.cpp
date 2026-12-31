@@ -869,12 +869,14 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
   }
   auto const command = cut_command(words);
   auto       status  = -1; // the status of `pool run`'s command line, which is not one of the commands' exit codes
-  auto const table   = cmd::handlers_of<tree>(
-      cmd::pool_entries(host), pool_run_entry(host, command, status), database_entries(host), etcli::on<"">(cmd::group(host)),
-      cmd::db_entries(host), read_only(check_on_install(cmd::bundle_entries(host))),
-      read_only(read_steps(hold_work<script_run_path>(cmd::script_entries(host)))), read_only(cmd::definition_entries(host)),
-      read_only(load_on_start(hold_work<run_start_path>(cmd::run_entries(host)))), read_only(cmd::interaction_entries(host)),
-      daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host));
+  // Every command goes through `read_only`, which leaves alone those that do more than read: a group added here cannot
+  // be missed.
+  auto const table = cmd::handlers_of<tree>(read_only(std::tuple_cat(
+      cmd::pool_entries(host), pool_run_entry(host, command, status), database_entries(host),
+      std::tuple{etcli::on<"">(cmd::group(host))}, cmd::db_entries(host), check_on_install(cmd::bundle_entries(host)),
+      read_steps(hold_work<script_run_path>(cmd::script_entries(host))), cmd::definition_entries(host),
+      load_on_start(hold_work<run_start_path>(cmd::run_entries(host))), cmd::interaction_entries(host),
+      daemon::serve_handlers(host), tool_entries(host), action_entries(host), record_entries(host))));
   auto const code =
       etcli::run(tree, table, etcli::borrowed_arguments::from_process(static_cast<int>(words.size()), words.data()), options);
   // A command that made the database: a reader writes its version only then.

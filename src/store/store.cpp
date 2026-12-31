@@ -830,12 +830,28 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
   if (recorded(path, version)) {
     return {};
   }
+  auto const insert = std::string_view{
+      "insert into version_uses (version) select ?1 where not exists (select 1 from version_uses where version = ?1)"};
+  // A store that has the table is told before it is migrated: a process that dies in the middle of a migration must not
+  // leave the store naming only the versions before it. A store that another database's or a newer Centurion's writer
+  // made is left to `open_writer` to refuse, with nothing written.
+  auto failure = std::error_code{};
+  if (std::filesystem::exists(path, failure)) {
+    auto early = open_connection(sqlite::options{.path_ = path, .create_ = false});
+    if (early && read_versions(*early)) {
+      auto const stored = stored_identity(early->native_handle());
+      auto const absent = table_missing(early->native_handle(), "version_uses");
+      if (stored && (stored->empty() || *stored == identity) && absent && !*absent) {
+        if (auto done = execute(early->native_handle(), insert, {version}, "record the version that uses the database"); !done) {
+          return std::unexpected(storage(done.error()));
+        }
+      }
+    }
+  }
   auto writer = open_writer(path, identity);
   if (!writer) {
     return std::unexpected(std::move(writer.error()));
   }
-  auto const insert = std::string_view{
-      "insert into version_uses (version) select ?1 where not exists (select 1 from version_uses where version = ?1)"};
   if (auto done = execute(writer->native_handle(), insert, {version}, "record the version that uses the database"); !done) {
     return std::unexpected(storage(done.error()));
   }

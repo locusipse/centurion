@@ -154,7 +154,12 @@ backup and the first set-aside folder are whole. A nearly full disk can stop the
 way out; the message says how much free space is needed.
 
 If the folder was moved while a restore was half way, the commands say so: move
-it back first.
+it back first. Where the old place can't be made again, no command can go on; do
+it by hand, with no `centurion` running. In the folder's new place, remove
+`<database>.restore.json`, the database, the store and the files beside either
+that end in `-wal`, `-shm` or `.restore-new`. Then copy `engine.db` to the
+database's place and `store.db` to the store's, both from one folder: the
+set-aside folder, for what stood before the restore, or the backup.
 
 When nothing stood before the restore began, there is no folder to undo it from.
 If the backup is gone too, delete the database, the store and

@@ -49,6 +49,8 @@ struct installed {
     root_           = fs::canonical(made);
     auto extensions = centurion::host::make_extensions(executor_);
     REQUIRE(extensions.has_value());
+    // An activity with contracts, as the program has: with none, a writable opening writes nothing a test could see.
+    REQUIRE(centurion::host::add_agent_activity(**extensions).has_value());
     base_ = centurion::host::runtime_options(root_ / "centurion.db", std::move(*extensions));
     REQUIRE(cli({"db", "migrate"}).code_ == 0);
   }
@@ -660,6 +662,19 @@ TEST_CASE("every reading command works on a database only the migrator has writt
     CHECK_FALSE(result.err_.contains("reading only"));
     CHECK_FALSE(result.err_.contains("older_database"));
     CHECK(slurp(database) == engine);
+    // A write may still lie in the log, where the file's bytes don't show it: ask SQLite.
+    auto* open = static_cast<sqlite3*>(nullptr);
+    REQUIRE(sqlite3_open(database.c_str(), &open) == SQLITE_OK);
+    auto recorded = 0;
+    REQUIRE(sqlite3_exec(
+                open, "SELECT 1 FROM activity_contracts",
+                [](void* into, int, char**, char**) {
+                  ++*static_cast<int*>(into);
+                  return 0;
+                },
+                &recorded, nullptr) == SQLITE_OK);
+    sqlite3_close(open);
+    CHECK(recorded == 0);
   }
   CHECK(at.cli({"run", "list", "--all"}).out_.contains(run));
 }
@@ -876,6 +891,48 @@ TEST_CASE("a database a daemon creates is recorded from its start", "[centurion]
   REQUIRE(code == 0);
   auto const version = field(at.cli({"--json", "db", "backup"}), "/version");
   CHECK(at.cli({"version"}).out_.contains(version));
+}
+
+TEST_CASE("actor list on an older database without a store makes none", "[centurion][database_copy]") {
+  auto const at = installed{};
+  static_cast<void>(put_0_4_0(at));
+  auto const database = at.root_ / "centurion.db";
+  auto const store    = at.root_ / "centurion-store.db";
+  for (auto const* suffix : {"", "-wal", "-shm"}) {
+    fs::remove(store.string() + suffix);
+  }
+  auto const engine = slurp(database);
+  auto const listed = at.cli({"actor", "list", "--local"});
+  CHECK(listed.code_ == 1);
+  CHECK(listed.err_.contains("older_database"));
+  CHECK_FALSE(fs::exists(store));
+  CHECK(slurp(database) == engine);
+}
+
+TEST_CASE("a daemon records its version before it migrates the store", "[centurion][database_copy]") {
+  auto const at    = installed{};
+  auto const store = at.root_ / "centurion-store.db";
+  auto*      raw   = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(store.c_str(), &raw) == SQLITE_OK);
+  // A migration still to run, which fails: as a daemon killed in the middle of one that a later version adds.
+  REQUIRE(sqlite3_exec(raw,
+                       "DELETE FROM version_uses; DELETE FROM _centurion_migrations WHERE version = "
+                       "(SELECT max(version) FROM _centurion_migrations)",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(raw);
+  auto application = centurion::daemon::make_application(at.base_);
+  REQUIRE(application.has_value());
+  auto const database = at.base_.database_.path_.string();
+  auto const words    = std::array<char const*, 5>{"centuriond", "--database", database.c_str(), "--idle-exit", "1s"};
+  auto const full     = centurion::daemon::serve_arguments(words);
+  auto       argv     = std::vector<char const*>{};
+  for (auto const& word : full) {
+    argv.push_back(word.c_str());
+  }
+  auto out = std::ostringstream{};
+  auto err = std::ostringstream{};
+  CHECK(application->run(argv, out, err) != 0);
+  CHECK(counted(at, "SELECT 1 FROM version_uses") == 1);
 }
 
 TEST_CASE("db restore --check says what stands and fails when nothing can be put back", "[centurion][database_copy]") {

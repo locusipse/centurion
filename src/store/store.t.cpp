@@ -4571,3 +4571,20 @@ TEST_CASE("a store is read through a connection that cannot write, whatever its 
   CHECK(sqlite3_exec((*read)->connection_.native_handle(), "CREATE TABLE written (x)", nullptr, nullptr, nullptr) ==
         SQLITE_READONLY);
 }
+
+TEST_CASE("a version is recorded before the store is migrated", "[store][migrate]") {
+  auto const dir  = directory{};
+  auto const path = dir.path();
+  REQUIRE(store::record_use(path, identity, "1.0").has_value());
+  auto* raw = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(path.c_str(), &raw) == SQLITE_OK);
+  // A migration still to run, which fails: as a process killed in the middle of one that a later version adds.
+  REQUIRE(sqlite3_exec(raw, "delete from _centurion_migrations where version = (select max(version) from _centurion_migrations)",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(raw);
+  auto const other = store::record_use(path, "another database", "2.0");
+  REQUIRE_FALSE(other.has_value());
+  CHECK_FALSE(store::recorded(path, "2.0"));
+  CHECK_FALSE(store::record_use(path, identity, "2.0").has_value());
+  CHECK(store::recorded(path, "2.0"));
+}
