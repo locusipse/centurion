@@ -643,25 +643,42 @@ auto record_made(std::span<char const* const> argv, std::string_view command) ->
 
 namespace {
 
-auto record(std::filesystem::path const& named) -> std::optional<std::string> {
-  auto       error = std::error_code{};
-  auto const store = store::environment_location(named);
+// Writes this version into one store.
+auto record_in(std::filesystem::path const& store, std::filesystem::path const& named) -> std::optional<std::string> {
+  auto error = std::error_code{};
   // No Centurion writes into a store whose folder is not there, so there is nothing to record in it.
-  if (!store || !std::filesystem::is_directory(store->parent_path(), error)) {
+  if (!std::filesystem::is_directory(store.parent_path(), error)) {
     return std::nullopt;
   }
   // The daemon is looked for only when there is something to write, since looking takes its lock for a moment.
-  if (store::recorded(*store, CENTURION_VERSION) || served(named)) {
+  if (store::recorded(store, CENTURION_VERSION) || served(named)) {
     return std::nullopt;
   }
-  auto const written = store::record_use(*store, store::identity_of(named), CENTURION_VERSION);
+  auto const written = store::record_use(store, store::identity_of(named), CENTURION_VERSION);
   // A store a newer Centurion wrote already names a newer one. One of another database says nothing about this one.
   if (written || written.error().code() == store::error_code::version_skew ||
       written.error().code() == store::error_code::store_mismatch) {
     return std::nullopt;
   }
-  return std::format("error: cannot write into {} which Centurion uses the database: {}", store->string(),
+  return std::format("error: cannot write into {} which Centurion uses the database: {}", store.string(),
                      written.error().message());
+}
+
+auto record(std::filesystem::path const& named) -> std::optional<std::string> {
+  auto const configured = store::environment_location(named);
+  if (configured) {
+    if (auto failed = record_in(*configured, named)) {
+      return failed;
+    }
+  }
+  // With `CENTURION_STORE` naming another file, the store beside the database is the one a backup made without it takes:
+  // it must not be left with an older version.
+  auto       error  = std::error_code{};
+  auto const beside = store::location(named, "");
+  if (beside && beside != configured && std::filesystem::is_regular_file(*beside, error)) {
+    return record_in(*beside, named);
+  }
+  return std::nullopt;
 }
 
 } // namespace
