@@ -252,7 +252,8 @@ struct hold {
       }
       if (error != EINTR) {
         return std::unexpected(centurion::capability::failure(
-            "folder_lock_failed", std::format("the folder cannot be held, so the command does not run: {}", std::strerror(error))));
+            "folder_lock_failed",
+            std::format("the folder cannot be held, so the command does not run: {}", std::strerror(error))));
       }
     }
   }
@@ -591,8 +592,7 @@ public:
     auto& request = ready.request_;
     if (ready.alone_) {
       auto const began = std::chrono::steady_clock::now();
-      auto const limit =
-          *ready.alone_ ? request.deadline_ : std::min(request.deadline_, std::chrono::milliseconds{asking_wait});
+      auto const limit = *ready.alone_ ? request.deadline_ : std::min(request.deadline_, std::chrono::milliseconds{asking_wait});
       if (auto held = hold_folder({.lock_       = _settings.lock_,
                                    .descriptor_ = ready.cwd_.get(),
                                    .alone_      = *ready.alone_,

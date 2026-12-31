@@ -377,8 +377,7 @@ TEST_CASE("workflow check --configured reads the folders of config.toml under th
   CHECK(gone.err_.contains("cannot be read"));
 }
 
-TEST_CASE("workflow check gives the command that converts an earlier manifest on a line that works as typed",
-          "[tool_changes]") {
+TEST_CASE("workflow check gives the command that converts an earlier manifest on a line that works as typed", "[tool_changes]") {
   auto const at     = bench{};
   auto const folder = at.root_ / "my flows";
   bench::write(folder / "note/bundle.json",

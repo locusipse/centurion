@@ -636,7 +636,7 @@ return workflow.complete(workflow.activity("c", "centurion.check@1", json.encode
   // Ends the sleeping command, which this case started, whatever happens below.
   struct survivor {
     ::pid_t pid_{};
-    survivor() = default;
+    survivor()                                   = default;
     survivor(survivor const&)                    = delete;
     auto operator=(survivor const&) -> survivor& = delete;
     ~survivor() {
@@ -656,8 +656,8 @@ return workflow.complete(workflow.activity("c", "centurion.check@1", json.encode
   REQUIRE(here.cli({"actor", "list"}).code_ == 0);
 
   // The lost attempt's lease ends and the step is tried again; give it time to start beside the survivor if it would.
-  auto history = std::string{};
-  auto const again = wait_for(
+  auto       history = std::string{};
+  auto const again   = wait_for(
       [&] {
         history = here.cli({"run", "export", run}).out_;
         return history.contains(R"("attempts":2)") || pids().size() > 1;
@@ -670,9 +670,9 @@ return workflow.complete(workflow.activity("c", "centurion.check@1", json.encode
   CHECK(::kill(sleeping.pid_, 0) == 0);
 
   ::kill(sleeping.pid_, SIGKILL);
-  sleeping.pid_ = 0;
-  auto shown    = std::string{};
-  auto const done = wait_for(
+  sleeping.pid_    = 0;
+  auto       shown = std::string{};
+  auto const done  = wait_for(
       [&] {
         shown = here.cli({"--json", "run", "show", run}).out_;
         return shown.contains(R"("status":"completed")") || shown.contains(R"("status":"failed")");

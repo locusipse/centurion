@@ -1226,8 +1226,7 @@ TEST_CASE("a command and Centurion hold the folder when the call asks for it", "
   CHECK(text(*closed, "stdout") == "lock=held\n");
 
   // The folder the command runs in, not the one above it.
-  auto const below =
-      run(input({"--try-lock", ".", "--try-lock", ".."}, R"("cwd":"sub","hold_folder":true)"), limits);
+  auto const below = run(input({"--try-lock", ".", "--try-lock", ".."}, R"("cwd":"sub","hold_folder":true)"), limits);
   REQUIRE(below.has_value());
   CHECK(text(*below, "stdout") == "lock=held\nlock=free\n");
 
@@ -1276,8 +1275,7 @@ TEST_CASE("a later attempt never starts beside another: it waits for the folder 
   {
     auto const survivor = other_holder{dir.worktree(), LOCK_SH};
     auto const began    = std::chrono::steady_clock::now();
-    auto const outcome =
-        run(input({"--out", "no"}, R"("hold_folder":true,"deadline_ms":500)"), limits, attempting(2));
+    auto const outcome  = run(input({"--out", "no"}, R"("hold_folder":true,"deadline_ms":500)"), limits, attempting(2));
     refused(outcome, "folder_in_use");
     CHECK(outcome.error().message_.contains("earlier attempt"));
     CHECK(elapsed_since(began) >= 500ms);
@@ -1288,7 +1286,7 @@ TEST_CASE("a later attempt never starts beside another: it waits for the folder 
     std::this_thread::sleep_for(400ms);
     survivor.release();
   }};
-  auto const result = run(input({"--try-lock", "."}, held_folder), limits, attempting(2));
+  auto const result   = run(input({"--try-lock", "."}, held_folder), limits, attempting(2));
   REQUIRE(result.has_value());
   CHECK(text(*result, "stdout") == "lock=held\n");
   CHECK(elapsed_since(began) >= 400ms);
@@ -1299,8 +1297,8 @@ TEST_CASE("a held call that cannot take the lock, or cannot tell its attempt, do
   auto const limits = grant(dir.worktree());
   for (auto const error : {ENOTSUP, EISDIR, ENOLCK}) {
     INFO(error);
-    auto settings   = centurion::process::exec::options{};
-    settings.lock_  = [error](int, int) {
+    auto settings  = centurion::process::exec::options{};
+    settings.lock_ = [error](int, int) {
       errno = error;
       return -1;
     };

@@ -101,8 +101,9 @@ auto refusal(std::string_view tool, std::string why, std::string_view where) -> 
 // A refusal as a person reads it: without the line that only holds the code of an earlier manifest.
 auto readable(std::string_view why) -> std::string {
   auto const code = why.find("manifest_form\n");
-  return code == std::string_view::npos ? std::string{why}
-                                        : std::format("{}{}", why.substr(0, code), why.substr(code + why.substr(code).find('\n') + 1));
+  return code == std::string_view::npos
+             ? std::string{why}
+             : std::format("{}{}", why.substr(0, code), why.substr(code + why.substr(code).find('\n') + 1));
 }
 
 // The same where nothing is known to have to change.
