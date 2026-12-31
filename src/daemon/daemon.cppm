@@ -177,12 +177,30 @@ export template <auto const& Tree>
   return refusal_of(argv, command);
 }
 
-/// Writes this version into Centurion's store, for a command that may open the engine database, before it does. Nothing
-/// is written for a command that only looks after the daemon or the backups, without a database file, or while a daemon
-/// serves it: that daemon opens it, and wrote its own when it started.
+/// What a command does with the engine database.
+export enum class database_use {
+  writes, ///< Opens it to write: it records its version first.
+  reads,  ///< Opens it through a runtime only to read: refused while that would migrate it.
+  serves, ///< Is the daemon, which records its version itself, under its lock.
+  none,   ///< Opens it not at all, or only the backups: it writes nothing.
+};
+
+/// One command and what it does with the engine database.
+export struct command_use {
+  std::string_view command_; ///< Its words.
+  database_use     use_;     ///< What it does.
+};
+
+/// Every command of `centurion`. One that is not here records nothing, so a test requires each command of the tree.
+/// @return Them.
+export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
+
+/// Writes this version into Centurion's store before a command that writes the engine database, or makes it, opens it.
+/// A command that only reads writes nothing, and is refused while opening the database would migrate it. While a daemon
+/// serves the database nothing is written: that daemon recorded its own.
 /// @param argv The command line.
 /// @param command Its words, as `refusal_of` takes them.
-/// @return Why it could not be written, so that the command must not run.
+/// @return Why the command must not run.
 export [[nodiscard]] auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string>;
 
 /// What each binary's `main` does first: reads the home's `config.toml`, resolves the database and, when it came from

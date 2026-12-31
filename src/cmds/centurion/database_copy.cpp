@@ -119,9 +119,9 @@ auto report_check(engine::commands::context& invocation, copies::selection const
     out.null();
   }
   out.key("backups").begin_array();
-  auto text      = std::string{};
-  auto condition = std::string{"none"};
-  auto failed    = std::optional<copies::failure>{};
+  auto text   = std::string{};
+  auto any    = false;
+  auto failed = std::optional<copies::failure>{};
   for (auto const& folder : listed) {
     auto const found   = copies::check(files, folder);
     auto const named   = std::ranges::find(backups, folder, &copies::manifest::folder_);
@@ -133,7 +133,7 @@ auto report_check(engine::commands::context& invocation, copies::selection const
     out.key("problem").value(found ? std::string{} : found.error().message_);
     out.key("room").value(found && found->no_room_.empty()).end_object();
     if (found) {
-      condition = found->standing_;
+      any = true;
       text += std::format("{} is a sound backup of these files, for Centurion {}\n", folder.string(), version);
       if (!found->no_room_.empty()) {
         text += std::format("there is no room to put it back now: {}\n", found->no_room_);
@@ -143,17 +143,17 @@ auto report_check(engine::commands::context& invocation, copies::selection const
       text += std::format("{}: {}\n", folder.string(), found.error().message_);
     }
   }
-  out.end_array().key("standing").value(condition).end_object();
-  // A folder that was named and cannot be put back is a failure.
-  if (!from.empty() && failed) {
-    return refused(invocation, *failed);
-  }
+  out.end_array().key("sound").value(any).key("standing").value(copies::standing(files)).end_object();
   if (invocation.json_) {
     invocation.out_ << out.finish().value_or("{}") << '\n';
   } else {
     invocation.out_ << (listed.empty() ? std::string{"there is no backup of these files\n"} : text);
   }
-  return exit_code::ok;
+  // A folder that was named and cannot be put back is a failure, and so is having nothing that can be.
+  if (!from.empty() && failed) {
+    return refused(invocation, *failed);
+  }
+  return any ? exit_code::ok : exit_code::failure;
 }
 
 auto report(engine::commands::context& invocation, std::string_view from, std::string_view version, std::string_view aside)
@@ -216,10 +216,10 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
       return;
     }
     for (auto const& each : *older) {
-      if (each.removed_) {
+      if (each.removed_ && each.why_.empty()) {
         said << std::format("removed {}, which this backup replaces\n", each.backup_.folder_.string());
       } else {
-        said << std::format("kept {}: {}\n", each.backup_.folder_.string(), each.why_);
+        said << std::format("{} {}: {}\n", each.removed_ ? "removed" : "kept", each.backup_.folder_.string(), each.why_);
       }
     }
   };

@@ -184,6 +184,13 @@ auto work_lock::take(std::filesystem::path const& database, std::string_view hol
 // ---------------------------------------------------------------------------
 // handlers
 
+namespace {
+
+/// Writes this version into the store of @p named, unless it is there; gives why it could not be.
+auto record(std::filesystem::path const& named) -> std::optional<std::string>;
+
+} // namespace
+
 /// @cond implementation
 // `serve`: take the start lock, migrate the store, take the daemon lock, recover, serve
 // until stopped or idle.
@@ -219,6 +226,12 @@ auto serve(engine::commands::context& invocation, serve_values const& values) ->
   // which may not migrate under a daemon, finds one. A store this binary may not use stops the daemon before it serves.
   if (auto prepared = host::migrate_store(database); !prepared) {
     return failed(invocation, prepared.error(), exit_code::usage);
+  }
+  // Recorded before the runtime opens the database, and so before a database that is not there yet exists.
+  if (database != ":memory:" && !database.string().starts_with("file:")) {
+    if (auto const failure = record(std::filesystem::absolute(database).lexically_normal())) {
+      return failed(invocation, failure->substr(std::string_view{"error: "}.size()));
+    }
   }
   // One daemon per database: take the lock before opening the runtime.
   auto lock = engine::transport::daemon_lock::acquire(database);
@@ -442,9 +455,90 @@ auto served(std::filesystem::path database) -> bool {
 
 } // namespace
 
+namespace {
+
+constexpr auto uses = std::array{
+    command_use{"actor add", database_use::writes},
+    command_use{"actor grant", database_use::writes},
+    command_use{"actor list", database_use::reads},
+    command_use{"actor revoke", database_use::writes},
+    command_use{"annotate add", database_use::none},
+    command_use{"annotate drop", database_use::none},
+    command_use{"annotate history", database_use::none},
+    command_use{"annotate list", database_use::reads},
+    command_use{"annotate send", database_use::writes},
+    command_use{"annotate show", database_use::none},
+    command_use{"bundle install", database_use::writes},
+    command_use{"bundle list", database_use::reads},
+    command_use{"bundle publish", database_use::writes},
+    command_use{"bundle retire", database_use::writes},
+    command_use{"colours inspect", database_use::none},
+    command_use{"colours preflight", database_use::none},
+    command_use{"db backup", database_use::none},
+    command_use{"db migrate", database_use::writes},
+    command_use{"db restore", database_use::none},
+    command_use{"db status", database_use::none},
+    command_use{"definition modules", database_use::reads},
+    command_use{"delivery start", database_use::writes},
+    command_use{"eval", database_use::none},
+    command_use{"gate answer", database_use::writes},
+    command_use{"gate approve", database_use::writes},
+    command_use{"gate list", database_use::reads},
+    command_use{"gate reject", database_use::writes},
+    command_use{"grant list", database_use::none},
+    command_use{"grant carry", database_use::writes},
+    command_use{"grant remove", database_use::writes},
+    command_use{"interaction answer", database_use::writes},
+    command_use{"interaction list", database_use::reads},
+    command_use{"plan show", database_use::none},
+    command_use{"pr show", database_use::none},
+    command_use{"recording export", database_use::reads},
+    command_use{"request show", database_use::none},
+    command_use{"review show", database_use::none},
+    command_use{"run cancel", database_use::writes},
+    command_use{"run effects", database_use::reads},
+    command_use{"run export", database_use::reads},
+    command_use{"run history", database_use::reads},
+    command_use{"run list", database_use::reads},
+    command_use{"run metrics", database_use::reads},
+    command_use{"run pause", database_use::writes},
+    command_use{"run prune-effects", database_use::writes},
+    command_use{"run replay", database_use::reads},
+    command_use{"run resume", database_use::writes},
+    command_use{"run show", database_use::reads},
+    command_use{"run signal", database_use::writes},
+    command_use{"run start", database_use::writes},
+    command_use{"run watch", database_use::reads},
+    command_use{"script check", database_use::reads},
+    command_use{"script run", database_use::writes},
+    command_use{"serve status", database_use::none},
+    command_use{"serve stop", database_use::none},
+    command_use{"spec ready", database_use::writes},
+    command_use{"steer", database_use::writes},
+    command_use{"terminal attach", database_use::none},
+    command_use{"terminal list", database_use::none},
+    command_use{"turn progress", database_use::reads},
+    command_use{"version", database_use::none},
+    command_use{"workspace history", database_use::reads},
+    command_use{"workflow list", database_use::none},
+    command_use{"workflow install", database_use::writes},
+    command_use{"workflow rehearse", database_use::none},
+    command_use{"workflow convert", database_use::none},
+    command_use{"workflow digest", database_use::none},
+    command_use{"workflow changes", database_use::none},
+    command_use{"workflow check", database_use::none},
+    command_use{"pool list", database_use::reads},
+    command_use{"pool run", database_use::writes},
+};
+} // namespace
+
+auto command_uses() -> std::span<command_use const> {
+  return uses;
+}
+
 auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
-  if (command.empty() || command == "db restore" || command == "db backup" || command == "db status" || command == "version" ||
-      command == "serve status" || command == "serve stop") {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  if (found == uses.end() || (found->use_ != database_use::writes && found->use_ != database_use::reads)) {
     return std::nullopt;
   }
   auto const database = resolve_database(argv);
@@ -453,16 +547,30 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
   }
   auto const named = std::filesystem::absolute(database).lexically_normal();
   auto       error = std::error_code{};
-  if (!std::filesystem::is_regular_file(named, error)) {
+  if (found->use_ == database_use::reads && std::filesystem::is_regular_file(named, error)) {
+    // Opening it would bring it to this version, which is writing it.
+    if (host::database_copy::behind(named) && !served(named)) {
+      return std::format("error: older_database: {0} was last written by an earlier Centurion, and reading it would change it. "
+                         "Nothing was changed. Run `centurion db backup`, then `centurion db migrate`",
+                         named.string());
+    }
     return std::nullopt;
   }
+  // A writer, or a database that is not there yet and that this command makes.
+  return record(named);
+}
+
+namespace {
+
+auto record(std::filesystem::path const& named) -> std::optional<std::string> {
+  auto       error = std::error_code{};
   auto const store = store::environment_location(named);
   // No Centurion writes into a store whose folder is not there, so there is nothing to record in it.
   if (!store || !std::filesystem::is_directory(store->parent_path(), error)) {
     return std::nullopt;
   }
   // The daemon is looked for only when there is something to write, since looking takes its lock for a moment.
-  if (store::last_use(*store) == std::string_view{CENTURION_VERSION} || served(named)) {
+  if (store::recorded(*store, CENTURION_VERSION) || served(named)) {
     return std::nullopt;
   }
   auto const written = store::record_use(*store, store::identity_of(named), CENTURION_VERSION);
@@ -474,6 +582,8 @@ auto record_of(std::span<char const* const> argv, std::string_view command) -> s
   return std::format("error: cannot write into {} which Centurion uses the database: {}", store->string(),
                      written.error().message());
 }
+
+} // namespace
 
 auto server_name() -> std::string {
   return std::format("centurion {}", CENTURION_VERSION);
@@ -896,11 +1006,6 @@ application::application(engine::runtime::runtime_options base) : _base(std::mov
 auto application::run(std::span<char const* const> argv, std::ostream& out, std::ostream& err) const -> int {
   if (auto const refused = refused_beside_restore<command_tree>(argv)) {
     err << *refused << '\n';
-    return 1;
-  }
-  // `centuriond` takes no command: it opens the database to serve it.
-  if (auto const failed = record_of(argv, "serve")) {
-    err << *failed << '\n';
     return 1;
   }
   auto       host      = engine::commands::session{_base, out, err, daemon_defaults()};

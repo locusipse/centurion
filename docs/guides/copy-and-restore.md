@@ -25,13 +25,18 @@ update and after going back.
 
 ## Which version used the files
 
-No version is passed in. A command that may open the database writes its own
-version into the store first, when the last one written is another. `db backup`,
-`db restore`, `db status`, `version`, `serve status`, `serve stop` and help write
-nothing, and nothing is written while a daemon serves the database: the daemon
-wrote its own when it started. A store with no version written is Centurion
-0.4.0's when neither file has a migration newer than 0.4.0 applies, and
-`unknown` otherwise.
+No version is passed in. A command that writes the engine's database, or makes
+it, first writes its own version into the store, and so does a daemon before it
+opens the database. The newest version ever written is the one that counts. A
+command that only reads writes nothing; on a database of an earlier Centurion,
+where reading would bring it to the new schema, it refuses with
+`older_database`: run `db backup`, then `db migrate`. Nothing is written while a
+daemon serves the database, since it wrote its own when it started.
+
+A store with no version written is Centurion 0.4.0's when neither file has a
+migration newer than 0.4.0 applies, and `unknown` otherwise. A store that names
+another database is `unknown` too, as after the folder of both was moved: put it
+back where it was to restore the backups made there.
 
 ## A backup
 
@@ -39,7 +44,8 @@ A numbered folder in `backups/<database>/` beside the database, with
 `engine.db`, `store.db` and `copy.json`, which is written last: a folder without
 it is not a backup. Each database is taken with SQLite's backup, with what is
 still in its write-ahead log, and checked. A backup that fails leaves no folder;
-one that is killed leaves an unfinished one, which is refused.
+one that is killed leaves an unfinished one, which is refused and which the
+next `db backup` removes.
 
 `copy.json`, which `db backup --json` also prints:
 
@@ -55,16 +61,20 @@ one that is killed leaves an unfinished one, which is refused.
 database was begun. A file that did not exist has `bytes` 0 and an empty
 `sha256`. What a restore sets aside has the kind `set-aside`, and one set aside
 while a restore was unfinished has `"half": true`: its two files may be of
-different times, so it is never put back.
+different times. It is put back only when named with `--from`.
 
 After it, `db backup` removes the older backups that the new one certainly
-replaces, and says of each what became of it. All of these must hold: the new one
-passes its check; both were made of the same database and the same store (by when each was begun and, where the
-older has one, the store's random mark); the new
-one holds every run of the older with at least as many events; and both are of the
-same version, or backups of two newer versions are there. So the newest backup of
-each of the last two versions stays. Anything else is kept, and what a restore
-set aside is never removed.
+replaces, and says of each what became of it, or why it was kept. All of these
+must hold: the new one passes its check; both were made of the same database and
+store (by when each was begun and, where the older has one, the store's random
+mark); the new one holds every row of the older one's store, word for word, and
+every key of the older one's database, so every run and every one of its events;
+and both are of the same version, or backups of two newer versions that pass
+their check are there. So the newest backup of each of the last two versions
+stays. An older backup that holds anything else is kept: after a state was put
+back, or a file was copied by hand, and also where Centurion itself changed or
+removed a row since, as a grant taken back. What a restore set aside is never
+removed.
 
 ## A restore
 
@@ -94,8 +104,10 @@ aside.
 (`centurion.db-restore.v1`) it gives `backups`, each with `folder`, `version`,
 `made`, `bytes`, `sound`, `problem` and `room`; `chosen`, the folder a restore
 without `--from` would take, or `null`; `standing` (`sound`, `damaged`,
-`unknown` or `none`) and `standing_version`. With `--from` it checks that folder
-alone and exits 1 when it cannot be put back. A program that checks and then
+`unknown` or `none`, whatever the backups are), `standing_version` and `sound`,
+whether any listed backup can be put back. `backups` are the newest first. It
+exits 1 when none can, so also when there is no backup; with `--from` it checks
+that folder alone. A program that checks and then
 restores names the folder it checked, with `--from`.
 
 A restore with `--json` gives `done`, `restored`, `version` and `set_aside`,
@@ -117,7 +129,9 @@ Until the restore ends, only these run: `db restore`, `version`, `serve status`,
 of different times. `db restore` finishes it; `db restore --from <set_aside>`
 undoes it. A backup of another version is asked about here too.
 
-What stands half way is kept, and is not put back by itself. When it is damaged,
+What stands half way is set aside and named, and `db restore --from` puts it
+back; it is never taken by itself. A restore that was stopped after it had
+replaced both files is over: only its note is left, and no command heeds it. When it is damaged,
 its files are kept as they are, with no `copy.json`, and the restore goes on: the
 backup and the first set-aside folder are whole. A nearly full disk can stop the
 way out; the message says how much free space is needed.

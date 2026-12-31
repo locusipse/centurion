@@ -312,7 +312,8 @@ consteval auto grant() -> subtree {
 }
 
 consteval auto database_backup() -> subtree {
-  return leaf("backup", "back up the database and Centurion's store beside the database, and check the backup (--json for JSON)",
+  return leaf("backup",
+              "back up the database and store, check the backup, and delete the older backups it replaces (--json for JSON)",
               number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
               number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
 }

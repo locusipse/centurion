@@ -90,10 +90,19 @@ export enum class migration_mode {
 /// @return The identity.
 export [[nodiscard]] auto identity_of(std::filesystem::path const& engine_database) -> std::string;
 
-/// The version last written by `record_use`, read without migrating; nothing when there is none.
+/// Gives the newest version ever written by `record_use`, by its numbers, not by when it was written: files a newer
+/// Centurion has used stay its own.
+export inline constexpr char const* newest_version_query =
+    "select version from version_uses order by cast(version as integer) desc, "
+    "cast(substr(version, instr(version || '.', '.') + 1) as integer) desc, "
+    "cast(substr(substr(version, instr(version || '.', '.') + 1), "
+    "instr(substr(version, instr(version || '.', '.') + 1) || '.', '.') + 1) as integer) desc limit 1";
+
+/// Whether `record_use` wrote @p version into the store, read without migrating.
 /// @param path The store's file.
-/// @return The version.
-export [[nodiscard]] auto last_use(std::filesystem::path const& path) -> std::optional<std::string>;
+/// @param version The Centurion.
+/// @return Whether it did.
+export [[nodiscard]] auto recorded(std::filesystem::path const& path, std::string_view version) -> bool;
 
 /// Writes down that @p version is about to use the engine database, when the last one written is another. The store is
 /// created and migrated as a writer does, and only then.
