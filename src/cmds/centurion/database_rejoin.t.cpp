@@ -796,3 +796,117 @@ TEST_CASE("db rejoin counts a status it does not know as unfinished", "[centurio
   INFO(checked.out_ << checked.err_);
   CHECK(checked.out_.contains(R"("state":"dozing")"));
 }
+
+// Runs, one by one, the commands a refusal gives on lines of their own that begin with @p program.
+auto follow(std::string_view message, std::string_view program) -> int {
+  auto ran   = 0;
+  auto lines = std::istringstream{std::string{message}};
+  for (auto line = std::string{}; std::getline(lines, line);) {
+    if (line.starts_with(std::format("  {} ", program))) {
+      CHECK(std::system(line.c_str()) == 0);
+      ++ran;
+    }
+  }
+  return ran;
+}
+
+TEST_CASE("following the advice about a store kept elsewhere still refuses shared runs", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  fs::create_directories(at.root_ / "st");
+  auto const elsewhere = at.root_ / "st" / "s.db";
+  fs::rename(at.new_store(), elsewhere);
+  auto const run = [&] {
+    auto const named = named_store{elsewhere};
+    return at.rejoin();
+  };
+  SECTION("no store beside the database") {
+  }
+  SECTION("a link to it beside the database") {
+    fs::create_symlink(elsewhere, at.new_store());
+  }
+  auto const refused = run();
+  INFO(refused.err_);
+  CHECK(refused.err_.contains("error: store_not_beside: "));
+  CHECK(refused.err_.contains("5 runs unfinished here are also in "));
+  CHECK(refused.err_.find("first put a copy of the store") < refused.err_.find("unset CENTURION_STORE"));
+  follow(refused.err_, "rm");
+  CHECK(follow(refused.err_, "cp") >= 1);
+  CHECK_FALSE(fs::is_symlink(at.new_store()));
+  auto const after = at.rejoin(); // the variable unset
+  INFO(after.out_ << after.err_);
+  CHECK(after.code_ == 1);
+  CHECK(after.err_.contains("error: shared_runs: "));
+  CHECK(after.err_.contains("after its daemon has stopped, with every file beside the database"));
+}
+
+TEST_CASE("db rejoin without a store warns of unfinished runs", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  fs::remove(at.new_store());
+  auto const json = at.rejoin(true);
+  auto const text = at.cli(at.new_database(), {"db", "rejoin"});
+  INFO(json.out_ << text.out_);
+  CHECK(json.code_ == 0);
+  CHECK(text.code_ == 0);
+  CHECK(json.out_.contains(R"("state":"no_store")"));
+  CHECK(json.out_.contains(R"("uncompared_runs":5)"));
+  CHECK(text.out_.contains("5 unfinished runs here could not be compared"));
+  CHECK(text.out_.contains("no other copy of this home may go on with them"));
+  CHECK(text.out_.contains("after its daemon has stopped, with every file beside the database"));
+  CHECK_FALSE(text.out_.contains("nothing to do"));
+}
+
+TEST_CASE("db rejoin ends at once on a second signal", "[centurion][database_rejoin]") {
+  for (auto const second : {SIGINT, SIGTERM}) {
+    INFO("second signal " << second);
+    auto at = homes{};
+    at.move();
+    // The engine's read of this takes a while, and does not look at a signal.
+    auto const open =
+        logged{at.new_database(), "CREATE TABLE junk (bytes BLOB); INSERT INTO junk VALUES (randomblob(400000000))"};
+    auto const tmp    = at.root_ / "tmp";
+    auto const copies = [&] {
+      auto error = std::error_code{};
+      return std::ranges::count_if(fs::directory_iterator{tmp, error}, [](fs::directory_entry const& each) {
+        return each.path().filename().string().starts_with("centurion-engine-runs-");
+      });
+    };
+    auto const child = spawn(at, {"db", "rejoin"});
+    for (auto tries = 0; tries < 20'000 && copies() == 0; ++tries) {
+      ::usleep(500);
+    }
+    CHECK(copies() > 0);
+    ::kill(child, SIGINT);
+    ::usleep(5'000);
+    ::kill(child, second);
+    auto status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status));
+    CHECK(copies() == 1); // it did not wait for the read, so its copy is still there
+  }
+}
+
+TEST_CASE("db rejoin gives a child without an owner its root's principal", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto const child = sql(at.new_database(), "SELECT id FROM workflow_runs WHERE parent_run_id IS NOT NULL").front();
+  auto const root  = sql(at.new_database(), "SELECT parent_run_id FROM workflow_runs WHERE parent_run_id IS NOT NULL").front();
+  for (auto const& trigger :
+       sql(at.new_database(), "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'run_owners'")) {
+    sql(at.new_database(), std::format("DROP TRIGGER {}", trigger));
+  }
+  auto const of_child = [&](std::string const& disowned, std::string_view principal) {
+    sql(at.new_database(), std::format("DELETE FROM run_owners WHERE run_id = '{}'", disowned));
+    auto const result = at.rejoin();
+    INFO(result.out_ << result.err_);
+    CHECK(result.out_.contains(
+        std::format(R"("id":"{}","root_run_id":"{}","workflow":"kid","version":1,"state":"waiting_signal","principal":"{}")",
+                    child, root, principal)));
+    CHECK(result.err_.contains(std::format("run cancel {}", root)));
+    CHECK_FALSE(result.err_.contains(std::format("run cancel {}", child)));
+    CHECK_FALSE(result.err_.contains("--principal unknown"));
+  };
+  of_child(child, "local");
+  of_child(root, "unknown");
+}
