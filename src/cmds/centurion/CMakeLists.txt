@@ -62,6 +62,7 @@ if(TARGET centurion_tests)
     CENTURION_WORKFLOW_GATE_CHILD="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-gate-child"
     CENTURION_WORKFLOW_CHANGES="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-changes"
     CENTURION_WORKFLOW_SPEC="${PROJECT_SOURCE_DIR}/src/host/testdata/bundles/workflow-spec"
+    CENTURION_HOME_030="${PROJECT_SOURCE_DIR}/src/host/testdata/home-0.3.0"
     CENTURION_HOME_040="${PROJECT_SOURCE_DIR}/src/host/testdata/home-0.4.0"
     CENTURION_SURFACE="${CMAKE_CURRENT_SOURCE_DIR}/command-surface.txt"
     CENTURION_EVAL_REPORTS="${CMAKE_CURRENT_SOURCE_DIR}/testdata/eval-report")

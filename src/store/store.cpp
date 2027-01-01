@@ -555,7 +555,17 @@ auto stored_identity(sqlite3* connection) -> std::expected<std::string, error> {
 }
 
 auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
-  return std::format("the store belongs to the engine database {}, not {}", stored, wanted);
+  // As one word of a shell command, so that the line can be copied.
+  auto word = std::string{wanted};
+  if (word.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~!") != std::string::npos) {
+    for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+      word.replace(at, 1, "'\\''");
+    }
+    word = "'" + word + "'";
+  }
+  return std::format("the store belongs to the engine database {}, not {}; if they were moved or copied, run "
+                     "`centurion --database {} db rejoin --check`",
+                     stored, wanted, word);
 }
 
 /// Centurion's store logs: opened, migrated from and to a version, or failed to open. A record
@@ -851,6 +861,10 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
     if (early && read_versions(*early)) {
       auto const stored = stored_identity(early->native_handle());
       auto const absent = table_missing(early->native_handle(), "version_uses");
+      // Said without an attempt to open it for writing, which would log an error in a command that goes on.
+      if (stored && !stored->empty() && *stored != identity) {
+        return std::unexpected(error(error_code::store_mismatch, mismatch(*stored, identity)));
+      }
       if (stored && (stored->empty() || *stored == identity) && absent && !*absent) {
         if (auto done = write(early->native_handle()); !done) {
           return std::unexpected(storage(done.error()));

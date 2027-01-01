@@ -16,9 +16,9 @@ import centurion.engine.commands;
 
 namespace centurion::cmd::centurion {
 
-/// Centurion's capacity profile, sized to the tree: 96 commands (the root, the engine's families and `serve`, `run watch`
+/// Centurion's capacity profile, sized to the tree: 97 commands (the root, the engine's families and `serve`, `run watch`
 /// and `run metrics`, and Centurion's own commands, with the Impulsor session commands `colours run-reviewed`, `colours
-/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 92 without them), 27 subcommands of the root, eleven
+/// claude-print`, `colours codex-exec` and `colours codex-interactive`; 93 without them), 27 subcommands of the root, eleven
 /// options of `eval` (eight of `script run` and `colours run-reviewed`), the four positionals of `colours run-reviewed`, one
 /// alias, and four choices (the `--kind` of `annotate add`). `max_name_` holds the longest name or value, the option
 /// `--parallel-green-guest` (22 characters), and `max_text_` holds the longest help text, `eval`'s, whole.
@@ -31,7 +31,7 @@ export inline constexpr etcli::capacities capacities{.max_name_          = 22,
                                                      .max_group_members_ = 2,
                                                      .max_constraints_   = 1,
                                                      .max_children_      = 27,
-                                                     .max_nodes_         = 100};
+                                                     .max_nodes_         = 101};
 
 /// The declaration helpers of that profile.
 export using declare = engine::commands::declare_for<capacities>;
@@ -329,6 +329,13 @@ consteval auto database_restore() -> subtree {
               number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
 }
 
+consteval auto database_rejoin() -> subtree {
+  return leaf("rejoin", "make the store belong to the database beside it again, after both were moved (--json for JSON)",
+              flag("--check", "say what would be done and which runs are unfinished, and change nothing"),
+              number("--serve-lock-fd", "a descriptor of <database>.serve.lock that the caller holds locked"),
+              number("--work-lock-fd", "a descriptor of <database>.centuriond.lock that the caller holds locked"));
+}
+
 consteval auto steer() -> subtree {
   return two("steer", "record a steering note for a run in the store and signal the run with its id (centurion.steer)",
              word("run", "workflow run identifier"), word("note", "the note"), key(), local());
@@ -414,7 +421,8 @@ export inline constexpr auto tree = declare::cmd(
      .summary_     = "Agent loops as Lua workflows on centurion-engine",
      .options_     = engine::commands::global_options<defaults, capacities>(),
      .subcommands_ = declare::subcommands(
-         engine::commands::db_family<capacities>(detail::database_backup(), detail::database_restore()),
+         engine::commands::db_family<capacities>(detail::database_backup(), detail::database_restore(),
+                                                 detail::database_rejoin()),
          engine::commands::bundle_family<capacities>(), engine::commands::script_family<capacities>(),
          engine::commands::definition_family<capacities>(),
          engine::commands::run_family<capacities>(detail::run_watch(), detail::run_metrics()),

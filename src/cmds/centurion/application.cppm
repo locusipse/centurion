@@ -373,6 +373,20 @@ export auto set_restore_prompt(restore_prompt_type prompt) -> void;
 auto database_restore(engine::commands::context& invocation, database_restore_arguments const& args)
     -> engine::commands::exit_code;
 
+/// `db rejoin`.
+struct database_rejoin_arguments {
+  bool                         check_{}; ///< `--check`.
+  std::optional<std::uint64_t> serve_{}; ///< `--serve-lock-fd`.
+  std::optional<std::uint64_t> work_{};  ///< `--work-lock-fd`.
+};
+
+/// Makes Centurion's store belong to the engine database beside it, after both were moved or copied (`db rejoin`), or says
+/// what that would do and which runs are unfinished (`--check`).
+/// @param invocation The database and output streams; `--json` is `centurion.db-rejoin.v1`.
+/// @param args What is asked.
+/// @return 0; 1 when refused or failed.
+auto database_rejoin(engine::commands::context& invocation, database_rejoin_arguments const& args) -> engine::commands::exit_code;
+
 /// `grant carry`.
 struct grant_carry_arguments {
   std::string_view from_; ///< `--from`.

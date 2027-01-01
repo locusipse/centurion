@@ -785,6 +785,14 @@ auto database_entries(cmd::session& host) {
                                                                               .work_  = some(cmd::given<"--work-lock-fd">(call),
                                                                                              cmd::field<"--work-lock-fd">(call))};
                                           })),
+      etcli::on<"db rejoin">(cmd::handle(host, &database_rejoin,
+                                         [](auto const& call) {
+                                           return database_rejoin_arguments{.check_ = cmd::field<"--check">(call),
+                                                                            .serve_ = some(cmd::given<"--serve-lock-fd">(call),
+                                                                                           cmd::field<"--serve-lock-fd">(call)),
+                                                                            .work_  = some(cmd::given<"--work-lock-fd">(call),
+                                                                                           cmd::field<"--work-lock-fd">(call))};
+                                         })),
   };
 }
 

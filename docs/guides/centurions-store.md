@@ -9,7 +9,8 @@ The file is created with mode 0600 on the first write, under its own version
 table, `_centurion_migrations`. A writer migrates it, except a command while a
 daemon serves the database (it asks you to restart `centurion serve`); a reader
 migrates nothing and refuses a store a newer Centurion wrote. The store records
-which engine database it belongs to and refuses a writer for another one. A
+which engine database it belongs to and refuses a writer for another one; after
+both were moved, [`db rejoin`](copy-and-restore.md#after-a-move-or-a-copy) sets it. A
 database of `:memory:` has no store unless `CENTURION_STORE` names one. Back up
 both files together: [`centurion db backup`](copy-and-restore.md) does. The `centurion.store@1` activity, over the `store.put`
 capability, writes a plan, a gate, a gate's outcome, a delivery record (request, pull

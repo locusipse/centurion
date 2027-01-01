@@ -501,6 +501,7 @@ constexpr auto uses = std::array{
     command_use{"colours preflight", database_use::none},
     command_use{"db backup", database_use::none},
     command_use{"db migrate", database_use::writes},
+    command_use{"db rejoin", database_use::none},
     command_use{"db restore", database_use::none},
     command_use{"db status", database_use::none},
     command_use{"definition modules", database_use::reads},

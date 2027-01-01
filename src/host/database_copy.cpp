@@ -551,6 +551,21 @@ auto next_folder(fs::path const& folder) -> fs::path {
   return folder / std::format("{:06}", last + 1);
 }
 
+/// Whether the migrations applied to a database go past @p most.
+auto newer_than(sqlite3* open, std::string_view table, int most) -> bool {
+  if (open == nullptr) {
+    return false;
+  }
+  auto const applied = value_of(open, std::format("select max(version) from {}", table));
+  auto       number  = 0;
+  if (!applied || !*applied) {
+    return true; // It cannot be read, so nothing is claimed of it.
+  }
+  auto const& text = **applied;
+  std::from_chars(text.data(), text.data() + text.size(), number);
+  return number > most;
+}
+
 /// `standing_version` through open connections, each null when there is no file.
 auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char const* query = store::newest_version_query)
     -> std::string {
@@ -560,6 +575,11 @@ auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char co
   if (!named || (*named && **named != store::identity_of(files.database_))) {
     return std::string{unknown};
   }
+  // A store whose record was found not to be trusted says so until a version records itself again.
+  auto const last = from_table(store, "version_uses", store::last_version_query);
+  if (!last || (*last && **last == unknown)) {
+    return std::string{unknown};
+  }
   auto recorded = from_table(store, "version_uses", query);
   if (!recorded) {
     return std::string{unknown};
@@ -567,20 +587,8 @@ auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char co
   if (*recorded) {
     return **recorded;
   }
-  auto const newer = [](sqlite3* open, std::string_view table, int most) {
-    if (open == nullptr) {
-      return false;
-    }
-    auto const applied = value_of(open, std::format("select max(version) from {}", table));
-    auto       number  = 0;
-    if (!applied || !*applied) {
-      return true; // It cannot be read, so nothing is claimed of it.
-    }
-    auto const& text = **applied;
-    std::from_chars(text.data(), text.data() + text.size(), number);
-    return number > most;
-  };
-  return newer(engine, "_engine_migrations", unrecorded_engine) || newer(store, "_centurion_migrations", unrecorded_store)
+  return newer_than(engine, "_engine_migrations", unrecorded_engine) ||
+                 newer_than(store, "_centurion_migrations", unrecorded_store)
              ? std::string{unknown}
              : std::string{unrecorded};
 }
@@ -928,10 +936,48 @@ auto resolved(fs::path path) -> std::expected<fs::path, failure> {
 
 } // namespace
 
+auto check_locks(selection const& files, caller_locks const& locks) -> std::expected<void, failure> {
+  for (auto const& [suffix, passed] :
+       {std::pair{std::string_view{".serve.lock"}, locks.serve_}, std::pair{std::string_view{".centuriond.lock"}, locks.work_}}) {
+    if (!passed) {
+      continue;
+    }
+    auto const    path = with_suffix(files.named_, suffix);
+    struct ::stat open{};
+    struct ::stat named{};
+    if (::fstat(*passed, &open) != 0 || ::stat(path.c_str(), &named) != 0 || open.st_dev != named.st_dev ||
+        open.st_ino != named.st_ino) {
+      return fail(code::failed, std::format("descriptor {} is not open on {}", *passed, path.string()));
+    }
+    // A lock held by someone is the caller's when its descriptor is granted it; one held by nobody is left so.
+    auto const probe = descriptor{::open(path.c_str(), O_RDONLY | O_CLOEXEC)};
+    if (probe.get() >= 0 && ::flock(probe.get(), LOCK_SH | LOCK_NB) != 0 && ::flock(*passed, LOCK_EX | LOCK_NB) != 0) {
+      return fail(code::busy, std::format("{} is held, and not through descriptor {}", path.string(), *passed));
+    }
+  }
+  return {};
+}
+
+auto record_holds(std::filesystem::path const& database, std::string_view label, std::string_view own) -> bool {
+  if (label == own) {
+    return true;
+  }
+  auto const open = reading(database);
+  return open && !newer_than(open->get(), "_engine_migrations", unrecorded_engine);
+}
+
+auto hold_quiet(selection const& files, caller_locks const& locks) -> std::expected<quiet_hold, failure> {
+  auto taken = take_locks(files, locks);
+  if (!taken) {
+    return std::unexpected(std::move(taken.error()));
+  }
+  return quiet_hold{.held_ = std::make_shared<quiet>(std::move(*taken))};
+}
+
 auto code_name(code which) -> std::string_view {
-  constexpr auto names =
-      std::array<std::string_view, 12>{"busy",        "no_database", "exists",  "no_room",     "not_a_copy", "damaged",
-                                       "other_files", "no_backup",   "several", "unconfirmed", "unfinished", "failed"};
+  constexpr auto names = std::array<std::string_view, 14>{
+      "busy",      "no_database", "exists",      "no_room",    "not_a_copy", "damaged",    "other_files",
+      "no_backup", "several",     "unconfirmed", "unfinished", "failed",     "unreadable", "not_engine_database"};
   return names[static_cast<std::size_t>(which)];
 }
 

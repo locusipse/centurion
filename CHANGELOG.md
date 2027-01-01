@@ -4,6 +4,10 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- `centurion db rejoin` makes the store belong to its database again after both were moved or copied, so that a daemon
+  starts. It refuses while a run could go on in both places, and `--check` lists every unfinished run and changes
+  nothing. `store_mismatch` names it. See
+  [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md#after-a-move-or-a-copy).
 - After a machine slept, or a process was stopped, for longer than a lease, `centuriond` goes on: the attempt is
   dropped and recovered instead of ending the scheduler behind a daemon that looked alive. An attempt that was told to
   stop starts no further capability call. A daemon whose scheduler ends on an error says so and exits.
