@@ -458,7 +458,14 @@ TEST_CASE("db rejoin writes no store in the folder of the old database", "[centu
   INFO(result.out_ << result.err_);
   CHECK(result.code_ == 1);
   CHECK(result.err_.contains("error: store_in_old_folder: "));
+  CHECK(count(result.out_, R"("here":)") == 5);
+  CHECK(result.out_.contains(R"("compared":true,"at_remembered":"engine_database")"));
   CHECK(bytes_in(at.root_ / "old") == old);
+  // An old database that cannot be read comes first.
+  std::ofstream{at.old_database(), std::ios::trunc} << "not a database, and long enough to be taken for a damaged one\n";
+  auto const unread = at.rejoin();
+  INFO(unread.out_ << unread.err_);
+  CHECK(unread.err_.contains("error: old_unreadable: "));
 }
 
 TEST_CASE("db rejoin killed before its write leaves the old path, and no lock", "[centurion][database_rejoin]") {
@@ -505,4 +512,88 @@ TEST_CASE("db rejoin killed at any moment leaves the old path or the new one", "
     CHECK(remembered(at.new_store()) == at.new_database().string());
   }
   CHECK(killed > 0);
+}
+
+TEST_CASE("db rejoin goes on past runs that the store names and the database does not hold", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  // A store's rows may outlive their run, or come before it.
+  sql(at.new_store(), "CREATE TABLE later (run_id TEXT); INSERT INTO later VALUES ('gone')");
+  auto const checked = at.rejoin(true);
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 0);
+  CHECK(checked.out_.contains(R"("missing":1)"));
+  auto const done = at.cli(at.new_database(), {"db", "rejoin"});
+  INFO(done.out_ << done.err_);
+  CHECK(done.code_ == 0);
+  CHECK(done.out_.contains("1 of the runs that the store names is not in this database"));
+}
+
+// A record of an earlier version, on a database with the schema that version left: then a `run cancel` before the rejoin
+// migrates it, and no version is written into a store of another database.
+TEST_CASE("db rejoin leaves no label older than what used the database", "[centurion][database_rejoin]") {
+  auto       at = homes{};
+  auto const runs =
+      sql(at.old_database(),
+          "SELECT id FROM workflow_runs WHERE status IN ('waiting_signal', 'waiting_user') ORDER BY created_at LIMIT 2");
+  REQUIRE(runs.size() == 2);
+  REQUIRE(at.cli(at.old_database(), {"steer", runs[1], "n"}).code_ == 0); // brings the store's record of versions
+  auto const record = [&](std::string_view version) {
+    for (auto const* suffix : {"", "-wal", "-shm"}) {
+      fs::remove(at.old_database().string() + suffix);
+    }
+    at.load("engine.sql", at.old_database());
+    sql(at.root_ / "old" / "centurion-store.db", std::format("UPDATE version_uses SET version = '{}'", version));
+  };
+  auto const label = [&] {
+    auto const made = at.cli(at.new_database(), {"--json", "db", "backup"});
+    INFO(made.out_ << made.err_);
+    REQUIRE(made.code_ == 0);
+    auto const from = made.out_.find(R"("version":")") + 11;
+    return made.out_.substr(from, made.out_.find('"', from) - from);
+  };
+  auto const cancel = [&] {
+    auto const done = at.cli(at.new_database(), {"run", "cancel", runs[0]});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+  };
+  record("0.4.1");
+
+  SECTION("a cancel before the rejoin: not known, until a command records itself") {
+    at.move();
+    cancel();
+    auto const done = at.cli(at.new_database(), {"db", "rejoin"});
+    INFO(done.out_ << done.err_);
+    REQUIRE(done.code_ == 0);
+    CHECK(done.out_.contains("backups are labelled unknown"));
+    CHECK(label() == "unknown");
+    REQUIRE(at.cli(at.new_database(), {"steer", runs[1], "n"}).code_ == 0);
+    CHECK(label() != "unknown");
+    CHECK(label() != "0.4.1");
+  }
+  SECTION("nothing ran before the rejoin: the record holds") {
+    at.move();
+    REQUIRE(at.rejoin().code_ == 0);
+    CHECK(label() == "0.4.1");
+  }
+}
+
+TEST_CASE("db rejoin says that a newer Centurion wrote a database", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto const newer = [](fs::path const& database) {
+    sql(database, "INSERT INTO _engine_migrations SELECT 999, 'later', installed_on, success, checksum, execution_time "
+                  "FROM _engine_migrations WHERE version = 1");
+  };
+  auto const expect = [&](std::string_view code) {
+    auto const result = at.rejoin();
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains(std::format("error: {}: ", code)));
+    CHECK(result.err_.contains("a newer Centurion wrote it; use that one"));
+  };
+  newer(at.old_database());
+  expect("old_unreadable");
+  newer(at.new_database());
+  expect("unreadable");
 }
