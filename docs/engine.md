@@ -8,9 +8,12 @@ does. The dependency convention otherwise takes third-party packages as
 pinned release archives; the engine is the exception because it is
 first-party, has no releases, and features Centurion needs land there first.
 
-**Pinned:** `cc714c0`. What the recent pins brought,
+**Pinned:** `b095b68`. What the recent pins brought,
 newest first:
 
+- `b095b68`: `store::runs_in_file` lists every run of a database file, without
+  migrating it or making a file beside it, and never gives a short list without
+  an error. `db rejoin` compares two databases by it.
 - `cc714c0`: a scheduler that lost an activity's lease drops the attempt and goes on, and a `once` call under way is
   not repeated; an attempt that lost its lease or was told to stop starts no capability call; a scheduler that ends on
   an error is no longer running, and the server retires.
