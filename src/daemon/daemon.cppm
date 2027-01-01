@@ -189,25 +189,44 @@ export enum class database_use {
   none,   ///< Opens it not at all, or only the backups: it writes nothing.
 };
 
+/// What a command does with the runs of the engine database.
+export enum class run_use {
+  leaves,  ///< Starts, answers, moves and holds none: it reads, cancels or keeps what is beside them.
+  changes, ///< Starts, answers, moves or pauses runs, or says who may.
+};
+
 /// One command and what it does with the engine database.
 export struct command_use {
   std::string_view command_; ///< Its words.
   database_use     use_;     ///< What it does.
+  run_use          runs_;    ///< What it does with the runs.
+
+  /// Every command says all of it: a new one cannot be built without an answer.
+  /// @param command Its words.
+  /// @param use What it does with the database.
+  /// @param runs What it does with the runs.
+  constexpr command_use(std::string_view command, database_use use, run_use runs) : command_(command), use_(use), runs_(runs) {
+  }
 };
 
 /// Every command of `centurion`. One that is not here records nothing, so a test requires each command of the tree.
 /// @return Them.
 export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 
-/// Refuses, as a daemon does, a command that would start, answer or move runs in its own process where the store it
-/// would use belongs to another engine database: its scheduler takes every run of the database that is due, and the
-/// same runs may go on elsewhere. Commands that only read and `run cancel` are let through, since the way out uses them.
-/// Nothing is written.
+/// Why a command may not touch the runs beside the store that is there.
+export struct store_refusal {
+  std::string words_;   ///< What to print.
+  bool        usage_{}; ///< Whether it is the caller's to mend, and exits 2, as a daemon does.
+};
+
+/// Refuses, as a daemon does, a command that changes runs (`run_use::changes`) in its own process where the store it would
+/// use belongs to another engine database, was written by a newer Centurion or cannot be read: its scheduler takes every
+/// run of the database that is due, and the same runs may go on elsewhere. Nothing is written.
 /// @param argv The command line.
 /// @param command Its words, as `refusal_of` takes them.
 /// @return Why the command must not run.
 export [[nodiscard]] auto other_store_refusal(std::span<char const* const> argv, std::string_view command)
-    -> std::optional<std::string>;
+    -> std::optional<store_refusal>;
 
 /// Writes this version into Centurion's store before a command that writes the engine database, or makes it, opens it.
 /// A command that only reads writes nothing, and is refused while opening the database would migrate it. While a daemon

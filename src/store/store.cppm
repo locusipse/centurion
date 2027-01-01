@@ -118,6 +118,15 @@ export [[nodiscard]] auto recorded(std::filesystem::path const& path, std::strin
 export [[nodiscard]] auto record_use(std::filesystem::path const& path, std::string_view identity, std::string_view version)
     -> std::expected<void, error>;
 
+/// Says, writing nothing, why a writer for @p identity would not take the store that is there: one of another engine
+/// database, which is said first, as a writer does; one a newer Centurion wrote; or one that cannot be read. A store
+/// that is not there, or that names no database, is taken.
+/// @param path The file.
+/// @param identity The engine database, as `identity_of` gives it.
+/// @return Nothing, or `store_mismatch`, `version_skew`, `store_unavailable` or `storage`.
+export [[nodiscard]] auto refuses_writer(std::filesystem::path const& path, std::string_view identity)
+    -> std::expected<void, error>;
+
 /// Opens the store for writing, creating it when absent at mode 0600 (so its `-wal` and `-shm` files get 0600). With
 /// `migration_mode::apply` it migrates the store and then records @p identity when the store has none. With
 /// `migration_mode::require` it changes no schema: an absent store or one with a pending migration is

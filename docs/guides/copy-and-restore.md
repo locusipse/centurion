@@ -53,11 +53,18 @@ made in the old place stays one of other files after a rejoin too.
 
 The store names the engine database it belongs to by path. After both were
 moved, or copied, a daemon, every command that writes the store and every
-command that starts, answers or moves runs refuse it with `store_mismatch`, also
-with `--local` or `--daemon never`: such a command would work on every run of the
-database that is due. Nothing is written or started by a refused command.
-Commands that only read, and `run cancel`, go on working. A home with no store,
-or whose store names no database, is not refused.
+command that starts, answers, moves or pauses runs, or says who may, refuse it
+with `store_mismatch`, also with `--local` or `--daemon never`: such a command
+would work on every run of the database that is due. Nothing is written or
+started by a refused command. They refuse in the same way where the store is
+there and a newer Centurion wrote it (`version_skew`) or it cannot be read.
+Commands that only read go on working, and so do `run cancel`, `run
+prune-effects`, `db migrate`, `bundle install`, `publish` and `retire`,
+`workflow install`, `grant carry` and `remove` and `pool run`, none of which
+starts or moves a run. A home with no store, or whose store names no database,
+is not refused. Neither this nor a daemon notices a `CENTURION_STORE` that names
+a file that is not there, or a database named by a link from another folder: the
+store beside the real database is then not looked at.
 
 **Copy or move a home only after its daemon has stopped, with every file beside
 the database.** A database copied without its `-wal` holds an older state, and

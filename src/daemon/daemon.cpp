@@ -483,78 +483,78 @@ auto answered(std::filesystem::path const& database) -> bool {
 namespace {
 
 constexpr auto uses = std::array{
-    command_use{"actor add", database_use::writes},
-    command_use{"actor grant", database_use::writes},
-    command_use{"actor list", database_use::reads},
-    command_use{"actor revoke", database_use::writes},
-    command_use{"annotate add", database_use::none},
-    command_use{"annotate drop", database_use::none},
-    command_use{"annotate history", database_use::none},
-    command_use{"annotate list", database_use::reads},
-    command_use{"annotate send", database_use::writes},
-    command_use{"annotate show", database_use::none},
-    command_use{"bundle install", database_use::writes},
-    command_use{"bundle list", database_use::reads},
-    command_use{"bundle publish", database_use::writes},
-    command_use{"bundle retire", database_use::writes},
-    command_use{"colours inspect", database_use::none},
-    command_use{"colours preflight", database_use::none},
-    command_use{"db backup", database_use::none},
-    command_use{"db migrate", database_use::writes},
-    command_use{"db rejoin", database_use::none},
-    command_use{"db restore", database_use::none},
-    command_use{"db status", database_use::none},
-    command_use{"definition modules", database_use::reads},
-    command_use{"delivery start", database_use::writes},
-    command_use{"eval", database_use::none},
-    command_use{"gate answer", database_use::writes},
-    command_use{"gate approve", database_use::writes},
-    command_use{"gate list", database_use::reads},
-    command_use{"gate reject", database_use::writes},
-    command_use{"grant list", database_use::none},
-    command_use{"grant carry", database_use::writes},
-    command_use{"grant remove", database_use::writes},
-    command_use{"interaction answer", database_use::writes},
-    command_use{"interaction list", database_use::reads},
-    command_use{"plan show", database_use::none},
-    command_use{"pr show", database_use::none},
-    command_use{"recording export", database_use::reads},
-    command_use{"request show", database_use::none},
-    command_use{"review show", database_use::none},
-    command_use{"run cancel", database_use::writes},
-    command_use{"run effects", database_use::reads},
-    command_use{"run export", database_use::reads},
-    command_use{"run history", database_use::reads},
-    command_use{"run list", database_use::reads},
-    command_use{"run metrics", database_use::reads},
-    command_use{"run pause", database_use::writes},
-    command_use{"run prune-effects", database_use::writes},
-    command_use{"run replay", database_use::reads},
-    command_use{"run resume", database_use::writes},
-    command_use{"run show", database_use::reads},
-    command_use{"run signal", database_use::writes},
-    command_use{"run start", database_use::writes},
-    command_use{"run watch", database_use::reads},
-    command_use{"script check", database_use::reads},
-    command_use{"script run", database_use::writes},
-    command_use{"serve status", database_use::none},
-    command_use{"serve stop", database_use::none},
-    command_use{"spec ready", database_use::writes},
-    command_use{"steer", database_use::writes},
-    command_use{"terminal attach", database_use::none},
-    command_use{"terminal list", database_use::none},
-    command_use{"turn progress", database_use::reads},
-    command_use{"version", database_use::none},
-    command_use{"workspace history", database_use::reads},
-    command_use{"workflow list", database_use::none},
-    command_use{"workflow install", database_use::writes},
-    command_use{"workflow rehearse", database_use::none},
-    command_use{"workflow convert", database_use::none},
-    command_use{"workflow digest", database_use::none},
-    command_use{"workflow changes", database_use::none},
-    command_use{"workflow check", database_use::none},
-    command_use{"pool list", database_use::reads},
-    command_use{"pool run", database_use::writes},
+    command_use{"actor add", database_use::writes, run_use::changes},
+    command_use{"actor grant", database_use::writes, run_use::changes},
+    command_use{"actor list", database_use::reads, run_use::leaves},
+    command_use{"actor revoke", database_use::writes, run_use::changes},
+    command_use{"annotate add", database_use::none, run_use::leaves},
+    command_use{"annotate drop", database_use::none, run_use::leaves},
+    command_use{"annotate history", database_use::none, run_use::leaves},
+    command_use{"annotate list", database_use::reads, run_use::leaves},
+    command_use{"annotate send", database_use::writes, run_use::changes},
+    command_use{"annotate show", database_use::none, run_use::leaves},
+    command_use{"bundle install", database_use::writes, run_use::leaves},
+    command_use{"bundle list", database_use::reads, run_use::leaves},
+    command_use{"bundle publish", database_use::writes, run_use::leaves},
+    command_use{"bundle retire", database_use::writes, run_use::leaves},
+    command_use{"colours inspect", database_use::none, run_use::leaves},
+    command_use{"colours preflight", database_use::none, run_use::leaves},
+    command_use{"db backup", database_use::none, run_use::leaves},
+    command_use{"db migrate", database_use::writes, run_use::leaves},
+    command_use{"db rejoin", database_use::none, run_use::leaves},
+    command_use{"db restore", database_use::none, run_use::leaves},
+    command_use{"db status", database_use::none, run_use::leaves},
+    command_use{"definition modules", database_use::reads, run_use::leaves},
+    command_use{"delivery start", database_use::writes, run_use::changes},
+    command_use{"eval", database_use::none, run_use::leaves},
+    command_use{"gate answer", database_use::writes, run_use::changes},
+    command_use{"gate approve", database_use::writes, run_use::changes},
+    command_use{"gate list", database_use::reads, run_use::leaves},
+    command_use{"gate reject", database_use::writes, run_use::changes},
+    command_use{"grant list", database_use::none, run_use::leaves},
+    command_use{"grant carry", database_use::writes, run_use::leaves},
+    command_use{"grant remove", database_use::writes, run_use::leaves},
+    command_use{"interaction answer", database_use::writes, run_use::changes},
+    command_use{"interaction list", database_use::reads, run_use::leaves},
+    command_use{"plan show", database_use::none, run_use::leaves},
+    command_use{"pr show", database_use::none, run_use::leaves},
+    command_use{"recording export", database_use::reads, run_use::leaves},
+    command_use{"request show", database_use::none, run_use::leaves},
+    command_use{"review show", database_use::none, run_use::leaves},
+    command_use{"run cancel", database_use::writes, run_use::leaves},
+    command_use{"run effects", database_use::reads, run_use::leaves},
+    command_use{"run export", database_use::reads, run_use::leaves},
+    command_use{"run history", database_use::reads, run_use::leaves},
+    command_use{"run list", database_use::reads, run_use::leaves},
+    command_use{"run metrics", database_use::reads, run_use::leaves},
+    command_use{"run pause", database_use::writes, run_use::changes},
+    command_use{"run prune-effects", database_use::writes, run_use::leaves},
+    command_use{"run replay", database_use::reads, run_use::leaves},
+    command_use{"run resume", database_use::writes, run_use::changes},
+    command_use{"run show", database_use::reads, run_use::leaves},
+    command_use{"run signal", database_use::writes, run_use::changes},
+    command_use{"run start", database_use::writes, run_use::changes},
+    command_use{"run watch", database_use::reads, run_use::leaves},
+    command_use{"script check", database_use::reads, run_use::leaves},
+    command_use{"script run", database_use::writes, run_use::changes},
+    command_use{"serve status", database_use::none, run_use::leaves},
+    command_use{"serve stop", database_use::none, run_use::leaves},
+    command_use{"spec ready", database_use::writes, run_use::changes},
+    command_use{"steer", database_use::writes, run_use::changes},
+    command_use{"terminal attach", database_use::none, run_use::leaves},
+    command_use{"terminal list", database_use::none, run_use::leaves},
+    command_use{"turn progress", database_use::reads, run_use::leaves},
+    command_use{"version", database_use::none, run_use::leaves},
+    command_use{"workspace history", database_use::reads, run_use::leaves},
+    command_use{"workflow list", database_use::none, run_use::leaves},
+    command_use{"workflow install", database_use::writes, run_use::leaves},
+    command_use{"workflow rehearse", database_use::none, run_use::leaves},
+    command_use{"workflow convert", database_use::none, run_use::leaves},
+    command_use{"workflow digest", database_use::none, run_use::leaves},
+    command_use{"workflow changes", database_use::none, run_use::leaves},
+    command_use{"workflow check", database_use::none, run_use::leaves},
+    command_use{"pool list", database_use::reads, run_use::leaves},
+    command_use{"pool run", database_use::writes, run_use::leaves},
 };
 } // namespace
 
@@ -590,24 +590,23 @@ auto older_words(std::span<char const* const> argv, std::filesystem::path const&
 
 } // namespace
 
-auto other_store_refusal(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
-  // Every command that starts, answers or moves runs, or says who may. A new one belongs here.
-  constexpr auto moving =
-      std::array<std::string_view, 15>{"actor add",   "actor grant",  "actor revoke", "annotate send",      "delivery start",
-                                       "gate answer", "gate approve", "gate reject",  "interaction answer", "run resume",
-                                       "run signal",  "run start",    "script run",   "spec ready",         "steer"};
-  auto const named = std::ranges::contains(moving, command) ? database_named(argv) : std::nullopt;
+auto other_store_refusal(std::span<char const* const> argv, std::string_view command) -> std::optional<store_refusal> {
+  auto const found = std::ranges::find(uses, command, &command_use::command_);
+  auto const named = found != uses.end() && found->runs_ == run_use::changes ? database_named(argv) : std::nullopt;
   auto const store = named ? store::environment_location(*named) : std::nullopt;
   // A daemon that serves the database was started beside a store of its own, and refuses `--local` itself.
   if (!store || answered(*named)) {
     return std::nullopt;
   }
-  // A store that cannot be read is left to whatever goes on to open it.
-  auto const opened = store::open_reader(*store, store::identity_of(*named));
-  if (!opened || !*opened || (**opened).warning_.empty()) {
+  auto const taken = store::refuses_writer(*store, store::identity_of(*named));
+  if (taken) {
     return std::nullopt;
   }
-  return "error: store_mismatch: " + (**opened).warning_;
+  auto const code = taken.error().code();
+  return store_refusal{
+      .words_ = std::format("error: {}: {}", store::code_name(code), taken.error().message()),
+      .usage_ = code == store::error_code::store_mismatch || code == store::error_code::version_skew,
+  };
 }
 
 auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {

@@ -857,8 +857,8 @@ auto application::run(std::span<char const* const> argv, std::ostream& out, std:
     return 1;
   }
   if (auto const refused = daemon::other_store_refusal(argv, words_of)) {
-    err << *refused << '\n';
-    return static_cast<int>(engine::commands::exit_code::usage);
+    err << refused->words_ << '\n';
+    return static_cast<int>(refused->usage_ ? engine::commands::exit_code::usage : engine::commands::exit_code::failure);
   }
   if (auto const failed = daemon::record_of(argv, words_of)) {
     err << *failed << '\n';

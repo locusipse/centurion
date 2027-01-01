@@ -882,6 +882,33 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
   return {};
 }
 
+auto refuses_writer(std::filesystem::path const& path, std::string_view identity) -> std::expected<void, error> {
+  auto       failure = std::error_code{};
+  auto const exists  = std::filesystem::exists(path, failure);
+  if (failure) {
+    return std::unexpected(
+        error(error_code::store_unavailable, std::format("cannot look for the store {}: {}", path.string(), failure.message())));
+  }
+  if (!exists) {
+    return {};
+  }
+  auto opened = open_connection(sqlite::options{.path_ = path, .create_ = false, .read_only_ = true});
+  if (!opened) {
+    return std::unexpected(error(error_code::store_unavailable, std::string{opened.error().message()}));
+  }
+  auto const stored = stored_identity(opened->native_handle());
+  if (!stored) {
+    return std::unexpected(stored.error());
+  }
+  if (!stored->empty() && *stored != identity) {
+    return std::unexpected(error(error_code::store_mismatch, mismatch(*stored, identity)));
+  }
+  if (auto versions = read_versions(*opened); !versions) {
+    return std::unexpected(std::move(versions.error()));
+  }
+  return {};
+}
+
 auto open_reader(std::filesystem::path const& path, std::string_view identity) -> std::expected<std::optional<reader>, error> {
   auto       failure = std::error_code{};
   auto const exists  = std::filesystem::exists(path, failure);
