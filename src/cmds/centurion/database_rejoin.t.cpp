@@ -332,3 +332,26 @@ TEST_CASE("db --help lists rejoin at the start of a line", "[centurion][database
   CHECK(result.out_.contains("\n  backup "));
   CHECK(result.out_.contains("\n  rejoin "));
 }
+
+TEST_CASE("db rejoin says what it found at the remembered path", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  auto const nothing = at.rejoin(true);
+  INFO(nothing.out_ << nothing.err_);
+  CHECK(nothing.out_.contains(R"("at_remembered":"nothing")"));
+
+  // A file of something else holds no runs, so the rejoin goes on, and says what it found.
+  fs::create_directories(at.root_ / "old");
+  sql(at.old_database(), "CREATE TABLE notes (text TEXT)");
+  auto const other  = bytes_in(at.root_ / "old");
+  auto const json   = at.rejoin(true);
+  auto const spoken = at.cli(at.new_database(), {"db", "rejoin"});
+  INFO(json.out_ << json.err_ << spoken.out_ << spoken.err_);
+  CHECK(json.code_ == 0);
+  CHECK(json.out_.contains(R"("compared":false,"at_remembered":"not_engine_database")"));
+  CHECK(spoken.code_ == 0);
+  CHECK(spoken.out_.contains(
+      std::format("what is at {} is not a database of the engine, so it holds no runs", at.old_database().string())));
+  CHECK(bytes_in(at.root_ / "old") == other);
+  CHECK(at.rejoin().out_.contains(R"("at_remembered":null)"));
+}
