@@ -847,8 +847,7 @@ TEST_CASE("db rejoin gives the cancel lines where the store beside already names
   auto const elsewhere = at.root_ / "st" / "s.db";
   fs::copy_file(at.new_store(), elsewhere);
   // As after a command that wrote with the variable unset: the store beside names this database.
-  sql(at.new_store(), std::format("UPDATE store_identity SET engine_database = '{}'",
-                                  fs::canonical(at.new_database()).string()));
+  sql(at.new_store(), std::format("UPDATE store_identity SET engine_database = '{}'", fs::canonical(at.new_database()).string()));
   auto const named   = named_store{elsewhere};
   auto const refused = at.rejoin();
   INFO(refused.err_);
@@ -871,6 +870,17 @@ TEST_CASE("db rejoin gives the cancel lines where the store beside already names
   auto const after = at.rejoin();
   INFO(after.out_ << after.err_);
   CHECK(after.code_ == 0);
+}
+
+TEST_CASE("db rejoin prints no command for the old home", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto const refused = at.rejoin();
+  INFO(refused.err_);
+  CHECK(refused.err_.contains("error: shared_runs: "));
+  // A command of this program on the old database would bring it up to date, and its own Centurion could not open it.
+  CHECK_FALSE(refused.err_.contains(std::format("centurion --database {} ", at.old_database().string())));
+  CHECK(refused.err_.find("centurion --database ") < refused.err_.find("with the Centurion of that home, not this one"));
 }
 
 TEST_CASE("db rejoin without a store warns of unfinished runs", "[centurion][database_rejoin]") {
