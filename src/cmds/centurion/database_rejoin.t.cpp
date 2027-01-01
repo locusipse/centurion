@@ -718,17 +718,24 @@ TEST_CASE("db rejoin says that the folder for temporary files is not there", "[c
 }
 
 TEST_CASE("db rejoin leaves no copy behind when it is interrupted", "[centurion][database_rejoin]") {
-  for (auto const signal : {SIGINT, SIGTERM}) {
-    INFO("signal " << signal);
+  struct copy {
+    bool             of_store_;
+    std::string_view folder_; // the store's copy is this command's, the database's is the engine's
+  };
+  for (auto const [signal, which] :
+       {std::pair{SIGINT, copy{true, "centurion-rejoin-"}}, std::pair{SIGTERM, copy{true, "centurion-rejoin-"}},
+        std::pair{SIGINT, copy{false, "centurion-engine-runs-"}}, std::pair{SIGTERM, copy{false, "centurion-engine-runs-"}}}) {
+    INFO("signal " << signal << ", " << which.folder_);
     auto at = homes{};
     at.move();
     // Large, so that the copy is still being read when the signal comes.
-    auto const open   = logged{at.new_store(), "CREATE TABLE junk (bytes BLOB); INSERT INTO junk VALUES (randomblob(200000000))"};
+    auto const open   = logged{which.of_store_ ? at.new_store() : at.new_database(),
+                               "CREATE TABLE junk (bytes BLOB); INSERT INTO junk VALUES (randomblob(200000000))"};
     auto const tmp    = at.root_ / "tmp";
     auto const copies = [&] {
       auto error = std::error_code{};
-      return std::ranges::count_if(fs::directory_iterator{tmp, error}, [](fs::directory_entry const& each) {
-        return each.path().filename().string().starts_with("centurion-rejoin-");
+      return std::ranges::count_if(fs::directory_iterator{tmp, error}, [&](fs::directory_entry const& each) {
+        return each.path().filename().string().starts_with(which.folder_);
       });
     };
     auto const child = spawn(at, {"db", "rejoin"});

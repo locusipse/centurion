@@ -225,87 +225,45 @@ public:
   }
 };
 
-/// Why the runs of an engine database cannot be listed.
-enum class problem : std::uint8_t {
-  not_engine_database, ///< A SQLite database without the engine's schema.
-  newer_schema,        ///< A newer Centurion wrote it.
-  changed,             ///< It changed while it was read.
-  unreadable,          ///< Anything else.
-};
+/// How often a database is read again that changed while it was read, as one that a daemon serves may.
+constexpr auto reads = 3;
 
-struct not_listed {
-  problem     which_{};  ///< Which.
-  std::string detail_{}; ///< What the reading said, for `unreadable`.
-};
-
-auto words_of(not_listed const& why) -> std::string {
-  switch (why.which_) {
-  case problem::not_engine_database:
-    return "it is not a database of the engine";
-  case problem::newer_schema:
-    return "a newer Centurion wrote it; use that one";
-  case problem::changed:
-    return "it changed while it was read; stop what writes it, and try again";
-  case problem::unreadable:
-    break;
+/// Every run of the engine database at @p path, of every principal, by its id, as the engine lists them. It reads a
+/// released schema without migrating and makes nothing beside the file.
+auto runs_of(fs::path const& path) -> std::expected<std::map<std::string, run>, engine::store::error> {
+  auto listed = engine::store::runs_in_file(path);
+  for (auto read = 1; read < reads && !listed && listed.error().code() == engine::store::error_code::conflict; ++read) {
+    listed = engine::store::runs_in_file(path);
   }
-  return why.detail_;
-}
-
-/// The newest migration of the engine this program has.
-auto newest_migration() -> std::int64_t {
-  auto newest = std::int64_t{0};
-  for (auto const& each : engine::store::embedded_migration_files()) {
-    auto number = std::int64_t{0};
-    std::from_chars(each.name_.data(), each.name_.data() + each.name_.size(), number);
-    newest = std::max(newest, number);
-  }
-  return newest;
-}
-
-/// Every run of the engine database at @p path, of every principal, by its id. This is the one place that reads the
-/// engine's tables; the columns are those every released schema has. @p served is `source::of`'s.
-auto runs_of(fs::path const& path, bool served) -> std::expected<std::map<std::string, run>, not_listed> {
-  auto const unreadable = [](std::string why) {
-    return std::unexpected(not_listed{.which_ = problem::unreadable, .detail_ = std::move(why)});
-  };
-  auto const database = source::of(path, served);
-  if (!database) {
-    return unreadable(database.error());
-  }
-  // Before anything else of it is asked for: a file of something else is left as it is.
-  auto const engine_file = database->has_table("_engine_migrations");
-  if (!engine_file) {
-    return unreadable(engine_file.error());
-  }
-  if (!*engine_file) {
-    return std::unexpected(not_listed{.which_ = problem::not_engine_database});
-  }
-  auto const applied = database->rows("select coalesce(max(version), 0) from _engine_migrations");
-  if (!applied) {
-    return unreadable(applied.error());
-  }
-  auto schema = std::int64_t{0};
-  std::from_chars(applied->front().front().data(), applied->front().front().data() + applied->front().front().size(), schema);
-  if (schema > newest_migration()) {
-    return std::unexpected(not_listed{.which_ = problem::newer_schema});
-  }
-  auto const found = database->rows("select r.id, r.root_run_id, d.name, d.version, r.status, "
-                                    "coalesce((select principal from run_owners where run_id = r.id limit 1), "
-                                    "(select principal from run_owners where run_id = r.root_run_id limit 1), '') "
-                                    "from workflow_runs r join workflow_definitions d on d.id = r.definition_id");
-  if (!found) {
-    return unreadable(found.error());
+  if (!listed) {
+    return std::unexpected(std::move(listed.error()));
   }
   auto out = std::map<std::string, run>{};
-  for (auto const& row : *found) {
-    auto version = std::uint64_t{0};
-    std::from_chars(row[3].data(), row[3].data() + row[3].size(), version);
-    out.emplace(
-        row[0],
-        run{.id_ = row[0], .root_ = row[1], .workflow_ = row[2], .version_ = version, .state_ = row[4], .principal_ = row[5]});
+  for (auto& each : *listed) {
+    auto principal = each.principals_.empty() ? std::string{} : std::move(each.principals_.front());
+    out.emplace(each.id_, run{.id_        = each.id_,
+                              .root_      = std::move(each.root_run_id_),
+                              .workflow_  = std::move(each.workflow_),
+                              .version_   = each.version_,
+                              .state_     = std::move(each.status_name_),
+                              .principal_ = std::move(principal)});
   }
   return out;
+}
+
+/// Why @p path could not be listed, for a person.
+auto words_of(engine::store::error const& why, fs::path const& path) -> std::string {
+  switch (why.code()) {
+  case engine::store::error_code::missing_migration:
+    return "a newer Centurion wrote it; use that one";
+  case engine::store::error_code::conflict:
+    return "it changed while it was read; stop what writes it, and try again";
+  default:
+    break;
+  }
+  auto       words = std::string{why.message()};
+  auto const lead  = std::format("cannot list the runs of {}: ", path.string());
+  return words.starts_with(lead) ? words.substr(lead.size()) : words;
 }
 
 auto ended(std::string_view state) -> bool {
@@ -469,14 +427,14 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
                          S_ISDIR(entry.st_mode) ? "there is a folder" : "what is there is not a file", found.remembered_));
     } else {
       found.old_held_   = held(old);
-      auto const theirs = runs_of(old, false);
-      if (!theirs && theirs.error().which_ == problem::not_engine_database) {
+      auto const theirs = runs_of(old);
+      if (!theirs && theirs.error().code() == engine::store::error_code::not_engine_database) {
         // It holds no runs, so there is none to compare with.
         found.at_remembered_ = "not_engine_database";
         found.compared_      = false;
       } else if (!theirs) {
         refuse(found, "old_unreadable",
-               std::format("the database at {} cannot be read: {}", found.remembered_, words_of(theirs.error())));
+               std::format("the database at {} cannot be read: {}", found.remembered_, words_of(theirs.error(), old)));
       } else {
         found.at_remembered_ = "engine_database";
         for (auto const& each : found.unfinished_) {
@@ -552,12 +510,13 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
   auto const unread = [](fs::path const& path, std::string_view why) {
     return fail(copies::code::unreadable, std::format("cannot read {}: {}", path.string(), why));
   };
-  auto const mine = runs_of(files.database_, served);
-  if (!mine && mine.error().which_ == problem::not_engine_database) {
+  // Before anything else: a file of something else is left as it is.
+  auto const mine = runs_of(files.database_);
+  if (!mine && mine.error().code() == engine::store::error_code::not_engine_database) {
     return fail(copies::code::not_engine_database, std::format("{} is not a database of the engine", files.database_.string()));
   }
   if (!mine) {
-    return unread(files.database_, words_of(mine.error()));
+    return unread(files.database_, words_of(mine.error(), files.database_));
   }
   for (auto const& [id, each] : *mine) {
     if (!ended(each.state_)) {

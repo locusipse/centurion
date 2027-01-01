@@ -551,6 +551,21 @@ auto next_folder(fs::path const& folder) -> fs::path {
   return folder / std::format("{:06}", last + 1);
 }
 
+/// Whether the migrations applied to a database go past @p most.
+auto newer_than(sqlite3* open, std::string_view table, int most) -> bool {
+  if (open == nullptr) {
+    return false;
+  }
+  auto const applied = value_of(open, std::format("select max(version) from {}", table));
+  auto       number  = 0;
+  if (!applied || !*applied) {
+    return true; // It cannot be read, so nothing is claimed of it.
+  }
+  auto const& text = **applied;
+  std::from_chars(text.data(), text.data() + text.size(), number);
+  return number > most;
+}
+
 /// `standing_version` through open connections, each null when there is no file.
 auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char const* query = store::newest_version_query)
     -> std::string {
@@ -572,20 +587,8 @@ auto version_of(selection const& files, sqlite3* engine, sqlite3* store, char co
   if (*recorded) {
     return **recorded;
   }
-  auto const newer = [](sqlite3* open, std::string_view table, int most) {
-    if (open == nullptr) {
-      return false;
-    }
-    auto const applied = value_of(open, std::format("select max(version) from {}", table));
-    auto       number  = 0;
-    if (!applied || !*applied) {
-      return true; // It cannot be read, so nothing is claimed of it.
-    }
-    auto const& text = **applied;
-    std::from_chars(text.data(), text.data() + text.size(), number);
-    return number > most;
-  };
-  return newer(engine, "_engine_migrations", unrecorded_engine) || newer(store, "_centurion_migrations", unrecorded_store)
+  return newer_than(engine, "_engine_migrations", unrecorded_engine) ||
+                 newer_than(store, "_centurion_migrations", unrecorded_store)
              ? std::string{unknown}
              : std::string{unrecorded};
 }
@@ -960,17 +963,7 @@ auto record_holds(std::filesystem::path const& database, std::string_view label,
     return true;
   }
   auto const open = reading(database);
-  if (!open) {
-    return false;
-  }
-  auto const applied = value_of(open->get(), "select max(version) from _engine_migrations");
-  if (!applied || !*applied) {
-    return false;
-  }
-  auto        number = 0;
-  auto const& text   = **applied;
-  std::from_chars(text.data(), text.data() + text.size(), number);
-  return number <= unrecorded_engine;
+  return open && !newer_than(open->get(), "_engine_migrations", unrecorded_engine);
 }
 
 auto hold_quiet(selection const& files, caller_locks const& locks) -> std::expected<quiet_hold, failure> {
