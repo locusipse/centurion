@@ -355,7 +355,6 @@ auto shared_words(report const& found) -> std::string {
   auto out   = std::format("{} unfinished here {} also in {}, so a run could be worked on in both:",
                            found.shared_.size() == 1 ? std::string{"a run"} : std::format("{} runs", found.shared_.size()),
                            found.shared_.size() == 1 ? "is" : "are", found.remembered_);
-  auto there = std::string{};
   auto here  = std::string{};
   auto trees = std::set<std::string>{};
   for (auto at = std::size_t{0}; at < found.shared_.size(); ++at) {
@@ -373,21 +372,18 @@ auto shared_words(report const& found) -> std::string {
     }
     // Whoever may end the run that is named.
     auto const& owner = root == found.unfinished_.end() ? each.here_ : *root;
-    if (!ended(each.there_)) {
-      there += "\n  " + cancel_of(found.remembered_, owner, id, "");
-    }
     here += "\n  " + cancel_of(found.database_, owner, id, "--daemon never ");
   }
   if (found.shared_.size() > named_in_full) {
     out += std::format("\n  and {} more: `db rejoin --check --json` lists all", found.shared_.size() - named_in_full);
   }
-  out += "\nIf the home was moved: ";
-  if (!there.empty()) {
-    out += "finish each run that is still open in the old home there, or cancel it:" + there + "\nthen ";
-  }
-  out += "cancel each here:" + here;
-  out += "\nIf this is a copy of a home still in use: finish the runs in the old home and copy it again; copy "
-         "a home only after its daemon has stopped, with every file beside the database.";
+  // The way out needs nothing in the old home, and no command is printed for it: this program would bring its database
+  // up to date, and the Centurion of that home could no longer open it.
+  out += "\nFor each run that is to go on in the old home, or has ended there, cancel it here:" + here;
+  out += "\nTo finish a run in the old home instead, do it there with the Centurion of that home, not this one; then cancel "
+         "it here.";
+  out += "\nIf this is a copy of a home still in use: finish the runs in the old home, with its Centurion, and copy it "
+         "again; copy a home only after its daemon has stopped, with every file beside the database.";
   return out;
 }
 
@@ -415,17 +411,18 @@ auto advice(copies::selection const& files) -> std::string {
   auto const database = fs::canonical(files.database_, error);
   auto const own      = store::location(error ? files.database_ : database, "");
   if (!own) {
-    return "name the database by its own path";
+    return "Name the database by its own path";
   }
   auto const* named = std::getenv("CENTURION_STORE");
   auto const  unset = named != nullptr && *named != '\0' ? std::string_view{"unset CENTURION_STORE and "} : std::string_view{};
   auto const  link  = fs::is_symlink(*own, error);
   auto const  again = std::format("{}run `centurion --database {} db rejoin`", unset, shell_word(database.string()));
   if (!link && there_is(*own)) {
-    return std::format("there is a store at {} already: {}", own->string(), again);
+    return std::format("There is a store at {} already: {}", own->string(), again);
   }
   auto words = link ? std::format("{} is a link to {}: ", own->string(), fs::read_symlink(*own, error).string()) : std::string{};
-  words += std::format("first put a copy of the store at {}, with nothing using either home:", own->string());
+  words += std::format("{} a copy of the store at {}, with nothing using either home:", words.empty() ? "First put" : "first put",
+                       own->string());
   auto remove = std::string{};
   auto copy   = std::string{};
   for (auto const suffix : {std::string_view{}, std::string_view{"-wal"}, std::string_view{"-journal"}}) {
@@ -442,6 +439,23 @@ auto advice(copies::selection const& files) -> std::string {
     words += "\n  rm" + remove;
   }
   return words + copy + "\nthen " + again;
+}
+
+/// The store beside the database, where it is a file of its own that already names this database: a command that wrote
+/// while no variable named the other store leaves one. A rejoin of it has nothing to do, whatever it shares.
+auto store_already_ours(copies::selection const& files) -> std::optional<fs::path> {
+  auto       error    = std::error_code{};
+  auto const database = fs::canonical(files.database_, error);
+  auto const own      = error ? std::nullopt : store::location(database, "");
+  if (!own || fs::is_symlink(*own, error) || !there_is(*own)) {
+    return std::nullopt;
+  }
+  auto const open  = source::of(*own, false);
+  auto const named = open ? remembered_by(*open) : std::unexpected(open.error());
+  if (!named || !fs::equivalent(fs::path{*named}, database, error) || error) {
+    return std::nullopt;
+  }
+  return *own;
 }
 
 /// Compares with the database the store names, which is not this one. Sets the refusal where there is one.
@@ -493,16 +507,27 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
         }
         // That database may be the one this store serves.
         if (!beside(files)) {
-          auto const shared =
-              found.shared_.empty()
-                  ? std::string{}
-                  : std::format("{} unfinished here {} also in it. ",
-                                found.shared_.size() == 1 ? std::string{"1 run"} : std::format("{} runs", found.shared_.size()),
-                                found.shared_.size() == 1 ? "is" : "are");
-          refuse(found, "store_not_beside",
-                 std::format("there is still a database at {}, and the store {} is not the one beside this database, so it "
-                             "may be that one's. {}{}",
-                             found.remembered_, found.store_, shared, advice(files)));
+          auto const  ours     = found.shared_.empty() ? std::nullopt : store_already_ours(files);
+          auto const* variable = std::getenv("CENTURION_STORE");
+          if (ours) {
+            auto const unset = variable != nullptr && *variable != '\0' ? std::string_view{"Unset CENTURION_STORE: the"}
+                                                                        : std::string_view{"The"};
+            refuse(found, "store_not_beside",
+                   std::format("there is still a database at {}, and the store {} is not the one beside this database, so it "
+                               "may be that one's. {} store at {} already names this database. {}",
+                               found.remembered_, found.store_, unset, ours->string(), shared_words(found)));
+          } else {
+            auto const shared =
+                found.shared_.empty()
+                    ? std::string{}
+                    : std::format("{} unfinished here {} also in it. ",
+                                  found.shared_.size() == 1 ? std::string{"1 run"} : std::format("{} runs", found.shared_.size()),
+                                  found.shared_.size() == 1 ? "is" : "are");
+            refuse(found, "store_not_beside",
+                   std::format("there is still a database at {}, and the store {} is not the one beside this database, so it "
+                               "may be that one's. {}{}",
+                               found.remembered_, found.store_, shared, advice(files)));
+          }
         }
       }
     }

@@ -86,9 +86,10 @@ database. A row may outlive its run, or come before it, so some may be missing:
 then, and where the rows name no run, the store must also be the one beside the
 database. A store none of whose runs is there is refused. While there is still a
 database at the old path, only `<stem>-store.db` beside this database is taken:
-any other may be the old one's. That database is only read. Only the path in the
-store is written, in one transaction, and a second call has nothing to do. The
-lock descriptors are as for `db backup`.
+any other may be the old one's. That database is only read. The store gets the
+new path and, where its record of versions cannot be trusted, the mark
+`unknown` (below), in one transaction; a second call has nothing to do. The lock
+descriptors are as for `db backup`.
 
 **Where there is nothing at the old path, no comparison is possible.** A home
 that was moved looks the same as one of two copies whose original is gone. The
@@ -118,24 +119,29 @@ Where it refuses, nothing is changed, and one code is given, the first of:
 | `busy` | A daemon or a run holds this database |
 | `old_in_use` | A daemon or a run holds the old database |
 
-For `shared_runs`, the message gives the commands. Where the home was moved,
-finish each run in the old one if it is still open there, and cancel it here:
-`centurion --database <database> --principal <owner> --daemon never run cancel
-<id>` works before the rejoin. Like every command that writes, it migrates an
-older database, so it comes before the backup you might take after the rejoin.
-It writes no version into a store of another database, so the rejoin then marks
-the record as not to be trusted: backups are labelled `unknown`, not with an
-older version, until a command records itself. Where you copied a home that is
-still in use, finish the runs there and copy again. No option overrides a
-refusal.
+For `shared_runs`, the message gives the commands. For each run that is to go on
+in the old home, or has ended there, cancel it here: `centurion --database
+<database> --principal <owner> --daemon never run cancel <id>` works before the
+rejoin, and the old home needs nothing. To finish a run in the old home instead,
+do it there with the Centurion of that home, not this one, and then cancel it
+here: a newer `centurion` that writes to the old database migrates it, and the
+older one can no longer open it. The cancel migrates this database, if it is
+older, so it comes before the backup you might take after the rejoin. It writes
+no version into a store of another database. So where the record names another
+version than this program and the database's schema is newer than 0.4.0's,
+whether or not a cancel ran, the rejoin marks the record as not to be trusted:
+backups are labelled `unknown`, not with an older version, until a command
+records itself. Where you copied a home that is still in use, finish the runs
+there, with its Centurion, and copy again. No option overrides a refusal.
 
 A database with a write-ahead log that no daemon holds is read from a private
 copy in the folder for temporary files (`TMPDIR`), in a `centurion-rejoin-*`
 folder only you can read; the engine makes its own for the database, named
 `centurion-engine-runs-*`. It is removed before the command ends, also after
 Ctrl-C or SIGTERM, which wait for the read under way. A second Ctrl-C (or
-SIGTERM or SIGHUP) ends at once. That, and SIGKILL, may leave either folder,
-which can hold a whole database: remove it yourself.
+SIGTERM or SIGHUP) ends it without that wait; it can take a second or two, so
+press again if it goes on. That, and SIGKILL, may leave either folder, which can
+hold a whole database: remove it yourself.
 
 ## A backup
 
