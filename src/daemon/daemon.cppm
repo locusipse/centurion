@@ -199,6 +199,16 @@ export struct command_use {
 /// @return Them.
 export [[nodiscard]] auto command_uses() -> std::span<command_use const>;
 
+/// Refuses, as a daemon does, a command that would start, answer or move runs in its own process where the store it
+/// would use belongs to another engine database: its scheduler takes every run of the database that is due, and the
+/// same runs may go on elsewhere. Commands that only read and `run cancel` are let through, since the way out uses them.
+/// Nothing is written.
+/// @param argv The command line.
+/// @param command Its words, as `refusal_of` takes them.
+/// @return Why the command must not run.
+export [[nodiscard]] auto other_store_refusal(std::span<char const* const> argv, std::string_view command)
+    -> std::optional<std::string>;
+
 /// Writes this version into Centurion's store before a command that writes the engine database, or makes it, opens it.
 /// A command that only reads writes nothing, and is refused while opening the database would migrate it. While a daemon
 /// serves the database and answers, nothing is written: that daemon recorded its own.

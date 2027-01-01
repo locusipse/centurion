@@ -4,6 +4,10 @@ What changed in each tagged release of this repository, newest first.
 
 ## Unreleased
 
+- A command that starts, answers or moves runs in its own process (`--local`, `--daemon never`) refuses with
+  `store_mismatch`, as a daemon does, where the store belongs to another database. Before, it carried out every due run
+  of a moved or copied database. Commands that only read and `run cancel` go on. See
+  [docs/guides/copy-and-restore.md](docs/guides/copy-and-restore.md#after-a-move-or-a-copy).
 - `centurion db rejoin` makes the store belong to its database again after both were moved or copied, so that a daemon
   starts. It refuses while a run could go on in both places, and `--check` lists every unfinished run and changes
   nothing. `store_mismatch` names it. See

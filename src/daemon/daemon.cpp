@@ -590,6 +590,26 @@ auto older_words(std::span<char const* const> argv, std::filesystem::path const&
 
 } // namespace
 
+auto other_store_refusal(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
+  // Every command that starts, answers or moves runs, or says who may. A new one belongs here.
+  constexpr auto moving =
+      std::array<std::string_view, 15>{"actor add",   "actor grant",  "actor revoke", "annotate send",      "delivery start",
+                                       "gate answer", "gate approve", "gate reject",  "interaction answer", "run resume",
+                                       "run signal",  "run start",    "script run",   "spec ready",         "steer"};
+  auto const named = std::ranges::contains(moving, command) ? database_named(argv) : std::nullopt;
+  auto const store = named ? store::environment_location(*named) : std::nullopt;
+  // A daemon that serves the database was started beside a store of its own, and refuses `--local` itself.
+  if (!store || answered(*named)) {
+    return std::nullopt;
+  }
+  // A store that cannot be read is left to whatever goes on to open it.
+  auto const opened = store::open_reader(*store, store::identity_of(*named));
+  if (!opened || !*opened || (**opened).warning_.empty()) {
+    return std::nullopt;
+  }
+  return "error: store_mismatch: " + (**opened).warning_;
+}
+
 auto record_of(std::span<char const* const> argv, std::string_view command) -> std::optional<std::string> {
   auto const found = std::ranges::find(uses, command, &command_use::command_);
   if (found == uses.end() || (found->use_ != database_use::writes && found->use_ != database_use::reads)) {

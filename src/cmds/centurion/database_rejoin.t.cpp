@@ -965,6 +965,15 @@ auto progress_of(fs::path const& database) -> std::vector<std::string> {
                        "FROM workflow_runs r ORDER BY id");
 }
 
+// `bytes_in` without the files SQLite makes to read a store: its index and an empty log.
+auto data_in(fs::path const& root) -> std::map<std::string, std::string> {
+  auto out = bytes_in(root);
+  std::erase_if(out, [](auto const& file) {
+    return file.first.ends_with("-shm") || (file.first.ends_with("-wal") && file.second.empty());
+  });
+  return out;
+}
+
 TEST_CASE("a local run beside a store of another database carries out no other run", "[centurion][database_rejoin]") {
   auto       at    = homes{};
   auto const nap   = at.root_ / "nap.lua";
@@ -980,7 +989,7 @@ TEST_CASE("a local run beside a store of another database carries out no other r
   ::usleep(1'500'000); // the sleep is over, so any scheduler on this database would wake the run
 
   auto const before  = progress_of(at.new_database());
-  auto const bytes   = bytes_in(at.root_);
+  auto const bytes   = data_in(at.root_);
   auto const refused = at.cli(at.new_database(), {"script", "run", other.string(), "--engine-version", "lua-5.5-v15", "--local",
                                                   "--wait", "--timeout", "30"});
   INFO(refused.out_ << refused.err_);
@@ -988,7 +997,7 @@ TEST_CASE("a local run beside a store of another database carries out no other r
   CHECK(refused.err_.contains("error: store_mismatch: the store belongs to the engine database"));
   CHECK(refused.err_.contains(std::format("centurion --database {} db rejoin --check", at.new_database().string())));
   CHECK(progress_of(at.new_database()) == before);
-  CHECK(bytes_in(at.root_) == bytes);
+  CHECK(data_in(at.root_) == bytes);
 }
 
 TEST_CASE("every command that moves runs refuses a store of another database", "[centurion][database_rejoin]") {
@@ -997,7 +1006,7 @@ TEST_CASE("every command that moves runs refuses a store of another database", "
   std::ofstream{script} << "return workflow.complete('1')";
   at.move();
   auto const run      = sql(at.new_database(), "SELECT id FROM workflow_runs WHERE status = 'waiting_signal'").front();
-  auto const bytes    = bytes_in(at.root_);
+  auto const bytes    = data_in(at.root_);
   auto const commands = std::vector<std::vector<std::string>>{
       {"actor", "add", "someone", "--kind", "human"},
       {"actor", "grant", "someone", "approve"},
@@ -1022,7 +1031,7 @@ TEST_CASE("every command that moves runs refuses a store of another database", "
     CHECK(refused.code_ == 2);
     CHECK(refused.err_.contains("error: store_mismatch: "));
   }
-  CHECK(bytes_in(at.root_) == bytes);
+  CHECK(data_in(at.root_) == bytes);
 
   // Reading and cancelling go on: the way out uses them.
   for (auto const& words : {std::vector<std::string>{"run", "list"}, {"run", "show", run}, {"run", "cancel", run}}) {

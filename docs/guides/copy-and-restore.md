@@ -52,8 +52,12 @@ made in the old place stays one of other files after a rejoin too.
 ## After a move or a copy
 
 The store names the engine database it belongs to by path. After both were
-moved, or copied, a daemon and every command that writes the store refuse it
-with `store_mismatch`.
+moved, or copied, a daemon, every command that writes the store and every
+command that starts, answers or moves runs refuse it with `store_mismatch`, also
+with `--local` or `--daemon never`: such a command would work on every run of the
+database that is due. Nothing is written or started by a refused command.
+Commands that only read, and `run cancel`, go on working. A home with no store,
+or whose store names no database, is not refused.
 
 **Copy or move a home only after its daemon has stopped, with every file beside
 the database.** A database copied without its `-wal` holds an older state, and
