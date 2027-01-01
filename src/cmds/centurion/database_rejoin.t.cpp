@@ -1,0 +1,333 @@
+// `db rejoin` on the command line: a home that was moved or copied. Every case works in temporary folders of its own, on
+// what the released 0.3.0 program stored.
+#include <catch2/catch_test_macros.hpp>
+
+#include <fcntl.h>
+#include <sqlite3.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+import centurion.cmd.centurion.application;
+import centurion.engine.async;
+import centurion.engine.commands;
+import centurion.host;
+import std;
+
+namespace {
+
+namespace app    = centurion::cmd::centurion;
+namespace engine = centurion::engine;
+namespace fs     = std::filesystem;
+
+struct ran {
+  int         code_{};
+  std::string out_;
+  std::string err_;
+};
+
+auto slurp(fs::path const& path) -> std::string {
+  auto in = std::ifstream{path, std::ios::binary};
+  return {std::istreambuf_iterator<char>{in}, {}};
+}
+
+// Every file below @p root but the lock files.
+auto bytes_in(fs::path const& root) -> std::map<std::string, std::string> {
+  auto out = std::map<std::string, std::string>{};
+  for (auto const& each : fs::recursive_directory_iterator{root}) {
+    if (each.is_regular_file() && each.path().extension() != ".lock") {
+      out.emplace(fs::relative(each.path(), root).string(), slurp(each.path()));
+    }
+  }
+  return out;
+}
+
+auto sql(fs::path const& database, std::string const& text) -> std::vector<std::string> {
+  auto* open = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(database.c_str(), &open) == SQLITE_OK);
+  auto rows = std::vector<std::string>{};
+  INFO(text.substr(0, 200));
+  REQUIRE(sqlite3_exec(
+              open, text.c_str(),
+              [](void* into, int, char** values, char**) {
+                static_cast<std::vector<std::string>*>(into)->emplace_back(values[0] == nullptr ? "" : values[0]);
+                return 0;
+              },
+              &rows, nullptr) == SQLITE_OK);
+  sqlite3_close(open);
+  return rows;
+}
+
+// Temporary folders: `old` holds a home as 0.3.0 left it.
+struct homes {
+  fs::path                       root_;
+  engine::async::thread_executor executor_;
+
+  homes() {
+    static auto count = 0;
+    auto const  made  = fs::temp_directory_path() / std::format("centurion-rejoin-{}-{}", ::getpid(), ++count);
+    fs::remove_all(made);
+    fs::create_directories(made / "old");
+    root_ = fs::canonical(made);
+    load("engine.sql", old_database());
+    load("store.sql", root_ / "old" / "centurion-store.db");
+  }
+  homes(homes const&)                    = delete;
+  auto operator=(homes const&) -> homes& = delete;
+  ~homes() {
+    auto ignored = std::error_code{};
+    fs::remove_all(root_, ignored);
+  }
+
+  auto old_database() const -> fs::path {
+    return root_ / "old" / "centurion.db";
+  }
+  auto new_database() const -> fs::path {
+    return root_ / "new" / "centurion.db";
+  }
+  auto new_store() const -> fs::path {
+    return root_ / "new" / "centurion-store.db";
+  }
+  auto move() const -> void {
+    fs::rename(root_ / "old", root_ / "new");
+  }
+  auto copy() const -> void {
+    fs::copy(root_ / "old", root_ / "new", fs::copy_options::recursive);
+  }
+
+  auto load(std::string_view script, fs::path const& to) const -> void {
+    auto text = slurp(fs::path{CENTURION_HOME_030} / script);
+    if (auto const at = text.find("@DATABASE@"); at != std::string::npos) {
+      text.replace(at, std::string_view{"@DATABASE@"}.size(), old_database().string());
+    }
+    sql(to, text);
+    sql(to, "PRAGMA journal_mode = wal");
+  }
+
+  auto cli(fs::path const& database, std::vector<std::string> words) -> ran {
+    words.insert(words.begin(), {"centurion", "--database", database.string(), "--daemon", "never"});
+    auto extensions = centurion::host::make_extensions(executor_);
+    REQUIRE(extensions.has_value());
+    REQUIRE(centurion::host::add_agent_activity(**extensions).has_value());
+    auto application = app::make_application(centurion::host::runtime_options(database, std::move(*extensions)),
+                                             engine::commands::daemon_mode::join);
+    REQUIRE(application.has_value());
+    auto pointers = std::vector<char const*>{};
+    for (auto const& word : words) {
+      pointers.push_back(word.c_str());
+    }
+    auto out  = std::ostringstream{};
+    auto err  = std::ostringstream{};
+    auto code = application->run(pointers, out, err);
+    return {.code_ = code, .out_ = out.str(), .err_ = err.str()};
+  }
+
+  auto rejoin(bool check = false) -> ran {
+    return check ? cli(new_database(), {"--json", "db", "rejoin", "--check"}) : cli(new_database(), {"--json", "db", "rejoin"});
+  }
+};
+
+// Cancels every tree of runs that has not ended in @p database, as the refusal says to, each by its owner.
+auto cancel_all(homes& at, fs::path const& database) -> void {
+  auto const roots = sql(database, "SELECT r.id || ' ' || o.principal FROM workflow_runs r JOIN run_owners o ON o.run_id = r.id "
+                                   "WHERE r.parent_run_id IS NULL AND r.status LIKE 'waiting%'");
+  CHECK(roots.size() == 4);
+  for (auto const& each : roots) {
+    auto const space = each.find(' ');
+    auto const done  = at.cli(database, {"--principal", each.substr(space + 1), "run", "cancel", each.substr(0, space)});
+    INFO(done.out_ << done.err_);
+    CHECK(done.code_ == 0);
+  }
+}
+
+auto count(std::string_view text, std::string_view part) -> std::size_t {
+  auto out = std::size_t{0};
+  for (auto at = text.find(part); at != std::string_view::npos; at = text.find(part, at + 1)) {
+    ++out;
+  }
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("db rejoin joins the store of a moved home to its database again", "[centurion][database_rejoin]") {
+  auto       at   = homes{};
+  auto const runs = sql(at.old_database(), "SELECT id FROM workflow_runs WHERE status = 'waiting_signal' LIMIT 1");
+  at.move();
+
+  auto const refused = at.cli(at.new_database(), {"steer", runs.front(), "n"});
+  INFO(refused.err_);
+  CHECK(refused.code_ == 1);
+  CHECK(refused.err_.contains("store_mismatch"));
+  CHECK(refused.err_.contains(std::format("centurion --database {} db rejoin --check", at.new_database().string())));
+
+  auto const before  = bytes_in(at.root_);
+  auto const checked = at.rejoin(true);
+  INFO(checked.out_ << checked.err_);
+  REQUIRE(checked.code_ == 0);
+  CHECK(checked.out_.contains(R"("format":"centurion.db-rejoin.v1","done":false)"));
+  CHECK(checked.out_.contains(R"("state":"other_database","would":"rewrite","held":false,"refusal":null)"));
+  CHECK(checked.out_.contains(R"("shared":[],"compared":false)"));
+  CHECK(count(checked.out_, R"("root_run_id")") == 5); // every principal's, and the child
+  CHECK(checked.out_.contains(R"("principal":"alice")"));
+  CHECK(bytes_in(at.root_) == before); // no file changed or made
+
+  auto const done = at.rejoin();
+  INFO(done.out_ << done.err_);
+  REQUIRE(done.code_ == 0);
+  CHECK(done.out_.contains(R"("done":true)"));
+  auto const again = at.rejoin();
+  INFO(again.out_ << again.err_);
+  CHECK(again.code_ == 0);
+  CHECK(again.out_.contains(R"("done":false)"));
+  CHECK(again.out_.contains(R"("state":"belongs","would":"nothing")"));
+  auto const steered = at.cli(at.new_database(), {"steer", runs.front(), "n"});
+  INFO(steered.err_);
+  CHECK(steered.code_ == 0);
+}
+
+TEST_CASE("db rejoin refuses a copy while a run could go on in both, until it is cancelled here", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto const old     = bytes_in(at.root_ / "old");
+  auto const store   = slurp(at.new_store());
+  auto const refused = at.rejoin();
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 1);
+  CHECK(refused.out_.contains(R"("would":"refused")"));
+  CHECK(refused.out_.contains(R"("code":"shared_runs")"));
+  CHECK(refused.out_.contains(R"("here":"waiting_signal","there":"waiting_signal")"));
+  CHECK(count(refused.out_, R"("here":)") == 5);
+  CHECK(refused.err_.contains("error: shared_runs: "));
+  CHECK(refused.err_.contains(std::format("centurion --database {} --principal alice --daemon never run cancel ",
+                                          at.new_database().string())));
+  CHECK(refused.err_.contains("copy it again"));
+  CHECK(slurp(at.new_store()) == store);
+  CHECK(bytes_in(at.root_ / "old") == old);
+
+  cancel_all(at, at.new_database());
+  CHECK(sql(at.new_database(), "SELECT id FROM workflow_runs WHERE status NOT IN ('completed', 'cancelled')").empty());
+  auto const done = at.rejoin();
+  INFO(done.out_ << done.err_);
+  CHECK(done.code_ == 0); // still open in the old home, which is no obstacle
+  CHECK(done.out_.contains(R"("done":true)"));
+  CHECK(bytes_in(at.root_ / "old") == old);
+}
+
+TEST_CASE("db rejoin refuses a run that has ended in the old home and not here", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  cancel_all(at, at.old_database());
+  auto const refused = at.rejoin();
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ == 1);
+  CHECK(refused.out_.contains(R"("here":"waiting_signal","there":"cancelled")"));
+}
+
+TEST_CASE("db rejoin says why it cannot compare, and changes nothing", "[centurion][database_rejoin]") {
+  auto       at     = homes{};
+  auto const expect = [&](std::string_view code) {
+    auto const store  = slurp(at.new_store());
+    auto const result = at.rejoin();
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains(std::format("error: {}: ", code)));
+    CHECK(slurp(at.new_store()) == store);
+  };
+
+  SECTION("the old database cannot be read") {
+    at.copy();
+    std::ofstream{at.old_database(), std::ios::trunc} << "not a database, and long enough to be taken for a damaged one\n";
+    expect("old_unreadable");
+  }
+  SECTION("the store is of another database") {
+    at.move();
+    fs::remove(at.new_database());
+    REQUIRE(at.cli(at.new_database(), {"db", "migrate"}).code_ == 0);
+    expect("unrelated");
+  }
+  SECTION("something holds this database") {
+    at.move();
+    auto const lock = ::open((at.new_database().string() + ".serve.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(::flock(lock, LOCK_EX | LOCK_NB) == 0);
+    auto const checked = at.rejoin(true);
+    CHECK(checked.code_ == 1);
+    CHECK(checked.out_.contains(R"("held":true,"refusal":{"code":"busy")"));
+    expect("busy");
+    ::close(lock);
+  }
+  SECTION("something holds the old database, which hides nothing else that is wrong") {
+    at.copy();
+    auto const lock = ::open((at.old_database().string() + ".serve.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(::flock(lock, LOCK_EX | LOCK_NB) == 0);
+    auto const old     = bytes_in(at.root_ / "old");
+    auto const checked = at.rejoin(true);
+    CHECK(checked.out_.contains(R"("code":"shared_runs")"));
+    expect("shared_runs");
+    cancel_all(at, at.new_database());
+    auto const alone = at.rejoin(true);
+    CHECK(alone.out_.contains(R"("code":"old_in_use")"));
+    expect("old_in_use");
+    CHECK(bytes_in(at.root_ / "old") == old);
+    ::close(lock);
+  }
+  SECTION("something holds an old database whose store is of another") {
+    at.copy();
+    fs::remove(at.new_database());
+    REQUIRE(at.cli(at.new_database(), {"db", "migrate"}).code_ == 0);
+    auto const lock = ::open((at.old_database().string() + ".serve.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(::flock(lock, LOCK_EX | LOCK_NB) == 0);
+    expect("unrelated");
+    ::close(lock);
+  }
+}
+
+TEST_CASE("db rejoin reads a database with a log of its own without touching its files", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto* open = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(at.old_database().c_str(), &open) == SQLITE_OK);
+  // Only in the log: the run has ended, and a reader that misses the log would not know.
+  REQUIRE(sqlite3_exec(open, "PRAGMA wal_autocheckpoint = 0; UPDATE workflow_runs SET status = 'failed' WHERE status = 'completed'",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_exec(open, "UPDATE workflow_runs SET status = 'cancelled'", nullptr, nullptr, nullptr) == SQLITE_OK);
+  auto const old     = bytes_in(at.root_ / "old");
+  auto const checked = at.rejoin(true);
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.code_ == 1);
+  CHECK(count(checked.out_, R"("there":"cancelled")") == 5);
+  CHECK(bytes_in(at.root_ / "old") == old);
+  sqlite3_close(open);
+}
+
+TEST_CASE("db rejoin names a file that is no database of the engine, and never writes it", "[centurion][database_rejoin]") {
+  auto       at    = homes{};
+  auto const other = at.root_ / "other";
+  fs::create_directories(other);
+  sql(other / "notes.db", "CREATE TABLE notes (text TEXT)");
+  std::ofstream{other / "empty.db"};
+  auto const before = bytes_in(other);
+  for (auto const* name : {"notes.db", "empty.db"}) {
+    for (auto const check : {true, false}) {
+      auto words = std::vector<std::string>{"--json", "db", "rejoin"};
+      if (check) {
+        words.emplace_back("--check");
+      }
+      auto const result = at.cli(other / name, words);
+      INFO(result.out_ << result.err_);
+      CHECK(result.code_ == 1);
+      CHECK(result.err_.contains("error: not_engine_database: "));
+    }
+  }
+  CHECK(bytes_in(other) == before); // nothing written, nothing made
+  CHECK(std::distance(fs::directory_iterator{other}, fs::directory_iterator{}) == 2);
+}
+
+// A caller finds out by this line whether the program has the command.
+TEST_CASE("db --help lists rejoin at the start of a line", "[centurion][database_rejoin]") {
+  auto       at     = homes{};
+  auto const result = at.cli(at.old_database(), {"db", "--help"});
+  INFO(result.out_ << result.err_);
+  CHECK(result.code_ == 0);
+  CHECK(result.out_.contains("\n  backup "));
+  CHECK(result.out_.contains("\n  rejoin "));
+}
