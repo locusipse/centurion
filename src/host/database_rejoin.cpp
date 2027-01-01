@@ -718,8 +718,8 @@ auto write_run(json::writer& out, run const& each) -> void {
 
 } // namespace
 
-auto rejoin(copies::selection const& files, bool only_check, std::string_view own_version, copies::caller_locks const& locks)
-    -> std::expected<report, copies::failure> {
+auto rejoin(database_copy::selection const& files, bool only_check, std::string_view own_version,
+            database_copy::caller_locks const& locks) -> std::expected<report, database_copy::failure> {
   struct ::stat at{};
   if (::stat(files.database_.c_str(), &at) != 0 || !S_ISREG(at.st_mode)) {
     return fail(copies::code::no_database, std::format("there is no database at {}", files.database_.string()));
