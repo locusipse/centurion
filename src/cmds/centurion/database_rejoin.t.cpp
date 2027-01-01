@@ -164,10 +164,11 @@ struct named_store {
   }
 };
 
-// The built program, running `db rejoin` on the new home, with a home and a folder for temporary files of its own.
-auto spawn_rejoin(homes const& at) -> ::pid_t {
-  auto words = std::vector<std::string>{CENTURION_BIN, "--database", at.new_database().string(), "db", "rejoin"};
-  auto vars  = std::vector<std::string>{"CENTURION_HOME=" + (at.root_ / "home").string(), "TMPDIR=" + at.root_.string()};
+// The built program on the new home, with a home and a folder for temporary files of its own.
+auto spawn(homes const& at, std::vector<std::string> words, std::string const& output = "/dev/null") -> ::pid_t {
+  words.insert(words.begin(), {CENTURION_BIN, "--database", at.new_database().string()});
+  fs::create_directories(at.root_ / "tmp");
+  auto vars = std::vector<std::string>{"CENTURION_HOME=" + (at.root_ / "home").string(), "TMPDIR=" + (at.root_ / "tmp").string()};
   for (auto* const* each = environ; *each != nullptr; ++each) {
     auto const text = std::string_view{*each};
     if (!text.starts_with("CENTURION_") && !text.starts_with("TMPDIR=")) {
@@ -186,7 +187,7 @@ auto spawn_rejoin(homes const& at) -> ::pid_t {
   envp.push_back(nullptr);
   auto actions = ::posix_spawn_file_actions_t{};
   REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
-  REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0);
+  REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600) == 0);
   REQUIRE(::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0);
   auto child = ::pid_t{};
   REQUIRE(::posix_spawn(&child, CENTURION_BIN, &actions, nullptr, argv.data(), envp.data()) == 0);
@@ -215,6 +216,32 @@ auto held(fs::path const& lock) -> bool {
 auto remembered(fs::path const& store) -> std::string {
   return sql(store, "SELECT engine_database FROM store_identity").front();
 }
+
+// Runs the built program to its end, with @p home's folders, and gives everything it printed.
+auto run_program(homes const& at, std::vector<std::string> words) -> ran {
+  auto const output = at.root_ / "output.txt";
+  auto const child  = spawn(at, std::move(words), output.string());
+  auto       status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  REQUIRE(WIFEXITED(status));
+  return {.code_ = WEXITSTATUS(status), .out_ = slurp(output), .err_ = {}};
+}
+
+// A database kept open with something in its log, so that it can only be read from a copy.
+struct logged {
+  sqlite3* open_{};
+
+  explicit logged(fs::path const& database, std::string_view write = "CREATE TABLE junk (text TEXT)") {
+    REQUIRE(sqlite3_open(database.c_str(), &open_) == SQLITE_OK);
+    auto const text = std::format("PRAGMA wal_autocheckpoint = 0; {}", write);
+    REQUIRE(sqlite3_exec(open_, text.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+  }
+  logged(logged const&)                    = delete;
+  auto operator=(logged const&) -> logged& = delete;
+  ~logged() {
+    sqlite3_close(open_);
+  }
+};
 
 } // namespace
 
@@ -449,7 +476,7 @@ TEST_CASE("db rejoin cannot tell where the store names no run and is not beside 
   CHECK(beside.out_.contains(R"("done":true)"));
 }
 
-TEST_CASE("db rejoin writes no store in the folder of the old database", "[centurion][database_rejoin]") {
+TEST_CASE("db rejoin writes only the store beside this database while the old one is there", "[centurion][database_rejoin]") {
   auto at = homes{};
   at.copy();
   auto const old    = bytes_in(at.root_ / "old");
@@ -457,7 +484,7 @@ TEST_CASE("db rejoin writes no store in the folder of the old database", "[centu
   auto const result = at.rejoin();
   INFO(result.out_ << result.err_);
   CHECK(result.code_ == 1);
-  CHECK(result.err_.contains("error: store_in_old_folder: "));
+  CHECK(result.err_.contains("error: store_not_beside: "));
   CHECK(count(result.out_, R"("here":)") == 5);
   CHECK(result.out_.contains(R"("compared":true,"at_remembered":"engine_database")"));
   CHECK(bytes_in(at.root_ / "old") == old);
@@ -476,7 +503,7 @@ TEST_CASE("db rejoin killed before its write leaves the old path, and no lock", 
   REQUIRE(sqlite3_open(at.new_store().c_str(), &open) == SQLITE_OK);
   // The program gets as far as its write and waits there.
   REQUIRE(sqlite3_exec(open, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
-  auto const child = spawn_rejoin(at);
+  auto const child = spawn(at, {"db", "rejoin"});
   auto const lock  = fs::path{at.new_database().string() + ".serve.lock"};
   for (auto tries = 0; tries < 500 && !held(lock); ++tries) {
     ::usleep(10'000);
@@ -501,7 +528,7 @@ TEST_CASE("db rejoin killed at any moment leaves the old path or the new one", "
     auto at = homes{};
     at.move();
     auto const before = remembered(at.new_store());
-    auto const child  = spawn_rejoin(at);
+    auto const child  = spawn(at, {"db", "rejoin"});
     ::usleep(static_cast<useconds_t>(delay) * 1000);
     killed += kill_and_wait(child) ? 1 : 0;
     auto const now = remembered(at.new_store());
@@ -596,4 +623,169 @@ TEST_CASE("db rejoin says that a newer Centurion wrote a database", "[centurion]
   expect("old_unreadable");
   newer(at.new_database());
   expect("unreadable");
+}
+
+TEST_CASE("db rejoin takes no store from a home that still uses it", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  cancel_all(at, at.old_database()); // nothing is unfinished: only whose store it is matters
+  at.copy();
+  auto const refused = [&](fs::path const& database, fs::path const& store) {
+    auto const named  = named_store{store};
+    auto const before = slurp(store);
+    auto const result = at.cli(database, {"--json", "db", "rejoin"});
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains("error: store_not_beside: "));
+    CHECK(result.err_.contains("unset CENTURION_STORE"));
+    CHECK(slurp(store) == before);
+  };
+  SECTION("a store kept elsewhere") {
+    fs::create_directories(at.root_ / "st");
+    fs::copy_file(at.root_ / "old" / "centurion-store.db", at.root_ / "st" / "s.db");
+    refused(at.new_database(), at.root_ / "st" / "s.db");
+  }
+  SECTION("a second database in the old folder") {
+    fs::copy_file(at.old_database(), at.root_ / "old" / "second.db");
+    refused(at.root_ / "old" / "second.db", at.root_ / "old" / "centurion-store.db");
+  }
+  SECTION("a link to the old store, beside the new database") {
+    fs::remove(at.new_store());
+    fs::create_symlink(at.root_ / "old" / "centurion-store.db", at.new_store());
+    auto const result = at.rejoin();
+    INFO(result.out_ << result.err_);
+    CHECK(result.err_.contains("error: store_not_beside: "));
+    CHECK(result.err_.contains("is a link"));
+    CHECK_FALSE(result.err_.contains("CENTURION_STORE"));
+  }
+}
+
+TEST_CASE("db rejoin says what to do about a folder at the old path", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  fs::create_directories(at.old_database());
+  auto const result = at.rejoin();
+  INFO(result.out_ << result.err_);
+  CHECK(result.err_.contains("error: old_unreadable: "));
+  CHECK(result.err_.contains("is a folder"));
+  CHECK(result.err_.contains("move or remove it"));
+}
+
+TEST_CASE("db rejoin takes a store that names runs which are missing only beside the database", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  fs::create_directories(at.root_ / "st");
+  auto const elsewhere = at.root_ / "st" / "s.db";
+  fs::copy_file(at.new_store(), elsewhere);
+  sql(elsewhere, "CREATE TABLE later (run_id TEXT); INSERT INTO later VALUES ('gone')");
+  auto const named  = named_store{elsewhere};
+  auto const result = at.rejoin();
+  INFO(result.out_ << result.err_);
+  CHECK(result.code_ == 1);
+  CHECK(result.err_.contains("error: cannot_tell: "));
+  CHECK(result.out_.contains(R"("missing":1)"));
+}
+
+TEST_CASE("db rejoin warns where there is nothing to compare the unfinished runs with", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  SECTION("moved") {
+    at.move();
+    auto const json = at.rejoin(true);
+    auto const text = at.cli(at.new_database(), {"db", "rejoin", "--check"});
+    INFO(json.out_ << text.out_);
+    CHECK(json.out_.contains(R"("uncompared_runs":5)"));
+    CHECK(text.out_.contains("5 unfinished runs here could not be compared"));
+    CHECK(text.out_.contains("no other copy of this home may go on with them"));
+  }
+  SECTION("with the old home to compare with") {
+    at.copy();
+    CHECK(at.rejoin(true).out_.contains(R"("uncompared_runs":0)"));
+  }
+}
+
+TEST_CASE("db rejoin says that the folder for temporary files is not there", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  auto const  open   = logged{at.new_database()};
+  auto const* before = std::getenv("TMPDIR");
+  auto const  saved  = before == nullptr ? std::optional<std::string>{} : std::optional<std::string>{before};
+  REQUIRE(::setenv("TMPDIR", "/nowhere/at/all", 1) == 0);
+  auto const result = at.rejoin(true);
+  saved ? ::setenv("TMPDIR", saved->c_str(), 1) : ::unsetenv("TMPDIR");
+  INFO(result.out_ << result.err_);
+  CHECK(result.code_ == 1);
+  CHECK(result.err_.contains("error: unreadable: "));
+  CHECK(result.err_.contains("TMPDIR"));
+}
+
+TEST_CASE("db rejoin leaves no copy behind when it is interrupted", "[centurion][database_rejoin]") {
+  for (auto const signal : {SIGINT, SIGTERM}) {
+    INFO("signal " << signal);
+    auto at = homes{};
+    at.move();
+    // Large, so that the copy is still being read when the signal comes.
+    auto const open   = logged{at.new_store(), "CREATE TABLE junk (bytes BLOB); INSERT INTO junk VALUES (randomblob(200000000))"};
+    auto const tmp    = at.root_ / "tmp";
+    auto const copies = [&] {
+      auto error = std::error_code{};
+      return std::ranges::count_if(fs::directory_iterator{tmp, error}, [](fs::directory_entry const& each) {
+        return each.path().filename().string().starts_with("centurion-rejoin-");
+      });
+    };
+    auto const child = spawn(at, {"db", "rejoin"});
+    for (auto tries = 0; tries < 20'000 && copies() == 0; ++tries) {
+      ::usleep(500);
+    }
+    CHECK(copies() > 0);
+    ::kill(child, signal);
+    auto status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status));
+    CHECK(copies() == 0);
+  }
+}
+
+TEST_CASE("a cancel before db rejoin prints no error", "[centurion][database_rejoin]") {
+  auto       at   = homes{};
+  auto const runs = sql(at.old_database(), "SELECT id FROM workflow_runs WHERE status = 'waiting_user'");
+  at.move();
+  auto const done = run_program(at, {"--daemon", "never", "run", "cancel", runs.front()});
+  INFO(done.out_);
+  CHECK(done.code_ == 0);
+  CHECK_FALSE(done.out_.contains("ERROR"));
+}
+
+TEST_CASE("db rejoin --check looks at the lock descriptors it is given", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  auto const lock = [&](std::string_view suffix) {
+    auto const open = ::open((at.new_database().string() + std::string{suffix}).c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(open >= 0);
+    REQUIRE(::flock(open, LOCK_EX | LOCK_NB) == 0);
+    return open;
+  };
+  auto const serve = lock(".serve.lock");
+  auto const work  = lock(".centuriond.lock");
+  auto const check = [&](int one, int other) {
+    return at.cli(at.new_database(),
+                  {"db", "rejoin", "--check", "--serve-lock-fd", std::to_string(one), "--work-lock-fd", std::to_string(other)});
+  };
+  auto const right = check(serve, work);
+  INFO(right.out_ << right.err_);
+  CHECK(right.code_ == 0);
+  auto const swapped = check(work, serve);
+  INFO(swapped.out_ << swapped.err_);
+  CHECK(swapped.code_ == 1);
+  CHECK(swapped.err_.contains("is not open on"));
+  ::close(serve);
+  ::close(work);
+}
+
+TEST_CASE("db rejoin counts a status it does not know as unfinished", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  sql(at.new_database(),
+      "PRAGMA ignore_check_constraints = ON; UPDATE workflow_runs SET status = 'dozing' WHERE status = 'completed'");
+  auto const checked = at.rejoin(true);
+  INFO(checked.out_ << checked.err_);
+  CHECK(checked.out_.contains(R"("state":"dozing")"));
 }
