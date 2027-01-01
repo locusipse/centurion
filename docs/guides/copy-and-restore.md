@@ -68,16 +68,25 @@ the store names), `state` (`belongs`, `other_database`, `unnamed`, `no_store`),
 `at_remembered` (what was found there: `nothing`, `engine_database`,
 `not_engine_database`, which holds no runs, or `null` where nothing was read),
 `unfinished` (`id`, `root_run_id`, `workflow`, `version`, `state`, `principal`;
-the runs of every principal) and `shared` (a run unfinished here that the
-database at `remembered` holds too, with `here` and `there`). It exits 0 when
-done, when there is nothing to do and when a `--check` finds that it would
+the runs of every principal), `shared` (a run unfinished here that the database
+at `remembered` holds too, with `here` and `there`), `missing` (how many of the
+runs the store names are not in this database) and `uncompared_runs`. It exits 0
+when done, when there is nothing to do and when a `--check` finds that it would
 succeed, else 1.
 
-The two belong together when every run that the store's rows name is in the
-database. A store that names no run must be the one beside the database. The
-database at the old path, where there is one, is only read. Only the path in the
+The two belong together when the runs that the store's rows name are in the
+database. A row may outlive its run, or come before it, so some may be missing:
+then, and where the rows name no run, the store must also be the one beside the
+database. A store none of whose runs is there is refused. While there is still a
+database at the old path, only `<stem>-store.db` beside this database is taken:
+any other may be the old one's. That database is only read. Only the path in the
 store is written, in one transaction, and a second call has nothing to do. The
 lock descriptors are as for `db backup`.
+
+**Where there is nothing at the old path, no comparison is possible.** A home
+that was moved looks the same as one of two copies whose original is gone. The
+command says so and counts the unfinished runs (`uncompared_runs`): no other
+copy of the home may go on with them.
 
 Where it refuses, nothing is changed, and one code is given, the first of:
 
@@ -86,11 +95,11 @@ Where it refuses, nothing is changed, and one code is given, the first of:
 | `unfinished` | A restore of this database is unfinished |
 | `no_database` | There is no database file |
 | `not_engine_database` | The file is a database, but not one of the engine |
-| `unreadable` | This database or the store cannot be read |
+| `unreadable` | This database or the store cannot be read, or a newer Centurion wrote the database |
 | `old_unreadable` | What is at the old path cannot be read |
-| `store_in_old_folder` | `CENTURION_STORE` names a store beside the old database |
-| `unrelated` | A run that the store names is not in this database |
-| `cannot_tell` | The store names no run and is not beside the database |
+| `store_not_beside` | There is a database at the old path, and the store is not the one beside this database |
+| `unrelated` | None of the runs that the store names is in this database |
+| `cannot_tell` | Some or all of the runs cannot speak for the two, and the store is not beside the database |
 | `shared_runs` | A run could go on in both places |
 | `busy` | A daemon or a run holds this database |
 | `old_in_use` | A daemon or a run holds the old database |
@@ -100,8 +109,16 @@ finish each run in the old one if it is still open there, and cancel it here:
 `centurion --database <database> --principal <owner> --daemon never run cancel
 <id>` works before the rejoin. Like every command that writes, it migrates an
 older database, so it comes before the backup you might take after the rejoin.
-Where you copied a home that is still in use, finish the runs there and copy
-again. No option overrides a refusal.
+It writes no version into a store of another database, so the rejoin then marks
+the record as not to be trusted: backups are labelled `unknown`, not with an
+older version, until a command records itself. Where you copied a home that is
+still in use, finish the runs there and copy again. No option overrides a
+refusal.
+
+A database with a write-ahead log that no daemon holds is read from a private
+copy in the folder for temporary files (`TMPDIR`), in a `centurion-rejoin-*`
+folder only you can read. It is removed before the command ends, also after
+Ctrl-C or SIGTERM. A killed process (SIGKILL) leaves it: remove it yourself.
 
 ## A backup
 

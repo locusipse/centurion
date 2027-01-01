@@ -45,6 +45,9 @@ struct report {
   bool                    compared_{};      ///< Whether there was a database at the remembered path to compare with.
   std::string             at_remembered_{}; ///< `nothing`, `engine_database` or `not_engine_database`; empty when not looked at.
   bool                    old_held_{};      ///< Whether a daemon or a run holds that one.
+  std::size_t             missing_{};       ///< How many of the runs the store names are not in this database.
+  std::size_t             uncompared_{};    ///< Unfinished runs here, where nothing at the remembered path holds runs.
+  bool                    label_unknown_{}; ///< Whether this call marked the store's record of versions as not to be trusted.
   std::optional<refusal>  refusal_{};       ///< Set when `would_` is `refused`.
   std::vector<run>        unfinished_{};    ///< Every unfinished run, of every principal.
   std::vector<shared_run> shared_{};        ///< Those the database at the remembered path holds too.
@@ -53,10 +56,11 @@ struct report {
 /// Looks at the database and its store and, unless @p only_check, writes the path where that may be done.
 /// @param files The files.
 /// @param only_check Whether to change nothing: no file is then written or made.
+/// @param own_version This program's version.
 /// @param locks Locks the caller holds; the others are taken for a write.
 /// @return What was found, a refusal included; or a failure where nothing could be read.
-[[nodiscard]] auto rejoin(database_copy::selection const& files, bool only_check, database_copy::caller_locks const& locks = {})
-    -> std::expected<report, database_copy::failure>;
+[[nodiscard]] auto rejoin(database_copy::selection const& files, bool only_check, std::string_view own_version,
+                          database_copy::caller_locks const& locks = {}) -> std::expected<report, database_copy::failure>;
 
 /// A report as `centurion.db-rejoin.v1`.
 /// @param found The report.

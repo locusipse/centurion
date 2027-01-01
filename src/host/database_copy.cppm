@@ -113,6 +113,21 @@ struct quiet_hold {
 /// @return The hold, or `busy`, or `failed`.
 [[nodiscard]] auto hold_quiet(selection const& files, caller_locks const& locks) -> std::expected<quiet_hold, failure>;
 
+/// Looks at the descriptors a caller passed, taking no lock: each is open on its lock file, and where that file is held it
+/// is the caller that holds it.
+/// @param files The files.
+/// @param locks The descriptors.
+/// @return Nothing, or `failed` or `busy`.
+[[nodiscard]] auto check_locks(selection const& files, caller_locks const& locks) -> std::expected<void, failure>;
+
+/// Whether a store's record of versions, whose newest is @p label, can still be right for the database at @p database: it
+/// names this program, or the schema is none that a version with no record would not have left.
+/// @param database The engine database, which the caller has to itself.
+/// @param label The newest version recorded.
+/// @param own This program's version.
+/// @return Whether it holds.
+[[nodiscard]] auto record_holds(std::filesystem::path const& database, std::string_view label, std::string_view own) -> bool;
+
 /// The files a database path selects, with the store from `CENTURION_STORE` or beside it.
 /// @param database The database every command would use.
 /// @return The files; or why it names none, as `:memory:`.

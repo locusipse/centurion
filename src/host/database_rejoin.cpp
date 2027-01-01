@@ -8,11 +8,13 @@ module;
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 
 module centurion.host.database_rejoin;
 
 import std;
 import centurion.engine.json;
+import centurion.engine.store;
 import centurion.host.database_copy;
 import centurion.store;
 
@@ -20,6 +22,7 @@ namespace centurion::host::database_rejoin {
 namespace {
 
 namespace copies = database_copy;
+namespace engine = centurion::engine;
 namespace fs     = std::filesystem;
 namespace json   = centurion::engine::json;
 
@@ -68,6 +71,42 @@ auto held(fs::path const& database, copies::caller_locks const& locks = {}) -> b
   }
   return out;
 }
+
+/// Set by a signal that arrived while a copy was being read.
+volatile std::sig_atomic_t arrived = 0;
+
+/// Puts off an interrupt and a request to end while this lives, so that a private copy of a database is removed before the
+/// process goes; the signal is then raised again. One that is ignored stays ignored.
+class deferred_signals {
+  static constexpr auto             signals = std::array{SIGINT, SIGTERM, SIGHUP};
+  std::array<struct ::sigaction, 3> _before{};
+  std::array<bool, 3>               _taken{};
+
+public:
+  deferred_signals() {
+    arrived = 0;
+    for (auto at = std::size_t{0}; at < signals.size(); ++at) {
+      struct ::sigaction mine{};
+      mine.sa_handler = [](int which) { arrived = which; };
+      mine.sa_flags   = SA_RESTART;
+      sigemptyset(&mine.sa_mask);
+      _taken[at] = ::sigaction(signals[at], nullptr, &_before[at]) == 0 && _before[at].sa_handler != SIG_IGN &&
+                   ::sigaction(signals[at], &mine, nullptr) == 0;
+    }
+  }
+  deferred_signals(deferred_signals const&)                    = delete;
+  auto operator=(deferred_signals const&) -> deferred_signals& = delete;
+  ~deferred_signals() {
+    for (auto at = std::size_t{0}; at < signals.size(); ++at) {
+      if (_taken[at]) {
+        ::sigaction(signals[at], &_before[at], nullptr);
+      }
+    }
+    if (auto const which = static_cast<int>(arrived); which != 0) {
+      static_cast<void>(::raise(which));
+    }
+  }
+};
 
 struct close_database {
   auto operator()(sqlite3* open) const noexcept -> void {
@@ -123,7 +162,13 @@ public:
     } else if (served && log && there_is(beside("-shm"))) {
       name = real.string();
     } else {
-      auto pattern = (fs::temp_directory_path() / "centurion-rejoin-XXXXXX").string();
+      auto const temporary = fs::temp_directory_path(error);
+      if (error) {
+        return std::unexpected(std::format("the folder for temporary files, which TMPDIR names, cannot be used for the copy "
+                                           "it is read from: {}",
+                                           error.message()));
+      }
+      auto pattern = (temporary / "centurion-rejoin-XXXXXX").string();
       if (::mkdtemp(pattern.data()) == nullptr) {
         return std::unexpected(std::format("no folder for a copy to read: {}", std::system_category().message(errno)));
       }
@@ -180,23 +225,79 @@ public:
   }
 };
 
-/// Every run of an engine database, by its id. The columns are those every released schema has.
-auto runs_of(source const& database) -> std::expected<std::map<std::string, run>, std::string> {
-  auto       out   = std::map<std::string, run>{};
-  auto const there = database.has_table("workflow_runs");
-  if (!there) {
-    return std::unexpected(there.error());
+/// Why the runs of an engine database cannot be listed.
+enum class problem : std::uint8_t {
+  not_engine_database, ///< A SQLite database without the engine's schema.
+  newer_schema,        ///< A newer Centurion wrote it.
+  changed,             ///< It changed while it was read.
+  unreadable,          ///< Anything else.
+};
+
+struct not_listed {
+  problem     which_{};  ///< Which.
+  std::string detail_{}; ///< What the reading said, for `unreadable`.
+};
+
+auto words_of(not_listed const& why) -> std::string {
+  switch (why.which_) {
+  case problem::not_engine_database:
+    return "it is not a database of the engine";
+  case problem::newer_schema:
+    return "a newer Centurion wrote it; use that one";
+  case problem::changed:
+    return "it changed while it was read; stop what writes it, and try again";
+  case problem::unreadable:
+    break;
   }
-  if (!*there) {
-    return out;
+  return why.detail_;
+}
+
+/// The newest migration of the engine this program has.
+auto newest_migration() -> std::int64_t {
+  auto newest = std::int64_t{0};
+  for (auto const& each : engine::store::embedded_migration_files()) {
+    auto number = std::int64_t{0};
+    std::from_chars(each.name_.data(), each.name_.data() + each.name_.size(), number);
+    newest = std::max(newest, number);
   }
-  auto const found = database.rows("select r.id, r.root_run_id, d.name, d.version, r.status, "
-                                   "coalesce((select principal from run_owners where run_id = r.id limit 1), "
-                                   "(select principal from run_owners where run_id = r.root_run_id limit 1), '') "
-                                   "from workflow_runs r join workflow_definitions d on d.id = r.definition_id");
+  return newest;
+}
+
+/// Every run of the engine database at @p path, of every principal, by its id. This is the one place that reads the
+/// engine's tables; the columns are those every released schema has. @p served is `source::of`'s.
+auto runs_of(fs::path const& path, bool served) -> std::expected<std::map<std::string, run>, not_listed> {
+  auto const unreadable = [](std::string why) {
+    return std::unexpected(not_listed{.which_ = problem::unreadable, .detail_ = std::move(why)});
+  };
+  auto const database = source::of(path, served);
+  if (!database) {
+    return unreadable(database.error());
+  }
+  // Before anything else of it is asked for: a file of something else is left as it is.
+  auto const engine_file = database->has_table("_engine_migrations");
+  if (!engine_file) {
+    return unreadable(engine_file.error());
+  }
+  if (!*engine_file) {
+    return std::unexpected(not_listed{.which_ = problem::not_engine_database});
+  }
+  auto const applied = database->rows("select coalesce(max(version), 0) from _engine_migrations");
+  if (!applied) {
+    return unreadable(applied.error());
+  }
+  auto schema = std::int64_t{0};
+  std::from_chars(applied->front().front().data(), applied->front().front().data() + applied->front().front().size(), schema);
+  if (schema > newest_migration()) {
+    return std::unexpected(not_listed{.which_ = problem::newer_schema});
+  }
+  auto const found = database->rows("select r.id, r.root_run_id, d.name, d.version, r.status, "
+                                    "coalesce((select principal from run_owners where run_id = r.id limit 1), "
+                                    "(select principal from run_owners where run_id = r.root_run_id limit 1), '') "
+                                    "from workflow_runs r join workflow_definitions d on d.id = r.definition_id");
   if (!found) {
-    return std::unexpected(found.error());
+    return unreadable(found.error());
   }
+  auto out = std::map<std::string, run>{};
   for (auto const& row : *found) {
     auto version = std::uint64_t{0};
     std::from_chars(row[3].data(), row[3].data() + row[3].size(), version);
@@ -310,6 +411,32 @@ auto refuse(report& found, std::string code, std::string message) -> void {
   found.refusal_ = refusal{.code_ = std::move(code), .message_ = std::move(message)};
 }
 
+/// Whether the store is `<stem>-store.db` beside the database, both by their real paths.
+auto beside(copies::selection const& files) -> bool {
+  auto       error    = std::error_code{};
+  auto const database = fs::canonical(files.database_, error);
+  auto const expected = error ? std::nullopt : store::location(database, "");
+  if (!expected) {
+    return false;
+  }
+  auto const chosen = fs::canonical(files.store_, error);
+  return !error && chosen == *expected;
+}
+
+/// What to do about a store that is not the one beside the database.
+auto advice(copies::selection const& files) -> std::string {
+  if (auto const* named = std::getenv("CENTURION_STORE"); named != nullptr && *named != '\0') {
+    return "unset CENTURION_STORE";
+  }
+  auto const own   = store::location(files.named_, "");
+  auto       error = std::error_code{};
+  if (own && fs::is_symlink(*own, error)) {
+    return std::format("{} is a link to {}: put a copy of the store itself there in place of the link", own->string(),
+                       fs::read_symlink(*own, error).string());
+  }
+  return "name the database by its own path, not by a link";
+}
+
 /// Compares with the database the store names, which is not this one. Sets the refusal where there is one.
 auto compare(report& found, copies::selection const& files, std::set<std::string> const& named,
              std::map<std::string, run> const& mine) -> void {
@@ -336,28 +463,20 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
   }
   if (there && !same) {
     if (!S_ISREG(entry.st_mode)) {
-      refuse(found, "old_unreadable", std::format("{} is not a file", found.remembered_));
-    } else if (auto const folder = fs::weakly_canonical(old.parent_path(), error);
-               fs::weakly_canonical(files.store_, error).parent_path() == folder &&
-               fs::weakly_canonical(files.database_, error).parent_path() != folder) {
-      refuse(found, "store_in_old_folder",
-             std::format("the store {} is in the folder of {}, which this command does not write; unset CENTURION_STORE",
-                         files.store_.string(), found.remembered_));
+      found.compared_ = false;
+      refuse(found, "old_unreadable",
+             std::format("{} at {}, where the database was; move or remove it",
+                         S_ISDIR(entry.st_mode) ? "there is a folder" : "what is there is not a file", found.remembered_));
     } else {
-      found.old_held_ = held(old);
-      auto opened     = source::of(old, false);
-      auto engine     = opened ? opened->has_table("_engine_migrations") : std::expected<bool, std::string>{false};
-      auto theirs     = engine && *engine ? runs_of(*opened) : std::expected<std::map<std::string, run>, std::string>{};
-      if (!opened || !engine || !theirs) {
-        refuse(found, "old_unreadable",
-               std::format("the database at {} cannot be read: {}", found.remembered_,
-                           !opened   ? opened.error()
-                           : !engine ? engine.error()
-                                     : theirs.error()));
-      } else if (!*engine) {
+      found.old_held_   = held(old);
+      auto const theirs = runs_of(old, false);
+      if (!theirs && theirs.error().which_ == problem::not_engine_database) {
         // It holds no runs, so there is none to compare with.
         found.at_remembered_ = "not_engine_database";
         found.compared_      = false;
+      } else if (!theirs) {
+        refuse(found, "old_unreadable",
+               std::format("the database at {} cannot be read: {}", found.remembered_, words_of(theirs.error())));
       } else {
         found.at_remembered_ = "engine_database";
         for (auto const& each : found.unfinished_) {
@@ -365,8 +484,18 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
             found.shared_.push_back({.here_ = each, .there_ = match->second.state_});
           }
         }
+        // That database may be the one this store serves.
+        if (!beside(files)) {
+          refuse(found, "store_not_beside",
+                 std::format("there is still a database at {}, and the store {} is not the one beside this database, so it "
+                             "may be that one's; {}",
+                             found.remembered_, found.store_, advice(files)));
+        }
       }
     }
+  }
+  if (found.at_remembered_ == "nothing" || found.at_remembered_ == "not_engine_database") {
+    found.uncompared_ = found.unfinished_.size();
   }
   if (found.refusal_) {
     return;
@@ -377,22 +506,21 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
       missing.push_back(id);
     }
   }
-  if (!missing.empty()) {
-    auto words = std::format("the store {} is not of this database: {} of the runs it names {} not in it:", found.store_,
-                             missing.size(), missing.size() == 1 ? "is" : "are");
+  found.missing_ = missing.size();
+  if (!named.empty() && missing.size() == named.size()) {
+    auto words = std::format("the store {} is not of this database: none of the runs it names is in it:", found.store_);
     for (auto at = std::size_t{0}; at < std::min(missing.size(), named_in_full); ++at) {
       words += " " + missing[at];
     }
     refuse(found, "unrelated", std::move(words));
     return;
   }
-  // With no run named, nothing of the content says they belong: only their places do.
-  auto const beside = store::location(files.named_, "");
-  if (named.empty() && (!beside || !fs::equivalent(*beside, files.store_, error))) {
+  // With no run named, or only some of them here, as in two homes copied from one another, the places decide.
+  if ((named.empty() || !missing.empty()) && !beside(files)) {
     refuse(found, "cannot_tell",
-           std::format("the store {} names no run, and it is not the one beside the database, so whether the two belong "
-                       "together cannot be told",
-                       found.store_));
+           std::format("the store {} {}, and it is not the one beside the database, so whether the two belong together cannot "
+                       "be told",
+                       found.store_, named.empty() ? "names no run" : "names runs that are not in this database"));
     return;
   }
   if (!found.shared_.empty()) {
@@ -424,21 +552,12 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
   auto const unread = [](fs::path const& path, std::string_view why) {
     return fail(copies::code::unreadable, std::format("cannot read {}: {}", path.string(), why));
   };
-  auto database = source::of(files.database_, served);
-  if (!database) {
-    return unread(files.database_, database.error());
-  }
-  // Before anything else of it is asked for: a file of something else is left as it is.
-  auto const engine = database->has_table("_engine_migrations");
-  if (!engine) {
-    return unread(files.database_, engine.error());
-  }
-  if (!*engine) {
+  auto const mine = runs_of(files.database_, served);
+  if (!mine && mine.error().which_ == problem::not_engine_database) {
     return fail(copies::code::not_engine_database, std::format("{} is not a database of the engine", files.database_.string()));
   }
-  auto const mine = runs_of(*database);
   if (!mine) {
-    return unread(files.database_, mine.error());
+    return unread(files.database_, words_of(mine.error()));
   }
   for (auto const& [id, each] : *mine) {
     if (!ended(each.state_)) {
@@ -476,8 +595,39 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
   return found;
 }
 
-/// Writes the path, in one transaction, over the one that was looked at and no other.
-auto write(report const& found) -> std::expected<void, copies::failure> {
+/// Whether the store's record of versions can no longer be trusted, and if so marks it in the open transaction: a command
+/// that ran while the store named another database, as a `run cancel`, has written no version. A store without the record
+/// has nothing to mark: it is judged by the schema alone.
+auto mark_unknown(sqlite3* open, std::string const& database, std::string_view own) -> std::expected<bool, std::string> {
+  auto* statement = static_cast<sqlite3_stmt*>(nullptr);
+  if (sqlite3_prepare_v2(open, store::newest_version_query, -1, &statement, nullptr) != SQLITE_OK) {
+    return false; // no record
+  }
+  auto       label = std::string{};
+  auto const row   = sqlite3_step(statement) == SQLITE_ROW;
+  if (row) {
+    auto const* text = sqlite3_column_text(statement, 0);
+    label            = text == nullptr ? "" : reinterpret_cast<char const*>(text);
+  }
+  sqlite3_finalize(statement);
+  if (!row || copies::record_holds(database, label, own)) {
+    return false;
+  }
+  // The marker goes last, where a command that records itself later puts its own after it.
+  for (auto const* sql : {"update version_uses set id = (select max(id) from version_uses) + 1, used_at = current_timestamp "
+                          "where version = 'unknown' and id < (select max(id) from version_uses)",
+                          "insert into version_uses (version) select 'unknown' "
+                          "where not exists (select 1 from version_uses where version = 'unknown')"}) {
+    if (sqlite3_exec(open, sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+      return std::unexpected(std::string{sqlite3_errmsg(open)});
+    }
+  }
+  return true;
+}
+
+/// Writes the path, in one transaction, over the one that was looked at and no other. Gives whether the store's record of
+/// versions was marked as not to be trusted.
+auto write(report const& found, std::string_view own) -> std::expected<bool, copies::failure> {
   auto*      raw    = static_cast<sqlite3*>(nullptr);
   auto       result = sqlite3_open_v2(found.store_.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
   auto       open   = std::unique_ptr<sqlite3, close_database>{raw};
@@ -506,11 +656,15 @@ auto write(report const& found) -> std::expected<void, copies::failure> {
   if (result != SQLITE_DONE || sqlite3_changes(raw) != 1) {
     return wrong();
   }
+  auto const marked = mark_unknown(raw, found.database_, own);
+  if (!marked) {
+    return fail(copies::code::failed, std::format("cannot write {}: {}", found.store_, marked.error()));
+  }
   result = sqlite3_exec(raw, "commit", nullptr, nullptr, nullptr);
   if (result != SQLITE_OK) {
     return wrong();
   }
-  return {};
+  return *marked;
 }
 
 auto write_run(json::writer& out, run const& each) -> void {
@@ -520,14 +674,21 @@ auto write_run(json::writer& out, run const& each) -> void {
 
 } // namespace
 
-auto rejoin(copies::selection const& files, bool only_check, copies::caller_locks const& locks)
+auto rejoin(copies::selection const& files, bool only_check, std::string_view own_version, copies::caller_locks const& locks)
     -> std::expected<report, copies::failure> {
   struct ::stat at{};
   if (::stat(files.database_.c_str(), &at) != 0 || !S_ISREG(at.st_mode)) {
     return fail(copies::code::no_database, std::format("there is no database at {}", files.database_.string()));
   }
+  if (auto const given = copies::check_locks(files, locks); !given) {
+    return std::unexpected(given.error());
+  }
+  auto const read = [&](bool served) {
+    auto const guard = deferred_signals{};
+    return look(files, served);
+  };
   auto const served = held(files.named_, locks);
-  auto       found  = look(files, served);
+  auto       found  = read(served);
   if (!found) {
     return found;
   }
@@ -546,17 +707,19 @@ auto rejoin(copies::selection const& files, bool only_check, copies::caller_lock
     return found;
   }
   // Read again with nobody else at work.
-  found = look(files, false);
+  found = read(false);
   if (found) {
     refuse_held(*found, false);
   }
   if (!found || found->would_ != "rewrite") {
     return found;
   }
-  if (auto const written = write(*found); !written) {
+  auto const written = write(*found, own_version);
+  if (!written) {
     return std::unexpected(written.error());
   }
-  found->done_ = true;
+  found->done_          = true;
+  found->label_unknown_ = *written;
   return found;
 }
 
@@ -594,6 +757,8 @@ auto to_json(report const& found) -> std::string {
   } else {
     out.value(found.at_remembered_);
   }
+  out.key("missing").value(static_cast<std::uint64_t>(found.missing_));
+  out.key("uncompared_runs").value(static_cast<std::uint64_t>(found.uncompared_));
   out.end_object();
   return out.finish().value_or("{}");
 }

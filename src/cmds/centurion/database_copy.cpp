@@ -274,7 +274,7 @@ auto database_rejoin(engine::commands::context& invocation, database_rejoin_argu
   if (!files) {
     return refused(invocation, files.error());
   }
-  auto const found = host::database_rejoin::rejoin(*files, args.check_, locks(args.serve_, args.work_));
+  auto const found = host::database_rejoin::rejoin(*files, args.check_, CENTURION_VERSION, locks(args.serve_, args.work_));
   if (!found) {
     return refused(invocation, found.error());
   }
@@ -293,6 +293,18 @@ auto database_rejoin(engine::commands::context& invocation, database_rejoin_argu
       invocation.out_ << std::format("there is nothing at {} to compare with\n", found->remembered_);
     } else if (found->at_remembered_ == "not_engine_database") {
       invocation.out_ << std::format("what is at {} is not a database of the engine, so it holds no runs\n", found->remembered_);
+    }
+    if (found->missing_ != 0) {
+      invocation.out_ << std::format("{} of the runs that the store names {} not in this database\n", found->missing_,
+                                     found->missing_ == 1 ? "is" : "are");
+    }
+    if (found->uncompared_ != 0) {
+      invocation.out_ << std::format("warning: {} unfinished run{} here could not be compared with anything at {}: no other "
+                                     "copy of this home may go on with them\n",
+                                     found->uncompared_, found->uncompared_ == 1 ? "" : "s", found->remembered_);
+    }
+    if (found->label_unknown_) {
+      invocation.out_ << "the version that used the database last is not known: backups are labelled unknown\n";
     }
     if (found->state_ == "no_store") {
       invocation.out_ << "there is no store: nothing to do\n";

@@ -861,6 +861,10 @@ auto record_use(std::filesystem::path const& path, std::string_view identity, st
     if (early && read_versions(*early)) {
       auto const stored = stored_identity(early->native_handle());
       auto const absent = table_missing(early->native_handle(), "version_uses");
+      // Said without an attempt to open it for writing, which would log an error in a command that goes on.
+      if (stored && !stored->empty() && *stored != identity) {
+        return std::unexpected(error(error_code::store_mismatch, mismatch(*stored, identity)));
+      }
       if (stored && (stored->empty() || *stored == identity) && absent && !*absent) {
         if (auto done = write(early->native_handle()); !done) {
           return std::unexpected(storage(done.error()));
