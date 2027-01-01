@@ -20,18 +20,20 @@ struct selection {
 
 /// Why a command was refused or failed.
 enum class code : std::uint8_t {
-  busy,        ///< A daemon or a run is at work on the database.
-  no_database, ///< There is no file to copy.
-  exists,      ///< The folder to write is there already.
-  no_room,     ///< A filesystem has too little free space.
-  not_a_copy,  ///< The folder is not a finished backup of a known format.
-  damaged,     ///< A file is not what the copy records, or does not pass SQLite's check.
-  other_files, ///< The copy was made of other files.
-  no_backup,   ///< No backup of these files can be put back.
-  several,     ///< More than one backup could be meant.
-  unconfirmed, ///< The backup is of another version and nobody said yes.
-  unfinished,  ///< A restore was interrupted.
-  failed,      ///< Anything else.
+  busy,                ///< A daemon or a run is at work on the database.
+  no_database,         ///< There is no file to copy.
+  exists,              ///< The folder to write is there already.
+  no_room,             ///< A filesystem has too little free space.
+  not_a_copy,          ///< The folder is not a finished backup of a known format.
+  damaged,             ///< A file is not what the copy records, or does not pass SQLite's check.
+  other_files,         ///< The copy was made of other files.
+  no_backup,           ///< No backup of these files can be put back.
+  several,             ///< More than one backup could be meant.
+  unconfirmed,         ///< The backup is of another version and nobody said yes.
+  unfinished,          ///< A restore was interrupted.
+  failed,              ///< Anything else.
+  unreadable,          ///< A database or store cannot be read.
+  not_engine_database, ///< The file is a database, but not one of the engine.
 };
 
 /// A refusal or failure.
@@ -98,6 +100,18 @@ struct probes {
 /// @param which The code.
 /// @return Its name.
 [[nodiscard]] auto code_name(code which) -> std::string_view;
+
+/// The locks of a daemon and of a run without one, held while this lives.
+struct quiet_hold {
+  std::shared_ptr<void> held_{}; ///< Releases them.
+};
+
+/// Takes the locks a backup takes, so that no daemon and no run without one holds the database. Makes the lock files that
+/// are not there.
+/// @param files The files.
+/// @param locks Locks the caller holds; the others are taken.
+/// @return The hold, or `busy`, or `failed`.
+[[nodiscard]] auto hold_quiet(selection const& files, caller_locks const& locks) -> std::expected<quiet_hold, failure>;
 
 /// The files a database path selects, with the store from `CENTURION_STORE` or beside it.
 /// @param database The database every command would use.

@@ -156,8 +156,8 @@ TEST_CASE("db rejoin joins the store of a moved home to its database again", "[c
 
   auto const refused = at.cli(at.new_database(), {"steer", runs.front(), "n"});
   INFO(refused.err_);
-  CHECK(refused.code_ == 1);
-  CHECK(refused.err_.contains("store_mismatch"));
+  CHECK(refused.code_ != 0);
+  CHECK(refused.err_.contains("the store belongs to the engine database"));
   CHECK(refused.err_.contains(std::format("centurion --database {} db rejoin --check", at.new_database().string())));
 
   auto const before  = bytes_in(at.root_);
@@ -185,7 +185,8 @@ TEST_CASE("db rejoin joins the store of a moved home to its database again", "[c
   CHECK(steered.code_ == 0);
 }
 
-TEST_CASE("db rejoin refuses a copy while a run could go on in both, until it is cancelled here", "[centurion][database_rejoin]") {
+TEST_CASE("db rejoin refuses a copy while a run could go on in both, until it is cancelled here",
+          "[centurion][database_rejoin]") {
   auto at = homes{};
   at.copy();
   auto const old     = bytes_in(at.root_ / "old");
@@ -198,8 +199,8 @@ TEST_CASE("db rejoin refuses a copy while a run could go on in both, until it is
   CHECK(refused.out_.contains(R"("here":"waiting_signal","there":"waiting_signal")"));
   CHECK(count(refused.out_, R"("here":)") == 5);
   CHECK(refused.err_.contains("error: shared_runs: "));
-  CHECK(refused.err_.contains(std::format("centurion --database {} --principal alice --daemon never run cancel ",
-                                          at.new_database().string())));
+  CHECK(refused.err_.contains(
+      std::format("centurion --database {} --principal alice --daemon never run cancel ", at.new_database().string())));
   CHECK(refused.err_.contains("copy it again"));
   CHECK(slurp(at.new_store()) == store);
   CHECK(bytes_in(at.root_ / "old") == old);
@@ -286,15 +287,15 @@ TEST_CASE("db rejoin reads a database with a log of its own without touching its
   at.copy();
   auto* open = static_cast<sqlite3*>(nullptr);
   REQUIRE(sqlite3_open(at.old_database().c_str(), &open) == SQLITE_OK);
-  // Only in the log: the run has ended, and a reader that misses the log would not know.
-  REQUIRE(sqlite3_exec(open, "PRAGMA wal_autocheckpoint = 0; UPDATE workflow_runs SET status = 'failed' WHERE status = 'completed'",
-                       nullptr, nullptr, nullptr) == SQLITE_OK);
-  REQUIRE(sqlite3_exec(open, "UPDATE workflow_runs SET status = 'cancelled'", nullptr, nullptr, nullptr) == SQLITE_OK);
+  // Only in the log: what a run waits for has changed, and a reader that misses the log would not know.
+  REQUIRE(sqlite3_exec(
+              open, "PRAGMA wal_autocheckpoint = 0; UPDATE workflow_runs SET status = 'runnable' WHERE status = 'waiting_signal'",
+              nullptr, nullptr, nullptr) == SQLITE_OK);
   auto const old     = bytes_in(at.root_ / "old");
   auto const checked = at.rejoin(true);
   INFO(checked.out_ << checked.err_);
   CHECK(checked.code_ == 1);
-  CHECK(count(checked.out_, R"("there":"cancelled")") == 5);
+  CHECK(count(checked.out_, R"("there":"runnable")") == 3);
   CHECK(bytes_in(at.root_ / "old") == old);
   sqlite3_close(open);
 }

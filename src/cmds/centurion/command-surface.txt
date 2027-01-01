@@ -35,6 +35,7 @@ command colours preflight
 command db
 command db backup
 command db migrate
+command db rejoin
 command db restore
 command db status
 command definition
@@ -167,6 +168,9 @@ option colours preflight --profile
 option colours preflight --sha256
 option db backup --serve-lock-fd
 option db backup --work-lock-fd
+option db rejoin --check
+option db rejoin --serve-lock-fd
+option db rejoin --work-lock-fd
 option db restore --check
 option db restore --from
 option db restore --serve-lock-fd

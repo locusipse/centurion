@@ -44,9 +44,62 @@ into the store beside the database, when there is one. A database named as a
 
 A store with no version written is Centurion 0.4.0's when neither file has a
 migration newer than 0.4.0 applies, and `unknown` otherwise. A store that names
-another database is `unknown` too, as after the folder of both was moved: put it
-back where it was to restore the backups made there. Until then every backup of
-it is `unknown`: each is kept, and restored only when named with `--from`.
+another database is `unknown` too, as after the folder of both was moved, until
+[`db rejoin`](#after-a-move-or-a-copy). While it is, every backup of it is
+`unknown`: each is kept, and restored only when named with `--from`. A backup
+made in the old place stays one of other files after a rejoin too.
+
+## After a move or a copy
+
+The store names the engine database it belongs to by path. After both were
+moved, or copied, a daemon and every command that writes the store refuse it
+with `store_mismatch`. `db rejoin` writes the new path:
+
+```sh
+centurion db rejoin --check   # what it would do, and every unfinished run
+centurion db rejoin
+```
+
+`--check` changes nothing and makes no file. `--json` is
+`centurion.db-rejoin.v1`: `done`, `database`, `store`, `remembered` (the path
+the store names), `state` (`belongs`, `other_database`, `unnamed`, `no_store`),
+`would` (`rewrite`, `nothing`, `refused`), `held`, `refusal` (`code` and
+`message`), `compared` (whether there was a database at `remembered`),
+`unfinished` (`id`, `root_run_id`, `workflow`, `version`, `state`, `principal`;
+the runs of every principal) and `shared` (a run unfinished here that the
+database at `remembered` holds too, with `here` and `there`). It exits 0 when
+done, when there is nothing to do and when a `--check` finds that it would
+succeed, else 1.
+
+The two belong together when every run that the store's rows name is in the
+database. A store that names no run must be the one beside the database. The
+database at the old path, where there is one, is only read. Only the path in the
+store is written, in one transaction, and a second call has nothing to do. The
+lock descriptors are as for `db backup`.
+
+Where it refuses, nothing is changed, and one code is given, the first of:
+
+| Code | When |
+|---|---|
+| `unfinished` | A restore of this database is unfinished |
+| `no_database` | There is no database file |
+| `not_engine_database` | The file is a database, but not one of the engine |
+| `unreadable` | This database or the store cannot be read |
+| `old_unreadable` | What is at the old path cannot be read |
+| `store_in_old_folder` | `CENTURION_STORE` names a store beside the old database |
+| `unrelated` | A run that the store names is not in this database |
+| `cannot_tell` | The store names no run and is not beside the database |
+| `shared_runs` | A run could go on in both places |
+| `busy` | A daemon or a run holds this database |
+| `old_in_use` | A daemon or a run holds the old database |
+
+For `shared_runs`, the message gives the commands. Where the home was moved,
+finish each run in the old one if it is still open there, and cancel it here:
+`centurion --database <database> --principal <owner> --daemon never run cancel
+<id>` works before the rejoin. Like every command that writes, it migrates an
+older database, so it comes before the backup you might take after the rejoin.
+Where you copied a home that is still in use, finish the runs there and copy
+again. No option overrides a refusal.
 
 ## A backup
 

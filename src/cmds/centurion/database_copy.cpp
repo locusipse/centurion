@@ -1,4 +1,4 @@
-// `db backup` and `db restore`: the command line of `centurion.host.database_copy`.
+// `db backup`, `db restore` and `db rejoin`: the command line of `centurion.host.database_copy` and `database_rejoin`.
 module;
 
 #include <cstdio>
@@ -11,6 +11,7 @@ import centurion.daemon;
 import centurion.engine.commands;
 import centurion.engine.json;
 import centurion.host.database_copy;
+import centurion.host.database_rejoin;
 
 namespace centurion::cmd::centurion {
 namespace {
@@ -265,6 +266,47 @@ auto database_backup(engine::commands::context& invocation, database_backup_argu
     invocation.out_ << "which Centurion used these files last is not known, so it is restored only when named\n";
   }
   tell();
+  return exit_code::ok;
+}
+
+auto database_rejoin(engine::commands::context& invocation, database_rejoin_arguments const& args) -> exit_code {
+  auto const files = selected(invocation);
+  if (!files) {
+    return refused(invocation, files.error());
+  }
+  auto const found = host::database_rejoin::rejoin(*files, args.check_, locks(args.serve_, args.work_));
+  if (!found) {
+    return refused(invocation, found.error());
+  }
+  if (invocation.json_) {
+    invocation.out_ << host::database_rejoin::to_json(*found) << '\n';
+  } else {
+    invocation.out_ << std::format("database:   {}\nstore:      {}\n", found->database_, found->store_);
+    if (!found->remembered_.empty()) {
+      invocation.out_ << std::format("remembered: {}\n", found->remembered_);
+    }
+    for (auto const& each : found->unfinished_) {
+      invocation.out_ << std::format("unfinished: {}  {}@{}  principal {}  {}\n", each.id_, display(each.workflow_),
+                                     each.version_, each.principal_.empty() ? "unknown" : display(each.principal_), each.state_);
+    }
+    if (found->state_ == "no_store") {
+      invocation.out_ << "there is no store: nothing to do\n";
+    } else if (found->state_ == "unnamed") {
+      invocation.out_ << "the store names no database yet: nothing to do\n";
+    } else if (found->state_ == "belongs") {
+      invocation.out_ << "the store belongs to this database: nothing to do\n";
+    } else if (!found->refusal_) {
+      if (!found->compared_) {
+        invocation.out_ << std::format("there was no database at {} to compare with\n", found->remembered_);
+      }
+      invocation.out_ << (found->done_ ? "the store now belongs to this database\n"
+                                       : "the store would be made to belong to this database\n");
+    }
+  }
+  if (found->refusal_) {
+    invocation.err_ << std::format("error: {}: {}\n", found->refusal_->code_, found->refusal_->message_);
+    return exit_code::failure;
+  }
   return exit_code::ok;
 }
 

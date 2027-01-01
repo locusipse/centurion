@@ -555,7 +555,17 @@ auto stored_identity(sqlite3* connection) -> std::expected<std::string, error> {
 }
 
 auto mismatch(std::string_view stored, std::string_view wanted) -> std::string {
-  return std::format("the store belongs to the engine database {}, not {}", stored, wanted);
+  // As one word of a shell command, so that the line can be copied.
+  auto word = std::string{wanted};
+  if (word.find_first_of(" \t'\"\\$`;&|<>()*?[]{}#~!") != std::string::npos) {
+    for (auto at = word.find('\''); at != std::string::npos; at = word.find('\'', at + 4)) {
+      word.replace(at, 1, "'\\''");
+    }
+    word = "'" + word + "'";
+  }
+  return std::format("the store belongs to the engine database {}, not {}; if they were moved or copied, run "
+                     "`centurion --database {} db rejoin --check`",
+                     stored, wanted, word);
 }
 
 /// Centurion's store logs: opened, migrated from and to a version, or failed to open. A record

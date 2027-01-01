@@ -928,10 +928,18 @@ auto resolved(fs::path path) -> std::expected<fs::path, failure> {
 
 } // namespace
 
+auto hold_quiet(selection const& files, caller_locks const& locks) -> std::expected<quiet_hold, failure> {
+  auto taken = take_locks(files, locks);
+  if (!taken) {
+    return std::unexpected(std::move(taken.error()));
+  }
+  return quiet_hold{.held_ = std::make_shared<quiet>(std::move(*taken))};
+}
+
 auto code_name(code which) -> std::string_view {
-  constexpr auto names =
-      std::array<std::string_view, 12>{"busy",        "no_database", "exists",  "no_room",     "not_a_copy", "damaged",
-                                       "other_files", "no_backup",   "several", "unconfirmed", "unfinished", "failed"};
+  constexpr auto names = std::array<std::string_view, 14>{
+      "busy",      "no_database", "exists",      "no_room",    "not_a_copy", "damaged",    "other_files",
+      "no_backup", "several",     "unconfirmed", "unfinished", "failed",     "unreadable", "not_engine_database"};
   return names[static_cast<std::size_t>(which)];
 }
 
