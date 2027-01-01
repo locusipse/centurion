@@ -1017,6 +1017,7 @@ TEST_CASE("every command that moves runs refuses a store of another database", "
       {"gate", "approve", run, "--local"},
       {"gate", "reject", run},
       {"interaction", "answer", run, "{}"},
+      {"run", "pause", run},
       {"run", "resume", run},
       {"run", "signal", run, "go"},
       {"run", "start", "nothing@1"},
@@ -1056,4 +1057,36 @@ TEST_CASE("a local run goes on where the store names no database or is not there
   auto const done = at.cli(at.new_database(), {"script", "run", script.string(), "--local", "--wait", "--timeout", "30"});
   INFO(done.out_ << done.err_);
   CHECK(done.code_ == 0);
+}
+
+TEST_CASE("a local run refuses where the store is there and cannot be read", "[centurion][database_rejoin]") {
+  auto       at     = homes{};
+  auto const script = at.root_ / "other.lua";
+  std::ofstream{script} << "return workflow.complete('1')";
+  at.move();
+  // As a newer Centurion leaves a store: a migration this one does not know.
+  auto const newer = [&] {
+    sql(at.new_store(), "INSERT INTO _centurion_migrations SELECT 999, 'later', installed_on, success, checksum, "
+                        "execution_time FROM _centurion_migrations LIMIT 1");
+  };
+  auto code = std::string{};
+  SECTION("of another database, and of a newer Centurion") {
+    newer();
+    code = "store_mismatch";
+  }
+  SECTION("its own, of a newer Centurion") {
+    sql(at.new_store(), std::format("UPDATE store_identity SET engine_database = '{}'", at.new_database().string()));
+    newer();
+    code = "version_skew";
+  }
+  SECTION("its identity cannot be read") {
+    sql(at.new_store(), "ALTER TABLE store_identity RENAME COLUMN engine_database TO other");
+    code = "storage";
+  }
+  auto const before  = progress_of(at.new_database());
+  auto const refused = at.cli(at.new_database(), {"script", "run", script.string()});
+  INFO(refused.out_ << refused.err_);
+  CHECK(refused.code_ != 0);
+  CHECK(refused.err_.contains(std::format("error: {}: ", code)));
+  CHECK(progress_of(at.new_database()) == before);
 }
