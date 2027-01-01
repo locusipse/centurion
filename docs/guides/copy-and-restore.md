@@ -65,6 +65,8 @@ centurion db rejoin
 the store names), `state` (`belongs`, `other_database`, `unnamed`, `no_store`),
 `would` (`rewrite`, `nothing`, `refused`), `held`, `refusal` (`code` and
 `message`), `compared` (whether there was a database at `remembered`),
+`at_remembered` (what was found there: `nothing`, `engine_database`,
+`not_engine_database`, which holds no runs, or `null` where nothing was read),
 `unfinished` (`id`, `root_run_id`, `workflow`, `version`, `state`, `principal`;
 the runs of every principal) and `shared` (a run unfinished here that the
 database at `remembered` holds too, with `here` and `there`). It exits 0 when

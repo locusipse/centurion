@@ -2,9 +2,12 @@
 // what the released 0.3.0 program stored.
 #include <catch2/catch_test_macros.hpp>
 
+#include <csignal>
 #include <fcntl.h>
+#include <spawn.h>
 #include <sqlite3.h>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 import centurion.cmd.centurion.application;
@@ -12,6 +15,8 @@ import centurion.engine.async;
 import centurion.engine.commands;
 import centurion.host;
 import std;
+
+extern char** environ;
 
 namespace {
 
@@ -145,6 +150,70 @@ auto count(std::string_view text, std::string_view part) -> std::size_t {
     ++out;
   }
   return out;
+}
+
+// `CENTURION_STORE` while this lives.
+struct named_store {
+  explicit named_store(fs::path const& path) {
+    REQUIRE(::setenv("CENTURION_STORE", path.c_str(), 1) == 0);
+  }
+  named_store(named_store const&)                    = delete;
+  auto operator=(named_store const&) -> named_store& = delete;
+  ~named_store() {
+    ::unsetenv("CENTURION_STORE");
+  }
+};
+
+// The built program, running `db rejoin` on the new home, with a home and a folder for temporary files of its own.
+auto spawn_rejoin(homes const& at) -> ::pid_t {
+  auto words = std::vector<std::string>{CENTURION_BIN, "--database", at.new_database().string(), "db", "rejoin"};
+  auto vars  = std::vector<std::string>{"CENTURION_HOME=" + (at.root_ / "home").string(), "TMPDIR=" + at.root_.string()};
+  for (auto* const* each = environ; *each != nullptr; ++each) {
+    auto const text = std::string_view{*each};
+    if (!text.starts_with("CENTURION_") && !text.starts_with("TMPDIR=")) {
+      vars.emplace_back(text);
+    }
+  }
+  auto argv = std::vector<char*>{};
+  auto envp = std::vector<char*>{};
+  for (auto& word : words) {
+    argv.push_back(word.data());
+  }
+  for (auto& var : vars) {
+    envp.push_back(var.data());
+  }
+  argv.push_back(nullptr);
+  envp.push_back(nullptr);
+  auto actions = ::posix_spawn_file_actions_t{};
+  REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+  REQUIRE(::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0);
+  REQUIRE(::posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0);
+  auto child = ::pid_t{};
+  REQUIRE(::posix_spawn(&child, CENTURION_BIN, &actions, nullptr, argv.data(), envp.data()) == 0);
+  ::posix_spawn_file_actions_destroy(&actions);
+  return child;
+}
+
+// Kills @p child, which this test started, and says whether the kill is what ended it.
+auto kill_and_wait(::pid_t child) -> bool {
+  ::kill(child, SIGKILL);
+  auto status = 0;
+  REQUIRE(::waitpid(child, &status, 0) == child);
+  return WIFSIGNALED(status);
+}
+
+auto held(fs::path const& lock) -> bool {
+  auto const open = ::open(lock.c_str(), O_RDONLY);
+  if (open < 0) {
+    return false;
+  }
+  auto const taken = ::flock(open, LOCK_SH | LOCK_NB) != 0;
+  ::close(open);
+  return taken;
+}
+
+auto remembered(fs::path const& store) -> std::string {
+  return sql(store, "SELECT engine_database FROM store_identity").front();
 }
 
 } // namespace
@@ -354,4 +423,86 @@ TEST_CASE("db rejoin says what it found at the remembered path", "[centurion][da
       std::format("what is at {} is not a database of the engine, so it holds no runs", at.old_database().string())));
   CHECK(bytes_in(at.root_ / "old") == other);
   CHECK(at.rejoin().out_.contains(R"("at_remembered":null)"));
+}
+
+TEST_CASE("db rejoin cannot tell where the store names no run and is not beside the database", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  auto const elsewhere = at.root_ / "elsewhere" / "store.db";
+  fs::create_directories(elsewhere.parent_path());
+  sql(elsewhere, "CREATE TABLE store_identity (id INTEGER PRIMARY KEY, engine_database TEXT NOT NULL); "
+                 "INSERT INTO store_identity VALUES (1, '/nowhere/centurion.db')");
+  auto const store = slurp(elsewhere);
+  {
+    auto const named  = named_store{elsewhere};
+    auto const result = at.rejoin();
+    INFO(result.out_ << result.err_);
+    CHECK(result.code_ == 1);
+    CHECK(result.err_.contains("error: cannot_tell: "));
+  }
+  CHECK(slurp(elsewhere) == store);
+  // The same store beside the database is its own.
+  fs::copy_file(elsewhere, at.new_store(), fs::copy_options::overwrite_existing);
+  auto const beside = at.rejoin();
+  INFO(beside.out_ << beside.err_);
+  CHECK(beside.code_ == 0);
+  CHECK(beside.out_.contains(R"("done":true)"));
+}
+
+TEST_CASE("db rejoin writes no store in the folder of the old database", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  auto const old    = bytes_in(at.root_ / "old");
+  auto const named  = named_store{at.root_ / "old" / "centurion-store.db"};
+  auto const result = at.rejoin();
+  INFO(result.out_ << result.err_);
+  CHECK(result.code_ == 1);
+  CHECK(result.err_.contains("error: store_in_old_folder: "));
+  CHECK(bytes_in(at.root_ / "old") == old);
+}
+
+TEST_CASE("db rejoin killed before its write leaves the old path, and no lock", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.move();
+  auto const before = remembered(at.new_store());
+  auto*      open   = static_cast<sqlite3*>(nullptr);
+  REQUIRE(sqlite3_open(at.new_store().c_str(), &open) == SQLITE_OK);
+  // The program gets as far as its write and waits there.
+  REQUIRE(sqlite3_exec(open, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+  auto const child = spawn_rejoin(at);
+  auto const lock  = fs::path{at.new_database().string() + ".serve.lock"};
+  for (auto tries = 0; tries < 500 && !held(lock); ++tries) {
+    ::usleep(10'000);
+  }
+  auto const working = held(lock);
+  ::usleep(500'000);
+  CHECK(kill_and_wait(child));
+  CHECK(working);
+  REQUIRE(sqlite3_exec(open, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+  sqlite3_close(open);
+  CHECK(remembered(at.new_store()) == before);
+  auto const again = at.rejoin();
+  INFO(again.out_ << again.err_);
+  CHECK(again.code_ == 0);
+  CHECK(again.out_.contains(R"("done":true)"));
+}
+
+TEST_CASE("db rejoin killed at any moment leaves the old path or the new one", "[centurion][database_rejoin]") {
+  auto killed = 0;
+  for (auto delay = 0; delay <= 120; delay += 8) {
+    INFO("killed after " << delay << " ms");
+    auto at = homes{};
+    at.move();
+    auto const before = remembered(at.new_store());
+    auto const child  = spawn_rejoin(at);
+    ::usleep(static_cast<useconds_t>(delay) * 1000);
+    killed += kill_and_wait(child) ? 1 : 0;
+    auto const now = remembered(at.new_store());
+    CHECK((now == before || now == at.new_database().string()));
+    auto const again = at.rejoin();
+    INFO(again.out_ << again.err_);
+    CHECK(again.code_ == 0);
+    CHECK(remembered(at.new_store()) == at.new_database().string());
+  }
+  CHECK(killed > 0);
 }

@@ -329,6 +329,11 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
   }
   auto const same = there && fs::equivalent(old, files.database_, error);
   found.compared_ = there;
+  if (same) {
+    found.at_remembered_ = "engine_database";
+  } else if (!there && !found.refusal_) {
+    found.at_remembered_ = "nothing";
+  }
   if (there && !same) {
     if (!S_ISREG(entry.st_mode)) {
       refuse(found, "old_unreadable", std::format("{} is not a file", found.remembered_));
@@ -341,11 +346,20 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
     } else {
       found.old_held_ = held(old);
       auto opened     = source::of(old, false);
-      auto theirs     = opened ? runs_of(*opened) : std::expected<std::map<std::string, run>, std::string>{};
-      if (!opened || !theirs) {
+      auto engine     = opened ? opened->has_table("_engine_migrations") : std::expected<bool, std::string>{false};
+      auto theirs     = engine && *engine ? runs_of(*opened) : std::expected<std::map<std::string, run>, std::string>{};
+      if (!opened || !engine || !theirs) {
         refuse(found, "old_unreadable",
-               std::format("the database at {} cannot be read: {}", found.remembered_, opened ? theirs.error() : opened.error()));
+               std::format("the database at {} cannot be read: {}", found.remembered_,
+                           !opened   ? opened.error()
+                           : !engine ? engine.error()
+                                     : theirs.error()));
+      } else if (!*engine) {
+        // It holds no runs, so there is none to compare with.
+        found.at_remembered_ = "not_engine_database";
+        found.compared_      = false;
       } else {
+        found.at_remembered_ = "engine_database";
         for (auto const& each : found.unfinished_) {
           if (auto const match = theirs->find(each.id_); match != theirs->end()) {
             found.shared_.push_back({.here_ = each, .there_ = match->second.state_});
@@ -574,7 +588,13 @@ auto to_json(report const& found) -> std::string {
     out.key("principal").value(each.here_.principal_).key("here").value(each.here_.state_).key("there").value(each.there_);
     out.end_object();
   }
-  out.end_array().key("compared").value(found.compared_).end_object();
+  out.end_array().key("compared").value(found.compared_).key("at_remembered");
+  if (found.at_remembered_.empty()) {
+    out.null();
+  } else {
+    out.value(found.at_remembered_);
+  }
+  out.end_object();
   return out.finish().value_or("{}");
 }
 

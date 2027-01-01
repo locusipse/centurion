@@ -35,18 +35,19 @@ struct refusal {
 
 /// What was found, and what was done.
 struct report {
-  std::string             database_{};   ///< The database, as the store will name it.
-  std::string             store_{};      ///< The store's file.
-  std::string             remembered_{}; ///< The database the store names; empty when it names none.
-  std::string             state_{};      ///< `belongs`, `other_database`, `unnamed` or `no_store`.
-  std::string             would_{};      ///< `rewrite`, `nothing` or `refused`.
-  bool                    done_{};       ///< Whether this call wrote the path.
-  bool                    held_{};       ///< Whether a daemon or a run holds the database.
-  bool                    compared_{};   ///< Whether there was a database at the remembered path to compare with.
-  bool                    old_held_{};   ///< Whether a daemon or a run holds that one.
-  std::optional<refusal>  refusal_{};    ///< Set when `would_` is `refused`.
-  std::vector<run>        unfinished_{}; ///< Every unfinished run, of every principal.
-  std::vector<shared_run> shared_{};     ///< Those the database at the remembered path holds too.
+  std::string             database_{};      ///< The database, as the store will name it.
+  std::string             store_{};         ///< The store's file.
+  std::string             remembered_{};    ///< The database the store names; empty when it names none.
+  std::string             state_{};         ///< `belongs`, `other_database`, `unnamed` or `no_store`.
+  std::string             would_{};         ///< `rewrite`, `nothing` or `refused`.
+  bool                    done_{};          ///< Whether this call wrote the path.
+  bool                    held_{};          ///< Whether a daemon or a run holds the database.
+  bool                    compared_{};      ///< Whether there was a database at the remembered path to compare with.
+  std::string             at_remembered_{}; ///< `nothing`, `engine_database` or `not_engine_database`; empty when not looked at.
+  bool                    old_held_{};      ///< Whether a daemon or a run holds that one.
+  std::optional<refusal>  refusal_{};       ///< Set when `would_` is `refused`.
+  std::vector<run>        unfinished_{};    ///< Every unfinished run, of every principal.
+  std::vector<shared_run> shared_{};        ///< Those the database at the remembered path holds too.
 };
 
 /// Looks at the database and its store and, unless @p only_check, writes the path where that may be done.

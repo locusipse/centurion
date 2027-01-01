@@ -289,6 +289,11 @@ auto database_rejoin(engine::commands::context& invocation, database_rejoin_argu
       invocation.out_ << std::format("unfinished: {}  {}@{}  principal {}  {}\n", each.id_, display(each.workflow_),
                                      each.version_, each.principal_.empty() ? "unknown" : display(each.principal_), each.state_);
     }
+    if (found->at_remembered_ == "nothing") {
+      invocation.out_ << std::format("there is nothing at {} to compare with\n", found->remembered_);
+    } else if (found->at_remembered_ == "not_engine_database") {
+      invocation.out_ << std::format("what is at {} is not a database of the engine, so it holds no runs\n", found->remembered_);
+    }
     if (found->state_ == "no_store") {
       invocation.out_ << "there is no store: nothing to do\n";
     } else if (found->state_ == "unnamed") {
@@ -296,9 +301,6 @@ auto database_rejoin(engine::commands::context& invocation, database_rejoin_argu
     } else if (found->state_ == "belongs") {
       invocation.out_ << "the store belongs to this database: nothing to do\n";
     } else if (!found->refusal_) {
-      if (!found->compared_) {
-        invocation.out_ << std::format("there was no database at {} to compare with\n", found->remembered_);
-      }
       invocation.out_ << (found->done_ ? "the store now belongs to this database\n"
                                        : "the store would be made to belong to this database\n");
     }
