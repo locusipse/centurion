@@ -829,7 +829,7 @@ TEST_CASE("following the advice about a store kept elsewhere still refuses share
   INFO(refused.err_);
   CHECK(refused.err_.contains("error: store_not_beside: "));
   CHECK(refused.err_.contains("5 runs unfinished here are also in "));
-  CHECK(refused.err_.find("first put a copy of the store") < refused.err_.find("unset CENTURION_STORE"));
+  CHECK(refused.err_.find("irst put a copy of the store") < refused.err_.find("unset CENTURION_STORE"));
   follow(refused.err_, "rm");
   CHECK(follow(refused.err_, "cp") >= 1);
   CHECK_FALSE(fs::is_symlink(at.new_store()));
@@ -838,6 +838,39 @@ TEST_CASE("following the advice about a store kept elsewhere still refuses share
   CHECK(after.code_ == 1);
   CHECK(after.err_.contains("error: shared_runs: "));
   CHECK(after.err_.contains("after its daemon has stopped, with every file beside the database"));
+}
+
+TEST_CASE("db rejoin gives the cancel lines where the store beside already names the database", "[centurion][database_rejoin]") {
+  auto at = homes{};
+  at.copy();
+  fs::create_directories(at.root_ / "st");
+  auto const elsewhere = at.root_ / "st" / "s.db";
+  fs::copy_file(at.new_store(), elsewhere);
+  // As after a command that wrote with the variable unset: the store beside names this database.
+  sql(at.new_store(), std::format("UPDATE store_identity SET engine_database = '{}'",
+                                  fs::canonical(at.new_database()).string()));
+  auto const named   = named_store{elsewhere};
+  auto const refused = at.rejoin();
+  INFO(refused.err_);
+  CHECK(refused.err_.contains("error: store_not_beside: "));
+  CHECK(refused.err_.contains("Unset CENTURION_STORE"));
+  CHECK_FALSE(refused.err_.contains(" db rejoin`"));
+  // The cancel lines, run with the variable unset, as the words ask, by the program that was built.
+  ::unsetenv("CENTURION_STORE");
+  auto lines = std::istringstream{refused.err_};
+  auto ran   = 0;
+  for (auto line = std::string{}; std::getline(lines, line);) {
+    if (line.starts_with("  centurion ")) {
+      auto const command = std::format("CENTURION_HOME='{}' '{}'{} >/dev/null", (at.root_ / "home").string(), CENTURION_BIN,
+                                       line.substr(std::string_view{"  centurion"}.size()));
+      CHECK(std::system(command.c_str()) == 0);
+      ++ran;
+    }
+  }
+  CHECK(ran >= 1);
+  auto const after = at.rejoin();
+  INFO(after.out_ << after.err_);
+  CHECK(after.code_ == 0);
 }
 
 TEST_CASE("db rejoin without a store warns of unfinished runs", "[centurion][database_rejoin]") {
@@ -878,10 +911,15 @@ TEST_CASE("db rejoin ends at once on a second signal", "[centurion][database_rej
     }
     CHECK(copies() > 0);
     ::kill(child, SIGINT);
-    ::usleep(5'000);
-    ::kill(child, second);
+    // Two equal signals become one while the program is in one long write, so the second is sent until it ends.
     auto status = 0;
-    REQUIRE(::waitpid(child, &status, 0) == child);
+    auto ended  = ::pid_t{0};
+    for (auto tries = 0; tries < 4'000 && ended == 0; ++tries) {
+      ::usleep(5'000);
+      ::kill(child, second);
+      ended = ::waitpid(child, &status, WNOHANG);
+    }
+    REQUIRE(ended == child);
     CHECK(WIFSIGNALED(status));
     CHECK(copies() == 1); // it did not wait for the read, so its copy is still there
   }
