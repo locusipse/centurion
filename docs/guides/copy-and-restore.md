@@ -53,7 +53,14 @@ made in the old place stays one of other files after a rejoin too.
 
 The store names the engine database it belongs to by path. After both were
 moved, or copied, a daemon and every command that writes the store refuse it
-with `store_mismatch`. `db rejoin` writes the new path:
+with `store_mismatch`.
+
+**Copy or move a home only after its daemon has stopped, with every file beside
+the database.** A database copied without its `-wal` holds an older state, and
+nothing can tell: runs that had started or ended are missing or open again. A
+log left beside a database that was since replaced cannot be told from its own.
+
+`db rejoin` writes the new path:
 
 ```sh
 centurion db rejoin --check   # what it would do, and every unfinished run
@@ -86,7 +93,14 @@ lock descriptors are as for `db backup`.
 **Where there is nothing at the old path, no comparison is possible.** A home
 that was moved looks the same as one of two copies whose original is gone. The
 command says so and counts the unfinished runs (`uncompared_runs`): no other
-copy of the home may go on with them.
+copy of the home may go on with them. The same holds where there is no store, or
+the store names no database: there is no other path to compare with. The command
+exits 0, as a home that never had a store is an honest one.
+
+For `store_not_beside`, do what the message says in its order: first put a copy
+of the store beside the database, then unset `CENTURION_STORE`. Without the
+store the command has nothing to refuse, and the same run could be finished in
+both homes.
 
 Where it refuses, nothing is changed, and one code is given, the first of:
 
@@ -117,8 +131,11 @@ refusal.
 
 A database with a write-ahead log that no daemon holds is read from a private
 copy in the folder for temporary files (`TMPDIR`), in a `centurion-rejoin-*`
-folder only you can read. It is removed before the command ends, also after
-Ctrl-C or SIGTERM. A killed process (SIGKILL) leaves it: remove it yourself.
+folder only you can read; the engine makes its own for the database, named
+`centurion-engine-runs-*`. It is removed before the command ends, also after
+Ctrl-C or SIGTERM, which wait for the read under way. A second Ctrl-C (or
+SIGTERM or SIGHUP) ends at once. That, and SIGKILL, may leave either folder,
+which can hold a whole database: remove it yourself.
 
 ## A backup
 

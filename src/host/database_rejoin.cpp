@@ -72,11 +72,13 @@ auto held(fs::path const& database, copies::caller_locks const& locks = {}) -> b
   return out;
 }
 
-/// Set by a signal that arrived while a copy was being read.
-volatile std::sig_atomic_t arrived = 0;
+/// The signal that arrived while a database was being read.
+std::atomic<int> arrived{0};
+static_assert(std::atomic<int>::is_always_lock_free);
 
 /// Puts off an interrupt and a request to end while this lives, so that a private copy of a database is removed before the
-/// process goes; the signal is then raised again. One that is ignored stays ignored.
+/// process goes; the signal is then raised again. A second one ends the process at once, copy or not: a read of a large
+/// database or a disk that hangs is not waited for. One that is ignored stays ignored.
 class deferred_signals {
   static constexpr auto             signals = std::array{SIGINT, SIGTERM, SIGHUP};
   std::array<struct ::sigaction, 3> _before{};
@@ -87,8 +89,16 @@ public:
     arrived = 0;
     for (auto at = std::size_t{0}; at < signals.size(); ++at) {
       struct ::sigaction mine{};
-      mine.sa_handler = [](int which) { arrived = which; };
-      mine.sa_flags   = SA_RESTART;
+      mine.sa_handler = [](int which) {
+        if (arrived.exchange(which) != 0) {
+          struct ::sigaction plain{};
+          plain.sa_handler = SIG_DFL;
+          sigemptyset(&plain.sa_mask);
+          ::sigaction(which, &plain, nullptr);
+          static_cast<void>(::raise(which));
+        }
+      };
+      mine.sa_flags = SA_RESTART;
       sigemptyset(&mine.sa_mask);
       _taken[at] = ::sigaction(signals[at], nullptr, &_before[at]) == 0 && _before[at].sa_handler != SIG_IGN &&
                    ::sigaction(signals[at], &mine, nullptr) == 0;
@@ -102,7 +112,7 @@ public:
         ::sigaction(signals[at], &_before[at], nullptr);
       }
     }
-    if (auto const which = static_cast<int>(arrived); which != 0) {
+    if (auto const which = arrived.load(); which != 0) {
       static_cast<void>(::raise(which));
     }
   }
@@ -175,6 +185,9 @@ public:
       out._copy         = pattern;
       auto const copied = out._copy / "database";
       for (auto const suffix : {std::string_view{}, std::string_view{"-wal"}, std::string_view{"-journal"}}) {
+        if (arrived.load() != 0) {
+          return std::unexpected(std::string{"interrupted"});
+        }
         if (suffix.empty() || there_is(beside(suffix))) {
           if (!fs::copy_file(beside(suffix), with_suffix(copied, suffix), error) || error) {
             return std::unexpected(std::format("cannot copy it to read it: {}", error.message()));
@@ -191,6 +204,7 @@ public:
       return std::unexpected(std::string{raw != nullptr ? sqlite3_errmsg(raw) : sqlite3_errstr(result)});
     }
     sqlite3_busy_timeout(raw, busy_wait_ms);
+    sqlite3_progress_handler(raw, 1000, [](void*) -> int { return arrived.load() != 0 ? 1 : 0; }, nullptr);
     return out;
   }
 
@@ -247,6 +261,11 @@ auto runs_of(fs::path const& path) -> std::expected<std::map<std::string, run>, 
                               .version_   = each.version_,
                               .state_     = std::move(each.status_name_),
                               .principal_ = std::move(principal)});
+  }
+  for (auto& [id, each] : out) {
+    if (auto const root = out.find(each.root_); each.principal_.empty() && root != out.end()) {
+      each.principal_ = root->second.principal_;
+    }
   }
   return out;
 }
@@ -306,6 +325,11 @@ auto remembered_by(source const& store) -> std::expected<std::string, std::strin
   return found->empty() ? std::string{} : found->front().front();
 }
 
+/// Who owns a run, as it is said: nobody the database names is `unknown`.
+auto owner_of(run const& each) -> std::string_view {
+  return each.principal_.empty() ? std::string_view{"unknown"} : std::string_view{each.principal_};
+}
+
 auto shell_word(std::string_view text) -> std::string {
   if (text.find_first_of(" \t\n'\"\\$`;&|<>()*?[]{}#~!") == std::string_view::npos) {
     return std::string{text};
@@ -347,10 +371,12 @@ auto shared_words(report const& found) -> std::string {
     if (!trees.insert(id).second || trees.size() > named_in_full) {
       continue;
     }
+    // Whoever may end the run that is named.
+    auto const& owner = root == found.unfinished_.end() ? each.here_ : *root;
     if (!ended(each.there_)) {
-      there += "\n  " + cancel_of(found.remembered_, each.here_, id, "");
+      there += "\n  " + cancel_of(found.remembered_, owner, id, "");
     }
-    here += "\n  " + cancel_of(found.database_, each.here_, id, "--daemon never ");
+    here += "\n  " + cancel_of(found.database_, owner, id, "--daemon never ");
   }
   if (found.shared_.size() > named_in_full) {
     out += std::format("\n  and {} more: `db rejoin --check --json` lists all", found.shared_.size() - named_in_full);
@@ -360,7 +386,8 @@ auto shared_words(report const& found) -> std::string {
     out += "finish each run that is still open in the old home there, or cancel it:" + there + "\nthen ";
   }
   out += "cancel each here:" + here;
-  out += "\nIf this is a copy of a home still in use: finish the runs in the old home and copy it again.";
+  out += "\nIf this is a copy of a home still in use: finish the runs in the old home and copy it again; copy "
+         "a home only after its daemon has stopped, with every file beside the database.";
   return out;
 }
 
@@ -381,18 +408,40 @@ auto beside(copies::selection const& files) -> bool {
   return !error && chosen == *expected;
 }
 
-/// What to do about a store that is not the one beside the database.
+/// What to do about a store that is not the one beside the database. The store is put there before the variable that
+/// names it is unset: without one the command finds nothing to refuse.
 auto advice(copies::selection const& files) -> std::string {
-  if (auto const* named = std::getenv("CENTURION_STORE"); named != nullptr && *named != '\0') {
-    return "unset CENTURION_STORE";
+  auto       error    = std::error_code{};
+  auto const database = fs::canonical(files.database_, error);
+  auto const own      = store::location(error ? files.database_ : database, "");
+  if (!own) {
+    return "name the database by its own path";
   }
-  auto const own   = store::location(files.named_, "");
-  auto       error = std::error_code{};
-  if (own && fs::is_symlink(*own, error)) {
-    return std::format("{} is a link to {}: put a copy of the store itself there in place of the link", own->string(),
-                       fs::read_symlink(*own, error).string());
+  auto const* named = std::getenv("CENTURION_STORE");
+  auto const  unset = named != nullptr && *named != '\0' ? std::string_view{"unset CENTURION_STORE and "} : std::string_view{};
+  auto const  link  = fs::is_symlink(*own, error);
+  auto const  again = std::format("{}run `centurion --database {} db rejoin`", unset, shell_word(database.string()));
+  if (!link && there_is(*own)) {
+    return std::format("there is a store at {} already: {}", own->string(), again);
   }
-  return "name the database by its own path, not by a link";
+  auto words = link ? std::format("{} is a link to {}: ", own->string(), fs::read_symlink(*own, error).string()) : std::string{};
+  words += std::format("first put a copy of the store at {}, with nothing using either home:", own->string());
+  auto remove = std::string{};
+  auto copy   = std::string{};
+  for (auto const suffix : {std::string_view{}, std::string_view{"-wal"}, std::string_view{"-journal"}}) {
+    auto const from = with_suffix(files.store_, suffix);
+    auto const to   = with_suffix(*own, suffix);
+    if (there_is(to)) {
+      remove += " " + shell_word(to.string());
+    }
+    if (suffix.empty() || there_is(from)) {
+      copy += std::format("\n  cp {} {}", shell_word(from.string()), shell_word(to.string()));
+    }
+  }
+  if (!remove.empty()) {
+    words += "\n  rm" + remove;
+  }
+  return words + copy + "\nthen " + again;
 }
 
 /// Compares with the database the store names, which is not this one. Sets the refusal where there is one.
@@ -444,10 +493,16 @@ auto compare(report& found, copies::selection const& files, std::set<std::string
         }
         // That database may be the one this store serves.
         if (!beside(files)) {
+          auto const shared =
+              found.shared_.empty()
+                  ? std::string{}
+                  : std::format("{} unfinished here {} also in it. ",
+                                found.shared_.size() == 1 ? std::string{"1 run"} : std::format("{} runs", found.shared_.size()),
+                                found.shared_.size() == 1 ? "is" : "are");
           refuse(found, "store_not_beside",
                  std::format("there is still a database at {}, and the store {} is not the one beside this database, so it "
-                             "may be that one's; {}",
-                             found.remembered_, found.store_, advice(files)));
+                             "may be that one's. {}{}",
+                             found.remembered_, found.store_, shared, advice(files)));
         }
       }
     }
@@ -512,6 +567,9 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
   };
   // Before anything else: a file of something else is left as it is.
   auto const mine = runs_of(files.database_);
+  if (arrived.load() != 0) {
+    return unread(files.database_, "interrupted");
+  }
   if (!mine && mine.error().code() == engine::store::error_code::not_engine_database) {
     return fail(copies::code::not_engine_database, std::format("{} is not a database of the engine", files.database_.string()));
   }
@@ -524,7 +582,8 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
     }
   }
   if (!there_is(files.store_)) {
-    found.state_ = "no_store";
+    found.state_      = "no_store";
+    found.uncompared_ = found.unfinished_.size(); // there is no other path to compare with
     return found;
   }
   auto opened = source::of(files.store_, served);
@@ -537,7 +596,8 @@ auto look(copies::selection const& files, bool served) -> std::expected<report, 
   }
   found.remembered_ = std::move(*remembered);
   if (found.remembered_.empty()) {
-    found.state_ = "unnamed";
+    found.state_      = "unnamed";
+    found.uncompared_ = found.unfinished_.size();
     return found;
   }
   if (found.remembered_ == found.database_) {
@@ -701,13 +761,13 @@ auto to_json(report const& found) -> std::string {
   for (auto const& each : found.unfinished_) {
     out.begin_object();
     write_run(out, each);
-    out.key("state").value(each.state_).key("principal").value(each.principal_).end_object();
+    out.key("state").value(each.state_).key("principal").value(owner_of(each)).end_object();
   }
   out.end_array().key("shared").begin_array();
   for (auto const& each : found.shared_) {
     out.begin_object();
     write_run(out, each.here_);
-    out.key("principal").value(each.here_.principal_).key("here").value(each.here_.state_).key("there").value(each.there_);
+    out.key("principal").value(owner_of(each.here_)).key("here").value(each.here_.state_).key("there").value(each.there_);
     out.end_object();
   }
   out.end_array().key("compared").value(found.compared_).key("at_remembered");

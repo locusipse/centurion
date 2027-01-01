@@ -299,17 +299,22 @@ auto database_rejoin(engine::commands::context& invocation, database_rejoin_argu
                                      found->missing_ == 1 ? "is" : "are");
     }
     if (found->uncompared_ != 0) {
-      invocation.out_ << std::format("warning: {} unfinished run{} here could not be compared with anything at {}: no other "
-                                     "copy of this home may go on with them\n",
-                                     found->uncompared_, found->uncompared_ == 1 ? "" : "s", found->remembered_);
+      auto const with = found->remembered_.empty() ? std::string{"there is no other path to compare with"}
+                                                   : std::format("nothing at {} holds runs", found->remembered_);
+      invocation.out_ << std::format("warning: {} unfinished run{} here could not be compared with anything ({}): no other "
+                                     "copy of this home may go on with them. Copy a home only after its daemon has stopped, "
+                                     "with every file beside the database\n",
+                                     found->uncompared_, found->uncompared_ == 1 ? "" : "s", with);
     }
     if (found->label_unknown_) {
       invocation.out_ << "the version that used the database last is not known: backups are labelled unknown\n";
     }
     if (found->state_ == "no_store") {
-      invocation.out_ << "there is no store: nothing to do\n";
+      invocation.out_ << (found->uncompared_ == 0 ? "there is no store: nothing to do\n"
+                                                  : "there is no store: nothing is written\n");
     } else if (found->state_ == "unnamed") {
-      invocation.out_ << "the store names no database yet: nothing to do\n";
+      invocation.out_ << (found->uncompared_ == 0 ? "the store names no database yet: nothing to do\n"
+                                                  : "the store names no database yet: nothing is written\n");
     } else if (found->state_ == "belongs") {
       invocation.out_ << "the store belongs to this database: nothing to do\n";
     } else if (!found->refusal_) {
